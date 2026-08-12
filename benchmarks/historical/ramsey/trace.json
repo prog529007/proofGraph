@@ -1,0 +1,1731 @@
+{
+  "schema_version": 1,
+  "artifact_inventory": {
+    "decisive": [
+      {
+        "bytes": 2140,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-readme",
+        "path": "README.md",
+        "role": "Current result, verification entry point, Lean theorem names, and peer-review caveat.",
+        "sha256": "56e1d0c790cc1e91b695f9f70cfd31c27db85ca25ddd138ca910153ed908ba39"
+      },
+      {
+        "bytes": 11095,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-proof",
+        "path": "PROOF.md",
+        "role": "Human-readable proof and explicit verification commands.",
+        "sha256": "11d08803be569b6981171cbb51a8b2ab52746636e6d27aadb727c625d5696a0a"
+      },
+      {
+        "bytes": 1979,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-sumset-certificate-document",
+        "path": "SUMSET_CERTIFICATE.md",
+        "role": "Exact interval certificate for triangle-freeness and maximal triangle-freeness.",
+        "sha256": "f34e5424263eaaf393f79580f59913e26330eadf9a3150a0dafc7d1c69546588"
+      },
+      {
+        "bytes": 3802,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-deletion-certificate-document",
+        "path": "DELETION_CRITICAL_CERTIFICATE.md",
+        "role": "Eight parametric deletion-witness families and the symbolic difference-bin argument.",
+        "sha256": "6f1b1946460c43b790035e51d2218e79e54d2a4319c9aabe171a9fd3073a8703"
+      },
+      {
+        "bytes": 2980,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-two-double-certificate-document",
+        "path": "TWO_DOUBLE_CERTIFICATE.md",
+        "role": "Independent affine inconsistent-core certificate excluding two double fibers at full support.",
+        "sha256": "ad4de0a2625ff4e37c70ccc3618c3a4db0aaf651a7d7402da2df8c5afab9a8a2"
+      },
+      {
+        "bytes": 2223,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-three-double-certificate-document",
+        "path": "THREE_DOUBLE_CERTIFICATE.md",
+        "role": "Independent core-packing certificate that three double fibers force two holes.",
+        "sha256": "a3cff9d0bd4bdedea8d008403d078cc26b2ef44c16bbe3b799ca2150d57232a1"
+      },
+      {
+        "bytes": 2564,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-at-most-five-certificate-document",
+        "path": "AT_MOST_FIVE_DOUBLES_CERTIFICATE.md",
+        "role": "Difference-constraint certificate excluding six double fibers.",
+        "sha256": "5b2374d0e53660de47e1f39de025678ab5de19574418afff18f491a3358eb451"
+      },
+      {
+        "bytes": 1106,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-verify-all",
+        "path": "verify_all.py",
+        "role": "Top-level executable composition of primary and redundant certificate checks.",
+        "sha256": "c73138e9e77aacddbe9618c9ea8931d54b32117fdb9c555b17c0d77b781cc902"
+      },
+      {
+        "bytes": 19481,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-symbolic-fiber",
+        "path": "symbolic_fiber_certificate.py",
+        "role": "Exact affine certificate for the normalized independence argument for the unbounded parameter range.",
+        "sha256": "d7fcd9d2714c0d7042420474d02a89d7b41f91d4640ceb16dbe29f6d07a5fe18"
+      },
+      {
+        "bytes": 19337,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-finite-fiber",
+        "path": "fiber_certificate.py",
+        "role": "Exact finite checker for the remaining bounded parameter range.",
+        "sha256": "0a483eee111b28eae539f31e12ad233e34a8c356a3e6e28d0dc97cfc7cff51d0"
+      },
+      {
+        "bytes": 7588,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-deletion-check",
+        "path": "verify_deletion_critical.py",
+        "role": "Executable check of parametric deletion witnesses.",
+        "sha256": "ceb7d09d2d1719be2256b5cec6287c15c8d5296888df9547087d9e4a777e30b8"
+      },
+      {
+        "bytes": 10708,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-two-double-verifier",
+        "path": "verify_two_double_affine.py",
+        "role": "Self-contained exact verifier for the two-double affine inconsistent-core certificate.",
+        "sha256": "c17119f67c6b568457d1ef632995c4f6b3aeec887bfa5098382429c4b89d61f4"
+      },
+      {
+        "bytes": 12389,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-three-double-verifier",
+        "path": "verify_three_double_affine.py",
+        "role": "Exact verifier for affine core pairs and their intersections; imports the two-double verifier.",
+        "sha256": "3e3ada03dfd09a26b63610c050198a56c7fd5489763c8299e7238c534e0f04cc"
+      },
+      {
+        "bytes": 4778,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-at-most-five-verifier",
+        "path": "verify_at_most_five_doubles.cpp",
+        "role": "C++17 exact affine difference-constraint verifier compiled by verify_all.py.",
+        "sha256": "e90218975c245b40318c69c950c42fd87d1e25a53f7ab0defa6aa9d297ad245a"
+      },
+      {
+        "bytes": 19,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-basic",
+        "path": "lean/Ramsey/Basic.lean",
+        "role": "Lean library entry module importing the final composition.",
+        "sha256": "3e6ca057569de1a3b0055704384f06c74aaf4b0984e896fbb3030539bf7af567"
+      },
+      {
+        "bytes": 4683,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-defs",
+        "path": "lean/Ramsey/Defs.lean",
+        "role": "Production graph family and doubly saturated Ramsey definitions.",
+        "sha256": "1bfd6eb197eeb40a0f4e63cad590f083fe39c96a0d14ce8d5f8ccf582bba0c09"
+      },
+      {
+        "bytes": 542,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-local-properties",
+        "path": "lean/Ramsey/LocalProperties.lean",
+        "role": "Lean composition point for the explicit local graph properties.",
+        "sha256": "3c87f2aea76100ca0a1c0ff26dcb870a8cc3c5e774f7873ed5f72b8da9b56ec9"
+      },
+      {
+        "bytes": 3418,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-sumset-consequences",
+        "path": "lean/Ramsey/SumsetConsequences.lean",
+        "role": "Formal sumset identity and its triangle-free/maximal-triangle-free consequences.",
+        "sha256": "7d4071c207c808a0c2ce1fc0c55e88bb64a8ed0eb572b39986cb34bb75abf2b7"
+      },
+      {
+        "bytes": 9636,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-directed-connection",
+        "path": "lean/Ramsey/DirectedConnection.lean",
+        "role": "Directed-distance and gain facts used by the fiber reduction and local properties.",
+        "sha256": "0dddf34b43b1f1b090591e03a4a1e5dfbf9cb82b7926a9ac09e8813072c8b55c"
+      },
+      {
+        "bytes": 26814,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-fiber-reduction",
+        "path": "lean/Ramsey/FiberReduction.lean",
+        "role": "Reduction of global independence to a normalized finite-layer inequality.",
+        "sha256": "f079704d114c11da205c9fd031d1268fb5d0bc1e8e6f23a8d538fd7f5814f70c"
+      },
+      {
+        "bytes": 4521,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-certificate-interface",
+        "path": "lean/Ramsey/CertificateInterface.lean",
+        "role": "Named proposition shared by the finite and affine certificate implementations.",
+        "sha256": "7ea4e0fac0c9b4bd109c7233e31eb7c7ba426b786317a4a05a6be67a5d1c3405"
+      },
+      {
+        "bytes": 15171,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-fiber-model-bridge",
+        "path": "lean/Ramsey/FiberModelBridge.lean",
+        "role": "Bridge between the production normalized model and executable certificate models.",
+        "sha256": "36ad9567b6792c827e2f8891a92184cc6a78844f91d483dd3b40ad2ffa1b072a"
+      },
+      {
+        "bytes": 31291,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-small-certificate",
+        "path": "lean/Ramsey/SmallCertificate.lean",
+        "role": "Lean executable checker and soundness proof for the bounded range.",
+        "sha256": "016f4a0a4c3857a4d0ac193084321a266a3f77d925be9a2efe4672c82a0b3ec4"
+      },
+      {
+        "bytes": 105139,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-large-certificate",
+        "path": "lean/Ramsey/LargeCertificate.lean",
+        "role": "Lean affine certificate for the uniform large-parameter range.",
+        "sha256": "d3e353de25d037104451f4758659798f35a722bd43f6a90137ae150d04878f4c"
+      },
+      {
+        "bytes": 7839,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-small-transport",
+        "path": "lean/Ramsey/SmallCertificateTransport.lean",
+        "role": "Soundness transport from the finite Boolean checker into the production certificate interface.",
+        "sha256": "9ea3048f8c03c0dd637a143964e5da83a4faa443f353606aecd32fae15e1243d"
+      },
+      {
+        "bytes": 3394,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-deletion-framework",
+        "path": "lean/Ramsey/DeletionFramework.lean",
+        "role": "Shared formal framework for transporting deletion witnesses into the production graph.",
+        "sha256": "d51610ac5956e3d8d6a1606cec6996744e2fc5b5bddf35d32b21845d949ffe19"
+      },
+      {
+        "bytes": 3520,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-deletion-blocks",
+        "path": "lean/Ramsey/DeletionBlocks.lean",
+        "role": "Formal block infrastructure shared by the deletion-witness families.",
+        "sha256": "2c9594b5cadf9af3b2e12cb05e33126bd2563fa1de5b3d69f4cbe23e5f0032f3"
+      },
+      {
+        "bytes": 7630,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-deletion-witness-low",
+        "path": "lean/Ramsey/DeletionWitnessLow.lean",
+        "role": "Formal lower-distance deletion witness families.",
+        "sha256": "9622c325aab5662c2bc92507797b2ee8e8acbc31a5292bcb83e7c4f10502fd2c"
+      },
+      {
+        "bytes": 7167,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-deletion-witness-high",
+        "path": "lean/Ramsey/DeletionWitnessHigh.lean",
+        "role": "Formal higher-distance deletion witness families.",
+        "sha256": "c9375991fa0539c44b1829758682946160a0d8013930fb8a80447a3a3ab0baaa"
+      },
+      {
+        "bytes": 5613,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-deletion-witnesses",
+        "path": "lean/Ramsey/DeletionWitnesses.lean",
+        "role": "Unified formal deletion-witness interface used by graph transport.",
+        "sha256": "5801e8c459aff2ffadc1ad69f53810f93806cf9aa6cf359a07e07aae06212b35"
+      },
+      {
+        "bytes": 4212,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-graph-transport",
+        "path": "lean/Ramsey/GraphTransport.lean",
+        "role": "Formal graph-automorphism transport for deletion witnesses.",
+        "sha256": "139a1a4da0a6455cddf93dd4d3b2664df20e860675bfef02899a4e9146ba1e26"
+      },
+      {
+        "bytes": 2980,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-deletion-critical",
+        "path": "lean/Ramsey/DeletionCritical.lean",
+        "role": "Formal deletion-criticality theorem assembled from witness families and transport.",
+        "sha256": "f3ebe23be832a8d912af8a1667e8ef83272771bfdeca9902b6bfca0e67e67d4e"
+      },
+      {
+        "bytes": 5306,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-large-transport",
+        "path": "lean/Ramsey/LargeCertificateTransport.lean",
+        "role": "Soundness transport from the raw affine model into the production certificate interface.",
+        "sha256": "3cb6e0054244cecd900343c0f084b5ac095fb6be37ae4bffd60c88f3db8051dc"
+      },
+      {
+        "bytes": 4271,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-independence-consequences",
+        "path": "lean/Ramsey/IndependenceConsequences.lean",
+        "role": "Lean deduction of the graph-theoretic independence bound and final local property composition.",
+        "sha256": "1644326fa601225abba17c6ec1c58d7046368501058eeb7c3fcb255e151b11a5"
+      },
+      {
+        "bytes": 1447,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-main",
+        "path": "lean/Ramsey/Main.lean",
+        "role": "Final Lean theorem composition for every odd parameter at least 17.",
+        "sha256": "6b3e85ebf9c877b0eb501fce1a1e295dddb6d9bf2e8d8e005bd4f29dcf372095"
+      },
+      {
+        "bytes": 201,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-lakefile",
+        "path": "lean/lakefile.toml",
+        "role": "Lean project and Mathlib revision declaration.",
+        "sha256": "7cde222ae265e6a30eafd1cc1b65db19031603281d26a7c534a71b9a3fb0a342"
+      },
+      {
+        "bytes": 3151,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-lake-manifest",
+        "path": "lean/lake-manifest.json",
+        "role": "Resolved nine-package Lake dependency lock, including exact Mathlib and transitive package revisions.",
+        "sha256": "1105b614f785f18962fa4550215d1b686648fcfbd6de0a86c0e97cbbbca9a090"
+      },
+      {
+        "bytes": 25,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-lean-toolchain",
+        "path": "lean/lean-toolchain",
+        "role": "Lean 4.32.2 toolchain pin.",
+        "sha256": "2bdc48adfa58d0017e538a0ad117c5d73d35deec879978f909406a80c8037273"
+      }
+    ],
+    "failed_or_inconclusive": [
+      {
+        "bytes": 2892,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-incomplete-r4-summary",
+        "path": "upstream/LeanFormalization/ARISTOTLE_SUMMARY_a30844e3-9a1a-4d75-a9fe-f51279e002b3.md",
+        "role": "Retrospective summary of a separate R(4,L) formalization state with thirteen sorries; this is not a failed artifact of the final R(3,t) theorem.",
+        "sha256": "4347a13641b58a02a5f16ee794a53d13d3e54a696977d80196e973b85ff8023f"
+      }
+    ],
+    "hash_algorithm": "sha256",
+    "intermediate": [
+      {
+        "bytes": 2408,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-analyze-h",
+        "path": "analyze_h.py",
+        "role": "Exploratory analysis of normalized gain configurations; not imported by the final executable certificate entry point.",
+        "sha256": "c04e62d3a929cb66a3dd7d2c30eac9cf580a7fdfafabdb72dca859d4c5671cb7"
+      },
+      {
+        "bytes": 5186,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-fiber-notes",
+        "path": "fiber_certificate_notes.md",
+        "role": "Development explanation of the normalized fiber certificate.",
+        "sha256": "b7ad7159cc13624703f802577d4bd0f4e8362b3fd14c6553ddc20069272c9554"
+      },
+      {
+        "bytes": 4773,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-fiber-tables",
+        "path": "fiber_certificate_tables.md",
+        "role": "Explicit affine core and residual tables used during discovery and exposition.",
+        "sha256": "6114817578803dafe1f66aa47cb4f8314616d048695020037afa310efe3ed66b"
+      },
+      {
+        "bytes": 2948,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-csp-trace",
+        "path": "csp_trace.py",
+        "role": "Exploratory CSP trace rather than the final proof interface.",
+        "sha256": "707213e8fa92d47d3450e6122f0fdb05646a316d9b7066fa18958f9687f9f65f"
+      },
+      {
+        "bytes": 4058,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-explore",
+        "path": "explore.py",
+        "role": "Exploration code retained beside the exact certificate path.",
+        "sha256": "fb481c1a56d88acdf306a6f556c4dbffaea72cec539c2c0c4e59e35d1bf44778"
+      },
+      {
+        "bytes": 2081,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-enumerate-full",
+        "path": "enumerate_full.py",
+        "role": "Exploratory full-support enumeration using the CSP gain model; not called by verify_all.py.",
+        "sha256": "22b778e8e4ea3d12342d8941608bfd15097c720227b656dd8f48148a3d9da629"
+      },
+      {
+        "bytes": 1054,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-fiber-embedding",
+        "path": "fiber_embedding.py",
+        "role": "Exploratory fiber-embedding calculation importing csp_trace.gain; not in the final verifier closure.",
+        "sha256": "a0d2cd0a8a3393b419aa118a3d396ecb0fa176ac91d08d3bf37abc23f00d1f52"
+      },
+      {
+        "bytes": 4035,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-h-cores",
+        "path": "h_cores.py",
+        "role": "Randomized/exploratory inconsistent-core search importing csp_trace.gain; not a final validator.",
+        "sha256": "bd751e95a040c4e885928bc80658ec51145eaf90e11d842056773002705cd9f8"
+      },
+      {
+        "bytes": 1569,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-rank-search",
+        "path": "rank_search.py",
+        "role": "Exploratory rank/search utility retained at HEAD but not called by verify_all.py.",
+        "sha256": "9ee4ea6fb3007a6dd4ec1a178844c161798d5812c527d480ec10b62149ceaf5d"
+      },
+      {
+        "bytes": 3015,
+        "git_state": "tracked_at_head",
+        "id": "ramsey-deletion-prototype-readme",
+        "path": "lean_deletion_scratch/README.md",
+        "role": "Lean 4.28 deletion-witness prototype and production-integration notes.",
+        "sha256": "4e3c986e58dfdd53b7a20249c97120a4284c8ee1a98cdaa75676d14dc5200b00"
+      },
+      {
+        "bytes": 5594,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-checker",
+        "path": "upstream/checker_circulant_3t.py",
+        "role": "Upstream solver-backed checker requiring external executables and PySAT.",
+        "sha256": "a25b5afc9bbe503e06fe5ca97b91dbc7da353d9f60c97ff36933e20fc326dfcd"
+      },
+      {
+        "bytes": 233,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-readme",
+        "path": "upstream/README.md",
+        "role": "External-clone instructions naming cliquer, kissat, satsuma, and PySAT dependencies for the Conjecture 2 checker.",
+        "sha256": "59716a0ece2701bb9e6ac6d0e1ae7dc1e2d08164b88beab018572d1215e8f1d8"
+      },
+      {
+        "bytes": 2088,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-sat-independence",
+        "path": "upstream/sat_indep_number.py",
+        "role": "PySAT cardinality encoding plus satsuma/kissat subprocess bridge imported by the upstream checker.",
+        "sha256": "fdf517f493b0e6f568164f66373eed5ceb840491ab78b4d7b97b2185bd8fb95a"
+      },
+      {
+        "bytes": 8924,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-general-sat-encoding",
+        "path": "upstream/sat-encoding.py",
+        "role": "General PySAT encoding/search program from the external reference repository; not imported by the final proof.",
+        "sha256": "e6f0765e48a52cf613dc5bd584982780f766a4cf42292d0dad03301878aa7d68"
+      },
+      {
+        "bytes": 2359,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-complete-r4-summary",
+        "path": "upstream/LeanFormalization/ARISTOTLE_SUMMARY_65b7b549-5c05-4b56-814c-45b20f11c6c9.md",
+        "role": "Summary claiming completion of a separate R(4,L) formalization; its relationship and ordering relative to the incomplete summary are not established here.",
+        "sha256": "813f8f7ecf2c1d53ee16406570a83641b440871a56aa10111af172f04006a28a"
+      },
+      {
+        "bytes": 105203,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-proof-pdf",
+        "path": "upstream/LeanFormalization/Proving Doubly Saturated R(4,L) Graphs.pdf",
+        "role": "Separate R(4,L) proof document retained in the external clone; it is not the source paper for the R(3,t) target.",
+        "sha256": "2f1f1222e13c3df97ebb1d44bddb8d2fe3318b5ef260ea4ddc68aa175efa9e6f"
+      },
+      {
+        "bytes": 248,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-readme",
+        "path": "upstream/LeanFormalization/README.md",
+        "role": "Minimal external-project build instructions for the separate R(4,L) Lean development.",
+        "sha256": "39ec8cd0459306d9f50cf0c0da2aaf858aeaba5affa9ae26c3dbaee9f872f0ab"
+      },
+      {
+        "bytes": 5927,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-defs",
+        "path": "upstream/LeanFormalization/RequestProject/Defs.lean",
+        "role": "Definitions for the separate R(4,L) Lean side branch.",
+        "sha256": "4a3b4563cc6183988523ab777fb06950426ef114103af1f9675781c0714f90e6"
+      },
+      {
+        "bytes": 33414,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-lemma12",
+        "path": "upstream/LeanFormalization/RequestProject/Lemma12.lean",
+        "role": "K4-free and independence lemmas for the separate R(4,L) Lean side branch.",
+        "sha256": "1c71c5780491723e0071a9c30cbf77e6a1122a2cfc6b000e2ed6a2c7055ce11e"
+      },
+      {
+        "bytes": 1502,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-main",
+        "path": "upstream/LeanFormalization/RequestProject/Main.lean",
+        "role": "Final theorem composition for the separate R(4,L) Lean side branch.",
+        "sha256": "33cf244a711c1e9739148dd0c9c25ebb1d748baec1f4328a953e385711eecb5e"
+      },
+      {
+        "bytes": 27526,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-remove-edge",
+        "path": "upstream/LeanFormalization/RequestProject/RemoveEdge.lean",
+        "role": "Deletion-criticality development for the separate R(4,L) Lean side branch.",
+        "sha256": "b1c139ccf0cbdb7e87446a142e991ab913d69af72a04fbde63dbba5d2625b7f5"
+      },
+      {
+        "bytes": 23771,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-saturation",
+        "path": "upstream/LeanFormalization/RequestProject/Saturation.lean",
+        "role": "Edge-addition saturation development for the separate R(4,L) Lean side branch.",
+        "sha256": "248263dc46918c24e817e9ebfa24b7e8d9869be4e7f940786db1bfb8e93a70e2"
+      },
+      {
+        "bytes": 3109,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-lake-manifest",
+        "path": "upstream/LeanFormalization/lake-manifest.json",
+        "role": "Resolved Lean 4.28 dependency revisions for the separate R(4,L) project.",
+        "sha256": "116c6ef00aa899fb38c08c5e4c92c0e434d0e7f9d574fcb5d4d42cc90ffb07cb"
+      },
+      {
+        "bytes": 234,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-lakefile",
+        "path": "upstream/LeanFormalization/lakefile.toml",
+        "role": "Lake project declaration for the separate R(4,L) side branch.",
+        "sha256": "b1481968ce2912f2b85288fc18aa05fb22750e4083f9e03f49f59a8814ba268a"
+      },
+      {
+        "bytes": 25,
+        "git_state": "tracked_at_ignored_external_clone_head_389d344cce15b594710c03496eafb069a3646a1e",
+        "id": "ramsey-upstream-r4-toolchain",
+        "path": "upstream/LeanFormalization/lean-toolchain",
+        "role": "Lean 4.28.0 toolchain declaration for the separate R(4,L) project.",
+        "sha256": "db7bb24b756d745bbde83fe92718b51bd3625dae3701ba0f598d0eedcd3f3028"
+      },
+      {
+        "bytes": 927,
+        "git_state": "untracked_at_capture",
+        "id": "ramsey-paper-readme",
+        "path": "paper/README.md",
+        "role": "Publication build and authorship notes; not part of outer HEAD.",
+        "sha256": "1dcad81022f50e4e69560c958bb713f0e775e1596f4e03c84c2a4eb5837001de"
+      },
+      {
+        "bytes": 9754,
+        "git_state": "untracked_at_capture",
+        "id": "ramsey-paper-appendix-data",
+        "path": "paper/appendix_data.tex",
+        "role": "Complete affine-core, residual-configuration, and deletion-witness appendix data; not part of outer HEAD.",
+        "sha256": "16d5f4b76db142076ec78e990b152991af58bd8839e92826fa04a8d65312b8d7"
+      },
+      {
+        "bytes": 1295,
+        "git_state": "untracked_at_capture",
+        "id": "ramsey-paper-bibliography-output",
+        "path": "paper/main.bbl",
+        "role": "Generated but intentionally retained bibliography output for publication upload; not part of outer HEAD.",
+        "sha256": "da3466bec61549a70089b0e219d6264bc2b7c9c5f80584f57deaaa7ce18d5791"
+      },
+      {
+        "bytes": 22942,
+        "git_state": "untracked_at_capture",
+        "id": "ramsey-paper-source",
+        "path": "paper/main.tex",
+        "role": "Current journal-style manuscript draft; not part of HEAD.",
+        "sha256": "3c5f72a7dbca240cef2b69b62985c6c04fde43bc8a58a240ac4cd9fdcc0fcf66"
+      },
+      {
+        "bytes": 1657,
+        "git_state": "untracked_at_capture",
+        "id": "ramsey-paper-references",
+        "path": "paper/references.bib",
+        "role": "Publication bibliography identifying the source paper as arXiv:2604.21187; not part of outer HEAD.",
+        "sha256": "f68f2b0a9e29b9784e347c192c521d1cb38bdea10380a31b3ae0571ae65ff96a"
+      },
+      {
+        "bytes": 394075,
+        "git_state": "untracked_at_capture",
+        "id": "ramsey-paper-pdf",
+        "path": "paper/main.pdf",
+        "role": "Built manuscript snapshot; not part of HEAD.",
+        "sha256": "437bdb7822eb18bf15b30b3735930c0fbbbbffac2ee20e814f9e03f058d8f140"
+      }
+    ],
+    "selection_status": "partial_manual_inventory"
+  },
+  "benchmark_id": "ramsey-odd-t-doubly-saturated",
+  "capture": {
+    "captured_at": "2026-08-11T18:29:57Z",
+    "method": "Read-only inspection of Git metadata, source, documentation, and artifacts. A later Phase 0 check replayed the executable certificate suite from a fresh archive of the exact tracked HEAD; the Lean build was not replayed.",
+    "source_root": "/root/ramsey"
+  },
+  "dependency_closures": {
+    "executable_certificates": {
+      "closure_status": "complete_for_project_local_static_imports",
+      "entrypoint": "verify_all.py",
+      "local_source_paths": [
+        "fiber_certificate.py",
+        "symbolic_fiber_certificate.py",
+        "verify_all.py",
+        "verify_at_most_five_doubles.cpp",
+        "verify_deletion_critical.py",
+        "verify_three_double_affine.py",
+        "verify_two_double_affine.py"
+      ],
+      "runtime_dependencies": [
+        "Python standard library under the selected python3 runtime",
+        "A C++17 compiler and its standard library for verify_at_most_five_doubles.cpp"
+      ],
+      "unresolved_runtime_closure": "The repository does not pin Python, g++, libc, libstdc++, or operating-system identities."
+    },
+    "lean_final_theorem": {
+      "external_import_roots": [
+        "Mathlib"
+      ],
+      "local_import_closure_paths": [
+        "lean/Ramsey/CertificateInterface.lean",
+        "lean/Ramsey/Defs.lean",
+        "lean/Ramsey/DeletionBlocks.lean",
+        "lean/Ramsey/DeletionCritical.lean",
+        "lean/Ramsey/DeletionFramework.lean",
+        "lean/Ramsey/DeletionWitnessHigh.lean",
+        "lean/Ramsey/DeletionWitnessLow.lean",
+        "lean/Ramsey/DeletionWitnesses.lean",
+        "lean/Ramsey/DirectedConnection.lean",
+        "lean/Ramsey/FiberModelBridge.lean",
+        "lean/Ramsey/FiberReduction.lean",
+        "lean/Ramsey/GraphTransport.lean",
+        "lean/Ramsey/IndependenceConsequences.lean",
+        "lean/Ramsey/LargeCertificate.lean",
+        "lean/Ramsey/LargeCertificateTransport.lean",
+        "lean/Ramsey/LocalProperties.lean",
+        "lean/Ramsey/Main.lean",
+        "lean/Ramsey/SmallCertificate.lean",
+        "lean/Ramsey/SmallCertificateTransport.lean",
+        "lean/Ramsey/SumsetConsequences.lean"
+      ],
+      "local_static_import_closure_status": "complete",
+      "root": "lean/Ramsey/Main.lean",
+      "textual_scan": {
+        "admit_occurrences": 0,
+        "axiom_declarations": 0,
+        "native_decide_occurrences": 66,
+        "opaque_declarations": 0,
+        "sorry_occurrences": 0,
+        "status": "informational_not_an_axiom_audit"
+      }
+    },
+    "lean_project_build": {
+      "additional_default_target_module": "lean/Ramsey/Basic.lean",
+      "local_module_count": 21,
+      "lock_paths": [
+        "lean/lake-manifest.json",
+        "lean/lakefile.toml",
+        "lean/lean-toolchain"
+      ],
+      "resolved_packages": [
+        {
+          "name": "mathlib",
+          "revision": "905b95818eb32af7874a58b427f50c1711a5e96c",
+          "url": "https://github.com/leanprover-community/mathlib4"
+        },
+        {
+          "name": "plausible",
+          "revision": "e12c1910fe855cbfc38803cd4e55543906d5fa62",
+          "url": "https://github.com/leanprover-community/plausible"
+        },
+        {
+          "name": "LeanSearchClient",
+          "revision": "c5d5b8fe6e5158def25cd28eb94e4141ad97c843",
+          "url": "https://github.com/leanprover-community/LeanSearchClient"
+        },
+        {
+          "name": "importGraph",
+          "revision": "7e9612bf0b9ee66db3cb5b9988a35afc706f5a12",
+          "url": "https://github.com/leanprover-community/import-graph"
+        },
+        {
+          "name": "proofwidgets",
+          "revision": "6e311e2a844da9b2cc3971187df2fe0066947b93",
+          "url": "https://github.com/leanprover-community/ProofWidgets4"
+        },
+        {
+          "name": "aesop",
+          "revision": "a7dbf0c63b694e47f425f3dcddbc0e178bb432d3",
+          "url": "https://github.com/leanprover-community/aesop"
+        },
+        {
+          "name": "Qq",
+          "revision": "38d591e778f100aec9762bb582f9c7f55f50e9dc",
+          "url": "https://github.com/leanprover-community/quote4"
+        },
+        {
+          "name": "batteries",
+          "revision": "023ce7d62a0531e22a5331e20b587817a80d49ff",
+          "url": "https://github.com/leanprover-community/batteries"
+        },
+        {
+          "name": "Cli",
+          "revision": "88679d088c9720c27ebdf2ba4dafe17341747f94",
+          "url": "https://github.com/leanprover/lean4-cli"
+        }
+      ],
+      "toolchain": "leanprover/lean4:v4.32.2",
+      "unresolved_binary_closure": "The full Lean sysroot, imported Mathlib module/object closure, native compiler, dynamic libraries, and build environment have not been captured or independently rebuilt."
+    }
+  },
+  "phase0_rechecks": [
+    {
+      "command": [
+        "python3",
+        "verify_all.py"
+      ],
+      "compiler": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+      "durable_raw_log_captured": false,
+      "exit_code": 0,
+      "interpreter": "Python 3.14.4",
+      "result_summary": "All symbolic, bounded-fiber, deletion, two-double, three-double, and compiled C++ at-most-five-double certificate checks passed; the suite ended with ALL CERTIFICATES PASSED.",
+      "source_basis": "fresh temporary extraction of git archive for outer HEAD 2381cb840c660f998d9dac794edfe193088e6818",
+      "status": "passed_observed_not_a_signed_reproduction_record",
+      "wall_seconds": 16.39
+    }
+  ],
+  "chronology": [
+    {
+      "artifact_ids": [
+        "ramsey-readme"
+      ],
+      "date_precision": "month",
+      "description": "The current README identifies an April 2026 paper as the source of Conjecture 2.",
+      "evidence_class": "reconstructed",
+      "evidence_paths": [
+        "README.md"
+      ],
+      "id": "ramsey-event-paper",
+      "occurred_at": "2026-04",
+      "ordering_confidence": "medium",
+      "predecessor_event_ids": [],
+      "snapshot_status": "The original paper is identified as arXiv:2604.21187 by the later untracked bibliography, but no hash-addressed copy of that R(3,t) source paper is present in the captured repository."
+    },
+    {
+      "date_precision": "unknown",
+      "artifact_ids": [
+        "ramsey-analyze-h",
+        "ramsey-csp-trace",
+        "ramsey-explore",
+        "ramsey-enumerate-full",
+        "ramsey-fiber-embedding",
+        "ramsey-h-cores",
+        "ramsey-rank-search",
+        "ramsey-deletion-prototype-readme"
+      ],
+      "description": "Local exploratory scripts and the successful Lean 4.28 deletion-witness prototype precede or inform the production presentation, but the squashed outer Git history does not date or totally order them.",
+      "evidence_class": "reconstructed",
+      "evidence_paths": [
+        "analyze_h.py",
+        "csp_trace.py",
+        "explore.py",
+        "lean_deletion_scratch/README.md"
+      ],
+      "id": "ramsey-event-exploration",
+      "occurred_at": null,
+      "ordering_confidence": "low",
+      "predecessor_event_ids": []
+    },
+    {
+      "artifact_ids": [
+        "ramsey-incomplete-r4-summary",
+        "ramsey-complete-r4-summary",
+        "ramsey-upstream-r4-defs",
+        "ramsey-upstream-r4-lemma12",
+        "ramsey-upstream-r4-main",
+        "ramsey-upstream-r4-remove-edge",
+        "ramsey-upstream-r4-saturation"
+      ],
+      "date_precision": "second",
+      "description": "The ignored external clone added both Aristotle summaries and the separate R(4,L) Lean sources in one commit. One summary describes a thirteen-sorry intermediate state and the other claims completion; their internal before/after order is textual reconstruction, not separate Git telemetry.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        "upstream/LeanFormalization/ARISTOTLE_SUMMARY_a30844e3-9a1a-4d75-a9fe-f51279e002b3.md",
+        "upstream/LeanFormalization/ARISTOTLE_SUMMARY_65b7b549-5c05-4b56-814c-45b20f11c6c9.md"
+      ],
+      "external_git_commit": "1a763ff62c268cf96d3bdcc14c0706f15d65c233",
+      "id": "ramsey-event-r4-side-branch",
+      "occurred_at": "2026-04-15T18:52:27-04:00",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": []
+    },
+    {
+      "artifact_ids": [
+        "ramsey-upstream-checker",
+        "ramsey-upstream-readme",
+        "ramsey-upstream-sat-independence"
+      ],
+      "date_precision": "second",
+      "description": "The ignored external clone committed its Conjecture 2 checker and SAT helper; the following commit added the PySAT dependency note. The checker default loop covers odd L from 17 through 49 and relies on unpinned cliquer, satsuma, kissat, and PySAT installations.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        "upstream/README.md",
+        "upstream/checker_circulant_3t.py",
+        "upstream/sat_indep_number.py"
+      ],
+      "external_git_commit": "c0fbdd34dd29d2a15ab84ed0727b3984aa013df1",
+      "id": "ramsey-event-upstream-checker",
+      "occurred_at": "2026-07-01T12:49:54-04:00",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ramsey-event-r4-side-branch"
+      ]
+    },
+    {
+      "date_precision": "second",
+      "description": "The repository's sole commit records the complete odd-t R(3,t) proof sources, executable certificates, and Lean formalization.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        ".git",
+        "README.md",
+        "PROOF.md",
+        "lean/Ramsey/Main.lean"
+      ],
+      "git_commit": "2381cb840c660f998d9dac794edfe193088e6818",
+      "artifact_ids": [
+        "ramsey-readme",
+        "ramsey-proof",
+        "ramsey-verify-all",
+        "ramsey-lean-basic",
+        "ramsey-lean-main",
+        "ramsey-lean-lake-manifest",
+        "ramsey-lean-toolchain"
+      ],
+      "id": "ramsey-event-final-commit",
+      "occurred_at": "2026-07-31T17:09:33Z",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ramsey-event-paper",
+        "ramsey-event-upstream-checker"
+      ]
+    },
+    {
+      "artifact_ids": [
+        "ramsey-readme"
+      ],
+      "date_precision": "day",
+      "description": "The committed README records a targeted literature/repository search as of July 31 and states that the proof had not been peer reviewed.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        "README.md"
+      ],
+      "id": "ramsey-event-status-note",
+      "occurred_at": "2026-07-31",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": []
+    },
+    {
+      "date_precision": "second",
+      "description": "Phase 0 observed an uncommitted publication layer: a tracked .gitignore edit and six untracked paper files. These are captured separately from HEAD and are not treated as committed proof evidence.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        ".gitignore",
+        "paper/README.md",
+        "paper/appendix_data.tex",
+        "paper/main.bbl",
+        "paper/main.pdf",
+        "paper/main.tex",
+        "paper/references.bib"
+      ],
+      "id": "ramsey-event-phase0-capture",
+      "occurred_at": "2026-08-11T18:29:57Z",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ramsey-event-final-commit",
+        "ramsey-event-status-note"
+      ],
+      "artifact_ids": [
+        "ramsey-paper-readme",
+        "ramsey-paper-appendix-data",
+        "ramsey-paper-bibliography-output",
+        "ramsey-paper-source",
+        "ramsey-paper-references",
+        "ramsey-paper-pdf"
+      ]
+    },
+    {
+      "artifact_ids": [
+        "ramsey-verify-all",
+        "ramsey-symbolic-fiber",
+        "ramsey-finite-fiber",
+        "ramsey-deletion-check",
+        "ramsey-two-double-verifier",
+        "ramsey-three-double-verifier",
+        "ramsey-at-most-five-verifier"
+      ],
+      "date_precision": "day",
+      "description": "Phase 0 replayed python3 verify_all.py from a fresh temporary extraction of the exact tracked HEAD. It exited zero after 16.39 seconds under Python 3.14.4 and g++ 15.2.0 and ended ALL CERTIFICATES PASSED; no durable raw log or signed reproduction receipt was captured.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        "verify_all.py",
+        "symbolic_fiber_certificate.py",
+        "fiber_certificate.py",
+        "verify_deletion_critical.py",
+        "verify_two_double_affine.py",
+        "verify_three_double_affine.py",
+        "verify_at_most_five_doubles.cpp"
+      ],
+      "id": "ramsey-event-phase0-executable-recheck",
+      "occurred_at": "2026-08-11",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ramsey-event-phase0-capture"
+      ]
+    }
+  ],
+  "known_later_refinements": {
+    "items": [
+      {
+        "artifact_ids": [
+          "ramsey-paper-readme",
+          "ramsey-paper-appendix-data",
+          "ramsey-paper-bibliography-output",
+          "ramsey-paper-source",
+          "ramsey-paper-references",
+          "ramsey-paper-pdf"
+        ],
+        "classification": "observed_uncommitted_publication_layer_not_confirmed_as_a_mathematical_refinement",
+        "id": "ramsey-observed-paper-layer",
+        "ordering_evidence": "The files are absent from HEAD and present at Phase 0 capture; their creation times and relation to the discovery trajectory are not Git-addressed."
+      }
+    ],
+    "status": "unresolved",
+    "unresolved_reason": "No author-reviewed list distinguishes later mathematical refinements from later exposition, packaging, or publication artifacts."
+  },
+  "planted_false_refinements": {
+    "items": [],
+    "status": "unresolved",
+    "unresolved_reason": "No planted attractive-but-false Ramsey refinement, exact scope, generator, or expected rejection criterion has been approved."
+  },
+  "leakage_free_snapshots": {
+    "snapshots": [],
+    "status": "unresolved",
+    "unresolved_reason": "No sanitized problem-only snapshot has been built or audited against the outer Git objects, ignored external clone, shared Lean package cache, build outputs, Python bytecode, paper files, prompts, or external locations."
+  },
+  "retained_branch_inventory": [
+    {
+      "classification": "undated_exploration_not_final_evidence",
+      "id": "ramsey-local-python-exploration",
+      "paths": [
+        "analyze_h.py",
+        "csp_trace.py",
+        "enumerate_full.py",
+        "explore.py",
+        "fiber_embedding.py",
+        "h_cores.py",
+        "rank_search.py"
+      ],
+      "status_basis": "None of these paths is invoked by verify_all.py; the one-commit outer history cannot distinguish abandoned from merely diagnostic scripts."
+    },
+    {
+      "classification": "successful_prototype_later_integrated",
+      "id": "ramsey-lean-deletion-prototype",
+      "paths": [
+        "lean_deletion_scratch/BlockCore.lean",
+        "lean_deletion_scratch/Checks.lean",
+        "lean_deletion_scratch/Family2m2.lean",
+        "lean_deletion_scratch/Family2m3.lean",
+        "lean_deletion_scratch/Family2mPlus2.lean",
+        "lean_deletion_scratch/Family3m1.lean",
+        "lean_deletion_scratch/Family3m3.lean",
+        "lean_deletion_scratch/Family3m4.lean",
+        "lean_deletion_scratch/Family4m2.lean",
+        "lean_deletion_scratch/FamilyInterior.lean",
+        "lean_deletion_scratch/README.md"
+      ],
+      "status_basis": "The retained README says all eight certificates compiled without sorry under Lean 4.28 and supplies production-integration notes; Phase 0 did not independently replay that prototype."
+    },
+    {
+      "classification": "inconclusive_scratch_or_api_probe",
+      "id": "ramsey-lean-sumset-scratch",
+      "paths": [
+        "lean_sumset/CheckCancel.lean",
+        "lean_sumset/CheckCard.lean",
+        "lean_sumset/CheckEdge.lean",
+        "lean_sumset/CheckEquiv.lean",
+        "lean_sumset/CheckFinset.lean",
+        "lean_sumset/CheckGraph.lean",
+        "lean_sumset/CheckHomOps.lean",
+        "lean_sumset/CheckLiftType.lean",
+        "lean_sumset/CheckMod.lean",
+        "lean_sumset/CheckPreimage.lean",
+        "lean_sumset/CheckSub.lean",
+        "lean_sumset/CheckSubtypeSum.lean",
+        "lean_sumset/CheckSumErase.lean",
+        "lean_sumset/CheckSumFin.lean",
+        "lean_sumset/CheckVec.lean",
+        "lean_sumset/CheckZ.lean",
+        "lean_sumset/CheckZModHom.lean",
+        "lean_sumset/DeletionCertificate.lean",
+        "lean_sumset/PrintLift.lean",
+        "lean_sumset/R3Sumset.lean",
+        "lean_sumset/TestFinEq.lean",
+        "lean_sumset/TestHom.lean",
+        "lean_sumset/TestOmega.lean",
+        "lean_sumset/TestVec.lean"
+      ],
+      "tracked_file_count": 24,
+      "status_basis": "The directory contains R3Sumset.lean, DeletionCertificate.lean, and many Check/Test modules, is not imported by lean/Ramsey/Main.lean, and has no retained chronology or completion summary."
+    },
+    {
+      "classification": "separate_problem_side_branch_with_conflicting_retrospective_summaries",
+      "id": "ramsey-external-r4-side-branch",
+      "path_prefix": "upstream/LeanFormalization/",
+      "status_basis": "Both summaries and the current no-sorry R(4,L) source tree entered the ignored external clone in the same Git commit; exact intermediate ordering and relevance to the R(3,t) discovery require author confirmation."
+    }
+  ],
+  "known_gaps": [
+    "The outer Git history has one commit, so the discovery chronology, abandoned approaches, and transition from the dated upstream checker to the production proof cannot be recovered from outer commits alone.",
+    "The complete 83-file outer HEAD is hash-addressed, and project-local Python and Lean import closures are recorded, but the full Python runtime, C++ runtime, Lean sysroot, imported Mathlib module/object, native compiler, and dynamic-library closures are not frozen.",
+    "The executable certificate suite replayed successfully from a fresh tracked-HEAD archive, but no durable raw log or signed reproduction receipt was captured and no clean Lean build was replayed.",
+    "The paper directory is untracked at capture time and therefore has no immutable Git identity; six ignored LaTeX auxiliary files are additionally outside normal Git status.",
+    "The two R(4,L) Aristotle summaries coexist in one external commit and describe different completion states; their internal ordering and relevance require author confirmation even though the captured R(4,L) source has no textual sorry/admit occurrence.",
+    "No dedicated fail-closed Lean axiom audit was found; 66 native_decide occurrences lie in the final local import closure and the compiled evaluator is part of the trust boundary.",
+    "The installed production Lean package directories are symlinks into /root/ssnc/.lake/packages, so the observed build cache is neither self-contained nor leakage-isolated.",
+    "The ignored external clone contains its own nine-commit history and an approximately 7.03 GB untracked Lean package cache; these must be excluded or explicitly snapshotted before any leakage-free evaluation.",
+    "No LICENSE file is present in the 83-file outer HEAD, and redistribution, citation, authorship metadata, and permissions have not been author-reviewed.",
+    "The original R(3,t) source paper is cited as arXiv:2604.21187 but no hash-addressed source-paper snapshot is present locally.",
+    "The current README says the proof is not peer reviewed; this trace performs no literature or mathematical correctness audit of its own."
+  ],
+  "phase0_status": {
+    "complete": false,
+    "reason": "The tracked source and local dependency closures are substantially inventoried and the executable certificates replayed, but author-reviewed chronology, a clean Lean replay and axiom audit, leakage-free snapshots, planted controls, and a frozen withholding contract remain open.",
+    "status": "open"
+  },
+  "schema": "proofgraph.historical.trace.v0",
+  "schema_status": "provisional",
+  "source_snapshot": {
+    "source_root": "/root/ramsey",
+    "git": {
+      "branch": "main",
+      "commit_count_observed": 1,
+      "head": "2381cb840c660f998d9dac794edfe193088e6818",
+      "head_author_time": "2026-07-31T17:09:33Z",
+      "head_commit_time": "2026-07-31T17:09:33Z",
+      "head_subject": "Prove the odd-t doubly saturated Ramsey graph conjecture",
+      "remote_fetch": "https://github.com/prog529007/ramsey.git",
+      "tags_at_head": [],
+      "tracked_file_count": 83
+    },
+    "tracked_head_inventory": {
+      "bytes": 447103,
+      "content_manifest_algorithm": "SHA-256 of UTF-8 canonical JSON for the path-sorted array of objects {bytes,path,sha256}, using compact separators and sorted object keys",
+      "content_manifest_sha256": "41befbab2c28a6f9f4c7deff50c329f1a17c83c03a2fa67e7feca4512f050cb0",
+      "file_count": 83,
+      "git_ls_tree_algorithm": "SHA-256 of raw git ls-tree -r -z --full-tree HEAD output",
+      "git_ls_tree_sha256": "3241d154786902af7f5cf5c9a10c11dc0bb10ce589a9682d2fa91e9af76c0773",
+      "git_tree_object": "e417f97c1dc9ac029b3c414b3f99ec36ab951134",
+      "inventory_status": "complete_for_outer_head",
+      "path_classification": {
+        "executable_certificate_closure_count": 7,
+        "exploratory_python_count": 7,
+        "lean_deletion_prototype_count": 11,
+        "lean_project_lock_count": 3,
+        "lean_sumset_scratch_count": 24,
+        "production_lean_module_count": 21,
+        "proof_and_certificate_document_count": 9,
+        "repository_metadata_count": 1
+      }
+    },
+    "ignored_external_clone": {
+      "source_root": "/root/ramsey/upstream",
+      "commit_history": [
+        {
+          "commit": "cbc9c83d49c239e538eebd6ce75560bc425d625e",
+          "committed_at": "2026-04-15T17:22:31-04:00",
+          "subject": "initial commit"
+        },
+        {
+          "commit": "c10b1b8f1b5b5880f6b1a97fcb54751b3322cbf0",
+          "committed_at": "2026-04-15T17:26:40-04:00",
+          "subject": "remove .DS_Store"
+        },
+        {
+          "commit": "1a763ff62c268cf96d3bdcc14c0706f15d65c233",
+          "committed_at": "2026-04-15T18:52:27-04:00",
+          "subject": "Push encoding and rename folder"
+        },
+        {
+          "commit": "85151437b86d95de5be3bc3c72602a1fc629dd14",
+          "committed_at": "2026-04-15T22:18:23-04:00",
+          "subject": "remove old check in encoding"
+        },
+        {
+          "commit": "867fdb0365ecd45f6802525f56de602340f8d544",
+          "committed_at": "2026-04-15T22:19:06-04:00",
+          "subject": "remove old folder"
+        },
+        {
+          "commit": "62cc2081b158dccf392366c582a5f63c9cd7c330",
+          "committed_at": "2026-04-19T18:01:01-04:00",
+          "subject": "update encoding to match paper"
+        },
+        {
+          "commit": "44c41b2780569580f2f9b95681fbcdfa6dd79425",
+          "committed_at": "2026-04-19T18:02:02-04:00",
+          "subject": "update encoding to match paper"
+        },
+        {
+          "commit": "c0fbdd34dd29d2a15ab84ed0727b3984aa013df1",
+          "committed_at": "2026-07-01T12:49:54-04:00",
+          "subject": "add conjecture 2 checker script"
+        },
+        {
+          "commit": "389d344cce15b594710c03496eafb069a3646a1e",
+          "committed_at": "2026-07-01T12:50:31-04:00",
+          "subject": "add pysat dependency to README"
+        }
+      ],
+      "commit_count_observed": 9,
+      "content_manifest_algorithm": "SHA-256 of UTF-8 canonical JSON for the path-sorted array of tracked external-HEAD objects {bytes,path,sha256}, using compact separators and sorted object keys",
+      "content_manifest_sha256": "4071b93470a1b9ea770471d3bef2a2acf0f1b604849e911f446e4bdfd3023aba",
+      "git_ls_tree_sha256": "a98d6f2d073de453bad83f109e87117f0b502721b74f309be760b8e606701561",
+      "git_tree_object": "ca3157b4d9eb5f1ce58515fee212105ffa3a1c4a",
+      "head": "389d344cce15b594710c03496eafb069a3646a1e",
+      "outer_git_state": "ignored_by_outer_repository",
+      "remote_fetch": "https://github.com/bprzybocki/doubly-saturated.git",
+      "tracked_bytes": 223049,
+      "tracked_file_count": 16,
+      "working_tree_status": "nine untracked Lean package directories under LeanFormalization/.lake/packages"
+    },
+    "ignored_and_derived_surfaces": [
+      {
+        "bytes": 180301,
+        "file_count": 9,
+        "id": "ramsey-python-bytecode-cache",
+        "path_prefix": "__pycache__/",
+        "risk": "Derived bytecode reveals target source and may be newer than HEAD.",
+        "tree_sha256": "243ed34cd84a054ae58e9a850c5b3c94406cf22597ff0e84f48dd3855d0b39e0"
+      },
+      {
+        "bytes": 415157643,
+        "file_count": 173,
+        "id": "ramsey-production-lean-build-cache",
+        "path_prefix": "lean/.lake/build/",
+        "risk": "Compiled proof objects and generated C sources directly leak the final solution; stale outputs exist for source modules absent from HEAD.",
+        "stale_or_unmapped_outputs": [
+          "lean/.lake/build/ir/Ramsey/IndependenceModel.setup.json",
+          "lean/.lake/build/lib/lean/ScratchIndependence.olean",
+          "lean/.lake/build/lib/lean/SmallFiber.olean",
+          "lean/.lake/build/lib/lean/certificate_transport/ScratchCoreStub.olean",
+          "lean/.lake/build/lib/lean/certificate_transport/SmallCoreStub.olean"
+        ],
+        "tree_sha256": "90f36acf991fca6a6fd224a31d04fdf2d14863bbb8b3909a03a26fce1681e1e8"
+      },
+      {
+        "bytes": 1423925,
+        "file_count": 6,
+        "id": "ramsey-production-lake-config-cache",
+        "path_prefix": "lean/.lake/config/",
+        "risk": "Generated Lake configuration is host state, not a frozen source dependency.",
+        "tree_sha256": "10b50f319f9023f41095ef8a257976fca84ff07aabb9a9e607c3bd305047b740"
+      },
+      {
+        "id": "ramsey-shared-lean-package-links",
+        "link_count": 9,
+        "path_prefix": "lean/.lake/packages/",
+        "risk": "Every dependency directory is a live absolute symlink into the separate /root/ssnc workspace, violating self-containment and leakage isolation.",
+        "target_root": "/root/ssnc/.lake/packages"
+      },
+      {
+        "bytes": 398952,
+        "file_count": 1,
+        "id": "ramsey-deletion-prototype-olean",
+        "observed_sha256": "6c6a16e56ba9a80b352c58ff3b207a9dc9f3ea738c05040ad6fe183e318349ee",
+        "path": "lean_deletion_scratch/BlockCore.olean",
+        "risk": "Ignored compiled prototype output is not part of HEAD and may leak intermediate formalization state."
+      },
+      {
+        "bytes": 497744,
+        "file_count": 12,
+        "id": "ramsey-paper-observed-tree",
+        "path_prefix": "paper/",
+        "risk": "Six visible untracked publication files and six ignored LaTeX auxiliaries reveal the result and certificate structure.",
+        "tree_sha256": "37b54412f6da5bd8bcef2f7ab104eeabb99fa13f5eccfda80ff867a84ae154f5"
+      },
+      {
+        "bytes": 7030649955,
+        "file_count": 113529,
+        "id": "ramsey-external-clone-lake-cache",
+        "path_prefix": "upstream/LeanFormalization/.lake/",
+        "risk": "Large ignored/untracked external build and dependency cache is not part of either pinned source tree and was not content-manifested during this audit.",
+        "tree_hash_status": "not_computed"
+      }
+    ],
+    "tracked_head_files": [
+      {
+        "bytes": 286,
+        "head_sha256": "538b4339d50ce7fcfc7a9f67f6064e371ccef2c8600830c843b4ab131fc1e583",
+        "path": ".gitignore"
+      },
+      {
+        "bytes": 2564,
+        "head_sha256": "5b2374d0e53660de47e1f39de025678ab5de19574418afff18f491a3358eb451",
+        "path": "AT_MOST_FIVE_DOUBLES_CERTIFICATE.md"
+      },
+      {
+        "bytes": 3802,
+        "head_sha256": "6f1b1946460c43b790035e51d2218e79e54d2a4319c9aabe171a9fd3073a8703",
+        "path": "DELETION_CRITICAL_CERTIFICATE.md"
+      },
+      {
+        "bytes": 11095,
+        "head_sha256": "11d08803be569b6981171cbb51a8b2ab52746636e6d27aadb727c625d5696a0a",
+        "path": "PROOF.md"
+      },
+      {
+        "bytes": 2140,
+        "head_sha256": "56e1d0c790cc1e91b695f9f70cfd31c27db85ca25ddd138ca910153ed908ba39",
+        "path": "README.md"
+      },
+      {
+        "bytes": 1979,
+        "head_sha256": "f34e5424263eaaf393f79580f59913e26330eadf9a3150a0dafc7d1c69546588",
+        "path": "SUMSET_CERTIFICATE.md"
+      },
+      {
+        "bytes": 2223,
+        "head_sha256": "a3cff9d0bd4bdedea8d008403d078cc26b2ef44c16bbe3b799ca2150d57232a1",
+        "path": "THREE_DOUBLE_CERTIFICATE.md"
+      },
+      {
+        "bytes": 2980,
+        "head_sha256": "ad4de0a2625ff4e37c70ccc3618c3a4db0aaf651a7d7402da2df8c5afab9a8a2",
+        "path": "TWO_DOUBLE_CERTIFICATE.md"
+      },
+      {
+        "bytes": 2408,
+        "head_sha256": "c04e62d3a929cb66a3dd7d2c30eac9cf580a7fdfafabdb72dca859d4c5671cb7",
+        "path": "analyze_h.py"
+      },
+      {
+        "bytes": 2948,
+        "head_sha256": "707213e8fa92d47d3450e6122f0fdb05646a316d9b7066fa18958f9687f9f65f",
+        "path": "csp_trace.py"
+      },
+      {
+        "bytes": 2081,
+        "head_sha256": "22b778e8e4ea3d12342d8941608bfd15097c720227b656dd8f48148a3d9da629",
+        "path": "enumerate_full.py"
+      },
+      {
+        "bytes": 4058,
+        "head_sha256": "fb481c1a56d88acdf306a6f556c4dbffaea72cec539c2c0c4e59e35d1bf44778",
+        "path": "explore.py"
+      },
+      {
+        "bytes": 19337,
+        "head_sha256": "0a483eee111b28eae539f31e12ad233e34a8c356a3e6e28d0dc97cfc7cff51d0",
+        "path": "fiber_certificate.py"
+      },
+      {
+        "bytes": 5186,
+        "head_sha256": "b7ad7159cc13624703f802577d4bd0f4e8362b3fd14c6553ddc20069272c9554",
+        "path": "fiber_certificate_notes.md"
+      },
+      {
+        "bytes": 4773,
+        "head_sha256": "6114817578803dafe1f66aa47cb4f8314616d048695020037afa310efe3ed66b",
+        "path": "fiber_certificate_tables.md"
+      },
+      {
+        "bytes": 1054,
+        "head_sha256": "a0d2cd0a8a3393b419aa118a3d396ecb0fa176ac91d08d3bf37abc23f00d1f52",
+        "path": "fiber_embedding.py"
+      },
+      {
+        "bytes": 4035,
+        "head_sha256": "bd751e95a040c4e885928bc80658ec51145eaf90e11d842056773002705cd9f8",
+        "path": "h_cores.py"
+      },
+      {
+        "bytes": 19,
+        "head_sha256": "3e6ca057569de1a3b0055704384f06c74aaf4b0984e896fbb3030539bf7af567",
+        "path": "lean/Ramsey/Basic.lean"
+      },
+      {
+        "bytes": 4521,
+        "head_sha256": "7ea4e0fac0c9b4bd109c7233e31eb7c7ba426b786317a4a05a6be67a5d1c3405",
+        "path": "lean/Ramsey/CertificateInterface.lean"
+      },
+      {
+        "bytes": 4683,
+        "head_sha256": "1bfd6eb197eeb40a0f4e63cad590f083fe39c96a0d14ce8d5f8ccf582bba0c09",
+        "path": "lean/Ramsey/Defs.lean"
+      },
+      {
+        "bytes": 3520,
+        "head_sha256": "2c9594b5cadf9af3b2e12cb05e33126bd2563fa1de5b3d69f4cbe23e5f0032f3",
+        "path": "lean/Ramsey/DeletionBlocks.lean"
+      },
+      {
+        "bytes": 2980,
+        "head_sha256": "f3ebe23be832a8d912af8a1667e8ef83272771bfdeca9902b6bfca0e67e67d4e",
+        "path": "lean/Ramsey/DeletionCritical.lean"
+      },
+      {
+        "bytes": 3394,
+        "head_sha256": "d51610ac5956e3d8d6a1606cec6996744e2fc5b5bddf35d32b21845d949ffe19",
+        "path": "lean/Ramsey/DeletionFramework.lean"
+      },
+      {
+        "bytes": 7167,
+        "head_sha256": "c9375991fa0539c44b1829758682946160a0d8013930fb8a80447a3a3ab0baaa",
+        "path": "lean/Ramsey/DeletionWitnessHigh.lean"
+      },
+      {
+        "bytes": 7630,
+        "head_sha256": "9622c325aab5662c2bc92507797b2ee8e8acbc31a5292bcb83e7c4f10502fd2c",
+        "path": "lean/Ramsey/DeletionWitnessLow.lean"
+      },
+      {
+        "bytes": 5613,
+        "head_sha256": "5801e8c459aff2ffadc1ad69f53810f93806cf9aa6cf359a07e07aae06212b35",
+        "path": "lean/Ramsey/DeletionWitnesses.lean"
+      },
+      {
+        "bytes": 9636,
+        "head_sha256": "0dddf34b43b1f1b090591e03a4a1e5dfbf9cb82b7926a9ac09e8813072c8b55c",
+        "path": "lean/Ramsey/DirectedConnection.lean"
+      },
+      {
+        "bytes": 15171,
+        "head_sha256": "36ad9567b6792c827e2f8891a92184cc6a78844f91d483dd3b40ad2ffa1b072a",
+        "path": "lean/Ramsey/FiberModelBridge.lean"
+      },
+      {
+        "bytes": 26814,
+        "head_sha256": "f079704d114c11da205c9fd031d1268fb5d0bc1e8e6f23a8d538fd7f5814f70c",
+        "path": "lean/Ramsey/FiberReduction.lean"
+      },
+      {
+        "bytes": 4212,
+        "head_sha256": "139a1a4da0a6455cddf93dd4d3b2664df20e860675bfef02899a4e9146ba1e26",
+        "path": "lean/Ramsey/GraphTransport.lean"
+      },
+      {
+        "bytes": 4271,
+        "head_sha256": "1644326fa601225abba17c6ec1c58d7046368501058eeb7c3fcb255e151b11a5",
+        "path": "lean/Ramsey/IndependenceConsequences.lean"
+      },
+      {
+        "bytes": 105139,
+        "head_sha256": "d3e353de25d037104451f4758659798f35a722bd43f6a90137ae150d04878f4c",
+        "path": "lean/Ramsey/LargeCertificate.lean"
+      },
+      {
+        "bytes": 5306,
+        "head_sha256": "3cb6e0054244cecd900343c0f084b5ac095fb6be37ae4bffd60c88f3db8051dc",
+        "path": "lean/Ramsey/LargeCertificateTransport.lean"
+      },
+      {
+        "bytes": 542,
+        "head_sha256": "3c87f2aea76100ca0a1c0ff26dcb870a8cc3c5e774f7873ed5f72b8da9b56ec9",
+        "path": "lean/Ramsey/LocalProperties.lean"
+      },
+      {
+        "bytes": 1447,
+        "head_sha256": "6b3e85ebf9c877b0eb501fce1a1e295dddb6d9bf2e8d8e005bd4f29dcf372095",
+        "path": "lean/Ramsey/Main.lean"
+      },
+      {
+        "bytes": 31291,
+        "head_sha256": "016f4a0a4c3857a4d0ac193084321a266a3f77d925be9a2efe4672c82a0b3ec4",
+        "path": "lean/Ramsey/SmallCertificate.lean"
+      },
+      {
+        "bytes": 7839,
+        "head_sha256": "9ea3048f8c03c0dd637a143964e5da83a4faa443f353606aecd32fae15e1243d",
+        "path": "lean/Ramsey/SmallCertificateTransport.lean"
+      },
+      {
+        "bytes": 3418,
+        "head_sha256": "7d4071c207c808a0c2ce1fc0c55e88bb64a8ed0eb572b39986cb34bb75abf2b7",
+        "path": "lean/Ramsey/SumsetConsequences.lean"
+      },
+      {
+        "bytes": 3151,
+        "head_sha256": "1105b614f785f18962fa4550215d1b686648fcfbd6de0a86c0e97cbbbca9a090",
+        "path": "lean/lake-manifest.json"
+      },
+      {
+        "bytes": 201,
+        "head_sha256": "7cde222ae265e6a30eafd1cc1b65db19031603281d26a7c534a71b9a3fb0a342",
+        "path": "lean/lakefile.toml"
+      },
+      {
+        "bytes": 25,
+        "head_sha256": "2bdc48adfa58d0017e538a0ad117c5d73d35deec879978f909406a80c8037273",
+        "path": "lean/lean-toolchain"
+      },
+      {
+        "bytes": 5883,
+        "head_sha256": "b01f579914dcaf8897e7dae3083460ef2e69daa1f5d7115a68f343dba6cc6199",
+        "path": "lean_deletion_scratch/BlockCore.lean"
+      },
+      {
+        "bytes": 500,
+        "head_sha256": "c5364209fe679ed963d87fb91e43262cc363a79717abb2d0ecc2a7c91a660079",
+        "path": "lean_deletion_scratch/Checks.lean"
+      },
+      {
+        "bytes": 1828,
+        "head_sha256": "202ef64ec389b3df9e38c582f2e7cc4ba18414ce7a3f1fc945eb860c330eb2b7",
+        "path": "lean_deletion_scratch/Family2m2.lean"
+      },
+      {
+        "bytes": 1887,
+        "head_sha256": "77ecf564bc31cb4fcb2bad5913a4ca1da10c29d433aa9c56849201a184aeb872",
+        "path": "lean_deletion_scratch/Family2m3.lean"
+      },
+      {
+        "bytes": 1985,
+        "head_sha256": "24b98a3376e129509c594e6bcd87f242e439945f72c9eca393ce98c8e9b713da",
+        "path": "lean_deletion_scratch/Family2mPlus2.lean"
+      },
+      {
+        "bytes": 1694,
+        "head_sha256": "810001ce0b20aa520de8ad5a33ce0e5f106bf0ea6c0d70bfc70c032a53567f0a",
+        "path": "lean_deletion_scratch/Family3m1.lean"
+      },
+      {
+        "bytes": 1771,
+        "head_sha256": "bc7e67663eb139d618271e8210f4229395f5a236402f5163b392ee53325523bc",
+        "path": "lean_deletion_scratch/Family3m3.lean"
+      },
+      {
+        "bytes": 1792,
+        "head_sha256": "cee665806eefc6c7ff7ba939af200d683e6ab1b9c181c7f05891cc2210b849ea",
+        "path": "lean_deletion_scratch/Family3m4.lean"
+      },
+      {
+        "bytes": 2804,
+        "head_sha256": "00125331e808484dd4cb257e8e79da3c1930d5ffdfce815d9a0b8e6a8ae4669e",
+        "path": "lean_deletion_scratch/Family4m2.lean"
+      },
+      {
+        "bytes": 3076,
+        "head_sha256": "cb794bf23fc4ec5d9d165a636106daefb31c7e2d2c63a39c2afdc4aaf87c4f67",
+        "path": "lean_deletion_scratch/FamilyInterior.lean"
+      },
+      {
+        "bytes": 3015,
+        "head_sha256": "4e3c986e58dfdd53b7a20249c97120a4284c8ee1a98cdaa75676d14dc5200b00",
+        "path": "lean_deletion_scratch/README.md"
+      },
+      {
+        "bytes": 163,
+        "head_sha256": "aa0c823528a757b3e547485bd137bb4ba1c351d1ca586b07990ce90b219a9959",
+        "path": "lean_sumset/CheckCancel.lean"
+      },
+      {
+        "bytes": 209,
+        "head_sha256": "ccf8d5379c60b42df9b221fdd639bdec73ef9d99daea3ba3773f373486b7ff67",
+        "path": "lean_sumset/CheckCard.lean"
+      },
+      {
+        "bytes": 271,
+        "head_sha256": "2ea89429a83903c5d60e1b5f9920b55ae17f02b7405c2488b57928871d483f58",
+        "path": "lean_sumset/CheckEdge.lean"
+      },
+      {
+        "bytes": 462,
+        "head_sha256": "fe98cc8d4975b55fe2a8d72330caa60a94ed0cd4a9b3f42df217a01c63911162",
+        "path": "lean_sumset/CheckEquiv.lean"
+      },
+      {
+        "bytes": 336,
+        "head_sha256": "dff8e3719e2d1d0a4be63128db7dd747080ebb28e3060009a5e4b3384e8055ed",
+        "path": "lean_sumset/CheckFinset.lean"
+      },
+      {
+        "bytes": 616,
+        "head_sha256": "33a5cf62ec765ad40c43431d283aff9b911aef74c4fdd4ee885677b8338ecac2",
+        "path": "lean_sumset/CheckGraph.lean"
+      },
+      {
+        "bytes": 216,
+        "head_sha256": "e27a723a63631dbb68342bea7015b487da171ff91afcf73ceb9b1a8ac6731a19",
+        "path": "lean_sumset/CheckHomOps.lean"
+      },
+      {
+        "bytes": 111,
+        "head_sha256": "f2a30f4779d678a96dc6395f2fc0212d06560455377e1bc47deb751677ba18c2",
+        "path": "lean_sumset/CheckLiftType.lean"
+      },
+      {
+        "bytes": 232,
+        "head_sha256": "ad8f56518693d7177439f6edd70c5d9712bcfda160ab7e2c0dcd0ad4f2617b70",
+        "path": "lean_sumset/CheckMod.lean"
+      },
+      {
+        "bytes": 224,
+        "head_sha256": "bfa4435bf3ec776f7094ce60f34cbe0d7c03ef607664a8dc1c8f226477b7bb9e",
+        "path": "lean_sumset/CheckPreimage.lean"
+      },
+      {
+        "bytes": 222,
+        "head_sha256": "1f56d911542438459a475f25d7552df32ba56fbf038dad6755959d820d865d7c",
+        "path": "lean_sumset/CheckSub.lean"
+      },
+      {
+        "bytes": 187,
+        "head_sha256": "3cad203f8e2e27aa04ecf56e5e79c7839a419f2f23ade9d944b54f033b4349ee",
+        "path": "lean_sumset/CheckSubtypeSum.lean"
+      },
+      {
+        "bytes": 171,
+        "head_sha256": "e9a57f6f1ba8feb1eeb460817bd9400e65b543717206001810f9f39d9d5f7dc0",
+        "path": "lean_sumset/CheckSumErase.lean"
+      },
+      {
+        "bytes": 212,
+        "head_sha256": "517c60161a8665a664b1efbb5032529e2005988d7e96f9858f5af960bc1439a8",
+        "path": "lean_sumset/CheckSumFin.lean"
+      },
+      {
+        "bytes": 264,
+        "head_sha256": "e5dd48e9a906bbfa8cea263e95927cb9dc7b6d4aab2d7ae13be509e4eb74d24c",
+        "path": "lean_sumset/CheckVec.lean"
+      },
+      {
+        "bytes": 205,
+        "head_sha256": "49115448d10ec249c18d12c0f074e65eb620cbaaea2a61cc3d9f2c330c682a46",
+        "path": "lean_sumset/CheckZ.lean"
+      },
+      {
+        "bytes": 288,
+        "head_sha256": "7ac6d24b5b9d97892c6a7ed001786bb79aa0d91d7cd0460ab6a971970e54f6ff",
+        "path": "lean_sumset/CheckZModHom.lean"
+      },
+      {
+        "bytes": 9679,
+        "head_sha256": "f6911b8590ba7dae8c1ae0a4750ee2b5881a497319e745b6dd4eabcae646a940",
+        "path": "lean_sumset/DeletionCertificate.lean"
+      },
+      {
+        "bytes": 147,
+        "head_sha256": "6d4bc81a50c3a6a1af3a8dfe4a5eb4e60ebcc43bfa9b5345d451725ab8e832fd",
+        "path": "lean_sumset/PrintLift.lean"
+      },
+      {
+        "bytes": 15822,
+        "head_sha256": "209b1337df4c24ecfbcf0b576fe8074d32c4672b981b9b92289a0f01fd853a2c",
+        "path": "lean_sumset/R3Sumset.lean"
+      },
+      {
+        "bytes": 157,
+        "head_sha256": "0889671287f1192bd8ddec816a7f4eeb1117a07feb02612099d1334d118bb712",
+        "path": "lean_sumset/TestFinEq.lean"
+      },
+      {
+        "bytes": 1139,
+        "head_sha256": "bad8f2a6c5d6e25fc2d3d33af25a9780cc0f8059f712d1c91d049e79baed2c5d",
+        "path": "lean_sumset/TestHom.lean"
+      },
+      {
+        "bytes": 478,
+        "head_sha256": "8c85df8aa63077b4ce488b62771776d8e1adc8d78dd7e6487324bb9d4280598d",
+        "path": "lean_sumset/TestOmega.lean"
+      },
+      {
+        "bytes": 499,
+        "head_sha256": "862225efa3be54c8dd083f71b73bf5a6b37eeb98661c8c7172133d58871a67a4",
+        "path": "lean_sumset/TestVec.lean"
+      },
+      {
+        "bytes": 1569,
+        "head_sha256": "9ee4ea6fb3007a6dd4ec1a178844c161798d5812c527d480ec10b62149ceaf5d",
+        "path": "rank_search.py"
+      },
+      {
+        "bytes": 19481,
+        "head_sha256": "d7fcd9d2714c0d7042420474d02a89d7b41f91d4640ceb16dbe29f6d07a5fe18",
+        "path": "symbolic_fiber_certificate.py"
+      },
+      {
+        "bytes": 1106,
+        "head_sha256": "c73138e9e77aacddbe9618c9ea8931d54b32117fdb9c555b17c0d77b781cc902",
+        "path": "verify_all.py"
+      },
+      {
+        "bytes": 4778,
+        "head_sha256": "e90218975c245b40318c69c950c42fd87d1e25a53f7ab0defa6aa9d297ad245a",
+        "path": "verify_at_most_five_doubles.cpp"
+      },
+      {
+        "bytes": 7588,
+        "head_sha256": "ceb7d09d2d1719be2256b5cec6287c15c8d5296888df9547087d9e4a777e30b8",
+        "path": "verify_deletion_critical.py"
+      },
+      {
+        "bytes": 12389,
+        "head_sha256": "3e3ada03dfd09a26b63610c050198a56c7fd5489763c8299e7238c534e0f04cc",
+        "path": "verify_three_double_affine.py"
+      },
+      {
+        "bytes": 10708,
+        "head_sha256": "c17119f67c6b568457d1ef632995c4f6b3aeec887bfa5098382429c4b89d61f4",
+        "path": "verify_two_double_affine.py"
+      }
+    ],
+    "working_tree": {
+      "clean": false,
+      "status": "dirty_tracked_and_untracked",
+      "status_porcelain_v1_lines": [
+        " M .gitignore",
+        "?? paper/README.md",
+        "?? paper/appendix_data.tex",
+        "?? paper/main.bbl",
+        "?? paper/main.pdf",
+        "?? paper/main.tex",
+        "?? paper/references.bib"
+      ],
+      "status_porcelain_v1_sha256": "6e2d37297b154d5acf82646c2420cee48f14f5b3d356031c790c2cf7227c3763",
+      "tracked_patch": {
+        "basis": "raw bytes from git diff --binary HEAD",
+        "changed_paths": [
+          {
+            "head_bytes": 286,
+            "head_sha256": "538b4339d50ce7fcfc7a9f67f6064e371ccef2c8600830c843b4ab131fc1e583",
+            "observed_bytes": 427,
+            "observed_sha256": "6b076af880eac2312081e34c7f3f112126f18d23655cb5493b2a158ad67749f1",
+            "path": ".gitignore"
+          }
+        ],
+        "sha256": "143c981e3904447d4f019b5f9dab3c013c5126506a08a123313127673cf6a061"
+      },
+      "untracked_files": [
+        {
+          "bytes": 927,
+          "path": "paper/README.md",
+          "sha256": "1dcad81022f50e4e69560c958bb713f0e775e1596f4e03c84c2a4eb5837001de"
+        },
+        {
+          "bytes": 9754,
+          "path": "paper/appendix_data.tex",
+          "sha256": "16d5f4b76db142076ec78e990b152991af58bd8839e92826fa04a8d65312b8d7"
+        },
+        {
+          "bytes": 1295,
+          "path": "paper/main.bbl",
+          "sha256": "da3466bec61549a70089b0e219d6264bc2b7c9c5f80584f57deaaa7ce18d5791"
+        },
+        {
+          "bytes": 394075,
+          "path": "paper/main.pdf",
+          "sha256": "437bdb7822eb18bf15b30b3735930c0fbbbbffac2ee20e814f9e03f058d8f140"
+        },
+        {
+          "bytes": 22942,
+          "path": "paper/main.tex",
+          "sha256": "3c5f72a7dbca240cef2b69b62985c6c04fde43bc8a58a240ac4cd9fdcc0fcf66"
+        },
+        {
+          "bytes": 1657,
+          "path": "paper/references.bib",
+          "sha256": "f68f2b0a9e29b9784e347c192c521d1cb38bdea10380a31b3ae0571ae65ff96a"
+        }
+      ]
+    }
+  },
+  "trust_path": {
+    "boundaries": [
+      "The Python and C++ checks are executable certificate implementations. A fresh tracked-HEAD replay passed, but they are not proof-producing SAT certificates and no signed reproduction record or durable raw log was captured.",
+      "The Lean final-theorem closure contains 66 native_decide occurrences across FiberReduction, FiberModelBridge, SmallCertificate, LargeCertificate, and SmallCertificateTransport, so Lean's native compiler and evaluator are within the trusted computing base.",
+      "No project-local fail-closed axiom audit analogous to SSNC ProofAudit.lean was discovered.",
+      "The complete 20-module local import closure of Ramsey.Main is identified, but the transitive Mathlib module/object closure, Lean sysroot, compiler, and dynamic libraries are not independently captured.",
+      "The repository pins Lean 4.32.2 and nine Lake package revisions, but its installed package directories are live symlinks into /root/ssnc/.lake/packages and the Lean build was not cleanly replayed.",
+      "The source scan found no local sorry, admit, axiom, opaque, or unsafe declaration in lean/Ramsey, but this textual observation is not an axiom audit or kernel replay.",
+      "The committed README explicitly says the result has not yet been peer reviewed."
+    ],
+    "status": "reconstructed_with_executable_replay_lean_not_replayed",
+    "steps": [
+      {
+        "artifact_ids": [
+          "ramsey-proof",
+          "ramsey-lean-defs",
+          "ramsey-lean-sumset-consequences",
+          "ramsey-lean-directed-connection",
+          "ramsey-lean-local-properties"
+        ],
+        "claim": "Define the circulant family and formally derive triangle-freeness and edge-addition saturation from the cyclic sumset identity."
+      },
+      {
+        "artifact_ids": [
+          "ramsey-symbolic-fiber",
+          "ramsey-finite-fiber",
+          "ramsey-deletion-check",
+          "ramsey-two-double-verifier",
+          "ramsey-three-double-verifier",
+          "ramsey-at-most-five-verifier",
+          "ramsey-verify-all"
+        ],
+        "claim": "Executable primary checks cover m>=30, 8<=m<=29, and deletion witnesses; three redundant double-fiber checks provide implementation diversity. The exact tracked-HEAD suite replayed successfully."
+      },
+      {
+        "artifact_ids": [
+          "ramsey-lean-fiber-reduction",
+          "ramsey-lean-certificate-interface",
+          "ramsey-lean-fiber-model-bridge"
+        ],
+        "claim": "Reduce global independence to the named normalized hole-bound proposition."
+      },
+      {
+        "artifact_ids": [
+          "ramsey-lean-small-certificate",
+          "ramsey-lean-large-certificate",
+          "ramsey-lean-small-transport",
+          "ramsey-lean-large-transport"
+        ],
+        "claim": "Lean rechecks the bounded and uniform certificates and transports each checker to the common production interface."
+      },
+      {
+        "artifact_ids": [
+          "ramsey-lean-deletion-framework",
+          "ramsey-lean-deletion-blocks",
+          "ramsey-lean-deletion-witness-low",
+          "ramsey-lean-deletion-witness-high",
+          "ramsey-lean-deletion-witnesses",
+          "ramsey-lean-graph-transport",
+          "ramsey-lean-deletion-critical"
+        ],
+        "claim": "Formalize all deletion-witness families and transport them through graph symmetries to prove deletion-criticality."
+      },
+      {
+        "artifact_ids": [
+          "ramsey-lean-independence-consequences",
+          "ramsey-lean-main",
+          "ramsey-lean-basic",
+          "ramsey-lean-lake-manifest",
+          "ramsey-lean-lakefile",
+          "ramsey-lean-toolchain"
+        ],
+        "claim": "Combine the normalized bound, local graph properties, and deletion theorem to state the unconditional odd-parameter family under the pinned source dependency declarations."
+      }
+    ]
+  }
+}

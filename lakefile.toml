@@ -1,0 +1,11 @@
+name = "ProofGraphSynthetic"
+version = "0.1.0"
+defaultTargets = ["ProofGraphSynthetic.True", "ProofGraphSynthetic.False"]
+
+[[lean_lib]]
+name = "ProofGraphSynthetic.True"
+srcDir = "problems/synthetic_true/lean"
+
+[[lean_lib]]
+name = "ProofGraphSynthetic.False"
+srcDir = "problems/synthetic_false/lean"

@@ -1,0 +1,1209 @@
+{
+  "schema_version": 1,
+  "artifact_inventory": {
+    "decisive": [
+      {
+        "bytes": 27494,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-readme",
+        "path": "README.md",
+        "role": "Current theorem scope, proof status, verification commands, and trust-boundary summary.",
+        "sha256": "ce9af1ddd2b29b7759a14654c2b63f15493321667450b22364df7f170301569f"
+      },
+      {
+        "bytes": 7408,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-verification-record",
+        "path": "docs/delta8_verification_2026-07-31.md",
+        "role": "Dated clean-replay, artifact-integrity, axiom-audit, and independent LRAT verification record.",
+        "sha256": "0a769b5d369edba2779394e205566d1469331794b6c9c4d08cd5dbc67e6a6e06"
+      },
+      {
+        "bytes": 2866,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-artifacts-readme",
+        "path": "artifacts/README.md",
+        "role": "Explains the separately retained certificate corpus and its incomplete historical manifest.",
+        "sha256": "c061cad382ffaa79a8b95fa7977f1033f766e290961438e453b1b02b6ca51f34"
+      },
+      {
+        "bytes": 22751,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-final-input-manifest",
+        "path": "artifacts/LEAN_INPUTS.sha256",
+        "role": "Authoritative path-and-digest manifest for the 95 CNF and 95 normalized LRAT inputs in the final theorem import closure.",
+        "sha256": "115b997a2aa3c02a10094011649ef0d85f0dd30e8fc95e9e50f45517ece28a55"
+      },
+      {
+        "bytes": 1907,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-final-theorem",
+        "path": "SsncFormal/DeltaEightUnconditional.lean",
+        "role": "Boundary-free exact-minimum-outdegree-eight rooted and unrooted Lean theorem.",
+        "sha256": "7ba0c061562ae3a5e971efb40f97708409e17f528d83ae47d2e4d0f20844fb72"
+      },
+      {
+        "bytes": 9686,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-basic-specification",
+        "path": "SsncFormal/Basic.lean",
+        "role": "Core finite oriented-graph definitions, neighborhood predicates, and Seymour-vertex specification used by the theorem path.",
+        "sha256": "a42ba163f21172068804cade78161c46fcadae28e601b29839c19be24b921841"
+      },
+      {
+        "bytes": 5843,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-rooted-specification",
+        "path": "SsncFormal/Rooted.lean",
+        "role": "Rooted minimum-outdegree and no-Seymour interfaces used to state the local reduction target.",
+        "sha256": "e5172c97b1653d2bd807e85f975d12b33bda42d1acaf8ac171002e1af39f1bc1"
+      },
+      {
+        "bytes": 27368,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-arc-minimal-reduction",
+        "path": "SsncFormal/ArcMinimal.lean",
+        "role": "Floor-preserving arc-deletion, monotonicity, endpoint, and private-deficit reduction kernel.",
+        "sha256": "d5f69ae663cfe5e7ebd6d34d4390415cefd615ce6aecbd161b1a4ed39c1447ae"
+      },
+      {
+        "bytes": 10070,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-graph-entry",
+        "path": "SsncFormal/DeltaEightGraphEntry.lean",
+        "role": "Graph-level entry from a rooted exact-minimum-eight counterexample into the completed small-branch or retained B=7 row cover.",
+        "sha256": "605e664269b32dfe93cf3bd324671eecb55fde2589c6106f2db57d3a185a8810"
+      },
+      {
+        "bytes": 59363,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-exact-row-cover",
+        "path": "SsncFormal/B7ExactRows.lean",
+        "role": "Exact disjoint cover of the 17 tight and 25 surplus retained B=7 rows.",
+        "sha256": "c48141a0bcaad52d923591be7a6a4a2f4f30636dc3efd2daf1ec53aa1d4fda09"
+      },
+      {
+        "bytes": 15272,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-small-branch-composition",
+        "path": "SsncFormal/SmallBranchCertificateComposition.lean",
+        "role": "Lean composition closing the exact B<=6 branch families through hand arguments and checked certificate semantics.",
+        "sha256": "d379d722e0ecbb42b7819e6b5c9e13ccb5bfb37408dcf263078f87d358fa5317"
+      },
+      {
+        "bytes": 10339,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-tight-row-composition",
+        "path": "SsncFormal/B7TightCertificateComposition.lean",
+        "role": "Lean composition of all tight B=7 certificate and hand-proof rows.",
+        "sha256": "4a985f2bd265781d25de530a0c10a8aae8dd508e98ec0abb51c6b92bcd0d0957"
+      },
+      {
+        "bytes": 8167,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-surplus-row-composition",
+        "path": "SsncFormal/B7SurplusCertificateComposition.lean",
+        "role": "Lean composition interface for the 25 surplus B=7 certificate parents.",
+        "sha256": "ba3a40ef894a750baac5561720daa5664f0cb34da549126dcfe3626c1ec1eb92"
+      },
+      {
+        "bytes": 3797,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-surplus-final-semantics",
+        "path": "SsncFormal/B7SurplusFinalSemanticComposition.lean",
+        "role": "Final semantic discharge of every surplus family used by the boundary-free theorem.",
+        "sha256": "e7775a9b90ab1840274240f1ce3335aca965353403ff02187c071857a2d55d92"
+      },
+      {
+        "bytes": 3900,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-certificate-composition",
+        "path": "SsncFormal/DeltaEightCertificateComposition.lean",
+        "role": "Composition of small branches, tight rows, surplus rows, and final rooted certificate theorem.",
+        "sha256": "cc431c43419902172f01a1cb2a7fc61e059cdfe0b782e52fb57b067fc98ded13"
+      },
+      {
+        "bytes": 6987,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-proof-audit",
+        "path": "SsncFormal/ProofAudit.lean",
+        "role": "Fail-closed audit of sorryAx, ordinary axioms, and reviewed native_decide auxiliary names.",
+        "sha256": "1df3e1ee3f7a58e2991b9ae16c905828538b6cb4c41942f9ea7904c90595ac62"
+      },
+      {
+        "bytes": 2233,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-certified-dimacs",
+        "path": "SsncFormal/CertifiedDimacs.lean",
+        "role": "Logical bridge from an exact mathematical-to-CNF semantic embedding and verified LRAT UNSAT to branch impossibility.",
+        "sha256": "a6286529de9a1a1a0dfd50d7ec2b4befb087a6bd8b81e21d864d485b2a5093c5"
+      },
+      {
+        "bytes": 49985,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-cnf-semantic-bridge",
+        "path": "SsncFormal/StdCNFSemanticBridge.lean",
+        "role": "Reusable proved semantics for generated CNF programs and their mathematical residual clauses.",
+        "sha256": "ff089342f9ecec89b3b5eb1b082cbbddaca74f0e8f1f7f99d5d9d202438b791d"
+      },
+      {
+        "bytes": 16894,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-input-auditor",
+        "path": "tools/audit_final_lean_inputs.py",
+        "role": "Fail-closed discovery and hash audit of the exact external inputs in the final local Lean import closure.",
+        "sha256": "cd21795c7cdc2ac9e68eae28d7b287439dec76402d532e84d4a4ea8978eaab76"
+      },
+      {
+        "bytes": 15617,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-independent-lrat-replay",
+        "path": "tools/replay_final_lrat_inputs.py",
+        "role": "Read-only independent replay driver for all final CNF/LRAT pairs.",
+        "sha256": "4cfd7fe60b92b0623d96d04c38c50c2cc8aebb0986cd82c86c572ebbbe9353da"
+      },
+      {
+        "bytes": 238,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-lakefile",
+        "path": "lakefile.toml",
+        "role": "Lean project, Mathlib pin, and vendored LRAT-Catcher declaration.",
+        "sha256": "756e58a643c4ab726231f7ed60d9df7f1e6d5e51911bf5e4fea5c5a19d4c4df3"
+      },
+      {
+        "bytes": 25,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-lean-toolchain",
+        "path": "lean-toolchain",
+        "role": "Lean 4.32.2 toolchain pin.",
+        "sha256": "2bdc48adfa58d0017e538a0ad117c5d73d35deec879978f909406a80c8037273"
+      },
+      {
+        "bytes": 3331,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-lake-manifest",
+        "path": "lake-manifest.json",
+        "role": "Resolved Lean dependency revisions.",
+        "sha256": "be5654096c49df5cf9923b8fd33eb4cf0cec388035149cba83fdfcdba0b164af"
+      },
+      {
+        "bytes": 1224,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-lean-assurance-lock",
+        "path": "tools/lean_assurance_toolchain.json",
+        "role": "Pins Lean, Mathlib, lean4export, Nanoda, and the declared independent-assurance revisions.",
+        "sha256": "e44a76cfec6688e9da603769cfc3c01a87dcb33c28f79b5e50f705f97ed650d7"
+      },
+      {
+        "bytes": 1577,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-vendored-lrat-provenance",
+        "path": "vendor/lrat-catcher/SSNC_VENDOR.md",
+        "role": "Records the upstream LRAT-Catcher revision, vendored subset, and two local Lean compatibility edits.",
+        "sha256": "5a79ce7feb9e1c299f92612747dfa5bc0c1716fc18c492a9b50ad6a279429693"
+      },
+      {
+        "bytes": 6191408,
+        "git_state": "ignored_untracked_certificate_corpus",
+        "id": "ssnc-selected-final-cnf",
+        "path": "artifacts/b62_signature_elimination/certificates/main_c5_m2_h0.cnf",
+        "role": "One directly rehashed representative CNF from the final theorem's 95-pair external input closure.",
+        "sha256": "4d287b989dba5d46781755576bcbabac13b738c7650147bf7a5f20241264248c"
+      },
+      {
+        "bytes": 216172909,
+        "git_state": "ignored_untracked_certificate_corpus",
+        "id": "ssnc-selected-final-lrat",
+        "path": "artifacts/lean_lrat/b62_signature_elimination/main_c5_m2_h0.lrat",
+        "role": "The normalized LRAT proof paired with the selected representative CNF and directly rehashed during Phase 0.",
+        "sha256": "8d377ae21ff37961942f3b44c367b09188161751ea579e9066a23c5bdb0c7eb5"
+      },
+      {
+        "bytes": 12871910245,
+        "git_state": "external_to_repository",
+        "id": "ssnc-provenance-archive",
+        "path": "/root/ssnc-delta8-provenance.tar.zst",
+        "path_kind": "absolute_external",
+        "role": "Separately retained transfer archive for the certificate corpus; its hash was recomputed during Phase 0.",
+        "sha256": "9d5bfff2644c87256f096971aab71de87fa44039f3945286876913de59ab45b5"
+      }
+    ],
+    "failed_or_inconclusive": [
+      {
+        "bytes": 3496,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-p6-bounded-probe",
+        "path": "docs/p6_c45_model_probe.md",
+        "role": "Dated bounded P6 C=4/5 model probe that explicitly limits what its partial UNSAT/timeout observations establish.",
+        "sha256": "c1cb5bb9bba3257bd4a155689ff46ac23437496cffa3209102a22ee76e6dd358"
+      },
+      {
+        "bytes": 3966,
+        "git_state": "ignored_untracked_certificate_corpus",
+        "id": "ssnc-p6-timeout-results",
+        "path": "artifacts/p6_c45_bounded_results.json",
+        "role": "Bounded diagnostic with four unrestricted all-A timeouts; explicitly not a full UNSAT result.",
+        "sha256": "9c651ecd47b3e21899129dde7ef8c09e82abc96cadaf22b7f3bfb8d49b0e4661"
+      },
+      {
+        "bytes": 6706,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-p6-c5-partial",
+        "path": "docs/p6_c5_partial.md",
+        "role": "Superseded partial P6 C=5 analysis whose unresolved cases were not a completed proof at that stage.",
+        "sha256": "2da847944d3ff925cbb206be85a16520e4ad7c4af825eb28e80e5939fe71f192"
+      },
+      {
+        "bytes": 3269,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-selector-unknown-benchmark",
+        "path": "docs/b71_selector_control_benchmark.md",
+        "role": "Three bounded counter-reuse/selector runs ending UNKNOWN and explicitly failing the production gate.",
+        "sha256": "c22dd878cb9b4722c26acf13fdc134097e210034436ad63de23473f8b33878eb"
+      },
+      {
+        "bytes": 8931,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-delta7-audit",
+        "path": "docs/minimum_outdegree_7_audit.md",
+        "role": "Audit leaving the overall minimum-outdegree-seven theorem provisional and documenting package-integrity defects.",
+        "sha256": "626bce4049e44e16e1775b689158e409378a0e17d9e41256c400f4c908bb55f2"
+      },
+      {
+        "bytes": 1045,
+        "git_state": "ignored_untracked_certificate_corpus",
+        "id": "ssnc-delta7-reproduction-summary",
+        "path": "artifacts/delta7_reproduction_summary.json",
+        "role": "Same-code/same-model/same-solver reproduction summary recording a failed package manifest check and no proof object.",
+        "sha256": "7cd5d18c87102280a864838f673f837a94700c34c55326e6574de24ae2181e06"
+      },
+      {
+        "bytes": 5834,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-nanoda-deferred",
+        "path": "docs/patched_lean_nanoda_revalidation.md",
+        "role": "Prepared but deferred independent Nanoda revalidation path.",
+        "sha256": "1a224ec3dd048259ddb189402c35956fb4df57bf48d9ba25fd9ac9f2d9cf259c"
+      }
+    ],
+    "hash_algorithm": "sha256",
+    "intermediate": [
+      {
+        "bytes": 17987,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-initial-research-plan",
+        "path": "seymour_second_neighborhood_initial_research_plan.md",
+        "role": "Initial research plan and proposed falsification, reduction, certificate, and formalization program.",
+        "sha256": "8edb9172d36666d38d81261fb7c4eb577a0909392bf09af7d45c96c25a8c1239"
+      },
+      {
+        "bytes": 5674,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-tight-small-branch-progress",
+        "path": "tight_small_branch_lean_progress.md",
+        "role": "Historical Lean-progress record for the tight small branch before final composition.",
+        "sha256": "b06bbbcd53be2b322d6f5c50662e7dc4220048d08a4d87adb3b24f5650a0aab0"
+      },
+      {
+        "bytes": 338270,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-historical-artifact-manifest",
+        "path": "artifacts/MANIFEST.sha256",
+        "role": "Older transfer manifest covering 2,617 entries, not the complete current artifact tree or final theorem closure.",
+        "sha256": "c82c5d70c1555ab340cf7afeb9fb22de3047c346b24047d637fc22cac7ac30b7"
+      },
+      {
+        "bytes": 111088,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-progress-ledger",
+        "path": "ssnc_research_progress.md",
+        "role": "Detailed retrospective development chronology, including superseded routes and unresolved controls.",
+        "sha256": "9b08f2fc981948dc0836906d6428750a9d33fafaa913d09f8621d00ebd00a5c5"
+      },
+      {
+        "bytes": 56912,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-proof-ledger",
+        "path": "docs/proof_ledger.md",
+        "role": "Append-only constraint/proof ledger and strict solver-result vocabulary.",
+        "sha256": "9612c378c0329dcaa3dcf21a199457eb39f361d3fe9b8029fdcd5121696277af"
+      },
+      {
+        "bytes": 16750,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-b71-strategy-review",
+        "path": "docs/b71_strategy_review.md",
+        "role": "Dated pivot away from the expensive leaf/cube program toward cross-leaf mathematical reductions.",
+        "sha256": "b9d3d2df6ec665dd99cb09143c83ac11b3dd84b7ef8b9ffa6e823e8b5c414829"
+      },
+      {
+        "bytes": 1649,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-p6-completion-ledger",
+        "path": "docs/p6_completion.md",
+        "role": "Reconstructed July 27 exhaustive parameter-coverage record for the completed P6 branch.",
+        "sha256": "b8a971fec18c060d2d265f3410a5faa282f11badb366ceb7829079a8d77b1a4c"
+      },
+      {
+        "bytes": 7030,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-p5-elimination-ledger",
+        "path": "docs/p5_elimination.md",
+        "role": "Reconstructed July 28 hand-and-certificate elimination record for the P5 small branch.",
+        "sha256": "8dc47d1db4a9de0094a615d5a93b230045ef9d9ea190e5af888f8f5f58045511"
+      },
+      {
+        "bytes": 9445,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-b62-elimination-ledger",
+        "path": "docs/b62_elimination.md",
+        "role": "Reconstructed July 28 exact reduction and certificate record for the B=6,k=2 branch.",
+        "sha256": "cb7c03d5e71d74512a44da9c61a95e3b9a7bd919e6e9226577f087aadc87cf73"
+      },
+      {
+        "bytes": 14262,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-b71-second-layer-projection",
+        "path": "docs/b71_second_layer_projection.md",
+        "role": "Search-infrastructure record for the explicit-C second-layer prototype, SAT control, and bounded UNKNOWN pilot.",
+        "sha256": "3790e5692780ffab549083760e61e532732e367782751e3802a55e1b8ccff2e9"
+      },
+      {
+        "bytes": 16595,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-selected-pivot-row-ledger",
+        "path": "docs/b7_selected_pivot_coarse_rows.md",
+        "role": "Exact selected-pivot reduction from degree types to the tight retained-row families.",
+        "sha256": "f545dcc950682f40b54897c98772620b9e84fddc8aed0e88a211a74ffa667a42"
+      },
+      {
+        "bytes": 8915,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-surplus-row-ledger",
+        "path": "docs/b7_surplus_selected_pivot_rows.md",
+        "role": "Exact selected-pivot surplus-row classification later embedded in the final Lean proof.",
+        "sha256": "26a6bca16822c92cdd8ca6beebf44ede36051eb3c349377078f08d3ae880a256"
+      },
+      {
+        "bytes": 6359,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-july29-lean-composition",
+        "path": "docs/delta8_lean_composition.md",
+        "role": "Superseded July 29 formal-composition snapshot explicitly recording the then-open semantic boundary.",
+        "sha256": "a042941b73ba4ced22003951f6ec8c9d98782adf67b6ce5f235207e01940db3a"
+      },
+      {
+        "bytes": 10727,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-july29-composition-audit",
+        "path": "docs/delta8_composition_audit.md",
+        "role": "Superseded July 29 branch-exhaustiveness and remaining-obligation audit.",
+        "sha256": "1cdab5c2ca99f80e1ce99ee4914975006813b2e59198a52c0e03d70bf0a70be9"
+      },
+      {
+        "bytes": 1056,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-certificate-toolchain-lock",
+        "path": "tools/b71_certificate_toolchain.json",
+        "role": "Historical B71 CaDiCaL, drat-trim, and lrat-check executable-name, version, and SHA-256 lock.",
+        "sha256": "bf1d2130193e21da4b92b28e530ffdc6aec61fa366634606d971b834b66804b3"
+      },
+      {
+        "bytes": 313,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-ignore-policy",
+        "path": ".gitignore",
+        "role": "Declares ignored certificate, build-cache, tool-cache, bytecode, and scratch-file leakage surfaces.",
+        "sha256": "27b6ed479ecf78e488f7c62fc503eee0592599d1412a476ade68b674c17f29dd"
+      },
+      {
+        "bytes": 284029,
+        "git_state": "tracked_at_head",
+        "id": "ssnc-b71-generator",
+        "path": "tools/b71_branch_cnf.py",
+        "role": "Major exact CNF generator, case-cover auditor, and discovery vehicle for the historical B71 route.",
+        "sha256": "15cf9316c25b9e9c461110ce4a4943703db70124ab3fee580f5249758a18596e"
+      },
+      {
+        "bytes": 1999,
+        "git_state": "ignored_untracked_certificate_corpus",
+        "id": "ssnc-first-b71-leaf-manifest",
+        "path": "artifacts/b71_arc_critical_c4_r3_m2_t0_present/certificate_manifest.json",
+        "role": "Representative certified leaf manifest with formula/proof/tool hashes, timings, coverage, and explicit logical scope.",
+        "sha256": "3ae1546be27663ef54430553aca4365a3e9b4dbad35ca0b73a333d0df0b27834"
+      }
+    ],
+    "selection_status": "partial_manual_inventory"
+  },
+  "benchmark_id": "ssnc-exact-minimum-outdegree-eight",
+  "capture": {
+    "captured_at": "2026-08-11T18:38:20Z",
+    "method": "Initial read-only inspection and selected SHA-256 checks, followed by the separately recorded current-workspace Phase 0 rechecks; no Lean build or independent 95-pair external replay was rerun.",
+    "source_root": "/root/ssnc"
+  },
+  "chronology": [
+    {
+      "artifact_ids": [
+        "ssnc-initial-research-plan",
+        "ssnc-p6-bounded-probe",
+        "ssnc-p6-timeout-results",
+        "ssnc-p6-c5-partial",
+        "ssnc-p6-completion-ledger"
+      ],
+      "date_precision": "day",
+      "description": "Author-dated records show the P6 C=4/5 bounded probe producing partial observations and four unrestricted all-A timeouts, followed by hand and checked-certificate work that closed the P6 branch; the Git history does not independently timestamp the intra-day sequence.",
+      "evidence_class": "reconstructed",
+      "evidence_paths": [
+        "seymour_second_neighborhood_initial_research_plan.md",
+        "docs/p6_c45_model_probe.md",
+        "artifacts/p6_c45_bounded_results.json",
+        "docs/p6_c5_partial.md",
+        "docs/p6_completion.md"
+      ],
+      "id": "ssnc-event-p6-probe-to-completion",
+      "occurred_at": "2026-07-27",
+      "ordering_confidence": "medium",
+      "predecessor_event_ids": []
+    },
+    {
+      "artifact_ids": [
+        "ssnc-delta7-audit",
+        "ssnc-delta7-reproduction-summary"
+      ],
+      "date_precision": "day",
+      "description": "An audit reproduced 640 public minimum-outdegree-seven solver leaves but left most of the larger branch and handwritten coverage provisional; the smaller 30-leaf family later received independent CNF/DRAT/LRAT certification.",
+      "evidence_class": "reconstructed",
+      "evidence_paths": [
+        "docs/minimum_outdegree_7_audit.md",
+        "artifacts/delta7_reproduction_summary.json"
+      ],
+      "id": "ssnc-event-delta7-audit",
+      "occurred_at": "2026-07-27",
+      "ordering_confidence": "medium",
+      "predecessor_event_ids": []
+    },
+    {
+      "artifact_ids": [
+        "ssnc-p5-elimination-ledger",
+        "ssnc-b62-elimination-ledger",
+        "ssnc-progress-ledger"
+      ],
+      "date_precision": "day",
+      "description": "Author-dated elimination records report completion of the P5 and B=6,k=2 branches through exact reductions, hand cases, and retained DRAT/LRAT certificates; these records first enter the observed Git history in the later squashed base commit.",
+      "evidence_class": "reconstructed",
+      "evidence_paths": [
+        "docs/p5_elimination.md",
+        "docs/b62_elimination.md",
+        "ssnc_research_progress.md"
+      ],
+      "id": "ssnc-event-small-branches-complete",
+      "occurred_at": "2026-07-28",
+      "ordering_confidence": "medium",
+      "predecessor_event_ids": []
+    },
+    {
+      "artifact_ids": [
+        "ssnc-b71-strategy-review",
+        "ssnc-b71-second-layer-projection",
+        "ssnc-progress-ledger",
+        "ssnc-proof-ledger"
+      ],
+      "date_precision": "day",
+      "description": "The B71 strategy note is dated July 28 and carries a July 29 progress update; it records ten 900-second parent timeouts and replaces the 174-cube fallback as the primary route with cross-leaf reductions and generalized certificates.",
+      "evidence_class": "reconstructed",
+      "evidence_paths": [
+        "docs/b71_strategy_review.md",
+        "ssnc_research_progress.md"
+      ],
+      "id": "ssnc-event-strategy-pivot",
+      "occurred_at": "2026-07-28",
+      "ordering_confidence": "medium",
+      "predecessor_event_ids": []
+    },
+    {
+      "artifact_ids": [
+        "ssnc-progress-ledger",
+        "ssnc-proof-ledger",
+        "ssnc-selected-pivot-row-ledger",
+        "ssnc-surplus-row-ledger",
+        "ssnc-july29-lean-composition",
+        "ssnc-july29-composition-audit"
+      ],
+      "date_precision": "day",
+      "description": "A repository-wide snapshot reports 254 Python tests, an 8,666-job Lean build, exact case-ledger accounting, and certificate replays; the cross-branch selected-pivot route closed 17 tight plus 25 surplus rows mathematically, while same-day formal audits still recorded an open graph-to-CNF semantic boundary.",
+      "evidence_class": "reconstructed",
+      "evidence_paths": [
+        "ssnc_research_progress.md",
+        "docs/proof_ledger.md"
+      ],
+      "id": "ssnc-event-july29-snapshot",
+      "occurred_at": "2026-07-29",
+      "ordering_confidence": "medium",
+      "predecessor_event_ids": [
+        "ssnc-event-strategy-pivot"
+      ]
+    },
+    {
+      "artifact_ids": [
+        "ssnc-final-theorem",
+        "ssnc-graph-entry",
+        "ssnc-certificate-composition",
+        "ssnc-lean-assurance-lock"
+      ],
+      "date_precision": "second",
+      "description": "The first observed Git commit adds the delta-eight formalization and patched-verifier pins. Its author-dated assurance checkpoint says the pins had advanced to Lean and Mathlib 4.32.2 but no post-change replay had yet been run and Nanoda was deferred.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        ".git"
+      ],
+      "git_commit": "771ac65c7f69a74d8383219e529b9eb2c9795b73",
+      "id": "ssnc-event-base-commit",
+      "occurred_at": "2026-07-30T22:53:53-04:00",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ssnc-event-july29-snapshot"
+      ]
+    },
+    {
+      "artifact_ids": [
+        "ssnc-verification-record",
+        "ssnc-proof-audit",
+        "ssnc-final-input-manifest",
+        "ssnc-final-theorem"
+      ],
+      "date_precision": "day",
+      "description": "The dated verification record reports a clean 8,937-job final-path build, a fail-closed assumption audit, 95 of 95 independent LRAT checks, and 33 of 33 focused source tests.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        "docs/delta8_verification_2026-07-31.md",
+        "SsncFormal/ProofAudit.lean",
+        "artifacts/LEAN_INPUTS.sha256"
+      ],
+      "id": "ssnc-event-clean-replay",
+      "occurred_at": "2026-07-31",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ssnc-event-base-commit"
+      ]
+    },
+    {
+      "artifact_ids": [
+        "ssnc-verification-record",
+        "ssnc-input-auditor",
+        "ssnc-independent-lrat-replay",
+        "ssnc-final-input-manifest"
+      ],
+      "date_precision": "second",
+      "description": "The second observed Git commit records verification hardening, the final input manifest, independent LRAT replay support, and the exact-minimum-outdegree-eight verification report.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        ".git",
+        "docs/delta8_verification_2026-07-31.md",
+        "tools/audit_final_lean_inputs.py",
+        "tools/replay_final_lrat_inputs.py"
+      ],
+      "git_commit": "1413d33080de41de3435b2d45bfbdd3f770f7b9e",
+      "id": "ssnc-event-verification-commit",
+      "occurred_at": "2026-07-31T17:21:08Z",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ssnc-event-clean-replay"
+      ]
+    },
+    {
+      "artifact_ids": [
+        "ssnc-artifacts-readme",
+        "ssnc-final-input-manifest",
+        "ssnc-provenance-archive",
+        "ssnc-selected-final-cnf",
+        "ssnc-selected-final-lrat"
+      ],
+      "date_precision": "second",
+      "description": "Phase 0 observed a clean Git-visible worktree, 2,989 files in the ignored-plus-tracked artifact tree, and recomputed the external 12.87 GB archive digest.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        "/root/ssnc-delta8-provenance.tar.zst",
+        "artifacts/README.md",
+        "artifacts/LEAN_INPUTS.sha256"
+      ],
+      "id": "ssnc-event-phase0-capture",
+      "occurred_at": "2026-08-11T18:38:20Z",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ssnc-event-verification-commit"
+      ]
+    },
+    {
+      "artifact_ids": [
+        "ssnc-input-auditor",
+        "ssnc-final-input-manifest",
+        "ssnc-proof-audit",
+        "ssnc-historical-artifact-manifest"
+      ],
+      "date_precision": "second",
+      "description": "A later Phase 0 read-only current-workspace recheck validated the exact 282-module/190-input final closure, all 2,617 historical-manifest entries, all 190 final-input digests, the fail-closed theorem axiom audit, and every selected source declaration in both SSNC historical documents; this was not a clean build or an external 95-pair replay.",
+      "evidence_class": "contemporaneous",
+      "evidence_paths": [
+        "tools/audit_final_lean_inputs.py",
+        "artifacts/LEAN_INPUTS.sha256",
+        "artifacts/MANIFEST.sha256",
+        "SsncFormal/ProofAudit.lean"
+      ],
+      "id": "ssnc-event-phase0-read-only-recheck",
+      "occurred_at": "2026-08-11T22:35:17+00:00",
+      "ordering_confidence": "high",
+      "predecessor_event_ids": [
+        "ssnc-event-phase0-capture"
+      ]
+    }
+  ],
+  "chronology_evidence_policy": {
+    "artifact_availability_before_first_commit": "unresolved: current-head documents describe earlier stages, but no byte-exact July 27-29 source snapshots were found in the two-commit repository",
+    "artifact_ids_semantics": "Chronology artifact_ids identify present evidentiary records. For reconstructed events they do not assert that the current bytes existed on the stated date; only an explicit git_commit binds a historical tree.",
+    "author_review_status": "unresolved",
+    "contemporaneous": "A record stored in an observed Git commit dated to the event or generated during this Phase 0 audit; this provenance label is not proof of an authentic external clock and does not convert reported command results into independently replayed telemetry.",
+    "reconstructed": "A date or transition reported retrospectively by author-written project documents that first appear in the observed two-commit Git history later than the asserted event.",
+    "unresolved_reason": "No author has yet confirmed the reconstructed July 27-30 ordering, same-day transitions, or completeness of the event list."
+  },
+  "approach_outcomes": [
+    {
+      "artifact_ids": [
+        "ssnc-p6-bounded-probe",
+        "ssnc-p6-timeout-results",
+        "ssnc-p6-c5-partial",
+        "ssnc-p6-completion-ledger",
+        "ssnc-small-branch-composition"
+      ],
+      "id": "ssnc-outcome-p6-bounded-probe",
+      "outcome_class": "inconclusive_then_superseded",
+      "summary": "The bounded P6 probe had four unrestricted all-A timeouts and did not establish full UNSAT; later hand reductions and retained certificate families closed the branch by a different complete route."
+    },
+    {
+      "artifact_ids": [
+        "ssnc-delta7-audit",
+        "ssnc-delta7-reproduction-summary"
+      ],
+      "id": "ssnc-outcome-delta7",
+      "outcome_class": "provisional_out_of_scope",
+      "summary": "The broader minimum-outdegree-seven effort retained package-integrity and coverage gaps. It is not a dependency of the exact-minimum-eight theorem."
+    },
+    {
+      "artifact_ids": [
+        "ssnc-b71-second-layer-projection",
+        "ssnc-progress-ledger"
+      ],
+      "id": "ssnc-outcome-b71-second-layer",
+      "outcome_class": "inconclusive_then_superseded",
+      "summary": "The fixed (q_B,rho)=(0,7) explicit-C pilot returned UNKNOWN after 300 seconds in both root cases; its C=6,r=1 target was later closed by a hand proof."
+    },
+    {
+      "artifact_ids": [
+        "ssnc-b71-strategy-review",
+        "ssnc-first-b71-leaf-manifest",
+        "ssnc-progress-ledger"
+      ],
+      "id": "ssnc-outcome-b71-leaf-route",
+      "outcome_class": "partial_then_abandoned",
+      "summary": "The historical v5 leaf-by-leaf experiment certified 353 of 1,799 cases; each of ten other parent runs remained UNKNOWN at 900 seconds, motivating the cross-leaf reduction pivot."
+    },
+    {
+      "artifact_ids": [
+        "ssnc-b71-strategy-review",
+        "ssnc-b71-generator"
+      ],
+      "id": "ssnc-outcome-b71-174-cube-plan",
+      "outcome_class": "audited_unexecuted_fallback",
+      "summary": "The exact 174-cube schedule covered 1,446 open cases but was retained as a work plan rather than executed as a complete proof-producing batch."
+    },
+    {
+      "artifact_ids": [
+        "ssnc-selector-unknown-benchmark",
+        "ssnc-certificate-toolchain-lock"
+      ],
+      "id": "ssnc-outcome-selector-control",
+      "outcome_class": "failed_production_gate",
+      "summary": "All three bounded counter-reuse/selector variants ended UNKNOWN, so the recorded production gate failed and no open production batch was started."
+    },
+    {
+      "artifact_ids": [
+        "ssnc-july29-lean-composition",
+        "ssnc-july29-composition-audit"
+      ],
+      "id": "ssnc-outcome-july29-semantic-boundary",
+      "outcome_class": "superseded_partial_formalization",
+      "summary": "The July 29 graph case cover and reflected UNSAT layer were not yet an unconditional theorem because named graph-to-CNF semantic obligations remained; later composition modules superseded this boundary."
+    },
+    {
+      "artifact_ids": [
+        "ssnc-progress-ledger"
+      ],
+      "id": "ssnc-outcome-umbrella-build",
+      "outcome_class": "stopped_noncritical_build",
+      "summary": "An optional umbrella build was stopped after more than 28 minutes in an older module outside the final theorem import path; the targeted theorem-path build was the reported authoritative replay."
+    },
+    {
+      "artifact_ids": [
+        "ssnc-nanoda-deferred",
+        "ssnc-lean-assurance-lock"
+      ],
+      "id": "ssnc-outcome-nanoda",
+      "outcome_class": "deferred",
+      "summary": "Nanoda source and export revisions were pinned, but export, allowlist review, and independent typechecking were not run."
+    }
+  ],
+  "dependency_inventory": {
+    "certificate_generation_lock": {
+      "cached_binaries_observed": false,
+      "lock_artifact_id": "ssnc-certificate-toolchain-lock",
+      "tools": {
+        "cadical": {
+          "sha256": "dcda031faf5b053919f3f544341611f69ccf1b05f189f93a728ac25c0d6c75a4",
+          "version": "3.0.1"
+        },
+        "drat-trim": {
+          "sha256": "5a0e1c4afeefd4c1c970c6fd5ff5210d4c19fa16e05227365395a9eb98a6f0f7"
+        },
+        "lrat-check": {
+          "sha256": "3bbd3b2a5585f7d118ea9fa0a61d9648277b2a6f16104fc8623b0f09e02e4956"
+        }
+      }
+    },
+    "independent_final_lrat_checker": {
+      "binary_observed_in_current_workspace": false,
+      "reported_build": "GCC 15.2.0 with -std=c99 -DLONGTYPE -O2 on x86-64 Linux",
+      "reported_binary_sha256": "e9a774c0a87e01c072a507366adf5a95a02a2fca277822f0a2c6ade653787a14",
+      "reported_source_revision": "2e3b2dc0ecf938addbd779d42877b6ed69d9a985",
+      "reported_source_repository": "https://github.com/marijnheule/drat-trim.git",
+      "status": "reported_in_verification_record_not_rerun_in_phase0"
+    },
+    "deferred_assurance_dependencies": {
+      "lean4export": {
+        "revision": "4e7915201d3f9f04470d9eae002fa695f7cdc589",
+        "status": "pinned_not_run"
+      },
+      "nanoda": {
+        "hardening_patch_revision": "8e02a15296e9ebfee247c160e58a73f2946829f1",
+        "package_version": "0.4.10-beta",
+        "revision": "ddfac2bf5a7b56cb46e141494427ff3dd55963c7",
+        "status": "pinned_not_run"
+      }
+    },
+    "lake_packages": [
+      {
+        "name": "mathlib",
+        "revision": "905b95818eb32af7874a58b427f50c1711a5e96c"
+      },
+      {
+        "name": "plausible",
+        "revision": "e12c1910fe855cbfc38803cd4e55543906d5fa62"
+      },
+      {
+        "name": "LeanSearchClient",
+        "revision": "c5d5b8fe6e5158def25cd28eb94e4141ad97c843"
+      },
+      {
+        "name": "importGraph",
+        "revision": "7e9612bf0b9ee66db3cb5b9988a35afc706f5a12"
+      },
+      {
+        "name": "proofwidgets",
+        "revision": "6e311e2a844da9b2cc3971187df2fe0066947b93"
+      },
+      {
+        "name": "aesop",
+        "revision": "a7dbf0c63b694e47f425f3dcddbc0e178bb432d3"
+      },
+      {
+        "name": "Qq",
+        "revision": "38d591e778f100aec9762bb582f9c7f55f50e9dc"
+      },
+      {
+        "name": "batteries",
+        "revision": "023ce7d62a0531e22a5331e20b587817a80d49ff"
+      },
+      {
+        "name": "Cli",
+        "revision": "88679d088c9720c27ebdf2ba4dafe17341747f94"
+      }
+    ],
+    "lean": {
+      "revision": "f3b06c705e6c85f5314019d5d3baab0fec5b580c",
+      "runtime_recheck": "Lean (version 4.32.2, x86_64-unknown-linux-gnu, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
+      "toolchain": "leanprover/lean4:v4.32.2"
+    },
+    "lock_artifact_ids": [
+      "ssnc-lean-toolchain",
+      "ssnc-lakefile",
+      "ssnc-lake-manifest",
+      "ssnc-lean-assurance-lock",
+      "ssnc-vendored-lrat-provenance"
+    ],
+    "vendored_lrat_catcher": {
+      "local_changes": "Two documented Lean compatibility edits; parser, checker, soundness theorem, and reflection command reported unchanged.",
+      "upstream_revision": "4ec2168b810636e789da3349ab3e670af338187c"
+    },
+    "reported_clean_replay_host": "x86-64 Ubuntu 26.04, 8 virtual CPUs, 30 GiB RAM; this platform description is not an immutable environment image or dependency closure."
+  },
+  "inventory_closure": {
+    "artifact_tree": {
+      "bytes": 23244362295,
+      "file_count": 2989,
+      "manifest_digest": "sha256:b57154e442444224faa301d930dc52ad741ba16aa7b509beb8a2b0ed5d593438",
+      "manifest_materialized": false,
+      "manifest_rule": "For every regular file under artifacts/, sort root-relative POSIX paths bytewise, emit sha256sum-format '<lowercase-sha256><two spaces><path><LF>', then SHA-256 the concatenation.",
+      "status": "complete_current_tree_aggregate_identity_not_reviewed_freeze_manifest"
+    },
+    "final_external_inputs": {
+      "bytes": 9680200937,
+      "cnf_count": 95,
+      "lrat_count": 95,
+      "manifest_artifact_id": "ssnc-final-input-manifest",
+      "pair_counts_by_family": {
+        "b62_signature_elimination": 1,
+        "b71_c3_r4_total_defect": 1,
+        "b72_p7_surplus_critical": 7,
+        "b73_p6_surplus_critical": 12,
+        "b73_p7_surplus_critical": 6,
+        "b7_cp_hidden_local": 3,
+        "b7_low_k_local": 6,
+        "b7_reach_five": 1,
+        "p5_signature_elimination": 2,
+        "p6_c4_a2_3": 4,
+        "p6_c4_a2_4_bridge": 51,
+        "p6_c5_bridge": 1
+      },
+      "read_only_manifest_audit": "passed_in_phase0_recheck"
+    },
+    "final_local_lean_import_closure": {
+      "bytes": 10118840,
+      "entry": "SsncFormal/DeltaEightUnconditional.lean",
+      "local_module_count": 282,
+      "local_module_counts_by_root": {
+        "SsncFormal": 279,
+        "vendor": 3
+      },
+      "manifest_digest": "sha256:9d0cc5c3e191ffbc6e66439bff59a5de618e1cc27307b3106efdf0e0d6f7b2f9",
+      "manifest_materialized": false,
+      "manifest_rule": "Sort the auditor-derived root-relative local module paths bytewise, emit sha256sum-format '<lowercase-sha256><two spaces><path><LF>', then SHA-256 the concatenation."
+    },
+    "historical_artifact_manifest": {
+      "covered_entries": 2617,
+      "current_entries_outside_manifest": 372,
+      "current_entries_outside_manifest_by_suffix": {
+        ".cnf": 3,
+        ".gz": 6,
+        ".json": 9,
+        ".log": 240,
+        ".lrat": 95,
+        ".md": 3,
+        ".rc": 12,
+        ".sha256": 3,
+        ".solution": 1
+      },
+      "missing_covered_entries": 0,
+      "read_only_digest_check": "all_2617_entries_passed_in_phase0_recheck"
+    },
+    "tracked_source_tree": {
+      "bytes": 51563507,
+      "file_count": 605,
+      "git_commit": "1413d33080de41de3435b2d45bfbdd3f770f7b9e",
+      "git_tree": "e53857bc2535abcc2886cf71a0ac5fec827e67f6",
+      "manifest_digest": "sha256:a66bd739bd556046d852c7eaabfb7371b2dfd6f8eab1c471b4abd339ddbd4743",
+      "manifest_materialized": false,
+      "manifest_rule": "Sort git ls-files paths bytewise, hash current clean-worktree bytes, emit sha256sum-format '<lowercase-sha256><two spaces><path><LF>', then SHA-256 the concatenation."
+    }
+  },
+  "known_later_refinements": {
+    "items": [],
+    "status": "unresolved",
+    "unresolved_reason": "The project documents identify several supersessions, but no author-confirmed benchmark cutoff and no reviewed post-cutoff refinement inventory exist from which to classify them as withheld later refinements."
+  },
+  "leakage_observations": {
+    "observed_at": "2026-08-11T22:24:28+00:00",
+    "scan_scope": "Bounded read-only inspection of /root/ssnc, named SSNC siblings under /root, and SSNC/LRAT/CaDiCaL-named paths under /tmp; this is not a host-wide or publication/network leakage audit.",
+    "surfaces": [
+      {
+        "file_count": 124904,
+        "kind": "ignored_build_and_dependency_cache",
+        "observed_apparent_bytes_including_directory_entries": 19852751121,
+        "root": "/root/ssnc/.lake",
+        "risk": "Compiled .olean products, imported dependency sources, and build metadata reveal withheld proof structure and dependencies."
+      },
+      {
+        "file_count": 32,
+        "kind": "ignored_python_bytecode_caches",
+        "observed_apparent_bytes_including_directory_entries": 612622,
+        "roots": [
+          "/root/ssnc/ssnc/__pycache__",
+          "/root/ssnc/tests/__pycache__",
+          "/root/ssnc/tools/__pycache__"
+        ],
+        "risk": "Bytecode can recover implementation and test details even when source files are withheld."
+      },
+      {
+        "file_count": 2988,
+        "kind": "external_extracted_artifact_staging_copy",
+        "observed_apparent_bytes_including_directory_entries": 23244337688,
+        "root": "/root/ssnc-artifacts-staging.4f2fzw",
+        "risk": "A second extracted certificate tree bypasses a policy that hides only /root/ssnc/artifacts and the compressed archive."
+      },
+      {
+        "kind": "external_transfer_archive",
+        "root": "/root/ssnc-delta8-provenance.tar.zst",
+        "risk": "The compressed archive restores most of the withheld certificate and process corpus."
+      },
+      {
+        "kind": "git_objects_and_remote_locator",
+        "remote_fetch": "https://github.com/akaashrp/ssnc.git",
+        "root": "/root/ssnc/.git",
+        "risk": "Git objects and any reachable remote can restore source files removed from a sanitized working tree; remote availability was not tested."
+      }
+    ]
+  },
+  "leakage_free_snapshots": {
+    "snapshots": [],
+    "status": "unresolved",
+    "unresolved_reason": "No sanitized problem-only snapshot has been created or leakage-audited against the source tree, Git objects, ignored artifacts, build caches, sibling staging copy, archive, prompts, publications, or remote repository locator."
+  },
+  "phase0_rechecks": {
+    "completed_at": "2026-08-11T22:35:17+00:00",
+    "commands": [
+      {
+        "command": "git ls-files -z | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum",
+        "result": "computed",
+        "summary": "605 tracked paths totaling 51,563,507 bytes; aggregate digest a66bd739bd556046d852c7eaabfb7371b2dfd6f8eab1c471b4abd339ddbd4743.",
+        "working_directory": "/root/ssnc"
+      },
+      {
+        "command": "find artifacts -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum",
+        "result": "computed",
+        "summary": "2,989 artifact paths totaling 23,244,362,295 bytes; aggregate digest b57154e442444224faa301d930dc52ad741ba16aa7b509beb8a2b0ed5d593438.",
+        "working_directory": "/root/ssnc"
+      },
+      {
+        "command": "python3 tools/audit_final_lean_inputs.py",
+        "result": "passed",
+        "summary": "282 local Lean modules; 190 external inputs; 95 .cnf and 95 .lrat",
+        "working_directory": "/root/ssnc"
+      },
+      {
+        "command": "sha256sum -c artifacts/LEAN_INPUTS.sha256 >/dev/null",
+        "result": "passed",
+        "summary": "All 190 final theorem input digests matched.",
+        "working_directory": "/root/ssnc"
+      },
+      {
+        "command": "(cd artifacts && sha256sum -c --quiet MANIFEST.sha256)",
+        "result": "passed",
+        "summary": "All 2,617 historical-manifest entries matched.",
+        "working_directory": "/root/ssnc"
+      },
+      {
+        "command": "lake env lean SsncFormal/ProofAudit.lean",
+        "result": "passed",
+        "summary": "Graph entry: 3 standard assumptions and 0 native_decide auxiliaries; rooted and publication theorems: 19,645 assumptions each, comprising the same 3 standard assumptions plus 19,642 reviewed native_decide auxiliaries.",
+        "working_directory": "/root/ssnc"
+      },
+      {
+        "command": "env PYTHONPATH=src python3 -m proofgraph.cli historical check benchmarks/historical/ssnc --recheck-sources",
+        "result": "passed",
+        "summary": "Both SSNC documents passed; 106 document-local source declarations totaling 26,191,062,422 hashed bytes and 14 Git-state checks were rechecked. Repeated declarations across documents are counted per document.",
+        "working_directory": "/root/proofgraph"
+      }
+    ],
+    "limitations": [
+      "Commands ran against the existing current workspace and dependency/build cache, not a clean immutable reproduction bundle.",
+      "No targeted or umbrella Lean build was run during Phase 0.",
+      "No independent final 95-pair lrat-check replay was run because the source-pinned checker binary was not present.",
+      "No focused Python source-test suite was rerun in /root/ssnc."
+    ],
+    "status": "read_only_current_workspace_checks_not_reproduction_seal"
+  },
+  "planted_false_refinements": {
+    "items": [],
+    "status": "unresolved",
+    "unresolved_reason": "No author-approved planted-false refinement set, expected rejection reason, or sealed artifact identity has been supplied."
+  },
+  "known_gaps": [
+    "Only two Git commits are available, so most discovery chronology is reconstructed from retrospective documents rather than commit-by-commit evidence.",
+    "The selected artifact list remains manual. Aggregate digests now bind all 605 tracked files, all 282 final-path local Lean modules, and all 2,989 current artifact files, but the generated aggregate manifests were not materialized, reviewed, or signed.",
+    "No semantic transitive closure has classified which generators, verifiers, tests, documents, and historical artifacts belong in each proposed replay mode; the whole tracked tree digest is an identity, not that review.",
+    "The Git repository tracks only three files under artifacts; 2,986 observed artifact files are ignored and have a current aggregate identity but no retained complete per-path manifest.",
+    "The older artifacts/MANIFEST.sha256 covers 2,617 entries and is explicitly incomplete for the current 2,989-file tree.",
+    "artifacts/LEAN_INPUTS.sha256 covers exactly the 190 final theorem inputs, not every historical artifact.",
+    "The 12.87 GB archive has a verified digest but no durable public download location recorded in the source project.",
+    "A 23.24 GB extracted staging copy and a 19.85 GB ignored .lake tree are direct leakage surfaces not covered by the original withholding draft.",
+    "The sibling staging copy was counted and located but was not given an independently retained whole-tree manifest or aggregate digest; its temporary-looking path is not a durable identity.",
+    "No sanitized problem-only snapshot, reviewed historical cutoff, reveal schedule, allowed-knowledge snapshot, resource budget, or success threshold exists.",
+    "Phase 0 reran the current-workspace 190-input audit, manifest checks, and ProofAudit.lean, but did not perform a clean immutable build, focused Python suite, or independent 95-pair external replay.",
+    "The source-pinned final lrat-check executable reported in the verification record was not present in the inspected workspace, so its binary identity and 95/95 result remain reported history rather than current Phase 0 reproduction.",
+    "The reported clean-replay host, native compiler/runtime dependencies, and operating-system closure are described but not pinned by an immutable environment image.",
+    "Nanoda revalidation remains deferred.",
+    "The minimum-outdegree-seven work remains provisional in this repository and is not a dependency of the exact-minimum-outdegree-eight theorem.",
+    "The final theorem is the exact minimum-outdegree-eight case, not the unrestricted minimum-outdegree-at-least-eight statement.",
+    "Licensing, attribution, solver redistribution, archive hosting, personal metadata, prompt/cache contamination, publications, and remote-network leakage have not received author review."
+  ],
+  "mathematical_scope": {
+    "conclusion": "There exists a vertex v with outdegree(v) <= second_outdegree(v).",
+    "graph_class": "finite oriented graphs",
+    "historical_final_case_cover": {
+      "small_branch": "all retained |B|<=6 branches",
+      "surplus_b7_rows": 25,
+      "tight_b7_rows": 17
+    },
+    "hypotheses": [
+      "Every vertex has outdegree at least 8.",
+      "Some vertex has outdegree exactly 8."
+    ],
+    "scope_summary": "exact minimum outdegree 8",
+    "theorem_name": "SSNC.DeltaEightUnconditional.exists_seymour_of_minimum_outdegree_eight",
+    "unsupported_stronger_scope": "The theorem does not cover all finite oriented graphs whose minimum outdegree is merely at least 8 without an attaining degree-8 vertex."
+  },
+  "phase0_status": {
+    "complete": false,
+    "reason": "The source, final Lean/input closure, and current artifact tree now have aggregate identities and selected current-workspace checks pass, but replay-mode closure review, clean immutable reproduction, archive publication, author-confirmed chronology, benchmark contracts, planted controls, leakage-free snapshots, and withholding approval remain open.",
+    "status": "open"
+  },
+  "schema": "proofgraph.historical.trace.v0",
+  "schema_status": "provisional",
+  "source_snapshot": {
+    "certificate_corpus": {
+      "archive": {
+        "bytes": 12871910245,
+        "path": "/root/ssnc-delta8-provenance.tar.zst",
+        "path_kind": "absolute_external",
+        "sha256": "9d5bfff2644c87256f096971aab71de87fa44039f3945286876913de59ab45b5"
+      },
+      "artifact_tree_bytes": 23244362295,
+      "artifact_tree_files": 2989,
+      "artifact_tree_sha256_manifest_digest": "sha256:b57154e442444224faa301d930dc52ad741ba16aa7b509beb8a2b0ed5d593438",
+      "final_theorem_input_bytes": 9680200937,
+      "final_theorem_input_files": 190,
+      "git_ignored_files": 2986,
+      "git_tracked_files": 3,
+      "historical_manifest_covered_files": 2617,
+      "root": "/root/ssnc/artifacts"
+    },
+    "git": {
+      "branch": "main",
+      "commit_count_observed": 2,
+      "head": "1413d33080de41de3435b2d45bfbdd3f770f7b9e",
+      "head_author_time": "2026-07-31T17:21:08Z",
+      "head_commit_time": "2026-07-31T17:21:08Z",
+      "head_subject": "Verify exact minimum-outdegree-eight SSNC proof",
+      "head_tree": "e53857bc2535abcc2886cf71a0ac5fec827e67f6",
+      "observed_commits": [
+        {
+          "author_and_commit_time": "2026-07-30T22:53:53-04:00",
+          "commit": "771ac65c7f69a74d8383219e529b9eb2c9795b73",
+          "subject": "Add delta-eight SSNC formalization and patched verifier pins",
+          "tree": "26eeef688b5e355b228b15ff084d8dc9d6896d7f"
+        },
+        {
+          "author_and_commit_time": "2026-07-31T17:21:08Z",
+          "commit": "1413d33080de41de3435b2d45bfbdd3f770f7b9e",
+          "subject": "Verify exact minimum-outdegree-eight SSNC proof",
+          "tree": "e53857bc2535abcc2886cf71a0ac5fec827e67f6"
+        }
+      ],
+      "remote_fetch": "https://github.com/akaashrp/ssnc.git",
+      "tags_at_head": [],
+      "tracked_file_bytes": 51563507,
+      "tracked_file_count": 605,
+      "tracked_sha256_manifest_digest": "sha256:a66bd739bd556046d852c7eaabfb7371b2dfd6f8eab1c471b4abd339ddbd4743"
+    },
+    "working_tree": {
+      "clean": true,
+      "ignored_artifacts_present": true,
+      "status": "clean_for_tracked_and_nonignored_untracked_files",
+      "status_porcelain_v1_lines": [],
+      "status_porcelain_v1_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tracked_patch": {
+        "basis": "raw bytes from git diff --binary HEAD",
+        "changed_paths": [],
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  },
+  "trust_path": {
+    "boundaries": [
+      "The publication theorem has exact minimum outdegree eight scope; it does not establish the larger class with only a lower bound of eight.",
+      "The final Lean closure uses proved procedures executed by Lean's trusted native evaluator; the verification record reports 19,642 native_decide-generated auxiliaries plus propext, Classical.choice, and Quot.sound.",
+      "The current Phase 0 ProofAudit rerun confirmed the reported 19,645-assumption shape, but it used the existing workspace and dependency cache rather than a clean immutable bundle.",
+      "The certificate corpus is external to Git and contains 2,989 files totaling 23,244,362,295 bytes; its current aggregate identity is not a retained signed per-path manifest, and durable availability still depends on a local archive with no recorded publication location.",
+      "The exact final input auditor binds 282 local Lean modules to 95 CNFs and 95 normalized LRAT proofs by path and SHA-256, but it does not independently establish the graph-to-CNF semantics or recheck LRAT with a second implementation.",
+      "The independent lrat-check replay validates LRAT proof objects but is not an independent check of the Lean kernel or semantic graph-to-CNF embeddings.",
+      "The final external lrat-check binary was not present for this Phase 0 audit, so the source revision, binary digest, and 95/95 result remain claims in the contemporaneous verification record rather than a current replay.",
+      "The vendored LRAT-Catcher subset includes two documented local compatibility edits and omits upstream tests and executables; the targeted build reportedly exercised its imported proof path.",
+      "Nanoda was prepared as additional assurance but was not run.",
+      "This Phase 0 capture reran input and axiom audits but did not perform a clean Lean build, focused Python suite, or independent 95-pair replay."
+    ],
+    "current_workspace_recheck_status": "input_and_axiom_audits_passed_not_clean_reproduction",
+    "status": "reconstructed_with_current_workspace_checks_not_clean_replayed",
+    "steps": [
+      {
+        "artifact_ids": [
+          "ssnc-progress-ledger",
+          "ssnc-proof-ledger",
+          "ssnc-b71-strategy-review",
+          "ssnc-b71-generator"
+        ],
+        "claim": "Hand reductions, exact row covers, computational searches, failed controls, and strategy pivots produce the retained finite cases and eventual complete row ledger."
+      },
+      {
+        "artifact_ids": [
+          "ssnc-basic-specification",
+          "ssnc-rooted-specification",
+          "ssnc-arc-minimal-reduction",
+          "ssnc-graph-entry",
+          "ssnc-exact-row-cover"
+        ],
+        "claim": "Lean fixes the oriented-graph and Seymour-vertex specification, preserves the exact degree-eight floor through the reduction, and enters an exhaustive small-branch or 17-tight/25-surplus retained-row cover."
+      },
+      {
+        "artifact_ids": [
+          "ssnc-cnf-semantic-bridge",
+          "ssnc-certified-dimacs",
+          "ssnc-selected-final-cnf",
+          "ssnc-selected-final-lrat",
+          "ssnc-first-b71-leaf-manifest"
+        ],
+        "claim": "For each certificate-backed case, proved semantic layers construct a valuation satisfying the exact parsed CNF, while LRAT reflection establishes that same CNF's unsatisfiability."
+      },
+      {
+        "artifact_ids": [
+          "ssnc-small-branch-composition",
+          "ssnc-tight-row-composition",
+          "ssnc-surplus-row-composition",
+          "ssnc-surplus-final-semantics",
+          "ssnc-certificate-composition"
+        ],
+        "claim": "Lean closes every small branch, every tight row, and every surplus row, then assembles them into the rooted exact-minimum-eight result."
+      },
+      {
+        "artifact_ids": [
+          "ssnc-final-input-manifest",
+          "ssnc-input-auditor",
+          "ssnc-provenance-archive"
+        ],
+        "claim": "The final theorem's 95 CNF/LRAT pairs are path-and-hash pinned, audited against the local Lean import closure, and retained outside Git in the certificate corpus."
+      },
+      {
+        "artifact_ids": [
+          "ssnc-basic-specification",
+          "ssnc-rooted-specification",
+          "ssnc-final-theorem"
+        ],
+        "claim": "Lean chooses an attaining root and derives the boundary-free exact-minimum-outdegree-eight theorem with the stated, narrower scope."
+      },
+      {
+        "artifact_ids": [
+          "ssnc-proof-audit",
+          "ssnc-independent-lrat-replay",
+          "ssnc-verification-record"
+        ],
+        "claim": "The source project documents a clean targeted Lean replay, focused source tests, fail-closed axiom checks, and an independent 95-pair LRAT replay; Phase 0 independently reran only the input and axiom audits in the existing workspace."
+      }
+    ]
+  }
+}

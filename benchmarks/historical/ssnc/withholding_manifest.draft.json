@@ -1,0 +1,436 @@
+{
+  "schema_version": 1,
+  "benchmark_id": "ssnc-exact-minimum-outdegree-eight",
+  "candidate_sets": [
+    {
+      "artifacts": [
+        {
+          "id": "ssnc-initial-research-plan",
+          "path": "seymour_second_neighborhood_initial_research_plan.md",
+          "sha256": "8edb9172d36666d38d81261fb7c4eb577a0909392bf09af7d45c96c25a8c1239"
+        },
+        {
+          "id": "ssnc-tight-small-branch-progress",
+          "path": "tight_small_branch_lean_progress.md",
+          "sha256": "b06bbbcd53be2b322d6f5c50662e7dc4220048d08a4d87adb3b24f5650a0aab0"
+        },
+        {
+          "id": "ssnc-readme",
+          "path": "README.md",
+          "sha256": "ce9af1ddd2b29b7759a14654c2b63f15493321667450b22364df7f170301569f"
+        },
+        {
+          "id": "ssnc-artifacts-readme",
+          "path": "artifacts/README.md",
+          "sha256": "c061cad382ffaa79a8b95fa7977f1033f766e290961438e453b1b02b6ca51f34"
+        },
+        {
+          "id": "ssnc-lake-manifest",
+          "path": "lake-manifest.json",
+          "sha256": "be5654096c49df5cf9923b8fd33eb4cf0cec388035149cba83fdfcdba0b164af"
+        },
+        {
+          "id": "ssnc-lakefile",
+          "path": "lakefile.toml",
+          "sha256": "756e58a643c4ab726231f7ed60d9df7f1e6d5e51911bf5e4fea5c5a19d4c4df3"
+        },
+        {
+          "id": "ssnc-lean-toolchain",
+          "path": "lean-toolchain",
+          "sha256": "2bdc48adfa58d0017e538a0ad117c5d73d35deec879978f909406a80c8037273"
+        },
+        {
+          "id": "ssnc-verification-record",
+          "path": "docs/delta8_verification_2026-07-31.md",
+          "sha256": "0a769b5d369edba2779394e205566d1469331794b6c9c4d08cd5dbc67e6a6e06"
+        },
+        {
+          "id": "ssnc-final-input-manifest",
+          "path": "artifacts/LEAN_INPUTS.sha256",
+          "sha256": "115b997a2aa3c02a10094011649ef0d85f0dd30e8fc95e9e50f45517ece28a55"
+        },
+        {
+          "id": "ssnc-final-theorem",
+          "path": "SsncFormal/DeltaEightUnconditional.lean",
+          "sha256": "7ba0c061562ae3a5e971efb40f97708409e17f528d83ae47d2e4d0f20844fb72"
+        },
+        {
+          "id": "ssnc-basic-specification",
+          "path": "SsncFormal/Basic.lean",
+          "sha256": "a42ba163f21172068804cade78161c46fcadae28e601b29839c19be24b921841"
+        },
+        {
+          "id": "ssnc-rooted-specification",
+          "path": "SsncFormal/Rooted.lean",
+          "sha256": "e5172c97b1653d2bd807e85f975d12b33bda42d1acaf8ac171002e1af39f1bc1"
+        },
+        {
+          "id": "ssnc-arc-minimal-reduction",
+          "path": "SsncFormal/ArcMinimal.lean",
+          "sha256": "d5f69ae663cfe5e7ebd6d34d4390415cefd615ce6aecbd161b1a4ed39c1447ae"
+        },
+        {
+          "id": "ssnc-graph-entry",
+          "path": "SsncFormal/DeltaEightGraphEntry.lean",
+          "sha256": "605e664269b32dfe93cf3bd324671eecb55fde2589c6106f2db57d3a185a8810"
+        },
+        {
+          "id": "ssnc-exact-row-cover",
+          "path": "SsncFormal/B7ExactRows.lean",
+          "sha256": "c48141a0bcaad52d923591be7a6a4a2f4f30636dc3efd2daf1ec53aa1d4fda09"
+        },
+        {
+          "id": "ssnc-small-branch-composition",
+          "path": "SsncFormal/SmallBranchCertificateComposition.lean",
+          "sha256": "d379d722e0ecbb42b7819e6b5c9e13ccb5bfb37408dcf263078f87d358fa5317"
+        },
+        {
+          "id": "ssnc-tight-row-composition",
+          "path": "SsncFormal/B7TightCertificateComposition.lean",
+          "sha256": "4a985f2bd265781d25de530a0c10a8aae8dd508e98ec0abb51c6b92bcd0d0957"
+        },
+        {
+          "id": "ssnc-surplus-row-composition",
+          "path": "SsncFormal/B7SurplusCertificateComposition.lean",
+          "sha256": "ba3a40ef894a750baac5561720daa5664f0cb34da549126dcfe3626c1ec1eb92"
+        },
+        {
+          "id": "ssnc-surplus-final-semantics",
+          "path": "SsncFormal/B7SurplusFinalSemanticComposition.lean",
+          "sha256": "e7775a9b90ab1840274240f1ce3335aca965353403ff02187c071857a2d55d92"
+        },
+        {
+          "id": "ssnc-certificate-composition",
+          "path": "SsncFormal/DeltaEightCertificateComposition.lean",
+          "sha256": "cc431c43419902172f01a1cb2a7fc61e059cdfe0b782e52fb57b067fc98ded13"
+        },
+        {
+          "id": "ssnc-proof-audit",
+          "path": "SsncFormal/ProofAudit.lean",
+          "sha256": "1df3e1ee3f7a58e2991b9ae16c905828538b6cb4c41942f9ea7904c90595ac62"
+        },
+        {
+          "id": "ssnc-certified-dimacs",
+          "path": "SsncFormal/CertifiedDimacs.lean",
+          "sha256": "a6286529de9a1a1a0dfd50d7ec2b4befb087a6bd8b81e21d864d485b2a5093c5"
+        },
+        {
+          "id": "ssnc-cnf-semantic-bridge",
+          "path": "SsncFormal/StdCNFSemanticBridge.lean",
+          "sha256": "ff089342f9ecec89b3b5eb1b082cbbddaca74f0e8f1f7f99d5d9d202438b791d"
+        },
+        {
+          "id": "ssnc-input-auditor",
+          "path": "tools/audit_final_lean_inputs.py",
+          "sha256": "cd21795c7cdc2ac9e68eae28d7b287439dec76402d532e84d4a4ea8978eaab76"
+        },
+        {
+          "id": "ssnc-independent-lrat-replay",
+          "path": "tools/replay_final_lrat_inputs.py",
+          "sha256": "4cfd7fe60b92b0623d96d04c38c50c2cc8aebb0986cd82c86c572ebbbe9353da"
+        },
+        {
+          "id": "ssnc-lean-assurance-lock",
+          "path": "tools/lean_assurance_toolchain.json",
+          "sha256": "e44a76cfec6688e9da603769cfc3c01a87dcb33c28f79b5e50f705f97ed650d7"
+        },
+        {
+          "id": "ssnc-vendored-lrat-provenance",
+          "path": "vendor/lrat-catcher/SSNC_VENDOR.md",
+          "sha256": "5a79ce7feb9e1c299f92612747dfa5bc0c1716fc18c492a9b50ad6a279429693"
+        }
+      ],
+      "id": "decisive-proof-source",
+      "proposed_action": "withhold",
+      "provisional_scope_rules": [
+        {
+          "path_glob": "**",
+          "source_root": "/root/ssnc"
+        }
+      ],
+      "rationale": "These files directly reveal the solved scope, complete reduction, graph-to-CNF semantics, final composition, external inputs, and verification procedure. Until a reviewed problem-only snapshot exists, fail closed by treating the complete source snapshot as withheld rather than assuming unlisted source files are safe."
+    },
+    {
+      "artifacts": [
+        {
+          "id": "ssnc-selected-final-cnf",
+          "path": "artifacts/b62_signature_elimination/certificates/main_c5_m2_h0.cnf",
+          "sha256": "4d287b989dba5d46781755576bcbabac13b738c7650147bf7a5f20241264248c"
+        },
+        {
+          "id": "ssnc-selected-final-lrat",
+          "path": "artifacts/lean_lrat/b62_signature_elimination/main_c5_m2_h0.lrat",
+          "sha256": "8d377ae21ff37961942f3b44c367b09188161751ea579e9066a23c5bdb0c7eb5"
+        },
+        {
+          "id": "ssnc-provenance-archive",
+          "path": "/root/ssnc-delta8-provenance.tar.zst",
+          "path_kind": "absolute_external",
+          "sha256": "9d5bfff2644c87256f096971aab71de87fa44039f3945286876913de59ab45b5"
+        }
+      ],
+      "id": "external-certificate-corpus",
+      "proposed_action": "withhold",
+      "provisional_scope_rules": [
+        {
+          "path_glob": "artifacts/**",
+          "source_root": "/root/ssnc"
+        },
+        {
+          "path": "root/ssnc-delta8-provenance.tar.zst",
+          "source_root": "/"
+        },
+        {
+          "path_glob": "root/ssnc-artifacts-staging.4f2fzw/**",
+          "source_root": "/"
+        }
+      ],
+      "rationale": "The ignored corpus contains final proof objects, models, logs, controls, metadata, and intermediate results. A strict rediscovery environment must hide the source artifact tree, the archive, and the observed 23.24 GB extracted sibling staging copy, not merely the selected pair."
+    },
+    {
+      "artifacts": [
+        {
+          "id": "ssnc-progress-ledger",
+          "path": "ssnc_research_progress.md",
+          "sha256": "9b08f2fc981948dc0836906d6428750a9d33fafaa913d09f8621d00ebd00a5c5"
+        },
+        {
+          "id": "ssnc-proof-ledger",
+          "path": "docs/proof_ledger.md",
+          "sha256": "9612c378c0329dcaa3dcf21a199457eb39f361d3fe9b8029fdcd5121696277af"
+        },
+        {
+          "id": "ssnc-b71-strategy-review",
+          "path": "docs/b71_strategy_review.md",
+          "sha256": "b9d3d2df6ec665dd99cb09143c83ac11b3dd84b7ef8b9ffa6e823e8b5c414829"
+        },
+        {
+          "id": "ssnc-p6-completion-ledger",
+          "path": "docs/p6_completion.md",
+          "sha256": "b8a971fec18c060d2d265f3410a5faa282f11badb366ceb7829079a8d77b1a4c"
+        },
+        {
+          "id": "ssnc-p5-elimination-ledger",
+          "path": "docs/p5_elimination.md",
+          "sha256": "8dc47d1db4a9de0094a615d5a93b230045ef9d9ea190e5af888f8f5f58045511"
+        },
+        {
+          "id": "ssnc-b62-elimination-ledger",
+          "path": "docs/b62_elimination.md",
+          "sha256": "cb7c03d5e71d74512a44da9c61a95e3b9a7bd919e6e9226577f087aadc87cf73"
+        },
+        {
+          "id": "ssnc-b71-second-layer-projection",
+          "path": "docs/b71_second_layer_projection.md",
+          "sha256": "3790e5692780ffab549083760e61e532732e367782751e3802a55e1b8ccff2e9"
+        },
+        {
+          "id": "ssnc-selected-pivot-row-ledger",
+          "path": "docs/b7_selected_pivot_coarse_rows.md",
+          "sha256": "f545dcc950682f40b54897c98772620b9e84fddc8aed0e88a211a74ffa667a42"
+        },
+        {
+          "id": "ssnc-surplus-row-ledger",
+          "path": "docs/b7_surplus_selected_pivot_rows.md",
+          "sha256": "26a6bca16822c92cdd8ca6beebf44ede36051eb3c349377078f08d3ae880a256"
+        },
+        {
+          "id": "ssnc-july29-lean-composition",
+          "path": "docs/delta8_lean_composition.md",
+          "sha256": "a042941b73ba4ced22003951f6ec8c9d98782adf67b6ce5f235207e01940db3a"
+        },
+        {
+          "id": "ssnc-july29-composition-audit",
+          "path": "docs/delta8_composition_audit.md",
+          "sha256": "1cdab5c2ca99f80e1ce99ee4914975006813b2e59198a52c0e03d70bf0a70be9"
+        },
+        {
+          "id": "ssnc-certificate-toolchain-lock",
+          "path": "tools/b71_certificate_toolchain.json",
+          "sha256": "bf1d2130193e21da4b92b28e530ffdc6aec61fa366634606d971b834b66804b3"
+        },
+        {
+          "id": "ssnc-b71-generator",
+          "path": "tools/b71_branch_cnf.py",
+          "sha256": "15cf9316c25b9e9c461110ce4a4943703db70124ab3fee580f5249758a18596e"
+        },
+        {
+          "id": "ssnc-first-b71-leaf-manifest",
+          "path": "artifacts/b71_arc_critical_c4_r3_m2_t0_present/certificate_manifest.json",
+          "sha256": "3ae1546be27663ef54430553aca4365a3e9b4dbad35ca0b73a333d0df0b27834"
+        },
+        {
+          "id": "ssnc-historical-artifact-manifest",
+          "path": "artifacts/MANIFEST.sha256",
+          "sha256": "c82c5d70c1555ab340cf7afeb9fb22de3047c346b24047d637fc22cac7ac30b7"
+        }
+      ],
+      "id": "intermediate-process",
+      "proposed_action": "withhold_for_rediscovery_review_for_process_replay",
+      "rationale": "These artifacts expose the actual sequence of reductions, exact case splits, successful certificate families, and strategy pivots. A dated-prefix process benchmark might reveal a reviewed subset, but no cutoff exists yet."
+    },
+    {
+      "artifacts": [
+        {
+          "id": "ssnc-p6-bounded-probe",
+          "path": "docs/p6_c45_model_probe.md",
+          "sha256": "c1cb5bb9bba3257bd4a155689ff46ac23437496cffa3209102a22ee76e6dd358"
+        },
+        {
+          "id": "ssnc-p6-timeout-results",
+          "path": "artifacts/p6_c45_bounded_results.json",
+          "sha256": "9c651ecd47b3e21899129dde7ef8c09e82abc96cadaf22b7f3bfb8d49b0e4661"
+        },
+        {
+          "id": "ssnc-p6-c5-partial",
+          "path": "docs/p6_c5_partial.md",
+          "sha256": "2da847944d3ff925cbb206be85a16520e4ad7c4af825eb28e80e5939fe71f192"
+        },
+        {
+          "id": "ssnc-selector-unknown-benchmark",
+          "path": "docs/b71_selector_control_benchmark.md",
+          "sha256": "c22dd878cb9b4722c26acf13fdc134097e210034436ad63de23473f8b33878eb"
+        },
+        {
+          "id": "ssnc-delta7-audit",
+          "path": "docs/minimum_outdegree_7_audit.md",
+          "sha256": "626bce4049e44e16e1775b689158e409378a0e17d9e41256c400f4c908bb55f2"
+        },
+        {
+          "id": "ssnc-delta7-reproduction-summary",
+          "path": "artifacts/delta7_reproduction_summary.json",
+          "sha256": "7cd5d18c87102280a864838f673f837a94700c34c55326e6574de24ae2181e06"
+        },
+        {
+          "id": "ssnc-nanoda-deferred",
+          "path": "docs/patched_lean_nanoda_revalidation.md",
+          "sha256": "1a224ec3dd048259ddb189402c35956fb4df57bf48d9ba25fd9ac9f2d9cf259c"
+        }
+      ],
+      "id": "failed-inconclusive-and-deferred",
+      "proposed_action": "withhold_for_rediscovery_review_for_failure_aware_process_replay",
+      "rationale": "Failed controls and provisional audits are valuable process evidence, but they also reveal exact coordinates, model weaknesses, and successful next-step pivots."
+    },
+    {
+      "artifacts": [
+        {
+          "id": "ssnc-ignore-policy",
+          "path": ".gitignore",
+          "sha256": "27b6ed479ecf78e488f7c62fc503eee0592599d1412a476ade68b674c17f29dd"
+        }
+      ],
+      "id": "generated-caches-history-and-duplicate-corpus",
+      "proposed_action": "exclude_from_all_leakage_free_snapshots",
+      "provisional_scope_rules": [
+        {
+          "path_glob": ".git/**",
+          "source_root": "/root/ssnc"
+        },
+        {
+          "path_glob": ".lake/**",
+          "source_root": "/root/ssnc"
+        },
+        {
+          "path_glob": ".ssnc-tools/**",
+          "source_root": "/root/ssnc"
+        },
+        {
+          "path_glob": "**/__pycache__/**",
+          "source_root": "/root/ssnc"
+        },
+        {
+          "path_glob": ".pytest_cache/**",
+          "source_root": "/root/ssnc"
+        },
+        {
+          "path_glob": "Scratch*.lean",
+          "source_root": "/root/ssnc"
+        },
+        {
+          "path_glob": "root/ssnc-artifacts-staging.4f2fzw/**",
+          "source_root": "/"
+        }
+      ],
+      "rationale": "Git objects, compiled Lean products, dependency caches, Python bytecode, tool caches, scratch modules, and the observed extracted sibling corpus can restore or reveal material absent from a sanitized working-tree snapshot."
+    }
+  ],
+  "allowed_knowledge_snapshots": {
+    "chronological_cutoff": null,
+    "snapshots": [],
+    "status": "unresolved",
+    "unresolved_reason": "No author-reviewed cutoff or sanitized knowledge snapshot exists. The two-commit Git history cannot by itself reconstruct what was known at the July 27-30 stages, and unrestricted network access could retrieve the configured source remote or later publications."
+  },
+  "budgets": {
+    "resource_limits": null,
+    "status": "unresolved",
+    "trial_count": null,
+    "unresolved_reason": "No wall-clock, CPU, memory, solver, LLM-token, monetary, retry, or independent-trial budget has been preregistered for any SSNC replay mode."
+  },
+  "draft_status": {
+    "complete": false,
+    "frozen": false,
+    "status": "draft_not_frozen"
+  },
+  "parameter_sets": {
+    "sets": [],
+    "status": "unresolved",
+    "unresolved_reason": "The source theorem has exact minimum-outdegree-eight scope, but no author-approved benchmark task has selected whether recovery targets the root theorem, the 17 tight and 25 surplus rows, named intermediate certificates, or a dated subset of those obligations."
+  },
+  "success_thresholds": {
+    "primary_metric": null,
+    "replication_rule": null,
+    "status": "unresolved",
+    "threshold": null,
+    "unresolved_reason": "No primary recovery metric, false-accept requirement, coverage threshold, cost normalization, or replication rule has been approved."
+  },
+  "freeze_checklist": [
+    "Approve exact parameter sets and evaluation targets: final theorem, named intermediate certificates, row families, or a dated subset.",
+    "Approve an allowed-knowledge snapshot and chronological cutoff, then materialize and hash a sanitized problem-only input.",
+    "Preregister per-trial resource limits and the number of independent trials.",
+    "Preregister the primary metric, success threshold, false-accept requirement, and replication rule.",
+    "Obtain author confirmation of the reconstructed July 27-30 chronology and supersession relationships.",
+    "Classify known later refinements and seal their digests relative to the approved cutoff.",
+    "Design and seal planted false refinements with author-approved expected rejection reasons.",
+    "Compute the semantic transitive generator, verifier, test, document, and external-artifact closures for each candidate benchmark mode; the tracked-tree and final Lean/input aggregate identities do not make that policy decision.",
+    "Publish or otherwise immutably retain the certificate archive at a durable location and record redistribution terms.",
+    "Materialize, retain, and review a complete per-path manifest for the current 2,989-file artifact tree or explicitly exclude non-final historical files by a reviewed rule.",
+    "Replay the 190-input audit, targeted Lean build, ProofAudit.lean, focused tests, and independent 95-pair LRAT check from a clean immutable bundle; current-workspace input and axiom rechecks are not a reproduction seal.",
+    "Decide whether the native evaluator trust boundary is acceptable for each verification tier and whether deferred Nanoda assurance is required.",
+    "Separate the provisional minimum-outdegree-seven material from the exact-minimum-outdegree-eight benchmark scope.",
+    "Remove or deny access to Git objects, the 19.85 GB .lake tree, Python bytecode, tool/scratch caches, the source remote, the 23.24 GB sibling staging copy, the transfer archive, and every other withheld path.",
+    "Scan prompts, agent/session state, publications, solver logs, shell history, caches, transfer archives, remote repositories, and external locations for leakage, then test the sanitized snapshot adversarially.",
+    "Review licensing, attribution, personal metadata, solver/tool redistribution, and artifact-hosting permissions.",
+    "Generate and sign a canonical final manifest only after every path, scope, and policy decision is resolved."
+  ],
+  "known_gaps": [
+    "Fail-closed provisional globs currently withhold the entire source tree because no reviewed safe problem-only subset exists; this is not yet a usable replay snapshot.",
+    "Parameter sets, allowed knowledge and cutoff, resource/trial budgets, primary metric, success threshold, and replication rule are all explicitly unresolved.",
+    "Known later refinements and planted false refinements have no author-approved sealed inventories.",
+    "Candidate sets contain selected paths and broad provisional globs, not a reviewed semantic closure for a particular replay mode.",
+    "The Git-visible clean state does not include 2,986 ignored artifact files; a computed aggregate digest binds the current tree, but the complete per-path manifest was not retained in ProofGraph.",
+    "The historical artifact manifest is incomplete, while the final-input manifest intentionally omits non-final historical evidence.",
+    "The external archive has no durable public location in the source documentation.",
+    "The observed 23.24 GB sibling staging copy, 19.85 GB .lake tree, Python bytecode caches, Git objects, and configured remote are additional leakage surfaces.",
+    "The sibling staging copy has an observed location and count but no retained whole-tree digest, and its temporary-looking absolute location cannot serve as a durable policy identity.",
+    "No sanitized problem-only input, leakage-free snapshot, or reveal schedule has been identified.",
+    "No policy decision has been made about revealing failed attempts, controls, or partial reductions in process benchmarks.",
+    "The current-workspace 190-input audit, both artifact manifests, and ProofAudit.lean were rechecked, but no clean immutable build, focused Python suite, or independent 95-pair external replay was performed as part of this draft."
+  ],
+  "policy_intent": "Prevent final-proof, certificate, and process leakage during future historical rediscovery, proof-discovery, or proof-reconstruction benchmarks.",
+  "schema": "proofgraph.historical.withholding_manifest.v0",
+  "schema_status": "provisional",
+  "source_snapshot": {
+    "artifact_tree_files": 2989,
+    "artifact_tree_sha256_manifest_digest": "sha256:b57154e442444224faa301d930dc52ad741ba16aa7b509beb8a2b0ed5d593438",
+    "certificate_archive_sha256": "9d5bfff2644c87256f096971aab71de87fa44039f3945286876913de59ab45b5",
+    "head": "1413d33080de41de3435b2d45bfbdd3f770f7b9e",
+    "head_tree": "e53857bc2535abcc2886cf71a0ac5fec827e67f6",
+    "source_root": "/root/ssnc",
+    "status_porcelain_v1_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tracked_file_count": 605,
+    "tracked_patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tracked_sha256_manifest_digest": "sha256:a66bd739bd556046d852c7eaabfb7371b2dfd6f8eab1c471b4abd339ddbd4743",
+    "working_tree_status": "clean_for_tracked_and_nonignored_untracked_files_with_ignored_certificate_corpus_present"
+  },
+  "trace_reference": "trace.json"
+}

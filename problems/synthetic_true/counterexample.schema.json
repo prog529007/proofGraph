@@ -1,0 +1,2 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"exact_negation":"For every natural n, if n <= 8 then n * n != 64.","properties":{"checked_values":{"items":{"minimum":0,"type":"integer"},"type":"array"},"schema_version":{"const":1}},"required":["schema_version","checked_values"],"schema_version":1,"type":"object"}
+

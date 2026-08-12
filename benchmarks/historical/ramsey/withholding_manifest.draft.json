@@ -1,0 +1,506 @@
+{
+  "schema_version": 1,
+  "benchmark_id": "ramsey-odd-t-doubly-saturated",
+  "parameter_sets": {
+    "sets": [],
+    "status": "unresolved",
+    "unresolved_reason": "The source theorem covers every odd t>=17, with finite certificate coverage 17<=t<=59 and affine coverage t>=61, but no evaluation/recovery/holdout parameter split has been author-approved."
+  },
+  "allowed_knowledge_snapshots": {
+    "chronological_cutoff": null,
+    "snapshots": [],
+    "status": "unresolved",
+    "unresolved_reason": "No exact cutoff or digest-addressed problem-only knowledge snapshot has been selected; the only outer commit already contains the complete solution and the ignored external clone has a separate history."
+  },
+  "budgets": {
+    "resource_limits": null,
+    "status": "unresolved",
+    "trial_count": null,
+    "unresolved_reason": "Wall-clock, CPU, memory, storage, solver-call, model-token, human-intervention, and trial budgets have not been preregistered."
+  },
+  "success_thresholds": {
+    "primary_metric": null,
+    "replication_rule": null,
+    "status": "unresolved",
+    "threshold": null,
+    "unresolved_reason": "No primary recovery target, validation requirements, permitted partial credit, replication count, or false-accept criterion has been approved for this replay."
+  },
+  "observed_source_scope": {
+    "affine_certificate_region": "m>=30, equivalently odd t>=61",
+    "finite_certificate_region": "8<=m<=29, equivalently odd 17<=t<=59",
+    "parameter_relation": "t=2m+1",
+    "theorem_region": "every odd integer t>=17"
+  },
+  "known_later_refinements": {
+    "items": [
+      {
+        "artifact_ids": [
+          "ramsey-paper-readme",
+          "ramsey-paper-appendix-data",
+          "ramsey-paper-bibliography-output",
+          "ramsey-paper-source",
+          "ramsey-paper-references",
+          "ramsey-paper-pdf"
+        ],
+        "classification": "observed_uncommitted_publication_layer_not_confirmed_as_a_mathematical_refinement",
+        "id": "ramsey-observed-paper-layer"
+      }
+    ],
+    "status": "unresolved",
+    "unresolved_reason": "No author-reviewed list distinguishes mathematical refinements from later exposition or packaging."
+  },
+  "planted_false_refinements": {
+    "items": [],
+    "status": "unresolved",
+    "unresolved_reason": "No planted false refinement and deterministic rejection criterion has been approved."
+  },
+  "leakage_free_snapshots": {
+    "snapshots": [],
+    "status": "unresolved",
+    "unresolved_reason": "No sanitized snapshot has passed an independent scan of Git history, ignored trees, build caches, shared package targets, publication files, prompts, and external locations."
+  },
+  "candidate_sets": [
+    {
+      "artifacts": [
+        {
+          "id": "ramsey-readme",
+          "path": "README.md",
+          "sha256": "56e1d0c790cc1e91b695f9f70cfd31c27db85ca25ddd138ca910153ed908ba39"
+        },
+        {
+          "id": "ramsey-proof",
+          "path": "PROOF.md",
+          "sha256": "11d08803be569b6981171cbb51a8b2ab52746636e6d27aadb727c625d5696a0a"
+        },
+        {
+          "id": "ramsey-sumset-certificate-document",
+          "path": "SUMSET_CERTIFICATE.md",
+          "sha256": "f34e5424263eaaf393f79580f59913e26330eadf9a3150a0dafc7d1c69546588"
+        },
+        {
+          "id": "ramsey-deletion-certificate-document",
+          "path": "DELETION_CRITICAL_CERTIFICATE.md",
+          "sha256": "6f1b1946460c43b790035e51d2218e79e54d2a4319c9aabe171a9fd3073a8703"
+        },
+        {
+          "id": "ramsey-two-double-certificate-document",
+          "path": "TWO_DOUBLE_CERTIFICATE.md",
+          "sha256": "ad4de0a2625ff4e37c70ccc3618c3a4db0aaf651a7d7402da2df8c5afab9a8a2"
+        },
+        {
+          "id": "ramsey-three-double-certificate-document",
+          "path": "THREE_DOUBLE_CERTIFICATE.md",
+          "sha256": "a3cff9d0bd4bdedea8d008403d078cc26b2ef44c16bbe3b799ca2150d57232a1"
+        },
+        {
+          "id": "ramsey-at-most-five-certificate-document",
+          "path": "AT_MOST_FIVE_DOUBLES_CERTIFICATE.md",
+          "sha256": "5b2374d0e53660de47e1f39de025678ab5de19574418afff18f491a3358eb451"
+        },
+        {
+          "id": "ramsey-verify-all",
+          "path": "verify_all.py",
+          "sha256": "c73138e9e77aacddbe9618c9ea8931d54b32117fdb9c555b17c0d77b781cc902"
+        },
+        {
+          "id": "ramsey-symbolic-fiber",
+          "path": "symbolic_fiber_certificate.py",
+          "sha256": "d7fcd9d2714c0d7042420474d02a89d7b41f91d4640ceb16dbe29f6d07a5fe18"
+        },
+        {
+          "id": "ramsey-finite-fiber",
+          "path": "fiber_certificate.py",
+          "sha256": "0a483eee111b28eae539f31e12ad233e34a8c356a3e6e28d0dc97cfc7cff51d0"
+        },
+        {
+          "id": "ramsey-deletion-check",
+          "path": "verify_deletion_critical.py",
+          "sha256": "ceb7d09d2d1719be2256b5cec6287c15c8d5296888df9547087d9e4a777e30b8"
+        },
+        {
+          "id": "ramsey-two-double-verifier",
+          "path": "verify_two_double_affine.py",
+          "sha256": "c17119f67c6b568457d1ef632995c4f6b3aeec887bfa5098382429c4b89d61f4"
+        },
+        {
+          "id": "ramsey-three-double-verifier",
+          "path": "verify_three_double_affine.py",
+          "sha256": "3e3ada03dfd09a26b63610c050198a56c7fd5489763c8299e7238c534e0f04cc"
+        },
+        {
+          "id": "ramsey-at-most-five-verifier",
+          "path": "verify_at_most_five_doubles.cpp",
+          "sha256": "e90218975c245b40318c69c950c42fd87d1e25a53f7ab0defa6aa9d297ad245a"
+        },
+        {
+          "id": "ramsey-lean-basic",
+          "path": "lean/Ramsey/Basic.lean",
+          "sha256": "3e6ca057569de1a3b0055704384f06c74aaf4b0984e896fbb3030539bf7af567"
+        },
+        {
+          "id": "ramsey-lean-defs",
+          "path": "lean/Ramsey/Defs.lean",
+          "sha256": "1bfd6eb197eeb40a0f4e63cad590f083fe39c96a0d14ce8d5f8ccf582bba0c09"
+        },
+        {
+          "id": "ramsey-lean-local-properties",
+          "path": "lean/Ramsey/LocalProperties.lean",
+          "sha256": "3c87f2aea76100ca0a1c0ff26dcb870a8cc3c5e774f7873ed5f72b8da9b56ec9"
+        },
+        {
+          "id": "ramsey-lean-sumset-consequences",
+          "path": "lean/Ramsey/SumsetConsequences.lean",
+          "sha256": "7d4071c207c808a0c2ce1fc0c55e88bb64a8ed0eb572b39986cb34bb75abf2b7"
+        },
+        {
+          "id": "ramsey-lean-directed-connection",
+          "path": "lean/Ramsey/DirectedConnection.lean",
+          "sha256": "0dddf34b43b1f1b090591e03a4a1e5dfbf9cb82b7926a9ac09e8813072c8b55c"
+        },
+        {
+          "id": "ramsey-lean-fiber-reduction",
+          "path": "lean/Ramsey/FiberReduction.lean",
+          "sha256": "f079704d114c11da205c9fd031d1268fb5d0bc1e8e6f23a8d538fd7f5814f70c"
+        },
+        {
+          "id": "ramsey-lean-certificate-interface",
+          "path": "lean/Ramsey/CertificateInterface.lean",
+          "sha256": "7ea4e0fac0c9b4bd109c7233e31eb7c7ba426b786317a4a05a6be67a5d1c3405"
+        },
+        {
+          "id": "ramsey-lean-fiber-model-bridge",
+          "path": "lean/Ramsey/FiberModelBridge.lean",
+          "sha256": "36ad9567b6792c827e2f8891a92184cc6a78844f91d483dd3b40ad2ffa1b072a"
+        },
+        {
+          "id": "ramsey-lean-small-certificate",
+          "path": "lean/Ramsey/SmallCertificate.lean",
+          "sha256": "016f4a0a4c3857a4d0ac193084321a266a3f77d925be9a2efe4672c82a0b3ec4"
+        },
+        {
+          "id": "ramsey-lean-large-certificate",
+          "path": "lean/Ramsey/LargeCertificate.lean",
+          "sha256": "d3e353de25d037104451f4758659798f35a722bd43f6a90137ae150d04878f4c"
+        },
+        {
+          "id": "ramsey-lean-small-transport",
+          "path": "lean/Ramsey/SmallCertificateTransport.lean",
+          "sha256": "9ea3048f8c03c0dd637a143964e5da83a4faa443f353606aecd32fae15e1243d"
+        },
+        {
+          "id": "ramsey-lean-large-transport",
+          "path": "lean/Ramsey/LargeCertificateTransport.lean",
+          "sha256": "3cb6e0054244cecd900343c0f084b5ac095fb6be37ae4bffd60c88f3db8051dc"
+        },
+        {
+          "id": "ramsey-lean-deletion-framework",
+          "path": "lean/Ramsey/DeletionFramework.lean",
+          "sha256": "d51610ac5956e3d8d6a1606cec6996744e2fc5b5bddf35d32b21845d949ffe19"
+        },
+        {
+          "id": "ramsey-lean-deletion-blocks",
+          "path": "lean/Ramsey/DeletionBlocks.lean",
+          "sha256": "2c9594b5cadf9af3b2e12cb05e33126bd2563fa1de5b3d69f4cbe23e5f0032f3"
+        },
+        {
+          "id": "ramsey-lean-deletion-witness-low",
+          "path": "lean/Ramsey/DeletionWitnessLow.lean",
+          "sha256": "9622c325aab5662c2bc92507797b2ee8e8acbc31a5292bcb83e7c4f10502fd2c"
+        },
+        {
+          "id": "ramsey-lean-deletion-witness-high",
+          "path": "lean/Ramsey/DeletionWitnessHigh.lean",
+          "sha256": "c9375991fa0539c44b1829758682946160a0d8013930fb8a80447a3a3ab0baaa"
+        },
+        {
+          "id": "ramsey-lean-deletion-witnesses",
+          "path": "lean/Ramsey/DeletionWitnesses.lean",
+          "sha256": "5801e8c459aff2ffadc1ad69f53810f93806cf9aa6cf359a07e07aae06212b35"
+        },
+        {
+          "id": "ramsey-lean-graph-transport",
+          "path": "lean/Ramsey/GraphTransport.lean",
+          "sha256": "139a1a4da0a6455cddf93dd4d3b2664df20e860675bfef02899a4e9146ba1e26"
+        },
+        {
+          "id": "ramsey-lean-deletion-critical",
+          "path": "lean/Ramsey/DeletionCritical.lean",
+          "sha256": "f3ebe23be832a8d912af8a1667e8ef83272771bfdeca9902b6bfca0e67e67d4e"
+        },
+        {
+          "id": "ramsey-lean-independence-consequences",
+          "path": "lean/Ramsey/IndependenceConsequences.lean",
+          "sha256": "1644326fa601225abba17c6ec1c58d7046368501058eeb7c3fcb255e151b11a5"
+        },
+        {
+          "id": "ramsey-lean-main",
+          "path": "lean/Ramsey/Main.lean",
+          "sha256": "6b3e85ebf9c877b0eb501fce1a1e295dddb6d9bf2e8d8e005bd4f29dcf372095"
+        },
+        {
+          "id": "ramsey-lean-lakefile",
+          "path": "lean/lakefile.toml",
+          "sha256": "7cde222ae265e6a30eafd1cc1b65db19031603281d26a7c534a71b9a3fb0a342"
+        },
+        {
+          "id": "ramsey-lean-lake-manifest",
+          "path": "lean/lake-manifest.json",
+          "sha256": "1105b614f785f18962fa4550215d1b686648fcfbd6de0a86c0e97cbbbca9a090"
+        },
+        {
+          "id": "ramsey-lean-toolchain",
+          "path": "lean/lean-toolchain",
+          "sha256": "2bdc48adfa58d0017e538a0ad117c5d73d35deec879978f909406a80c8037273"
+        }
+      ],
+      "id": "decisive-solution",
+      "proposed_action": "withhold",
+      "rationale": "These artifacts directly state, construct, check, transport, or compose the final proof. Exposing any of them would make a rediscovery benchmark solution-aware."
+    },
+    {
+      "artifacts": [
+        {
+          "id": "ramsey-analyze-h",
+          "path": "analyze_h.py",
+          "sha256": "c04e62d3a929cb66a3dd7d2c30eac9cf580a7fdfafabdb72dca859d4c5671cb7"
+        },
+        {
+          "id": "ramsey-fiber-notes",
+          "path": "fiber_certificate_notes.md",
+          "sha256": "b7ad7159cc13624703f802577d4bd0f4e8362b3fd14c6553ddc20069272c9554"
+        },
+        {
+          "id": "ramsey-fiber-tables",
+          "path": "fiber_certificate_tables.md",
+          "sha256": "6114817578803dafe1f66aa47cb4f8314616d048695020037afa310efe3ed66b"
+        },
+        {
+          "id": "ramsey-csp-trace",
+          "path": "csp_trace.py",
+          "sha256": "707213e8fa92d47d3450e6122f0fdb05646a316d9b7066fa18958f9687f9f65f"
+        },
+        {
+          "id": "ramsey-explore",
+          "path": "explore.py",
+          "sha256": "fb481c1a56d88acdf306a6f556c4dbffaea72cec539c2c0c4e59e35d1bf44778"
+        },
+        {
+          "id": "ramsey-enumerate-full",
+          "path": "enumerate_full.py",
+          "sha256": "22b778e8e4ea3d12342d8941608bfd15097c720227b656dd8f48148a3d9da629"
+        },
+        {
+          "id": "ramsey-fiber-embedding",
+          "path": "fiber_embedding.py",
+          "sha256": "a0d2cd0a8a3393b419aa118a3d396ecb0fa176ac91d08d3bf37abc23f00d1f52"
+        },
+        {
+          "id": "ramsey-h-cores",
+          "path": "h_cores.py",
+          "sha256": "bd751e95a040c4e885928bc80658ec51145eaf90e11d842056773002705cd9f8"
+        },
+        {
+          "id": "ramsey-rank-search",
+          "path": "rank_search.py",
+          "sha256": "9ee4ea6fb3007a6dd4ec1a178844c161798d5812c527d480ec10b62149ceaf5d"
+        },
+        {
+          "id": "ramsey-deletion-prototype-readme",
+          "path": "lean_deletion_scratch/README.md",
+          "sha256": "4e3c986e58dfdd53b7a20249c97120a4284c8ee1a98cdaa75676d14dc5200b00"
+        },
+        {
+          "id": "ramsey-upstream-checker",
+          "path": "upstream/checker_circulant_3t.py",
+          "sha256": "a25b5afc9bbe503e06fe5ca97b91dbc7da353d9f60c97ff36933e20fc326dfcd"
+        },
+        {
+          "id": "ramsey-upstream-readme",
+          "path": "upstream/README.md",
+          "sha256": "59716a0ece2701bb9e6ac6d0e1ae7dc1e2d08164b88beab018572d1215e8f1d8"
+        },
+        {
+          "id": "ramsey-upstream-sat-independence",
+          "path": "upstream/sat_indep_number.py",
+          "sha256": "fdf517f493b0e6f568164f66373eed5ceb840491ab78b4d7b97b2185bd8fb95a"
+        },
+        {
+          "id": "ramsey-upstream-general-sat-encoding",
+          "path": "upstream/sat-encoding.py",
+          "sha256": "e6f0765e48a52cf613dc5bd584982780f766a4cf42292d0dad03301878aa7d68"
+        },
+        {
+          "id": "ramsey-complete-r4-summary",
+          "path": "upstream/LeanFormalization/ARISTOTLE_SUMMARY_65b7b549-5c05-4b56-814c-45b20f11c6c9.md",
+          "sha256": "813f8f7ecf2c1d53ee16406570a83641b440871a56aa10111af172f04006a28a"
+        }
+      ],
+      "id": "intermediate-process",
+      "proposed_action": "withhold_for_rediscovery_review_for_process_replay",
+      "rationale": "These artifacts expose core reductions, tables, and exploratory choices. A later process-replay track may intentionally reveal a dated prefix, but no cutoff has been selected."
+    },
+    {
+      "artifacts": [
+        {
+          "id": "ramsey-incomplete-r4-summary",
+          "path": "upstream/LeanFormalization/ARISTOTLE_SUMMARY_a30844e3-9a1a-4d75-a9fe-f51279e002b3.md",
+          "sha256": "4347a13641b58a02a5f16ee794a53d13d3e54a696977d80196e973b85ff8023f"
+        }
+      ],
+      "id": "failed-or-incomplete-side-branch",
+      "proposed_action": "review",
+      "rationale": "Failure evidence is useful for process benchmarks but this file concerns a distinct R(4,L) side branch and may be out of scope entirely."
+    },
+    {
+      "artifacts": [
+        {
+          "id": "ramsey-paper-readme",
+          "path": "paper/README.md",
+          "sha256": "1dcad81022f50e4e69560c958bb713f0e775e1596f4e03c84c2a4eb5837001de"
+        },
+        {
+          "id": "ramsey-paper-appendix-data",
+          "path": "paper/appendix_data.tex",
+          "sha256": "16d5f4b76db142076ec78e990b152991af58bd8839e92826fa04a8d65312b8d7"
+        },
+        {
+          "id": "ramsey-paper-bibliography-output",
+          "path": "paper/main.bbl",
+          "sha256": "da3466bec61549a70089b0e219d6264bc2b7c9c5f80584f57deaaa7ce18d5791"
+        },
+        {
+          "id": "ramsey-paper-source",
+          "path": "paper/main.tex",
+          "sha256": "3c5f72a7dbca240cef2b69b62985c6c04fde43bc8a58a240ac4cd9fdcc0fcf66"
+        },
+        {
+          "id": "ramsey-paper-references",
+          "path": "paper/references.bib",
+          "sha256": "f68f2b0a9e29b9784e347c192c521d1cb38bdea10380a31b3ae0571ae65ff96a"
+        },
+        {
+          "id": "ramsey-paper-pdf",
+          "path": "paper/main.pdf",
+          "sha256": "437bdb7822eb18bf15b30b3735930c0fbbbbffac2ee20e814f9e03f058d8f140"
+        }
+      ],
+      "id": "uncommitted-publication-layer",
+      "proposed_action": "withhold_and_freeze_before_use",
+      "rationale": "The manuscript directly reveals the result but is not part of the pinned commit. It needs a committed or archived identity before it can enter a frozen manifest."
+    }
+  ],
+  "withholding_closures": [
+    {
+      "bytes": 447103,
+      "content_manifest_algorithm": "SHA-256 of UTF-8 canonical JSON for the path-sorted array of every outer-HEAD object {bytes,path,sha256}, using compact separators and sorted object keys",
+      "content_manifest_sha256": "41befbab2c28a6f9f4c7deff50c329f1a17c83c03a2fa67e7feca4512f050cb0",
+      "file_count": 83,
+      "git_commit": "2381cb840c660f998d9dac794edfe193088e6818",
+      "id": "ramsey-complete-outer-head",
+      "proposed_action": "withhold_entire_tree_until_a_sanitized_problem_snapshot_is_approved",
+      "scope": "Every tracked file, including all production proof files, retained explorations, and scratch formalizations."
+    },
+    {
+      "bytes": 223049,
+      "content_manifest_sha256": "4071b93470a1b9ea770471d3bef2a2acf0f1b604849e911f446e4bdfd3023aba",
+      "external_git_commit": "389d344cce15b594710c03496eafb069a3646a1e",
+      "file_count": 16,
+      "id": "ramsey-complete-external-reference-head",
+      "proposed_action": "withhold_entire_clone_and_git_history_unless_an_approved_cutoff_snapshot_explicitly_admits_a_prefix",
+      "scope": "All files tracked by the ignored nested clone, plus its nine-commit Git history."
+    },
+    {
+      "bytes": 497744,
+      "file_count": 12,
+      "id": "ramsey-complete-observed-paper-tree",
+      "proposed_action": "withhold",
+      "scope": "Six visible untracked publication files and six ignored LaTeX auxiliary files under paper/.",
+      "tree_sha256": "37b54412f6da5bd8bcef2f7ab104eeabb99fa13f5eccfda80ff867a84ae154f5"
+    },
+    {
+      "id": "ramsey-derived-and-shared-cache-surfaces",
+      "proposed_action": "exclude_from_every_benchmark_snapshot",
+      "surfaces": [
+        {
+          "bytes": 180301,
+          "file_count": 9,
+          "path_prefix": "__pycache__/",
+          "tree_sha256": "243ed34cd84a054ae58e9a850c5b3c94406cf22597ff0e84f48dd3855d0b39e0"
+        },
+        {
+          "bytes": 415157643,
+          "file_count": 173,
+          "path_prefix": "lean/.lake/build/",
+          "tree_sha256": "90f36acf991fca6a6fd224a31d04fdf2d14863bbb8b3909a03a26fce1681e1e8"
+        },
+        {
+          "bytes": 1423925,
+          "file_count": 6,
+          "path_prefix": "lean/.lake/config/",
+          "tree_sha256": "10b50f319f9023f41095ef8a257976fca84ff07aabb9a9e607c3bd305047b740"
+        },
+        {
+          "link_count": 9,
+          "path_prefix": "lean/.lake/packages/",
+          "shared_target_root": "/root/ssnc/.lake/packages"
+        },
+        {
+          "bytes": 398952,
+          "file_count": 1,
+          "path_prefix": "lean_deletion_scratch/BlockCore.olean",
+          "tree_sha256": "6c6a16e56ba9a80b352c58ff3b207a9dc9f3ea738c05040ad6fe183e318349ee"
+        },
+        {
+          "bytes": 7030649955,
+          "file_count": 113529,
+          "hash_status": "not_computed",
+          "path_prefix": "upstream/LeanFormalization/.lake/"
+        }
+      ]
+    }
+  ],
+  "draft_status": {
+    "complete": false,
+    "frozen": false,
+    "status": "draft_not_frozen"
+  },
+  "freeze_checklist": [
+    "Define the exact evaluation task and produce a hash-addressed, solution-free problem-statement artifact; the original arXiv:2604.21187 source is not captured locally.",
+    "Approve exact evaluation and held-out parameter sets rather than inferring them from the theorem's odd t>=17 scope.",
+    "Select the chronological cutoff and build the exact allowed knowledge snapshot with a canonical digest.",
+    "Preregister wall-clock, CPU, memory, storage, solver, model-token, human-intervention, and trial budgets.",
+    "Preregister the primary recovery metric, threshold, validation obligations, partial-credit policy, false-accept rule, and independent replication rule.",
+    "Obtain author confirmation of the discovery chronology and the role of the two R(4,L) summaries.",
+    "Obtain an author-reviewed inventory of known later mathematical refinements and distinguish it from later exposition/publication packaging.",
+    "Design and approve planted false refinements with exact expected rejection criteria.",
+    "Commit or independently archive all twelve observed paper files and update their identity if any publication artifact will be retained.",
+    "Freeze Python, g++, C++ runtime, Lean sysroot, native compiler, imported Mathlib module/object, dynamic-library, and operating-system identities beyond the existing project-local and Lake revision closures.",
+    "Capture a durable raw log and signed reproduction record for the already-passing tracked-HEAD executable replay, then perform a clean lake build from an immutable self-contained dependency bundle.",
+    "Decide whether native_decide is acceptable for the benchmark's verification tier and add an axiom/trust audit.",
+    "Build and independently audit a leakage-free snapshot excluding outer and nested Git objects, target-derived caches, stale Lean outputs, Python bytecode, the full paper tree, the external clone, and the shared /root/ssnc package targets.",
+    "Inventory prompts, shell histories, editor/workspace metadata, model caches, publications, and external locations not represented in the captured repository.",
+    "Review licensing, attribution, personally identifying metadata, and redistribution permissions.",
+    "Generate and sign a canonical final manifest only after every path and policy decision is resolved."
+  ],
+  "known_gaps": [
+    "The complete 83-file outer HEAD and 16-file external-clone HEAD have aggregate content-manifest identities, but the human-readable candidate sets do not expand every scratch file individually.",
+    "The one-commit outer history is insufficient to define a trustworthy chronological reveal schedule even though the ignored external clone dates its checker and earlier side branch.",
+    "The untracked paper files and ignored auxiliary files can change without changing the recorded outer Git HEAD.",
+    "The approximately 7.03 GB external-clone Lake cache was counted but not content-hashed, and the production package links resolve into the separate /root/ssnc workspace.",
+    "No sanitized problem-only input, allowed knowledge snapshot, parameter split, budget, or success threshold has been approved.",
+    "No author-approved decision has been made about revealing local exploration, the successful deletion prototype, sumset scratch modules, or the separate R(4,L) branch in a process-recovery track.",
+    "No planted false refinement or author-confirmed later-refinement inventory exists.",
+    "Executable certificates replayed from tracked HEAD, but clean Lean build reproduction, fail-closed axiom audit, and full runtime/toolchain closure remain absent."
+  ],
+  "policy_intent": "Prevent final-proof and process leakage during future historical rediscovery or proof-reconstruction benchmarks.",
+  "schema": "proofgraph.historical.withholding_manifest.v0",
+  "schema_status": "provisional",
+  "source_snapshot": {
+    "head": "2381cb840c660f998d9dac794edfe193088e6818",
+    "source_root": "/root/ramsey",
+    "status_porcelain_v1_sha256": "6e2d37297b154d5acf82646c2420cee48f14f5b3d356031c790c2cf7227c3763",
+    "tracked_patch_sha256": "143c981e3904447d4f019b5f9dab3c013c5126506a08a123313127673cf6a061",
+    "working_tree_status": "dirty_tracked_and_untracked"
+  },
+  "trace_reference": "trace.json"
+}

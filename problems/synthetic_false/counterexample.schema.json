@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"exact_negation":"There exists a natural n such that n <= 8 and not (n * n < 64).","properties":{"schema_version":{"const":1},"value":{"minimum":0,"type":"integer"}},"required":["schema_version","value"],"schema_version":1,"type":"object"}
