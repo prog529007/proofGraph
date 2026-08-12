@@ -7,8 +7,15 @@ verifier, or C5 direct-check implementation.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from .errors import GraphLimitError
-from .models import OddCycleWitness, SimpleGraph, VertexMinimalityCertificate
+from .models import (
+    C5Counterexample,
+    OddCycleWitness,
+    SimpleGraph,
+    VertexMinimalityCertificate,
+)
 
 
 _ORDER = 5
@@ -88,6 +95,47 @@ def _graph_from_mask(order: int, mask: int) -> SimpleGraph:
     )
 
 
+def _permutations(order: int) -> Iterator[tuple[int, ...]]:
+    selected = [0] * order
+    used = [False] * order
+
+    def visit(position: int) -> Iterator[tuple[int, ...]]:
+        if position == order:
+            yield tuple(selected)
+            return
+        for image in range(order):
+            if used[image]:
+                continue
+            used[image] = True
+            selected[position] = image
+            yield from visit(position + 1)
+            used[image] = False
+
+    yield from visit(0)
+
+
+def _relabelled_bits(graph: SimpleGraph, mapping: tuple[int, ...]) -> str:
+    transformed = {
+        tuple(sorted((mapping[left], mapping[right])))
+        for left, right in graph.edges
+    }
+    return "".join(
+        "1" if (left, right) in transformed else "0"
+        for left in range(graph.vertex_count)
+        for right in range(left + 1, graph.vertex_count)
+    )
+
+
+def _canonicalization_valid(evidence: C5Counterexample) -> bool:
+    certificate = evidence.canonicalization_certificate
+    best: tuple[str, tuple[int, ...]] | None = None
+    for mapping in _permutations(evidence.graph.vertex_count):
+        candidate = (_relabelled_bits(evidence.graph, mapping), mapping)
+        if best is None or candidate < best:
+            best = candidate
+    return best == (certificate.canonical_bits, certificate.old_to_new)
+
+
 def _is_counterexample(graph: SimpleGraph) -> bool:
     return is_triangle_free_independent(graph) and not is_bipartite_independent(graph)
 
@@ -131,9 +179,28 @@ def verify_c5_vertex_minimality_independent(
     )
 
 
+def verify_c5_counterexample_evidence_independent(
+    evidence: C5Counterexample,
+) -> bool:
+    """Independently replay the complete atomic C5 evidence payload."""
+
+    if type(evidence) is not C5Counterexample:
+        return False
+    return (
+        verify_c5_counterexample_independent(
+            evidence.graph, evidence.odd_cycle_witness
+        )
+        and _canonicalization_valid(evidence)
+        and verify_c5_vertex_minimality_independent(
+            evidence.graph, evidence.vertex_minimality_certificate
+        )
+    )
+
+
 __all__ = [
     "is_bipartite_independent",
     "is_triangle_free_independent",
     "verify_c5_counterexample_independent",
+    "verify_c5_counterexample_evidence_independent",
     "verify_c5_vertex_minimality_independent",
 ]

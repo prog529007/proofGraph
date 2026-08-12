@@ -9,16 +9,19 @@ import proofgraph_graphs.c5 as direct_module
 import proofgraph_graphs.c5_independent as independent_module
 from proofgraph_graphs.c5 import (
     C5_SMALLER_GRAPH_COUNT,
+    c5_counterexample_evidence,
     c5_graph,
     c5_odd_cycle_witness,
     c5_vertex_minimality_certificate,
     verify_c5_counterexample,
+    verify_c5_counterexample_evidence,
     verify_c5_vertex_minimality,
 )
 from proofgraph_graphs.c5_independent import (
     is_bipartite_independent,
     is_triangle_free_independent,
     verify_c5_counterexample_independent,
+    verify_c5_counterexample_evidence_independent,
     verify_c5_vertex_minimality_independent,
 )
 from proofgraph_graphs.errors import GraphCertificateError, GraphSchemaError
@@ -32,6 +35,13 @@ from proofgraph_graphs.predicates import (
 
 
 class GraphPackC5Tests(unittest.TestCase):
+    def test_atomic_c5_evidence_replays_through_both_complete_paths(self) -> None:
+        evidence = c5_counterexample_evidence()
+        self.assertTrue(verify_c5_counterexample_evidence(evidence))
+        self.assertTrue(
+            verify_c5_counterexample_evidence_independent(evidence)
+        )
+
     def test_c5_witness_passes_both_independent_predicate_paths(self) -> None:
         graph = c5_graph()
         witness = c5_odd_cycle_witness()
@@ -189,3 +199,6 @@ class GraphPackC5Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+    c5_counterexample_evidence,
+    verify_c5_counterexample_evidence,
+    verify_c5_counterexample_evidence_independent,

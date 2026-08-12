@@ -14,10 +14,15 @@ from proofgraph_graphs.artifacts import (
     decode_registered_artifact,
     get_artifact_kind_registration,
 )
-from proofgraph_graphs.c5 import c5_graph, c5_odd_cycle_witness
+from proofgraph_graphs.c5 import (
+    c5_counterexample_evidence,
+    c5_graph,
+    c5_odd_cycle_witness,
+)
+from proofgraph_graphs.canonicalize import canonicalize_graph
 from proofgraph_graphs.domain_pack import GRAPH_DOMAIN_PACK, GraphDomainPack
 from proofgraph_graphs.errors import GraphSchemaError
-from proofgraph_graphs.models import OddCycleWitness, SimpleGraph
+from proofgraph_graphs.models import C5Counterexample, OddCycleWitness, SimpleGraph
 from proofgraph_graphs.scope import (
     FINITE_SIMPLE_GRAPH_SCOPE_SCHEMA,
     FINITE_SIMPLE_GRAPH_SCOPE_TYPE,
@@ -90,6 +95,7 @@ class GraphPackDomainTests(unittest.TestCase):
 
     def test_artifact_registry_is_exact_immutable_and_dispatches_by_kind(self) -> None:
         expected_kinds = (
+            "proofgraph.graphs/C5Counterexample@1",
             "proofgraph.graphs/GraphCanonicalizationCertificate@1",
             "proofgraph.graphs/GraphIsomorphismCertificate@1",
             "proofgraph.graphs/OddCycleWitness@1",
@@ -115,6 +121,15 @@ class GraphPackDomainTests(unittest.TestCase):
         )
         self.assertIs(type(decoded_witness), OddCycleWitness)
         self.assertEqual(decoded_witness, witness)
+
+        canonical, _ = canonicalize_graph(graph)
+        evidence = c5_counterexample_evidence()
+        self.assertEqual(evidence.graph, canonical)
+        decoded_evidence = decode_registered_artifact(
+            "proofgraph.graphs/C5Counterexample@1", evidence.to_bytes()
+        )
+        self.assertIs(type(decoded_evidence), C5Counterexample)
+        self.assertEqual(decoded_evidence, evidence)
 
         with self.assertRaises(GraphSchemaError):
             decode_registered_artifact(

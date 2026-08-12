@@ -5,8 +5,10 @@ import json
 import unittest
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
+from proofgraph_graphs.c5 import c5_counterexample_evidence
 from proofgraph_graphs.errors import GraphLimitError, GraphSchemaError
 from proofgraph_graphs.models import (
+    C5Counterexample,
     GraphCanonicalizationCertificate,
     GraphIsomorphismCertificate,
     MaskRange,
@@ -167,6 +169,62 @@ class GraphPackWireTests(unittest.TestCase):
             VertexMinimalityCertificate.from_dict(
                 {**certificate.to_dict(), "counterexample_masks": [[0, False]]}
             )
+
+    def test_c5_composite_is_canonical_and_cross_links_every_component(self) -> None:
+        evidence = c5_counterexample_evidence()
+        self.assertEqual(C5Counterexample.from_bytes(evidence.to_bytes()), evidence)
+        self.assertEqual(len(evidence.to_bytes()), 1203)
+        self.assertEqual(
+            evidence.payload_digest,
+            "sha256:ab76fc50a24105a3faf3e797dd291756eab1491077f206d302c0db8298b96f97",
+        )
+        value = evidence.to_dict()
+        graph_digest = evidence.graph.payload_digest
+        self.assertEqual(
+            value["odd_cycle_witness"]["graph_payload_digest"], graph_digest
+        )
+        self.assertEqual(
+            value["canonicalization_certificate"]["source_payload_digest"],
+            graph_digest,
+        )
+        self.assertEqual(
+            value["canonicalization_certificate"]["canonical_payload_digest"],
+            graph_digest,
+        )
+        self.assertEqual(
+            value["vertex_minimality_certificate"]
+            ["counterexample_graph_payload_digest"],
+            graph_digest,
+        )
+
+        mutations = (
+            {**value, "extra": False},
+            {**value, "graph": {**value["graph"], "vertex_count": 4}},
+            {
+                **value,
+                "odd_cycle_witness": {
+                    **value["odd_cycle_witness"],
+                    "graph_payload_digest": digest("other graph"),
+                },
+            },
+            {
+                **value,
+                "canonicalization_certificate": {
+                    **value["canonicalization_certificate"],
+                    "old_to_new": [1, 0, 2, 3, 4],
+                },
+            },
+            {
+                **value,
+                "vertex_minimality_certificate": {
+                    **value["vertex_minimality_certificate"],
+                    "counterexample_graph_payload_digest": digest("other graph"),
+                },
+            },
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), self.assertRaises(GraphSchemaError):
+                C5Counterexample.from_dict(mutation)
 
 
 if __name__ == "__main__":

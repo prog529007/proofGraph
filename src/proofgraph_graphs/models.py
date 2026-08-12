@@ -619,7 +619,130 @@ class VertexMinimalityCertificate:
         return sha256_digest(self.to_bytes())
 
 
+@dataclass(frozen=True, slots=True)
+class C5Counterexample:
+    """Atomic, canonical evidence for the fixed C5 calibration target.
+
+    The envelope keeps the four independently meaningful graph objects
+    together while retaining each nested object's exact wire schema and
+    digest links.  Mathematical acceptance remains the responsibility of the
+    primary and independent C5 validators; this model enforces only the
+    closed representation and the cross-object identity invariants.
+    """
+
+    _FIELDS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "schema_version",
+            "graph",
+            "odd_cycle_witness",
+            "canonicalization_certificate",
+            "vertex_minimality_certificate",
+        }
+    )
+
+    graph: SimpleGraph
+    odd_cycle_witness: OddCycleWitness
+    canonicalization_certificate: GraphCanonicalizationCertificate
+    vertex_minimality_certificate: VertexMinimalityCertificate
+    schema_version: int = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        require_schema_version(
+            self.schema_version, label="C5Counterexample.schema_version"
+        )
+        nested = (
+            ("graph", self.graph, SimpleGraph),
+            ("odd_cycle_witness", self.odd_cycle_witness, OddCycleWitness),
+            (
+                "canonicalization_certificate",
+                self.canonicalization_certificate,
+                GraphCanonicalizationCertificate,
+            ),
+            (
+                "vertex_minimality_certificate",
+                self.vertex_minimality_certificate,
+                VertexMinimalityCertificate,
+            ),
+        )
+        for name, value, expected_type in nested:
+            if type(value) is not expected_type:
+                raise GraphSchemaError(
+                    f"C5Counterexample.{name} must be an exact "
+                    f"{expected_type.__name__} value"
+                )
+        if self.graph.vertex_count != 5:
+            raise GraphSchemaError("C5Counterexample.graph must have five vertices")
+
+        graph_digest = self.graph.payload_digest
+        if self.odd_cycle_witness.graph_payload_digest != graph_digest:
+            raise GraphSchemaError(
+                "C5Counterexample odd-cycle witness is bound to another graph"
+            )
+        canonical = self.canonicalization_certificate
+        if (
+            canonical.source_payload_digest != graph_digest
+            or canonical.canonical_payload_digest != graph_digest
+            or canonical.old_to_new != tuple(range(self.graph.vertex_count))
+        ):
+            raise GraphSchemaError(
+                "C5Counterexample graph must carry its identity canonicalization binding"
+            )
+        if (
+            self.vertex_minimality_certificate.counterexample_graph_payload_digest
+            != graph_digest
+        ):
+            raise GraphSchemaError(
+                "C5Counterexample minimality certificate is bound to another graph"
+            )
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "C5Counterexample":
+        require_exact_keys(value, cls._FIELDS, label="C5Counterexample")
+        require_schema_version(
+            value["schema_version"], label="C5Counterexample.schema_version"
+        )
+        return cls(
+            graph=SimpleGraph.from_dict(value["graph"]),
+            odd_cycle_witness=OddCycleWitness.from_dict(
+                value["odd_cycle_witness"]
+            ),
+            canonicalization_certificate=GraphCanonicalizationCertificate.from_dict(
+                value["canonicalization_certificate"]
+            ),
+            vertex_minimality_certificate=VertexMinimalityCertificate.from_dict(
+                value["vertex_minimality_certificate"]
+            ),
+        )
+
+    @classmethod
+    def from_bytes(cls, payload: bytes) -> "C5Counterexample":
+        return cls.from_dict(
+            decode_canonical_object(payload, label="C5Counterexample")
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "canonicalization_certificate": (
+                self.canonicalization_certificate.to_dict()
+            ),
+            "graph": self.graph.to_dict(),
+            "odd_cycle_witness": self.odd_cycle_witness.to_dict(),
+            "schema_version": self.schema_version,
+            "vertex_minimality_certificate": (
+                self.vertex_minimality_certificate.to_dict()
+            ),
+        }
+
+    def to_bytes(self) -> bytes:
+        return encode_canonical_object(self.to_dict(), label="C5Counterexample")
+
+    @property
+    def payload_digest(self) -> str:
+        return sha256_digest(self.to_bytes())
+
+
 __all__ = [
+    "C5Counterexample",
     "GraphCanonicalizationCertificate",
     "GraphIsomorphismCertificate",
     "MaskRange",

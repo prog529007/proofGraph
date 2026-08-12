@@ -17,6 +17,7 @@ from proofgraph.canonical import SCHEMA_VERSION
 DOMAIN_PACK_AND_VERSION = "proofgraph.graphs@1"
 
 _EXPORTS: Final[dict[str, tuple[str, str]]] = {
+    "C5Counterexample": (".models", "C5Counterexample"),
     "C5_MINIMALITY_ORDER": (".c5", "C5_MINIMALITY_ORDER"),
     "C5_SMALLER_GRAPH_COUNT": (".c5", "C5_SMALLER_GRAPH_COUNT"),
     "EXHAUSTIVE_CANONICALIZATION_LIMIT": (
@@ -61,6 +62,7 @@ _EXPORTS: Final[dict[str, tuple[str, str]]] = {
     "SimpleGraph": (".models", "SimpleGraph"),
     "VertexMinimalityCertificate": (".models", "VertexMinimalityCertificate"),
     "c5_graph": (".c5", "c5_graph"),
+    "c5_counterexample_evidence": (".c5", "c5_counterexample_evidence"),
     "c5_odd_cycle_witness": (".c5", "c5_odd_cycle_witness"),
     "c5_vertex_minimality_certificate": (
         ".c5",
@@ -95,6 +97,14 @@ _EXPORTS: Final[dict[str, tuple[str, str]]] = {
     "upper_triangle_bits": (".predicates", "upper_triangle_bits"),
     "upper_triangle_edges": (".predicates", "upper_triangle_edges"),
     "verify_c5_counterexample": (".c5", "verify_c5_counterexample"),
+    "verify_c5_counterexample_evidence": (
+        ".c5",
+        "verify_c5_counterexample_evidence",
+    ),
+    "verify_c5_counterexample_evidence_independent": (
+        ".c5_independent",
+        "verify_c5_counterexample_evidence_independent",
+    ),
     "verify_c5_counterexample_independent": (
         ".c5_independent",
         "verify_c5_counterexample_independent",
@@ -128,6 +138,7 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "C5Counterexample",
     "C5_MINIMALITY_ORDER",
     "C5_SMALLER_GRAPH_COUNT",
     "DOMAIN_PACK_AND_VERSION",
@@ -153,6 +164,7 @@ __all__ = [
     "SimpleGraph",
     "VertexMinimalityCertificate",
     "c5_graph",
+    "c5_counterexample_evidence",
     "c5_odd_cycle_witness",
     "c5_vertex_minimality_certificate",
     "canonicalize_graph",
@@ -169,6 +181,8 @@ __all__ = [
     "upper_triangle_bits",
     "upper_triangle_edges",
     "verify_c5_counterexample",
+    "verify_c5_counterexample_evidence",
+    "verify_c5_counterexample_evidence_independent",
     "verify_c5_counterexample_independent",
     "verify_c5_vertex_minimality",
     "verify_c5_vertex_minimality_independent",

@@ -10,6 +10,7 @@ from proofgraph.canonical import validate_artifact_kind
 
 from .errors import GraphSchemaError
 from .models import (
+    C5Counterexample,
     GraphCanonicalizationCertificate,
     GraphIsomorphismCertificate,
     OddCycleWitness,
@@ -19,7 +20,8 @@ from .models import (
 
 
 GraphArtifactPayload: TypeAlias = (
-    SimpleGraph
+    C5Counterexample
+    | SimpleGraph
     | GraphIsomorphismCertificate
     | GraphCanonicalizationCertificate
     | OddCycleWitness
@@ -27,6 +29,7 @@ GraphArtifactPayload: TypeAlias = (
 )
 
 _GRAPH_PAYLOAD_TYPES: Final[tuple[type[Any], ...]] = (
+    C5Counterexample,
     SimpleGraph,
     GraphIsomorphismCertificate,
     GraphCanonicalizationCertificate,
@@ -90,6 +93,7 @@ def _registration(kind_suffix: str, payload_type: type[Any]) -> GraphArtifactKin
 
 
 _REGISTRATIONS: Final[tuple[GraphArtifactKindRegistration, ...]] = (
+    _registration("C5Counterexample", C5Counterexample),
     _registration("GraphCanonicalizationCertificate", GraphCanonicalizationCertificate),
     _registration("GraphIsomorphismCertificate", GraphIsomorphismCertificate),
     _registration("OddCycleWitness", OddCycleWitness),

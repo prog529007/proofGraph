@@ -5,7 +5,15 @@ from __future__ import annotations
 from itertools import permutations
 
 from .errors import GraphCertificateError, GraphLimitError
-from .models import MaskRange, OddCycleWitness, SimpleGraph, VertexMinimalityCertificate
+from .canonicalize import canonicalize_graph
+from .models import (
+    C5Counterexample,
+    GraphCanonicalizationCertificate,
+    MaskRange,
+    OddCycleWitness,
+    SimpleGraph,
+    VertexMinimalityCertificate,
+)
 from .predicates import (
     graph_from_mask,
     is_bipartite,
@@ -95,6 +103,46 @@ def c5_vertex_minimality_certificate(
     )
 
 
+def c5_counterexample_evidence() -> C5Counterexample:
+    """Produce the one canonical, fully minimized C5 calibration artifact."""
+
+    canonical, _ = canonicalize_graph(c5_graph())
+    observed, canonicalization = canonicalize_graph(canonical)
+    if observed != canonical:
+        raise GraphCertificateError("canonical C5 construction is not idempotent")
+    return C5Counterexample(
+        graph=canonical,
+        odd_cycle_witness=c5_odd_cycle_witness(canonical),
+        canonicalization_certificate=GraphCanonicalizationCertificate(
+            source_payload_digest=canonicalization.source_payload_digest,
+            canonical_payload_digest=canonicalization.canonical_payload_digest,
+            old_to_new=canonicalization.old_to_new,
+            canonical_bits=canonicalization.canonical_bits,
+        ),
+        vertex_minimality_certificate=c5_vertex_minimality_certificate(canonical),
+    )
+
+
+def verify_c5_counterexample_evidence(evidence: C5Counterexample) -> bool:
+    """Recompute every semantic, canonicalization, and minimality obligation."""
+
+    if type(evidence) is not C5Counterexample:
+        raise GraphCertificateError(
+            "C5 evidence verification requires an exact C5Counterexample value"
+        )
+    canonical, certificate = canonicalize_graph(evidence.graph)
+    return (
+        canonical == evidence.graph
+        and certificate == evidence.canonicalization_certificate
+        and verify_c5_counterexample(
+            evidence.graph, evidence.odd_cycle_witness
+        )
+        and verify_c5_vertex_minimality(
+            evidence.graph, evidence.vertex_minimality_certificate
+        )
+    )
+
+
 def _is_counterexample(graph: SimpleGraph) -> bool:
     return is_triangle_free(graph) and not is_bipartite(graph)
 
@@ -142,9 +190,11 @@ def verify_c5_vertex_minimality(
 __all__ = [
     "C5_MINIMALITY_ORDER",
     "C5_SMALLER_GRAPH_COUNT",
+    "c5_counterexample_evidence",
     "c5_graph",
     "c5_odd_cycle_witness",
     "c5_vertex_minimality_certificate",
     "verify_c5_counterexample",
+    "verify_c5_counterexample_evidence",
     "verify_c5_vertex_minimality",
 ]
