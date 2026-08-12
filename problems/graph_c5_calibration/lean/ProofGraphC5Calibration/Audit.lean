@@ -1,0 +1,12 @@
+import ProofGraphC5Calibration.Verification
+import ProofGraphC5Calibration.Sanity
+
+#print axioms ProofGraphC5Calibration.canonicalC5Counterexample_checked
+#print axioms ProofGraphC5Calibration.canonicalC5Counterexample
+#print axioms ProofGraphC5Calibration.graph_pack_root_not_target
+#check ProofGraphC5Calibration.not_target
+#print axioms ProofGraphC5Calibration.not_target
+#print axioms ProofGraphC5Calibration.c4_triangle_free
+#print axioms ProofGraphC5Calibration.c4_bipartite
+#print axioms ProofGraphC5Calibration.k3_not_triangle_free
+#print axioms ProofGraphC5Calibration.c5_is_counterexample

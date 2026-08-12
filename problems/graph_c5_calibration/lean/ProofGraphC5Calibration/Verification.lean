@@ -1,0 +1,5 @@
+import ProofGraphC5Calibration.Spec
+
+#check ProofGraphC5Calibration.canonicalC5Counterexample_checked
+#check ProofGraphC5Calibration.canonicalC5Counterexample
+#check ProofGraphC5Calibration.not_target

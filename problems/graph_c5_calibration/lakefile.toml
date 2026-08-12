@@ -1,0 +1,11 @@
+name = "ProofGraphC5Calibration"
+version = "0.1.0"
+defaultTargets = ["ProofGraphC5Calibration"]
+
+[[lean_lib]]
+name = "ProofGraphC5Calibration"
+srcDir = "lean"
+
+[[require]]
+name = "ProofGraphGraphs"
+path = "../../graph_pack"
