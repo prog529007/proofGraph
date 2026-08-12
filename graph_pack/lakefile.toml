@@ -1,0 +1,7 @@
+name = "ProofGraphGraphs"
+version = "0.1.0"
+defaultTargets = ["ProofGraphGraphs"]
+
+[[lean_lib]]
+name = "ProofGraphGraphs"
+srcDir = "lean"

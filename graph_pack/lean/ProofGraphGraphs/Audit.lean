@@ -1,0 +1,12 @@
+import ProofGraphGraphs.C5Calibration
+
+#print axioms ProofGraphGraphs.allFin_sound
+#print axioms ProofGraphGraphs.checkTriangleFree_sound
+#print axioms ProofGraphGraphs.checkFiveCycle_sound
+#print axioms ProofGraphGraphs.fiveCycleSemantics_not_bipartite
+#print axioms ProofGraphGraphs.checkCounterexample_sound
+#print axioms ProofGraphGraphs.counterexampleSemantics_refutes_target
+#print axioms ProofGraphGraphs.c5Counterexample_checked
+#print axioms ProofGraphGraphs.c5Counterexample
+#check ProofGraphGraphs.not_every_finite_simple_triangle_free_graph_is_bipartite
+#print axioms ProofGraphGraphs.not_every_finite_simple_triangle_free_graph_is_bipartite
