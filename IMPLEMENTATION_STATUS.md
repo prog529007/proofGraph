@@ -13,9 +13,10 @@ The source-of-truth file currently has SHA-256
   family and Seymour's Second Neighborhood Conjecture at degree 8.
 - Phase 1: the runtime MVP's exact roadmap exit has been demonstrated, while
   the broader trust/release gaps below remain open.
-- Phase 2: the user has authorized progression to the graph-theory domain pack.
-  Preserve the Section 16 extension boundaries and keep graph-specific code
-  outside the domain-neutral core.
+- Phase 2: the graph-theory domain pack and its first approved C5 calibration
+  are complete. Preserve the Section 16 extension boundaries, keep
+  graph-specific code outside the domain-neutral core, and proceed to the
+  `R(3,3)=6` calibration before the historical golden replays.
 
 ## Architectural decisions
 
@@ -59,6 +60,9 @@ The source-of-truth file currently has SHA-256
   `ProblemManifest`; `LocalExecutor` issues a `ReproductionExecutionRecord`,
   and durable replay requires every stored record and receipt field to match a
   fresh run.
+- Graph-package implementation and reproduction locks use interface
+  `proofgraph.package-lock/2` and rederive file-set closure, descriptor,
+  registry, runner, command, and toolchain identities from source bytes.
 
 ## Phase 1 acceptance checklist
 
@@ -117,6 +121,37 @@ inferred from a passing harness. See
 [`benchmarks/synthetic/APPROVED_REPLAY.md`](benchmarks/synthetic/APPROVED_REPLAY.md),
 [`docs/SEMANTIC_REVIEW.md`](docs/SEMANTIC_REVIEW.md), and
 [`docs/PHASE1_TRACEABILITY.md`](docs/PHASE1_TRACEABILITY.md).
+
+## Phase 2 graph calibration
+
+The first approved graph-domain campaign is complete. Reviewer `abhi` approved
+semantic fingerprint
+`sha256:5ed8eafce404a630f525dcfe53eae67e3f86c0ef1fc4e243dcc5e170e53b38b7`
+through approval
+[`sha256:60ca6209…e97416`](approvals/v1/sha256/60ca6209f959aefafcafbf8d899d0bb4f9a819b3c224d6a66d5be77dc3e97416.json),
+binding policy
+`sha256:9f8ed49c7c49d9fbcc26c14ed48f7de532b7a457f894b0df32934ecedea8d6b4`
+and registry
+`sha256:7f0a5015884af8311e383524014554099c1aeee6d7d6bf107931223c11bc976c`.
+
+The campaign derived `disproved` with claim
+`sha256:ecb2ee0cd27bb22c6288d2c5f962c4a55618f68d97cf4401bf5f979b01beb089`,
+closure
+`sha256:4695de9326b9eccbc4e13af9cfde20a1ae486800c026bd4a180d728298ee8e07`,
+bundle
+`sha256:4eee1fa72174f09d49672c9ce6aadb88c40d44cd92ff4c09b8c87cfa7a85dd6f`,
+dossier
+`sha256:ad1cc03c8d8addaafcc1a012e6abdfefcbf11b871c6f9de312ff95f6c6b25f23`,
+and trace
+`sha256:8e6fa5d2c51a3d0e453af3c503f2a300a6b5af62d9ccd6fb8629d10d12268e09`.
+Its exact Lean route is build `Verification.lean` to `Verification.olean`,
+audit that compiled object with fixed trusted `Audit.lean`, then bind the audit
+result to the artifact. The ignored local workspace audit passed with 117
+records, 11 attempts, 23 events, 96 unique blobs, and 117 envelope mirrors.
+
+This is the familiar C5 counterexample, not mathematical novelty or an open
+problem result. Exact replay details and trust boundaries are in
+[`docs/C5_APPROVED_REPLAY.md`](docs/C5_APPROVED_REPLAY.md).
 
 ## Phase 0 status
 

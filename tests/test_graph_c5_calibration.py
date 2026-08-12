@@ -8,20 +8,32 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
+from proofgraph.manifest import ApprovalValidationError, load_problem_package
 from proofgraph_graphs.c5 import c5_counterexample_evidence
 from proofgraph_graphs.models import C5Counterexample
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "problems" / "graph_c5_calibration"
-PYTHON_ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+PYTHON_ENV = {
+    **{key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+    "PYTHONNOUSERSITE": "1",
+}
 CHECKERS = (
     PACKAGE / "verify_counterexample.py",
     PACKAGE / "verify_counterexample_independent.py",
+)
+APPROVAL = (
+    ROOT
+    / "approvals"
+    / "v1"
+    / "sha256"
+    / "60ca6209f959aefafcafbf8d899d0bb4f9a819b3c224d6a66d5be77dc3e97416.json"
 )
 
 
@@ -37,17 +49,30 @@ def run_python(script: Path, *arguments: str) -> subprocess.CompletedProcess[byt
 
 
 class GraphC5CalibrationTests(unittest.TestCase):
-    def test_package_is_explicitly_preapproval_and_not_runtime_eligible(self) -> None:
+    def test_package_requires_the_exact_external_semantic_approval(self) -> None:
         readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
-        self.assertIn("pre-approval draft", readme)
-        self.assertIn("ineligible for search or campaign execution", readme)
-        self.assertIn("contains no `SemanticLockApproval`", readme)
+        self.assertIn("Approved semantic lock", readme)
+        self.assertIn("unsigned bootstrap approval", readme)
         approval_files = tuple(
             path
             for path in PACKAGE.rglob("*")
             if path.is_file() and "approval" in path.name.casefold()
         )
         self.assertEqual(approval_files, ())
+        pending = load_problem_package(PACKAGE)
+        self.assertFalse(pending.eligible_for_search)
+        self.assertIsNone(pending.approval)
+        approval_value = json.loads(APPROVAL.read_bytes())
+        approved = load_problem_package(PACKAGE, approval=approval_value)
+        self.assertTrue(approved.eligible_for_search)
+        self.assertEqual(
+            approved.approval.digest,
+            "sha256:60ca6209f959aefafcafbf8d899d0bb4f9a819b3c224d6a66d5be77dc3e97416",
+        )
+        wrong = dict(approval_value)
+        wrong["semantic_fingerprint"] = sha256_digest(b"wrong C5 semantics")
+        with self.assertRaises(ApprovalValidationError):
+            load_problem_package(PACKAGE, approval=wrong)
 
     def test_problem_source_and_exact_negation_are_canonical_and_aligned(self) -> None:
         source_bytes = (PACKAGE / "problem.source.json").read_bytes()
@@ -223,36 +248,42 @@ class GraphC5CalibrationTests(unittest.TestCase):
         self.assertIn("triangle_free=true bipartite=true", by_id["c4-triangle-free-bipartite"]["reason"])
         self.assertIn("triangle_free=false", by_id["k3-not-triangle-free"]["reason"])
 
-    def test_independent_checker_does_not_import_producer_or_primary_path(self) -> None:
-        tree = ast.parse(
-            (PACKAGE / "verify_counterexample_independent.py").read_text(
-                encoding="utf-8"
-            )
+    def test_sandboxed_package_programs_are_stdlib_only(self) -> None:
+        programs = (
+            PACKAGE / "executable_model.py",
+            PACKAGE / "discover.py",
+            PACKAGE / "verify_counterexample.py",
+            PACKAGE / "verify_counterexample_independent.py",
+            PACKAGE / "lean_artifact_validator.py",
+            ROOT / "tools" / "validate_graph_c5_artifact.py",
+            ROOT / "tools" / "verify_graph_c5_result.py",
         )
-        imported: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.add(node.module)
-        self.assertTrue(
-            {
-                "proofgraph_graphs.c5_independent",
-                "proofgraph_graphs.c5_independent",
-            }
-            <= imported
-        )
-        self.assertTrue(
-            {
-                "candidate",
-                "discover",
-                "verify_counterexample",
-                "proofgraph_graphs.c5",
-                "proofgraph_graphs.canonicalize",
-                "proofgraph_graphs.predicates",
-                "proofgraph_graphs.verify",
-            }.isdisjoint(imported)
-        )
+        for program in programs:
+            with self.subTest(program=program.relative_to(ROOT).as_posix()):
+                source = program.read_text(encoding="utf-8")
+                tree = ast.parse(source)
+                imported: set[str] = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        imported.update(alias.name for alias in node.names)
+                    elif isinstance(node, ast.ImportFrom) and node.module:
+                        imported.add(node.module)
+                roots = {module.partition(".")[0] for module in imported}
+                self.assertTrue(roots <= sys.stdlib_module_names, imported)
+                self.assertFalse(
+                    any(module.startswith(("proofgraph", "discover", "candidate")) for module in imported)
+                )
+
+        independent = (
+            PACKAGE / "verify_counterexample_independent.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("def _permutations", independent)
+        self.assertIn("for coloring in range(1 << order)", independent)
+        self.assertIn("def _mask_graph", independent)
+        primary = (PACKAGE / "verify_counterexample.py").read_text(encoding="utf-8")
+        self.assertIn("from itertools import combinations, permutations", primary)
+        self.assertIn("def _bipartite", primary)
+        self.assertNotIn("def _permutations", primary)
 
     def test_package_lean_bridge_clean_builds_and_binds_canonical_witness(self) -> None:
         if shutil.which("lake") is None:
