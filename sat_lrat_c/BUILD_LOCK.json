@@ -1,0 +1,38 @@
+{
+  "authority": "none-local-conformance-only",
+  "binary": {
+    "expected_elf_sha256": "sha256:89fafd688d8d84abb73665b2e681505b860849a03f09ce69bb033523314d2813",
+    "expected_size": 29752
+  },
+  "compiler": {
+    "argv_before_output": [
+      "/usr/bin/gcc",
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wstrict-prototypes",
+      "-Werror",
+      "-fno-common",
+      "-fstack-protector-strong",
+      "-D_FORTIFY_SOURCE=3",
+      "-fPIE",
+      "sat_lrat_c/checker.c",
+      "-Wl,-z,relro,-z,now",
+      "-pie"
+    ],
+    "path": "/usr/bin/gcc",
+    "version_first_line": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+  },
+  "implementation": "clean-room-standalone-c11-v1",
+  "license": "MIT",
+  "profile": "dense-full-lrat-text-v1",
+  "schema_version": 1,
+  "source": {
+    "path": "sat_lrat_c/checker.c",
+    "sha256": "sha256:e46e1a493a633973867cb6b03a9284d0dcad24b2e259d9ce310dec3f74593c13"
+  }
+}

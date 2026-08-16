@@ -1,0 +1,93 @@
+{
+  "authority": "none-local-producer-conformance-only",
+  "build": {
+    "configure_argv": [
+      "./configure",
+      "--competition",
+      "-static"
+    ],
+    "environment": {
+      "CC": "/usr/bin/gcc",
+      "CFLAGS": "-DNBUILD",
+      "CXX": "/usr/bin/g++",
+      "CXXFLAGS": "-DNBUILD",
+      "LC_ALL": "C",
+      "PATH": "/usr/bin:/bin",
+      "SOURCE_DATE_EPOCH": "1784475655",
+      "TZ": "UTC"
+    },
+    "make_argv": [
+      "make",
+      "-C",
+      "build",
+      "-j1",
+      "cadical"
+    ],
+    "offline_source_vendoring_complete": false
+  },
+  "fixtures": {
+    "php_5_4": {
+      "formula_sha256": "sha256:6dcaae62ca4bca5ec55200900c00656f826fd8bcb265f9d9feb417a5b93c319a",
+      "normalized_lrat_sha256": "sha256:38cf4cfafe7e4e93970566711bb60154c95bbec746903c47f1eac5d7452df534",
+      "raw_lrat_sha256": "sha256:48af7ef8461ac63263c9d99a561b40428349890f6bd7dd3f21e8d061faa8aa72",
+      "result_sha256": "sha256:bde6e1eede96772c07c8ce29fd18088863815bd043aa59a06f11f5838cf8a162"
+    },
+    "r33_k6_local_calibration": {
+      "authority": "none-not-r33-approved-evidence",
+      "formula_sha256": "sha256:0765846f080908765797ac29ac42f795afd6c7e89bf4d1966239a7d831d8076e",
+      "normalized_lrat_sha256": "sha256:581ae4c7d73af9e777ea8b5293680cb9fb6b6bc6ac0caab5bc69668d13dbd150",
+      "raw_lrat_sha256": "sha256:9b3aa3a61daeb04daa152d9e7266f088378fa54e0233a076f0c63d172c13974d",
+      "result_sha256": "sha256:bde6e1eede96772c07c8ce29fd18088863815bd043aa59a06f11f5838cf8a162"
+    }
+  },
+  "license": {
+    "expected_sha256": "sha256:9caaed67d8cd9d1c0744ad533b3ed95af756aa54c0402e38746be1f85a4e176c",
+    "name": "MIT",
+    "retained_path": "sat_cadical/LICENSE"
+  },
+  "local_reproduction": {
+    "binary_expected_sha256": "sha256:dee047a017f871d7bc2613f6977852e205d04e96f578ae0a2fa86e5c5d5a3eeb",
+    "binary_expected_size": 2747456,
+    "binary_is_static": true,
+    "executor_build_receipt_complete": false,
+    "host_note": "Ubuntu toolchain reproduction only; binary is not retained in this pack"
+  },
+  "normalizer": {
+    "normalized_profile": "dense-full-lrat-text-v1",
+    "operation": "validate native text LRAT; preserve additions; rewrite deletion prefix to 1 and sort unique targets",
+    "trust": "untrusted-producer-transform"
+  },
+  "schema_version": 1,
+  "solver": {
+    "argv_template": [
+      "CADICAL",
+      "--strict",
+      "--lrat",
+      "--no-binary",
+      "--factor=false",
+      "--seed=0",
+      "-w",
+      "RESULT",
+      "FORMULA",
+      "RAW_LRAT"
+    ],
+    "native_proof_profile": "cadical-3.0.1-native-text-lrat-v1",
+    "version": "3.0.1"
+  },
+  "source": {
+    "commit": "c60730422e758ef1cebe7aeddf2dda31c996bf04",
+    "repository": "https://github.com/arminbiere/cadical",
+    "tag": "rel-3.0.1",
+    "tree": "9630ba7aaccee77f6fec916e5babd6d1ccedd404"
+  },
+  "toolchain": {
+    "ar_path": "/usr/bin/ar",
+    "binutils_version_first_line": "GNU ld (GNU Binutils for Ubuntu) 2.46",
+    "gcc_path": "/usr/bin/gcc",
+    "gcc_version_first_line": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "gxx_path": "/usr/bin/g++",
+    "gxx_version_first_line": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "make_path": "/usr/bin/make",
+    "make_version_first_line": "GNU Make 4.4.1"
+  }
+}

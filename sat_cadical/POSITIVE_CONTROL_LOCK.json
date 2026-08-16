@@ -1,0 +1,66 @@
+{
+  "authority": "none-local-positive-producer-conformance-only",
+  "encoding": {
+    "clause_count": 5690,
+    "encoding_payload_sha256": "sha256:10e1561cdca0e1a2ebf1612a6d24927cd705446b98cba2d211bc17979cd9b542",
+    "formula_payload_sha256": "sha256:a6aeb037697304fc2f8b1dd9d6893b2cfb969366d35ca1498dae2eeaa4b5b88c",
+    "formula_size": 71534,
+    "profile": "graceful-spider-onehot-pairwise-v1",
+    "total_literal_count": 13778,
+    "variable_count": 313
+  },
+  "instance": {
+    "arm_lengths": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "instance_payload_sha256": "sha256:f360cf9e02804810febdc2c091a3c472fa0163b0198ba938fc8f1e500fd05423"
+  },
+  "invocation": {
+    "exit_code": 10,
+    "launcher_mode": "model",
+    "partial_proof_retained": false,
+    "raw_proof_is_evidence": false
+  },
+  "labeling": {
+    "labeling_payload_sha256": "sha256:16f0525e582c273c7c05813b0e5db1eef6a26e2eb856f696b105dde874f99df2",
+    "vertex_labels": [
+      0,
+      1,
+      4,
+      11,
+      3,
+      9,
+      5,
+      7,
+      2,
+      10,
+      8,
+      12,
+      6
+    ]
+  },
+  "model": {
+    "model_certificate_sha256": "sha256:ae3e4b88a92b3910dd5dc9dba52660d6cd0c1f576704f7394c0ed7d613106913",
+    "model_certificate_size": 527,
+    "result_path": "sat_cadical/fixtures/spider_s2x6.result",
+    "result_sha256": "sha256:e931ee5848128b416be99f50a9f3f5fd861a5ad810b4253838643954030231e6",
+    "result_size": 1488
+  },
+  "schema_version": 1,
+  "solver_binary_sha256": "sha256:dee047a017f871d7bc2613f6977852e205d04e96f578ae0a2fa86e5c5d5a3eeb",
+  "verification": {
+    "graceful_labeling_routes": [
+      "proofgraph_spiders.graceful.verify_graceful_labeling",
+      "proofgraph_spiders.independent.verify_graceful_labeling_independent"
+    ],
+    "sat_model_routes": [
+      "proofgraph_sat.sat.verify_sat_model_certificate",
+      "proofgraph_sat.independent.independent_verify_sat_model_certificate"
+    ]
+  }
+}

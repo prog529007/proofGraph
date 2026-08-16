@@ -1,0 +1,364 @@
+{
+  "authority": "none-local-build-conformance-only",
+  "build": {
+    "application_source": "cadical.cpp",
+    "c_source": "kitten.c",
+    "command_count": 95,
+    "command_plan_sha256": "sha256:565750f674f93441ab2644f04fe288252e0b38f649b84285c455484207f894da",
+    "compiler_flags": [
+      "-DNBUILD",
+      "-Wall",
+      "-Wextra",
+      "-O3",
+      "-DNDEBUG",
+      "-DQUIET",
+      "-DNCONTRACTS",
+      "-DNTRACING",
+      "-DNCONTRIB",
+      "-static"
+    ],
+    "environment": {
+      "CC": "/usr/bin/gcc",
+      "CFLAGS": "-DNBUILD",
+      "CXX": "/usr/bin/g++",
+      "CXXFLAGS": "-DNBUILD",
+      "LC_ALL": "C",
+      "PATH": "/usr/bin:/bin",
+      "SOURCE_DATE_EPOCH": "1784475655",
+      "TZ": "UTC"
+    },
+    "include_flags": [
+      "-I../build",
+      "-I../src"
+    ],
+    "library_cpp_count": 91,
+    "method": "cadical-fixed-object-build-v1",
+    "stdout_stderr": "discard-to-devnull",
+    "upstream_configure_argv": [
+      "./configure",
+      "--competition",
+      "-static"
+    ],
+    "upstream_make_argv": [
+      "make",
+      "-C",
+      "build",
+      "-j1",
+      "cadical"
+    ]
+  },
+  "local_report": {
+    "checked_in_path": "sat_cadical/LOCAL_BUILD_CONFORMANCE.json",
+    "executor_build_receipt_complete": false,
+    "producer_lock_path": "sat_cadical/BUILD_LOCK.json",
+    "producer_lock_sha256": "sha256:3c367d401727e01f89126362eec3b0530f16cb6ac4d802281e81cff6f233d4a6"
+  },
+  "output": {
+    "binary_sha256": "sha256:dee047a017f871d7bc2613f6977852e205d04e96f578ae0a2fa86e5c5d5a3eeb",
+    "binary_size": 2747456,
+    "build_stdout": "Version 3.0.1\ng++-15.2.0\nJul 19 2026 15:40:55\n",
+    "static_elf_required": true,
+    "version_stdout": "3.0.1\n"
+  },
+  "schema_version": 1,
+  "source_import": {
+    "commit": "c60730422e758ef1cebe7aeddf2dda31c996bf04",
+    "expected_directory_count": 11,
+    "expected_executable_file_count": 24,
+    "expected_file_count": 468,
+    "expected_git_tree_sha1": "git-tree-sha1:9630ba7aaccee77f6fec916e5babd6d1ccedd404",
+    "expected_payload_byte_count": 3641715,
+    "expected_regular_file_count": 467,
+    "expected_snapshot_sha256": "sha256:d78959f98016e2c3ad49c3242308776403191230be48acfea37e3ef9faacd9cb",
+    "expected_symlink_count": 1,
+    "git_metadata_required": false,
+    "license_path": "LICENSE",
+    "license_sha256": "sha256:9caaed67d8cd9d1c0744ad533b3ed95af756aa54c0402e38746be1f85a4e176c",
+    "profile": "materialized-git-tree-sha1-v1",
+    "repository": "https://github.com/arminbiere/cadical",
+    "tag": "rel-3.0.1"
+  },
+  "toolchain": {
+    "component_count": 39,
+    "components": [
+      {
+        "path": "/usr/bin/gcc",
+        "resolved_path": "/usr/bin/x86_64-linux-gnu-gcc-15",
+        "sha256": "sha256:b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+        "size": 1305304,
+        "version_first_line": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+      },
+      {
+        "path": "/usr/bin/g++",
+        "resolved_path": "/usr/bin/x86_64-linux-gnu-g++-15",
+        "sha256": "sha256:e6718f7e0c7d057c3ff77b550c603da9bc4030e3ede3c053705acce1293dbe4d",
+        "size": 1305304,
+        "version_first_line": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+      },
+      {
+        "path": "/usr/bin/ar",
+        "resolved_path": "/usr/bin/x86_64-linux-gnu-ar",
+        "sha256": "sha256:531473816bf553e863df5aab14c8177c72b732cf80c51dcf0fa990a50125041c",
+        "size": 55944,
+        "version_first_line": "GNU ar (GNU Binutils for Ubuntu) 2.46"
+      },
+      {
+        "path": "/usr/bin/as",
+        "resolved_path": "/usr/bin/x86_64-linux-gnu-as",
+        "sha256": "sha256:4e5fcaa3cdc160173cb5cfe7aa35dc39d7aa1f06ba8d75b8d923bbae5473991b",
+        "size": 826608,
+        "version_first_line": "GNU assembler (GNU Binutils for Ubuntu) 2.46"
+      },
+      {
+        "path": "/usr/bin/ld",
+        "resolved_path": "/usr/bin/x86_64-linux-gnu-ld.bfd",
+        "sha256": "sha256:97f48d93b8b076a92d2809ec29dcb17f0f37c8827358f832255e2ed22fef6075",
+        "size": 1890472,
+        "version_first_line": "GNU ld (GNU Binutils for Ubuntu) 2.46"
+      },
+      {
+        "path": "/usr/bin/make",
+        "resolved_path": "/usr/bin/make",
+        "sha256": "sha256:27c9f6d806aee15882b01c2c61848f7aa75caa14bc7b6f608ba422f9e46a7d49",
+        "size": 295120,
+        "version_first_line": "GNU Make 4.4.1"
+      },
+      {
+        "path": "/usr/libexec/gcc/x86_64-linux-gnu/15/cc1",
+        "resolved_path": "/usr/libexec/gcc/x86_64-linux-gnu/15/cc1",
+        "sha256": "sha256:30510b346885152c4fce41d2b501751c95d3690b1c34eaa04ebb970e70eae620",
+        "size": 37475472,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/libexec/gcc/x86_64-linux-gnu/15/cc1plus",
+        "resolved_path": "/usr/libexec/gcc/x86_64-linux-gnu/15/cc1plus",
+        "sha256": "sha256:6f2b2c0e3fd32042eb2acace19a57fdb0b229d9c24cdd5e2cc100639c77e9ff0",
+        "size": 39797952,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/libexec/gcc/x86_64-linux-gnu/15/collect2",
+        "resolved_path": "/usr/libexec/gcc/x86_64-linux-gnu/15/collect2",
+        "sha256": "sha256:8ab5d946ba2c948e5ea5c91e25a104439302e0599a521785770d10690c565437",
+        "size": 479104,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/libexec/gcc/x86_64-linux-gnu/15/lto-wrapper",
+        "resolved_path": "/usr/libexec/gcc/x86_64-linux-gnu/15/lto-wrapper",
+        "sha256": "sha256:b40116223236c8ebf893097ccb1082b4b2ea1a783cc23847ae4fd6c85dba3bcc",
+        "size": 1081248,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/libexec/gcc/x86_64-linux-gnu/15/liblto_plugin.so",
+        "resolved_path": "/usr/libexec/gcc/x86_64-linux-gnu/15/liblto_plugin.so",
+        "sha256": "sha256:2c272245c6b257d4ac2bdb01faaa9bbcfa8b62c43c952e07006dd30e098b1230",
+        "size": 68312,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libbfd-2.46-system.so",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libbfd-2.46-system.so",
+        "sha256": "sha256:950810b40b5d4d2e98769cfce6ec16b10f7f472afe069670b7dfeb3cde11a621",
+        "size": 1499040,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+        "sha256": "sha256:a3947513a02831ec692ebf13053c07614882ab54a2101fb91a1b15724062ed0c",
+        "size": 2186512,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libz.so.1",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libz.so.1.3.1",
+        "sha256": "sha256:fbf56b0e59287033b6579bbbeae2f9de2fe86ad5bf2bd44d44aad67a15109318",
+        "size": 121272,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libzstd.so.1",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libzstd.so.1.5.7",
+        "sha256": "sha256:060eeb79531d435306665fd78329d8a9dd579f95876c5960bb67937825362a80",
+        "size": 796824,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libsframe.so.3",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libsframe.so.3.0.0",
+        "sha256": "sha256:8ec144cd07697b4c1ff3a346541fe51d6f2e67304544c537e2e454c2d31e96ba",
+        "size": 43512,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libisl.so.23",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libisl.so.23.4.0",
+        "sha256": "sha256:cef5afa0bca3dee62939b617c48a194138f238de0f8a7e272fae9fead65374ef",
+        "size": 1892104,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libmpc.so.3",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libmpc.so.3.3.1",
+        "sha256": "sha256:1fedb101971828caa0701a5b04620bb35841c2df3bf427cad131ec355bc0b5cd",
+        "size": 134520,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libmpfr.so.6",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libmpfr.so.6.2.2",
+        "sha256": "sha256:1aed080b3143049fbe016cd82cdc5fb47db386386556cc1bb37cfccc133c0fae",
+        "size": 785080,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libgmp.so.10",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libgmp.so.10.5.0",
+        "sha256": "sha256:fda9699eef15deda5f1c626e9140377a7f5d88c41516a54278ac02429cb20fa5",
+        "size": 543168,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+        "sha256": "sha256:beea4eeacfcfa2cd96011b959a826c97cf4a774017e214f6a34d7eea3d49cd88",
+        "size": 1198376,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libctf.so.0",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libctf.so.0.0.0",
+        "sha256": "sha256:8bc1c7c363920416d47ccee8eada9fb4c4b8a16c56e98df301976cd005670896",
+        "size": 232776,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libjansson.so.4",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libjansson.so.4.14.0",
+        "sha256": "sha256:8061b955f9d6bf15c6302470323c5cec3d7109482f306707ed019780cf0e7b33",
+        "size": 64088,
+        "version_first_line": null
+      },
+      {
+        "path": "/lib64/ld-linux-x86-64.so.2",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+        "sha256": "sha256:c5e80a563850d6ab5c2f2482e4202d9c1b71fbf44854b8c399e63527202c64e1",
+        "size": 254864,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/gcc/x86_64-linux-gnu/15/libstdc++.a",
+        "resolved_path": "/usr/lib/gcc/x86_64-linux-gnu/15/libstdc++.a",
+        "sha256": "sha256:993dfc23322500e516204ea416b98af99140eafd6c498b5a519cd847e024ef0b",
+        "size": 6730712,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/gcc/x86_64-linux-gnu/15/libgcc.a",
+        "resolved_path": "/usr/lib/gcc/x86_64-linux-gnu/15/libgcc.a",
+        "sha256": "sha256:d9c2e7a0c0f3dbfc0ff2dec153b0d044cf49d66d64d736b5d1db8ae25ca9c75e",
+        "size": 3237076,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/gcc/x86_64-linux-gnu/15/libgcc_eh.a",
+        "resolved_path": "/usr/lib/gcc/x86_64-linux-gnu/15/libgcc_eh.a",
+        "sha256": "sha256:050160c9613ecf99b449bb34743fb8b2f4aafb3ae03a38a63e69a6926f956140",
+        "size": 71426,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libm.a",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libm.a",
+        "sha256": "sha256:a3e037975e7fb816d8a1d69f4a8aec71071700539aa2eb8743b805a905179e7a",
+        "size": 132,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libm-2.43.a",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libm-2.43.a",
+        "sha256": "sha256:6517ee333d7410b77f8a36b3841a7d95510c8643d50f6a50f8afbf361a428cff",
+        "size": 3112678,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libmvec.a",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libmvec.a",
+        "sha256": "sha256:85ac05390efeaf0bdf59b1ce61e70d09c8e8c716e30b722127a7a7c8d145c757",
+        "size": 1828348,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/libc.a",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/libc.a",
+        "sha256": "sha256:dbe6eafad194f32a35b69d78ee2b95c4f1b530fca7b16dc2a1e0a849e327ffb9",
+        "size": 6238228,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/crt1.o",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/crt1.o",
+        "sha256": "sha256:7b5004088b875754a5cd83f92fa7149c95f807c6d4663330828970c4c84e660e",
+        "size": 1792,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/crti.o",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/crti.o",
+        "sha256": "sha256:077ccb6c68db1794da3ee262c4a16a3c6f8e902845dd0829110ad4b7065e5aa3",
+        "size": 1192,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/gcc/x86_64-linux-gnu/15/crtbeginT.o",
+        "resolved_path": "/usr/lib/gcc/x86_64-linux-gnu/15/crtbeginT.o",
+        "sha256": "sha256:089358d91a597f00c262502678b0c15fcd0784880f9c90f1c5a06086ea9ce1ac",
+        "size": 2944,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/gcc/x86_64-linux-gnu/15/crtend.o",
+        "resolved_path": "/usr/lib/gcc/x86_64-linux-gnu/15/crtend.o",
+        "sha256": "sha256:b4b7d9001893f0baf4ebfbe12df8d5cf0dd7f69643a5caae04d956d1a443b246",
+        "size": 1160,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/crtn.o",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/crtn.o",
+        "sha256": "sha256:a2266079f95b84ccc2162ebbf279bcd78858a748aa1882e0bdb912316c76a58f",
+        "size": 760,
+        "version_first_line": null
+      },
+      {
+        "path": "/etc/ld.so.cache",
+        "resolved_path": "/etc/ld.so.cache",
+        "sha256": "sha256:cdb83dc31fdfbb522e5d2c4c91771b1e470e530102dfdcd1753b79f14ea393eb",
+        "size": 40131,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/lib/x86_64-linux-gnu/bfd-plugins/libdep.so",
+        "resolved_path": "/usr/lib/x86_64-linux-gnu/bfd-plugins/libdep.so",
+        "sha256": "sha256:594c16b763502a297834daff5712f6aa70f251c659600f35410e9f197d0b3786",
+        "size": 14624,
+        "version_first_line": null
+      },
+      {
+        "path": "/usr/share/zoneinfo/Etc/UTC",
+        "resolved_path": "/usr/share/zoneinfo/Etc/UTC",
+        "sha256": "sha256:8b85846791ab2c8a5463c83a5be3c043e2570d7448434d41398969ed47e3e6f2",
+        "size": 114,
+        "version_first_line": null
+      }
+    ],
+    "headers_lock_path": "sat_cadical/TOOLCHAIN_HEADERS_LOCK.json",
+    "headers_lock_sha256": "sha256:467117470eb4da957351d4a9ed9f2944b41d83ec8adc226a083adc8dec51767d",
+    "host_architecture": "x86_64-linux-gnu",
+    "host_kernel_abi_bound": false,
+    "runtime_closure_complete": true
+  }
+}

@@ -1,0 +1,11 @@
+name = "ProofGraphSatLRAT"
+version = "0.1.0"
+defaultTargets = ["ProofGraphSatLRAT"]
+
+[[lean_lib]]
+name = "LRATCatcher"
+srcDir = "vendor/lrat-catcher"
+
+[[lean_lib]]
+name = "ProofGraphSatLRAT"
+srcDir = "lean"

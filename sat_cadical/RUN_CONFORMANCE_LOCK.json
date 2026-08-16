@@ -1,0 +1,99 @@
+{
+  "authority": "none-local-run-conformance-only",
+  "binary": {
+    "expected_sha256": "sha256:6467286a5280aef072790502e0cbb9a01c3fdf1a08bd9288a7a64ab44588dec7",
+    "expected_size": 16864
+  },
+  "compiler": {
+    "argv_before_output": [
+      "/usr/bin/gcc",
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wstrict-prototypes",
+      "-Werror",
+      "-fno-common",
+      "-fstack-protector-strong",
+      "-D_FORTIFY_SOURCE=3",
+      "-fPIE",
+      "sat_cadical/limited_exec.c",
+      "-Wl,-z,relro,-z,now",
+      "-pie"
+    ],
+    "path": "/usr/bin/gcc",
+    "sha256": "sha256:b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+    "version_first_line": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+  },
+  "execution_contract": {
+    "core_executor_integration_complete": false,
+    "filesystem_policy": "declared-inputs-read-only-one-fresh-output-directory",
+    "launcher_argv_template": [
+      "CADICAL_LIMITED",
+      "CADICAL",
+      "FORMULA",
+      "OUTPUT_DIRECTORY",
+      "MODE"
+    ],
+    "memory_limit_bytes": 536870912,
+    "network_policy": "disabled",
+    "output_file_limit_bytes": 16777216,
+    "process_limit": 1,
+    "stderr_capture": "OUTPUT_DIRECTORY/stderr.log",
+    "stdout_capture": "OUTPUT_DIRECTORY/stdout.log",
+    "timeout_seconds": 30
+  },
+  "license": {
+    "name": "MIT",
+    "path": "sat_cadical/LAUNCHER_LICENSE",
+    "sha256": "sha256:bccfa174e50b6f961571cb5ceb781df194b2d1de1e1bf0522620b4d0f01753ae"
+  },
+  "modes": {
+    "lrat": {
+      "argv_template": [
+        "CADICAL",
+        "--strict",
+        "--lrat",
+        "--no-binary",
+        "--factor=false",
+        "--seed=0",
+        "-w",
+        "OUTPUT_DIRECTORY/result.txt",
+        "FORMULA",
+        "OUTPUT_DIRECTORY/raw.lrat"
+      ],
+      "expected_output_names": [
+        "raw.lrat",
+        "result.txt",
+        "stderr.log",
+        "stdout.log"
+      ]
+    },
+    "model": {
+      "argv_template": [
+        "CADICAL",
+        "--strict",
+        "--no-binary",
+        "--factor=false",
+        "--seed=0",
+        "-w",
+        "OUTPUT_DIRECTORY/result.txt",
+        "FORMULA"
+      ],
+      "expected_output_names": [
+        "result.txt",
+        "stderr.log",
+        "stdout.log"
+      ]
+    }
+  },
+  "schema_version": 1,
+  "source": {
+    "path": "sat_cadical/limited_exec.c",
+    "sha256": "sha256:4abb3066534bb77ac47b365415a0c22624de9bfb67d3a7951b9fa2d4abfe9368",
+    "size": 6098
+  }
+}

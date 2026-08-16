@@ -1,0 +1,26 @@
+import ProofGraphSatLRAT.Fixtures
+
+#check ProofGraphSatLRAT.profileName
+#check ProofGraphSatLRAT.Limits.maxReplayLiteralVisits
+#check ProofGraphSatLRAT.parse
+#check ProofGraphSatLRAT.replay
+#check ProofGraphSatLRAT.profileCheck
+#check ProofGraphSatLRAT.kernelCheck
+#check ProofGraphSatLRAT.acceptedCnf
+#check ProofGraphSatLRAT.acceptedCnf_sound
+#print axioms ProofGraphSatLRAT.acceptedCnf_sound
+#check ProofGraphSatLRAT.Fixtures.allProfileChecks
+#check ProofGraphSatLRAT.Fixtures.allCombinedChecks
+#print axioms ProofGraphSatLRAT.Fixtures.allProfileChecks_true
+#print axioms ProofGraphSatLRAT.Fixtures.allCombinedChecks_true
+#check ProofGraphSatLRAT.Fixtures.initialEmptyExactBytesUnsat
+#check ProofGraphSatLRAT.Fixtures.phpExactBytesUnsat
+#check ProofGraphSatLRAT.Fixtures.ratDeleteExactBytesUnsat
+#check ProofGraphSatLRAT.Fixtures.twoGroupExactBytesUnsat
+#print axioms ProofGraphSatLRAT.Fixtures.initialEmptyExactBytesUnsat
+#print axioms ProofGraphSatLRAT.Fixtures.phpExactBytesUnsat
+#print axioms ProofGraphSatLRAT.Fixtures.ratDeleteExactBytesUnsat
+#print axioms ProofGraphSatLRAT.Fixtures.twoGroupExactBytesUnsat
+#print axioms ProofGraphSatLRAT.Fixtures.unitFixtureIntersectionMismatch_true
+#print axioms ProofGraphSatLRAT.Fixtures.ratDeleteFacts_locked
+#print axioms ProofGraphSatLRAT.Fixtures.twoGroupFacts_locked
