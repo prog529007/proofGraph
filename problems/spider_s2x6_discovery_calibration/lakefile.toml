@@ -1,0 +1,7 @@
+name = "ProofGraphSpiderS2X6DiscoveryCalibration"
+version = "1.0.0"
+defaultTargets = ["Verification"]
+
+[[lean_lib]]
+name = "Verification"
+srcDir = "reproduction"

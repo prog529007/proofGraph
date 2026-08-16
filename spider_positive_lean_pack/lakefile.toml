@@ -1,0 +1,11 @@
+name = "ProofGraphSpiderPositive"
+version = "0.1.0"
+defaultTargets = ["ProofGraphSpiderPositive"]
+
+[[require]]
+name = "ProofGraphSpiderSAT"
+path = "../spider_sat_pack"
+
+[[lean_lib]]
+name = "ProofGraphSpiderPositive"
+srcDir = "lean"

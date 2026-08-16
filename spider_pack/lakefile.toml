@@ -1,0 +1,7 @@
+name = "ProofGraphSpiders"
+version = "0.1.0"
+defaultTargets = ["ProofGraphSpiders"]
+
+[[lean_lib]]
+name = "ProofGraphSpiders"
+srcDir = "lean"

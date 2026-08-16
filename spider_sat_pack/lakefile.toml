@@ -1,0 +1,16 @@
+name = "ProofGraphSpiderSAT"
+version = "0.1.0"
+defaultTargets = ["ProofGraphSpiderSAT", "spider-sat-render"]
+
+[[require]]
+name = "ProofGraphSpiders"
+path = "../spider_pack"
+
+[[lean_lib]]
+name = "ProofGraphSpiderSAT"
+srcDir = "lean"
+
+[[lean_exe]]
+name = "spider-sat-render"
+root = "RenderMain"
+srcDir = "app"

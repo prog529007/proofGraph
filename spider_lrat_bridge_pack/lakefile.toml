@@ -1,0 +1,15 @@
+name = "ProofGraphSpiderLRATBridge"
+version = "0.1.0"
+defaultTargets = ["ProofGraphSpiderLRATBridge"]
+
+[[require]]
+name = "ProofGraphSpiderSAT"
+path = "../spider_sat_pack"
+
+[[require]]
+name = "ProofGraphSatLRAT"
+path = "../sat_lrat_lean_pack"
+
+[[lean_lib]]
+name = "ProofGraphSpiderLRATBridge"
+srcDir = "lean"

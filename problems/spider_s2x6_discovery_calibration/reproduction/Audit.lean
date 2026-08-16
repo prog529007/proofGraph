@@ -1,0 +1,4 @@
+import Verification
+
+#check ProofGraphSpiderS2X6DiscoveryCalibration.target
+#print axioms ProofGraphSpiderS2X6DiscoveryCalibration.target

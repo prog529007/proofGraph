@@ -1,0 +1,24 @@
+import ProofGraphSpiderSAT.UniformTwo
+
+#check ProofGraphSpiderSAT.atomVariable
+#check ProofGraphSpiderSAT.vertexLabelVariable_injective
+#check ProofGraphSpiderSAT.edgeDifferenceVariable_injective
+#check ProofGraphSpiderSAT.vertexLabelVariable_ne_edgeDifferenceVariable
+#check ProofGraphSpiderSAT.certificateValuation_satisfies
+#check ProofGraphSpiderSAT.graceful_has_sat_model
+#check ProofGraphSpiderSAT.encoding_unsat_implies_not_graceful
+#check ProofGraphSpiderSAT.s222222_variableCount
+#check ProofGraphSpiderSAT.s222222_clauseCount
+#check ProofGraphSpiderSAT.s222222_literalCount
+#check ProofGraphSpiderSAT.s222222_encoding_satisfiable
+
+#print axioms ProofGraphSpiderSAT.vertexLabelVariable_injective
+#print axioms ProofGraphSpiderSAT.edgeDifferenceVariable_injective
+#print axioms ProofGraphSpiderSAT.vertexLabelVariable_ne_edgeDifferenceVariable
+#print axioms ProofGraphSpiderSAT.certificateValuation_satisfies
+#print axioms ProofGraphSpiderSAT.graceful_has_sat_model
+#print axioms ProofGraphSpiderSAT.encoding_unsat_implies_not_graceful
+#print axioms ProofGraphSpiderSAT.s222222_variableCount
+#print axioms ProofGraphSpiderSAT.s222222_clauseCount
+#print axioms ProofGraphSpiderSAT.s222222_literalCount
+#print axioms ProofGraphSpiderSAT.s222222_encoding_satisfiable
