@@ -1,0 +1,11 @@
+name = "ProofGraphRamseyR33Calibration"
+version = "0.1.0"
+defaultTargets = ["ProofGraphRamseyR33Calibration"]
+
+[[lean_lib]]
+name = "Verification"
+srcDir = "reproduction"
+
+[[lean_lib]]
+name = "ProofGraphRamseyR33Calibration"
+srcDir = "lean"

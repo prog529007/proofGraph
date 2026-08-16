@@ -1,0 +1,7 @@
+name = "ProofGraphRamsey"
+version = "0.1.0"
+defaultTargets = ["ProofGraphRamsey"]
+
+[[lean_lib]]
+name = "ProofGraphRamsey"
+srcDir = "lean"

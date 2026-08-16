@@ -1,0 +1,12 @@
+import Verification
+
+namespace ProofGraphRamseyR33Calibration
+
+#check target
+#check assignment220_bits
+#check assignment220_noMonochromaticTriangle
+#check everyK6ColoringHasMonochromaticTriangle_structural
+#check ExactNegation
+#check not_exactNegation
+
+end ProofGraphRamseyR33Calibration

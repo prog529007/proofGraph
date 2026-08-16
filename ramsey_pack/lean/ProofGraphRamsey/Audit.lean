@@ -1,0 +1,54 @@
+import ProofGraphRamsey.Ramsey33
+
+#check ProofGraphRamsey.EdgeColoring
+#check ProofGraphRamsey.MonochromaticTriangle
+#check ProofGraphRamsey.NoMonochromaticTriangle
+#check ProofGraphRamsey.Ramsey33OperationalBoundary
+#check ProofGraphRamsey.IsLeastRamsey33Order
+#check ProofGraphRamsey.IsLeastStandardRamsey33Order
+#print axioms ProofGraphRamsey.natBelow_iff_lt
+#print axioms ProofGraphRamsey.monochromaticAt_iff_standard
+#check ProofGraphRamsey.checkMonochromaticAt_sound
+#print axioms ProofGraphRamsey.checkMonochromaticAt_sound
+#check ProofGraphRamsey.checkHasMonochromaticTriangle_sound
+#print axioms ProofGraphRamsey.checkHasMonochromaticTriangle_sound
+#check ProofGraphRamsey.checkNoMonochromaticTriangle_sound
+#print axioms ProofGraphRamsey.checkNoMonochromaticTriangle_sound
+#check ProofGraphRamsey.k5CycleColoring_checked
+#print axioms ProofGraphRamsey.k5CycleColoring_checked
+#check ProofGraphRamsey.k5CycleColoring_noTriangle
+#print axioms ProofGraphRamsey.k5CycleColoring_noTriangle
+#check ProofGraphRamsey.everyK6ColoringHasMonochromaticTriangle
+#print axioms ProofGraphRamsey.fiveBooleansHaveThreeEqual
+#print axioms ProofGraphRamsey.threeSpokesForceTriangle
+#print axioms ProofGraphRamsey.majoritySpokesForceK6Triangle
+#print axioms ProofGraphRamsey.natBelow01
+#print axioms ProofGraphRamsey.natBelow12
+#print axioms ProofGraphRamsey.natBelow23
+#print axioms ProofGraphRamsey.natBelow34
+#print axioms ProofGraphRamsey.natBelow45
+#print axioms ProofGraphRamsey.k6v0
+#print axioms ProofGraphRamsey.k6v1
+#print axioms ProofGraphRamsey.k6v2
+#print axioms ProofGraphRamsey.k6v3
+#print axioms ProofGraphRamsey.k6v4
+#print axioms ProofGraphRamsey.k6v5
+#print ProofGraphRamsey.everyK6ColoringHasMonochromaticTriangle
+#print axioms ProofGraphRamsey.everyK6ColoringHasMonochromaticTriangle
+#check ProofGraphRamsey.restrictColoring_preservesNoTriangle
+#print axioms ProofGraphRamsey.restrictColoring_preservesNoTriangle
+#check ProofGraphRamsey.operationalBoundary_to_leastRamsey33
+#print ProofGraphRamsey.operationalBoundary_to_leastRamsey33
+#print axioms ProofGraphRamsey.operationalBoundary_to_leastRamsey33
+#check ProofGraphRamsey.ramsey33_operationalBoundary
+#print ProofGraphRamsey.ramsey33_operationalBoundary
+#print axioms ProofGraphRamsey.ramsey33_operationalBoundary
+#check ProofGraphRamsey.ramsey33_leastOrderSix
+#print ProofGraphRamsey.ramsey33_leastOrderSix
+#print axioms ProofGraphRamsey.ramsey33_leastOrderSix
+#check ProofGraphRamsey.leastRamsey33_to_standard
+#print ProofGraphRamsey.leastRamsey33_to_standard
+#print axioms ProofGraphRamsey.leastRamsey33_to_standard
+#check ProofGraphRamsey.ramsey33_standardLeastOrderSix
+#print ProofGraphRamsey.ramsey33_standardLeastOrderSix
+#print axioms ProofGraphRamsey.ramsey33_standardLeastOrderSix

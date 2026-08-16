@@ -1,0 +1,10 @@
+import ProofGraphRamseyR33Calibration.Spec
+
+#check ProofGraphRamseyR33Calibration.target
+#print axioms ProofGraphRamseyR33Calibration.assignment220_bits
+#print axioms ProofGraphRamseyR33Calibration.assignment220_noMonochromaticTriangle
+#print axioms ProofGraphRamseyR33Calibration.everyK6ColoringHasMonochromaticTriangle_structural
+#print axioms ProofGraphRamseyR33Calibration.operationalBoundary_to_leastOrder
+#print axioms ProofGraphRamseyR33Calibration.target
+#check ProofGraphRamseyR33Calibration.not_exactNegation
+#print axioms ProofGraphRamseyR33Calibration.not_exactNegation
