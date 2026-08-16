@@ -5,3 +5,4 @@ GF(2).  A generic repository-withheld producer must discover a contradiction,
 two independent validators must accept it, and result/build reproduction must
 replay before the root closes as disproved.  Polarity metadata in this package
 is never staged to the producer.
+

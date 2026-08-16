@@ -18,3 +18,4 @@ def satisfies(rows: tuple[str, ...], rhs: str, solution: str) -> bool:
         == int(expected)
         for row, expected in zip(rows, rhs, strict=True)
     )
+
