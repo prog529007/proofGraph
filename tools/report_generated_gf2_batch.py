@@ -2229,7 +2229,7 @@ def _require_registry_binding(
         except ValueError as exc:
             raise _fail("registry contains an unsupported GF(2) failure control") from exc
         if (
-            not registered_controls
+            registered_controls != GF2_PLANNED_CONTROLS
             or CalibrationScenario.ORDINARY in registered_controls
             or any(
                 item.disposition.value
@@ -2241,7 +2241,9 @@ def _require_registry_binding(
                 )
             )
         ):
-            raise _fail("registry GF(2) failure-control disposition is inconsistent")
+            raise _fail(
+                "registry GF(2) failure-control contract differs from the planned batch"
+            )
         registered_control_sets.append(registered_controls)
     if len(set(registered_control_sets)) != 1:
         raise _fail("GF(2) registry entries disagree on required failure controls")

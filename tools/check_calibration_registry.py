@@ -115,7 +115,9 @@ _ADAPTERS: Final[Mapping[str, _Adapter]] = {
             "package validation sources",
         ),
         failure_controls=(
+            ("malformed-candidate", "rejected_non_authorizing"),
             ("operation-limit-exhausted", "unresolved_result"),
+            ("timeout-after-valid-output", "unresolved_result"),
             ("validator-disagreement", "rejected_non_authorizing"),
         ),
     ),
@@ -150,7 +152,9 @@ _ADAPTERS: Final[Mapping[str, _Adapter]] = {
             "package validation sources",
         ),
         failure_controls=(
+            ("malformed-candidate", "rejected_non_authorizing"),
             ("operation-limit-exhausted", "unresolved_result"),
+            ("timeout-after-valid-output", "unresolved_result"),
             ("validator-disagreement", "rejected_non_authorizing"),
         ),
     ),
@@ -257,6 +261,7 @@ _PACKAGE_FILES: Final[Mapping[str, str]] = {
 
 _DECLARATIONS_NOT_INFERRED: Final[tuple[str, ...]] = (
     "classification",
+    "failure_control_outcomes",
     "lifecycle_state",
     "mathematical_novelty",
     "originality",

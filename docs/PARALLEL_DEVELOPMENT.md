@@ -112,10 +112,11 @@ receipts.
   Relocking still does not approve or activate a package.
 - Registry declaration changes are serial. Update entry and registry digests,
   the closed checker adapter, tests, and documentation together.
-- The batch-report design currently expects timeout and malformed-candidate
-  controls in addition to the two controls recorded for each GF(2) registry
-  entry. Any registry expansion belongs to the integration branch, not either
-  feature branch.
+- The integration branch records the complete GF(2) control set in both
+  registry entries: malformed candidate, operation-limit exhaustion,
+  timeout-after-valid-output, and validator disagreement. This descriptive
+  expansion rotates only registry identities; it does not rotate a calibration
+  package lock or confer campaign authority.
 
 ## Workflow and merge order
 

@@ -161,9 +161,18 @@ lifecycle records do not become durable authority.
 
 The generated and PHP rows are especially useful because they exercise both
 polarity and failure behavior without relying on a difficult research result.
-Operation exhaustion, timeout after writing a plausible output, malformed
-output, and validator disagreement all remain unresolved or quarantined; none
-is converted into negative evidence.
+Operation exhaustion and timeout after writing a plausible output remain
+unresolved. Malformed output and validator disagreement are rejected as
+non-authorizing; none of the four is converted into negative evidence. Both
+generated-GF(2) registry entries bind that exact control set and its
+dispositions.
+
+The authority-inert batch reporter revalidates two ordinary runs for each
+polarity and all four controls for each case: twelve observations in total. It
+keeps the stable claim-result identity separate from each run's exact receipt
+and full durable provenance. These remain test-only rehearsal facts. Distinct
+transcripts do not prove separate physical executions, semantic approval,
+production readiness, originality, or a fully content-frozen runtime.
 
 ## Framework findings from the matrix
 

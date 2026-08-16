@@ -106,22 +106,18 @@ def _ledger_snapshot(runtime_root: Path) -> tuple[tuple[object, ...], ...]:
         )
 
 
-def _registry_with_all_gf2_controls(payload: bytes):
+def _registry_missing_one_gf2_control(payload: bytes):
     """Return a test-only, re-digested registry without touching the checkout."""
 
     value = json.loads(payload)
-    controls = [
-        {
-            "control_id": scenario.value,
-            "disposition": expected_control_disposition(scenario).value,
-            "schema_version": 1,
-        }
-        for scenario in GF2_PLANNED_CONTROLS
-    ]
     for entry in value["entries"]:
         if entry["family_id"] != "generated-gf2":
             continue
-        entry["failure_controls"] = controls
+        entry["failure_controls"] = [
+            control
+            for control in entry["failure_controls"]
+            if control["control_id"] != "timeout-after-valid-output"
+        ]
         entry["entry_digest"] = record_digest(entry, "entry_digest")
     value["registry_digest"] = record_digest(value, "registry_digest")
     return parse_calibration_registry(canonical_json_bytes(value) + b"\n")
@@ -138,7 +134,7 @@ class GeneratedGF2BatchReportAdapterTests(unittest.TestCase):
         cls.checked_registry = parse_calibration_registry(
             cls.checked_registry_payload
         )
-        cls.expanded_registry = _registry_with_all_gf2_controls(
+        cls.mismatched_registry = _registry_missing_one_gf2_control(
             cls.checked_registry_payload
         )
         checked_control_sets = {
@@ -152,6 +148,8 @@ class GeneratedGF2BatchReportAdapterTests(unittest.TestCase):
         if len(checked_control_sets) != 1:
             raise AssertionError("checked GF(2) registry control sets disagree")
         cls.checked_controls = checked_control_sets.pop()
+        if cls.checked_controls != GF2_PLANNED_CONTROLS:
+            raise AssertionError("checked GF(2) registry omits planned controls")
         cls.commitment_payload = GENERATION_COMMITMENT.read_bytes()
         cls.source_snapshot_before = _tree_snapshot(SOURCE_PACKAGES)
         cls.preparations = {}
@@ -501,9 +499,9 @@ class GeneratedGF2BatchReportAdapterTests(unittest.TestCase):
         self.assertTrue(report.assessment.passed)
         self.assertEqual(report.required_controls, self.checked_controls)
         self.assertEqual(report.assessment.case_count, 2)
-        self.assertEqual(report.assessment.observation_count, 8)
+        self.assertEqual(report.assessment.observation_count, 12)
         self.assertEqual(report.assessment.ordinary_observation_count, 4)
-        self.assertEqual(report.assessment.control_observation_count, 4)
+        self.assertEqual(report.assessment.control_observation_count, 8)
         self.assertEqual(report.assessment.distinct_semantic_result_count, 2)
         self.assertEqual(
             report.assessment.distinct_run_provenance_count,
@@ -520,14 +518,14 @@ class GeneratedGF2BatchReportAdapterTests(unittest.TestCase):
         self.assertFalse(report.nonclaims.real_semantic_approval_claimed)
         self.assertFalse(report.nonclaims.production_readiness_claimed)
 
-    def test_in_memory_registry_upgrade_is_rejected_by_checkout_binding(self) -> None:
+    def test_in_memory_registry_mutation_is_rejected_by_checkout_binding(self) -> None:
         with self.assertRaisesRegex(
             GeneratedGF2BatchReportError,
             "exact checked-in registry",
         ):
             self._assemble(
                 {"negative": (), "positive": ()},
-                registry=self.expanded_registry,
+                registry=self.mismatched_registry,
             )
         self.assertEqual(REGISTRY.read_bytes(), self.checked_registry_payload)
 
@@ -743,12 +741,12 @@ class GeneratedGF2BatchReportAdapterTests(unittest.TestCase):
         operation_root = self.failure_roots[
             ("negative", CalibrationScenario.OPERATION_LIMIT_EXHAUSTED)
         ]
-        mislabeled_scenario = self.checked_controls[1]
+        mislabeled_scenario = CalibrationScenario.MALFORMED_CANDIDATE
         mislabeled = observe_failed_generated_gf2_workspace(
             self.preparations["negative"],
             operation_root,
             scenario=mislabeled_scenario,
-            ordinal=4,
+            ordinal=3,
         )
         self.assertIs(
             mislabeled.scenario,
@@ -759,10 +757,14 @@ class GeneratedGF2BatchReportAdapterTests(unittest.TestCase):
             CalibrationScenario.OPERATION_LIMIT_EXHAUSTED.value,
         )
         mislabeled_runs = self._real_runs_by_case()
-        mislabeled_runs["negative"] = (
-            *mislabeled_runs["negative"][:3],
-            mislabeled,
+        negative_runs = list(mislabeled_runs["negative"])
+        replacement_index = next(
+            index
+            for index, observation in enumerate(negative_runs)
+            if observation.scenario is mislabeled_scenario
         )
+        negative_runs[replacement_index] = mislabeled
+        mislabeled_runs["negative"] = tuple(negative_runs)
         mislabeled_report = self._assemble(mislabeled_runs)
         self.assertTrue(mislabeled_report.assessment.required_controls_covered)
         self.assertFalse(mislabeled_report.assessment.controls_non_authorizing)

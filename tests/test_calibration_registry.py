@@ -117,6 +117,21 @@ class CalibrationRegistryTests(unittest.TestCase):
             tuple(entry.calibration_id for entry in self.registry.entries),
             tuple(sorted(entry.calibration_id for entry in self.registry.entries)),
         )
+        expected_gf2_controls = (
+            ("malformed-candidate", "rejected_non_authorizing"),
+            ("operation-limit-exhausted", "unresolved_result"),
+            ("timeout-after-valid-output", "unresolved_result"),
+            ("validator-disagreement", "rejected_non_authorizing"),
+        )
+        for entry in self.registry.entries:
+            if entry.family_id == "generated-gf2":
+                self.assertEqual(
+                    tuple(
+                        (control.control_id, control.disposition.value)
+                        for control in entry.failure_controls
+                    ),
+                    expected_gf2_controls,
+                )
         self.assertTrue(self.report.valid)
         self.assertEqual(self.report.authority_effect, "none")
         self.assertEqual(
@@ -126,7 +141,7 @@ class CalibrationRegistryTests(unittest.TestCase):
                 "entry_count": 5,
                 "family_count": 4,
                 "proved_entries": 3,
-                "unresolved_controls": 4,
+                "unresolved_controls": 6,
             },
         )
         self.assertTrue(
@@ -137,6 +152,10 @@ class CalibrationRegistryTests(unittest.TestCase):
         )
         self.assertIn(
             "producer_context_declarations",
+            self.report.declarations_not_mechanically_inferred,
+        )
+        self.assertIn(
+            "failure_control_outcomes",
             self.report.declarations_not_mechanically_inferred,
         )
         self.assertNotIn(
@@ -376,6 +395,25 @@ class CalibrationRegistryTests(unittest.TestCase):
         assert isinstance(boundary, dict)
         boundary["receipt_protocol"] = "producer_isolation_v1"
         boundary["visible_context"] = ["fabricated producer context"]
+        negative_controls = _entry(value, "generated-gf2-negative")[
+            "failure_controls"
+        ]
+        assert isinstance(negative_controls, list)
+        negative_controls[:] = [
+            control
+            for control in negative_controls
+            if control["control_id"] != "timeout-after-valid-output"
+        ]
+        positive_controls = _entry(value, "generated-gf2-positive")[
+            "failure_controls"
+        ]
+        assert isinstance(positive_controls, list)
+        malformed = next(
+            control
+            for control in positive_controls
+            if control["control_id"] == "malformed-candidate"
+        )
+        malformed["disposition"] = "quarantined_non_authorizing"
         php_boundary = _entry(value, "php54-negative")["producer_boundary"]
         assert isinstance(php_boundary, dict)
         php_boundary["withheld_context"] = ["nothing"]
@@ -432,6 +470,14 @@ class CalibrationRegistryTests(unittest.TestCase):
         self.assertIn(
             "visible producer context differs from the closed adapter",
             by_id["generated-gf2-negative"].errors,
+        )
+        self.assertIn(
+            "failure controls differ from the closed adapter",
+            by_id["generated-gf2-negative"].errors,
+        )
+        self.assertIn(
+            "failure controls differ from the closed adapter",
+            by_id["generated-gf2-positive"].errors,
         )
         self.assertNotIn(
             "producer_command_boundary",
