@@ -1,0 +1,4 @@
+GF2GeneratedPositive.Target := there exists a 16-bit vector x such that every
+row equation of the exact canonical 17-by-16 instance satisfies A*x = b in
+GF(2).  A solution certificate supports the claim; an explicit left-null row
+combination deriving 0 = 1 refutes it.

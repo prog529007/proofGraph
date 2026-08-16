@@ -1,0 +1,1 @@
+{"case_id":"negative","column_count":16,"expected_edge_kind":"refutes","expected_status":"disproved","instance_payload_digest":"sha256:93438e6dd41248534d801a514bc7735b4637815c3e691ca36ada33f6d411c02e","row_count":17,"schema_version":1}
