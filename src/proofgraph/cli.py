@@ -24,6 +24,20 @@ from .canonical import SCHEMA_VERSION, canonical_json_bytes, validate_digest
 from .errors import ProofGraphError
 from .ledger import LEDGER_SCHEMA_VERSION, SQLiteLedger
 from .manifest import load_problem_package
+from .observation import (
+    OBSERVATION_AUTHORITY,
+    CampaignObserver,
+    ObservationError,
+)
+from .onboarding import (
+    CampaignBudget,
+    CampaignStopPolicy,
+    ProblemProfile,
+    ProblemProfileRegistry,
+    build_campaign_package,
+    load_campaign_package,
+    publish_campaign_package,
+)
 from .runtime import RuntimeWorkspace
 from .sandbox import sandbox_capabilities
 from .storage import BlobIntegrityError, BlobNotFound, FilesystemContentAddressedStore
@@ -261,6 +275,140 @@ def _command_problem_check(args: argparse.Namespace) -> tuple[dict[str, Any], in
     )
 
 
+def _canonical_json_object_file(path: Path, *, label: str) -> dict[str, Any]:
+    """Read one exact canonical JSON object selected at a trust boundary."""
+
+    try:
+        payload = path.read_bytes()
+    except OSError as exc:
+        raise CliValidationError(f"{label}: cannot read file: {exc}") from exc
+    value = _strict_json_bytes(payload, label=label)
+    if not isinstance(value, dict):
+        raise CliValidationError(f"{label}: top-level value must be an object")
+    if canonical_json_bytes(value) != payload:
+        raise CliValidationError(f"{label}: bytes must be exact canonical JSON")
+    return value
+
+
+def _trusted_profile(path: str) -> tuple[ProblemProfile, ProblemProfileRegistry]:
+    value = _canonical_json_object_file(Path(path), label="problem profile")
+    try:
+        profile = ProblemProfile.from_dict(value)
+        assert isinstance(profile, ProblemProfile)
+        profile.require_valid_digest()
+        registry = ProblemProfileRegistry((profile,)).freeze()
+    except (TypeError, ValueError, ProofGraphError) as exc:
+        raise CliValidationError(f"problem profile is invalid: {exc}") from exc
+    return profile, registry
+
+
+def _command_problem_build_campaign(
+    args: argparse.Namespace,
+) -> tuple[dict[str, Any], int]:
+    """Build and atomically publish a reviewable, never-approved campaign package."""
+
+    profile, _registry = _trusted_profile(args.profile)
+    configuration = _canonical_json_object_file(
+        Path(args.configuration), label="campaign configuration"
+    )
+    expected = {
+        "budget",
+        "campaign_id",
+        "campaign_version",
+        "requested_at",
+        "requested_by",
+        "root_claim",
+        "stop_policy",
+    }
+    if set(configuration) != expected:
+        raise CliValidationError(
+            "campaign configuration must contain exactly "
+            + ", ".join(sorted(expected))
+        )
+    try:
+        budget = CampaignBudget.from_dict(configuration["budget"])
+        stop_policy = CampaignStopPolicy.from_dict(configuration["stop_policy"])
+        assert isinstance(budget, CampaignBudget)
+        assert isinstance(stop_policy, CampaignStopPolicy)
+        build = build_campaign_package(
+            args.source,
+            profile=profile,
+            campaign_id=configuration["campaign_id"],
+            campaign_version=configuration["campaign_version"],
+            root_claim=configuration["root_claim"],
+            budget=budget,
+            stop_policy=stop_policy,
+            requested_by=configuration["requested_by"],
+            requested_at=configuration["requested_at"],
+        )
+        target = publish_campaign_package(build, args.destination)
+    except (TypeError, ValueError, ProofGraphError) as exc:
+        raise CliValidationError(f"campaign package build failed: {exc}") from exc
+    return (
+        {
+            "approved": False,
+            "campaign_plan_digest": build.campaign_plan.digest,
+            "command": "problem.build-campaign",
+            "execution_ready": False,
+            "package_lock_root_digest": build.package_lock_root.digest,
+            "package_root": str(target),
+            "problem_profile_digest": profile.digest,
+            "schema_version": SCHEMA_VERSION,
+            "semantic_review_request_digest": build.semantic_review_request.digest,
+            "semantic_valid": True,
+        },
+        EXIT_SUCCESS,
+    )
+
+
+def _optional_canonical_object(path: str | None, *, label: str) -> dict[str, Any] | None:
+    if path is None:
+        return None
+    return _canonical_json_object_file(Path(path), label=label)
+
+
+def _command_problem_campaign_check(
+    args: argparse.Namespace,
+) -> tuple[dict[str, Any], int]:
+    """Reverify a campaign package and externally supplied lifecycle gates."""
+
+    profile, registry = _trusted_profile(args.profile)
+    try:
+        loaded = load_campaign_package(
+            args.package,
+            registry=registry,
+            approval=_optional_canonical_object(args.approval, label="review approval"),
+            preflight=_optional_canonical_object(args.preflight, label="preflight receipt"),
+            activation=_optional_canonical_object(args.activation, label="activation"),
+        )
+    except (TypeError, ValueError, ProofGraphError) as exc:
+        raise CliValidationError(f"campaign package validation failed: {exc}") from exc
+    gates: dict[str, Any] = {
+        "campaign_plan_digest": loaded.campaign_plan.digest,
+        "package_lock_root_digest": loaded.package_lock_root.digest,
+        "problem_profile_digest": profile.digest,
+        "semantic_review_request_digest": loaded.semantic_review_request.digest,
+    }
+    if loaded.approval is not None:
+        gates["semantic_review_approval_digest"] = loaded.approval.digest
+    if loaded.preflight is not None:
+        gates["preflight_receipt_digest"] = loaded.preflight.digest
+    if loaded.activation is not None:
+        gates["activation_digest"] = loaded.activation.digest
+    return (
+        {
+            "approved": loaded.approved,
+            "command": "problem.campaign-check",
+            "execution_ready": loaded.execution_ready,
+            "gates": gates,
+            "package_root": str(loaded.package_root),
+            "schema_version": SCHEMA_VERSION,
+            "semantic_valid": loaded.semantic_valid,
+        },
+        EXIT_SUCCESS,
+    )
+
+
 def _command_workspace_init(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     root, version_root, store_root, ledger_path = _workspace_paths(args.path)
     _validate_init_target(root, version_root)
@@ -428,6 +576,151 @@ def _command_workspace_audit(args: argparse.Namespace) -> tuple[dict[str, Any], 
         }
     )
     return summary, EXIT_SUCCESS
+
+
+def _observation_ledger(args: argparse.Namespace) -> tuple[Path, Path]:
+    """Resolve and validate the immutable workspace paths used by read commands."""
+
+    root, version_root, store_root, ledger_path = _workspace_paths(args.path)
+    _require_workspace_layout(root, version_root, store_root, ledger_path)
+    return root, ledger_path
+
+
+def _campaign_observer(
+    ledger: SQLiteLedger, args: argparse.Namespace
+) -> CampaignObserver:
+    selected = getattr(args, "campaign", None)
+    if selected is not None:
+        try:
+            selected = validate_digest(selected)
+        except (TypeError, ValueError) as exc:
+            raise CliValidationError(
+                "campaign must be a canonical sha256: digest"
+            ) from exc
+    return CampaignObserver(ledger, campaign_spec_digest=selected)
+
+
+def _command_workspace_snapshot(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    """Export one deterministic, explicitly non-authoritative campaign view."""
+
+    root, ledger_path = _observation_ledger(args)
+    with SQLiteLedger(ledger_path) as ledger:
+        ledger.validate_integrity()
+        snapshot = _campaign_observer(ledger, args).snapshot()
+    return (
+        {
+            "command": "workspace.snapshot",
+            "schema_version": SCHEMA_VERSION,
+            "snapshot": snapshot.to_dict(),
+            "workspace_root": str(root),
+        },
+        EXIT_SUCCESS,
+    )
+
+
+def _command_workspace_events(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    """Read the durable global append feed after an exact cursor."""
+
+    root, ledger_path = _observation_ledger(args)
+    if type(args.after) is not int or args.after < 0:
+        raise CliValidationError("after cursor must be a non-negative integer")
+    if args.limit is not None and (type(args.limit) is not int or args.limit <= 0):
+        raise CliValidationError("event limit must be a positive integer")
+    with SQLiteLedger(ledger_path) as ledger:
+        ledger.validate_integrity()
+        observer = _campaign_observer(ledger, args)
+        try:
+            changes, ledger_tail = observer.change_page(
+                after_cursor=args.after,
+                limit=args.limit,
+            )
+        except (ValueError, ObservationError) as exc:
+            raise CliValidationError(f"invalid observation cursor: {exc}") from exc
+    through_cursor = changes[-1].cursor if changes else args.after
+    return (
+        {
+            "after_cursor": args.after,
+            "changes": [change.to_dict() for change in changes],
+            "command": "workspace.events",
+            "has_more": through_cursor < ledger_tail,
+            "ledger_tail_cursor": ledger_tail,
+            "schema_version": SCHEMA_VERSION,
+            "through_cursor": through_cursor,
+            "workspace_root": str(root),
+        },
+        EXIT_SUCCESS,
+    )
+
+
+def _command_workspace_get(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    """Resolve one immutable ledger record without interpreting opaque links."""
+
+    root, ledger_path = _observation_ledger(args)
+    try:
+        record_id = validate_digest(args.record_id)
+    except (TypeError, ValueError) as exc:
+        raise CliValidationError(
+            "record ID must be a canonical sha256: digest"
+        ) from exc
+    with SQLiteLedger(ledger_path) as ledger:
+        ledger.validate_integrity()
+        try:
+            record = ledger.get_record(record_id)
+        except KeyError as exc:
+            raise CliValidationError(
+                f"ledger record not found: {record_id}"
+            ) from exc
+    envelope = _strict_json_bytes(
+        record.canonical_bytes,
+        label=f"ledger record {record_id}",
+    )
+    if not isinstance(envelope, dict):
+        raise CliValidationError("ledger record envelope must be an object")
+    return (
+        {
+            "command": "workspace.get",
+            "record": {
+                "envelope": envelope,
+                "envelope_digest": record.envelope_digest,
+                "identity_field": record.identity_field,
+                "kind": record.kind,
+                "record_id": record.content_id,
+            },
+            "schema_version": SCHEMA_VERSION,
+            "workspace_root": str(root),
+        },
+        EXIT_SUCCESS,
+    )
+
+
+def _command_workspace_dossier(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    """Resolve a dossier by its schema identity, not by a blob-label convention."""
+
+    root, ledger_path = _observation_ledger(args)
+    try:
+        dossier_digest = validate_digest(args.dossier_digest)
+    except (TypeError, ValueError) as exc:
+        raise CliValidationError(
+            "dossier digest must be a canonical sha256: digest"
+        ) from exc
+    with SQLiteLedger(ledger_path) as ledger:
+        ledger.validate_integrity()
+        try:
+            dossier = _campaign_observer(ledger, args).dossier(dossier_digest)
+        except KeyError as exc:
+            raise CliValidationError(
+                f"campaign dossier not found: {dossier_digest}"
+            ) from exc
+    return (
+        {
+            "authority": OBSERVATION_AUTHORITY,
+            "command": "workspace.dossier",
+            "dossier": dossier.to_dict(),
+            "schema_version": SCHEMA_VERSION,
+            "workspace_root": str(root),
+        },
+        EXIT_SUCCESS,
+    )
 
 
 def _command_sandbox_check(_: argparse.Namespace) -> tuple[dict[str, Any], int]:
@@ -2971,6 +3264,27 @@ def _parser() -> argparse.ArgumentParser:
     problem_check.add_argument("package", metavar="PACKAGE")
     problem_check.add_argument("--approval", metavar="FILE")
     problem_check.set_defaults(handler=_command_problem_check)
+    problem_build_campaign = problem_commands.add_parser(
+        "build-campaign",
+        help="publish a locked campaign package without approving it",
+    )
+    problem_build_campaign.add_argument("source", metavar="SOURCE_PACKAGE")
+    problem_build_campaign.add_argument("destination", metavar="DESTINATION")
+    problem_build_campaign.add_argument("--profile", metavar="FILE", required=True)
+    problem_build_campaign.add_argument(
+        "--configuration", metavar="FILE", required=True
+    )
+    problem_build_campaign.set_defaults(handler=_command_problem_build_campaign)
+    problem_campaign_check = problem_commands.add_parser(
+        "campaign-check",
+        help="reverify campaign package gates without issuing approval",
+    )
+    problem_campaign_check.add_argument("package", metavar="PACKAGE")
+    problem_campaign_check.add_argument("--profile", metavar="FILE", required=True)
+    problem_campaign_check.add_argument("--approval", metavar="FILE")
+    problem_campaign_check.add_argument("--preflight", metavar="FILE")
+    problem_campaign_check.add_argument("--activation", metavar="FILE")
+    problem_campaign_check.set_defaults(handler=_command_problem_campaign_check)
 
     workspace = commands.add_parser("workspace", help="manage explicit workspaces")
     workspace_commands = workspace.add_subparsers(
@@ -2982,6 +3296,39 @@ def _parser() -> argparse.ArgumentParser:
     workspace_audit = workspace_commands.add_parser("audit", help="audit a workspace")
     workspace_audit.add_argument("path", metavar="PATH")
     workspace_audit.set_defaults(handler=_command_workspace_audit)
+    workspace_snapshot = workspace_commands.add_parser(
+        "snapshot", help="export a deterministic campaign observation"
+    )
+    workspace_snapshot.add_argument("path", metavar="PATH")
+    workspace_snapshot.add_argument(
+        "--campaign", metavar="SHA256", help="select the sole expected campaign"
+    )
+    workspace_snapshot.set_defaults(handler=_command_workspace_snapshot)
+    workspace_events = workspace_commands.add_parser(
+        "events", help="read durable campaign changes after a cursor"
+    )
+    workspace_events.add_argument("path", metavar="PATH")
+    workspace_events.add_argument("--after", metavar="CURSOR", type=int, default=0)
+    workspace_events.add_argument("--limit", metavar="COUNT", type=int)
+    workspace_events.add_argument(
+        "--campaign", metavar="SHA256", help="select the sole expected campaign"
+    )
+    workspace_events.set_defaults(handler=_command_workspace_events)
+    workspace_get = workspace_commands.add_parser(
+        "get", help="resolve one immutable ledger record"
+    )
+    workspace_get.add_argument("path", metavar="PATH")
+    workspace_get.add_argument("record_id", metavar="RECORD_ID")
+    workspace_get.set_defaults(handler=_command_workspace_get)
+    workspace_dossier = workspace_commands.add_parser(
+        "dossier", help="resolve one typed campaign dossier"
+    )
+    workspace_dossier.add_argument("path", metavar="PATH")
+    workspace_dossier.add_argument("dossier_digest", metavar="DOSSIER_DIGEST")
+    workspace_dossier.add_argument(
+        "--campaign", metavar="SHA256", help="select the sole expected campaign"
+    )
+    workspace_dossier.set_defaults(handler=_command_workspace_dossier)
 
     sandbox = commands.add_parser("sandbox", help="inspect sandbox support")
     sandbox_commands = sandbox.add_subparsers(dest="sandbox_command", required=True)

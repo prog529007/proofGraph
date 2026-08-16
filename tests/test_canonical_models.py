@@ -52,6 +52,7 @@ from proofgraph.models import (  # noqa: E402
     ValidatorEntry,
     ValidatorRegistry,
 )
+from proofgraph.result_identity import ClaimResultIdentity  # noqa: E402
 
 
 def digest(label: str) -> str:
@@ -147,6 +148,93 @@ class ModelTests(unittest.TestCase):
         tampered["kind"] = "Lemma"
         with self.assertRaises(DigestValidationError):
             Claim.from_dict(tampered)
+
+    def test_claim_result_identity_is_a_strict_semantic_projection(self) -> None:
+        claim = Claim(
+            problem_version="odd-ramsey@1",
+            kind="Conjecture",
+            statement_artifact_digest=digest("statement"),
+            logical_scope=self.scope,
+        ).with_digest()
+        result = ClaimResultIdentity(
+            problem_manifest_digest=digest("manifest"),
+            claim_digest=claim.claim_digest,
+            logical_scope=claim.logical_scope,
+            derived_status=ClaimStatus.PROVED,
+        ).with_digest()
+        self.assertTrue(result.verify_digest())
+        self.assertEqual(ClaimResultIdentity.from_dict(result.to_dict()), result)
+
+        unknown = result.to_dict() | {"closure_digest": digest("closure")}
+        with self.assertRaisesRegex(SchemaValidationError, "unknown fields"):
+            ClaimResultIdentity.from_dict(unknown)
+
+        missing = result.to_dict()
+        del missing["logical_scope"]
+        with self.assertRaisesRegex(SchemaValidationError, "missing fields"):
+            ClaimResultIdentity.from_dict(missing)
+
+        unresolved = result.to_dict()
+        unresolved["derived_status"] = ClaimStatus.UNRESOLVED.value
+        unresolved["digest"] = ""
+        with self.assertRaisesRegex(SchemaValidationError, "proved or disproved"):
+            ClaimResultIdentity(**unresolved)
+
+        wrong_type = result.to_dict()
+        wrong_type["derived_status"] = True
+        with self.assertRaises(SchemaValidationError):
+            ClaimResultIdentity.from_dict(wrong_type)
+
+        tampered = result.to_dict()
+        tampered["derived_status"] = ClaimStatus.DISPROVED.value
+        with self.assertRaises(DigestValidationError):
+            ClaimResultIdentity.from_dict(tampered)
+
+        changed_manifest = ClaimResultIdentity(
+            problem_manifest_digest=digest("other-manifest"),
+            claim_digest=claim.claim_digest,
+            logical_scope=claim.logical_scope,
+            derived_status=ClaimStatus.PROVED,
+        ).with_digest()
+        changed_claim = ClaimResultIdentity(
+            problem_manifest_digest=digest("manifest"),
+            claim_digest=digest("other-claim"),
+            logical_scope=claim.logical_scope,
+            derived_status=ClaimStatus.PROVED,
+        ).with_digest()
+        changed_scope = ClaimResultIdentity(
+            problem_manifest_digest=digest("manifest"),
+            claim_digest=claim.claim_digest,
+            logical_scope=ScopeRef(
+                domain_pack_and_version="graphs@1",
+                normalized_scope_digest=digest("other-scope"),
+                scope_payload={"upper": 31},
+            ),
+            derived_status=ClaimStatus.PROVED,
+        ).with_digest()
+        changed_status = ClaimResultIdentity(
+            problem_manifest_digest=digest("manifest"),
+            claim_digest=claim.claim_digest,
+            logical_scope=claim.logical_scope,
+            derived_status=ClaimStatus.DISPROVED,
+        ).with_digest()
+        self.assertEqual(
+            len(
+                {
+                    result.digest,
+                    changed_manifest.digest,
+                    changed_claim.digest,
+                    changed_scope.digest,
+                    changed_status.digest,
+                }
+            ),
+            5,
+        )
+        from proofgraph.runtime import TYPED_RECORD_KINDS, typed_record_kind
+
+        self.assertNotIn(ClaimResultIdentity, TYPED_RECORD_KINDS)
+        with self.assertRaisesRegex(TypeError, "unsupported durable typed record"):
+            typed_record_kind(result)
 
     def test_unknown_missing_and_bool_as_int_fields_are_rejected(self) -> None:
         claim = Claim(

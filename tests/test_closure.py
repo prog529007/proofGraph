@@ -61,6 +61,10 @@ from proofgraph.models import (  # noqa: E402
     ValidatorStorageClass,
     ValidatorWorkflowSpec,
 )
+from proofgraph.result_identity import (  # noqa: E402
+    ClaimResultIdentity,
+    derive_claim_result,
+)
 from proofgraph.policy import compare_acceptance_policies  # noqa: E402
 from proofgraph.reproduction import (  # noqa: E402
     ReproductionExecutionSnapshot,
@@ -721,6 +725,52 @@ def make_leaf(
 
 
 class LeafClosureTests(unittest.TestCase):
+    def test_claim_result_is_stable_but_never_substitutes_for_closure(self) -> None:
+        fixture = make_leaf("semantic-result")
+        repository = fixture.repository()
+        observed = derive_claim_result(fixture.closure, repository)
+        self.assertEqual(
+            observed,
+            derive_claim_result(fixture.closure.digest, repository),
+        )
+        self.assertEqual(
+            observed,
+            ClaimResultIdentity(
+                problem_manifest_digest=(
+                    fixture.validation_runtime.problem_manifest_digest
+                ),
+                claim_digest=fixture.claim.claim_digest,
+                logical_scope=fixture.claim.logical_scope,
+                derived_status=ClaimStatus.PROVED,
+            ).with_digest(),
+        )
+
+        later_closure = replace(
+            fixture.closure,
+            digest="",
+            timestamp="2026-08-12T00:03:00Z",
+        ).with_digest()
+        later_repository = fixture.repository(closures=(later_closure,))
+        self.assertNotEqual(later_closure.digest, fixture.closure.digest)
+        self.assertEqual(
+            derive_claim_result(later_closure, later_repository).digest,
+            observed.digest,
+        )
+
+        with self.assertRaises(ClosureError):
+            repository.require_eligible(observed)  # type: ignore[arg-type]
+
+        incomplete = replace(
+            fixture.closure,
+            digest="",
+            reproduction_record_digests=(),
+        ).with_digest()
+        with self.assertRaises(ClosureError):
+            derive_claim_result(
+                incomplete,
+                fixture.repository(closures=(incomplete,)),
+            )
+
     def test_verified_bundle_subclass_cannot_override_authority(self) -> None:
         fixture = make_leaf("evil-bundle")
 
@@ -1075,6 +1125,10 @@ class RecursiveClosureTests(unittest.TestCase):
             ),
             ClaimStatus.PROVED,
         )
+        result = derive_claim_result(fixture.parent_closure, fixture.repository)
+        self.assertEqual(result.claim_digest, fixture.parent.claim_digest)
+        self.assertEqual(result.logical_scope, fixture.parent.logical_scope)
+        self.assertIs(result.derived_status, ClaimStatus.PROVED)
 
         incomplete_dependency = replace(
             fixture.parent_dependency,
@@ -1243,6 +1297,8 @@ class ContradictionTests(unittest.TestCase):
                 proof.claim.logical_scope,
                 proof.policy,
             )
+        with self.assertRaisesRegex(ClosureError, "contradictory"):
+            derive_claim_result(proof.closure, repository)
 
 
 if __name__ == "__main__":
