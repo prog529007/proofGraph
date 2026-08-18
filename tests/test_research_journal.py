@@ -1,0 +1,367 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+import tempfile
+import unittest
+
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
+from proofgraph.ledger import SQLiteLedger
+from proofgraph.research import (
+    ResearchNetworkPolicy,
+    ResearchNodeEnvelope,
+    ResearchNodeTelemetry,
+    ResearchOutputBlob,
+    ResearchResourceBudget,
+    ResearchToolPolicy,
+    wrap_worker_outputs,
+)
+from proofgraph.storage import FilesystemContentAddressedStore
+from proofgraph_research.journal import (
+    STEP_DECISION_RECORD_KIND,
+    ResearchCampaignSpec,
+    ResearchCampaignTerminal,
+    ResearchInitialGraph,
+    ResearchJournal,
+    ResearchJournalIntegrityError,
+    ResearchStepDecision,
+    ResearchStepOutcome,
+    ResearchStepTerminal,
+    ResearchStopReason,
+    research_frontier_digest,
+)
+from proofgraph_research.models import (
+    CheckedResearchAttempt,
+    ProposedResearchAction,
+    RawResearchCheckOutcome,
+    ResearchActionBinding,
+    ResearchCampaignLimits,
+    ResearchCheckVerdict,
+    ResearchGraphDelta,
+    bind_check_outcome,
+)
+
+
+def digest(label: str) -> str:
+    return sha256_digest(label.encode("utf-8"))
+
+
+def action_for(frontier: str) -> ProposedResearchAction:
+    target = ResearchOutputBlob.capture("application/octet-stream", b"target")
+    envelope = ResearchNodeEnvelope(
+        node_id="journal-test-1",
+        frontier_digest=frontier,
+        target_digest=target.payload_digest,
+        context_digests=(),
+        instruction="Return the deterministic candidate.",
+        budget=ResearchResourceBudget(
+            max_output_blobs=2,
+            max_output_blob_bytes=1024,
+            max_total_output_bytes=2048,
+            max_wall_time_ms=1000,
+            max_peak_memory_bytes=1024 * 1024,
+            max_tool_calls=0,
+            max_network_requests=0,
+        ),
+        tool_policy=ResearchToolPolicy(digest("sandbox"), ()),
+        network_policy=ResearchNetworkPolicy(),
+    )
+    binding = ResearchActionBinding(
+        node_envelope_digest=envelope.payload_digest,
+        adapter_id="fixture",
+        action_kind="search",
+        strategy_id="deterministic",
+        worker_identity_digest=digest("worker"),
+        checker_capability="fixture-check",
+        checker_identity_digest=digest("checker"),
+    ).with_digest()
+    return ProposedResearchAction(binding, envelope, (target,))
+
+
+class ResearchJournalTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        root = Path(self.temporary.name)
+        self.ledger_path = root / "ledger.sqlite3"
+        self.ledger = SQLiteLedger(self.ledger_path)
+        self.store = FilesystemContentAddressedStore(root / "objects")
+        self.journal = ResearchJournal(self.ledger, self.store)
+
+        self.initial_graph = ResearchInitialGraph(
+            root_question_digest=digest("question"),
+            artifacts=(),
+            claims=(),
+            edges=(),
+            assessments=(),
+            opaque_observation_digests=(),
+        ).with_digest()
+        self.journal.persist_initial_graph(self.initial_graph)
+        self.spec = ResearchCampaignSpec(
+            root_question_digest=self.initial_graph.root_question_digest,
+            initial_state_digest=self.initial_graph.initial_state_digest,
+            initial_frontier_digest=self.initial_graph.initial_state_digest,
+            adapter_id="fixture",
+            limits=ResearchCampaignLimits(
+                max_steps=4,
+                max_failures=2,
+                max_wall_time_ms=10_000,
+                max_total_output_bytes=10_000,
+            ),
+        ).with_digest()
+        self.journal.append_campaign(self.spec)
+
+    def tearDown(self) -> None:
+        self.ledger.close()
+        self.temporary.cleanup()
+
+    def commit_valid_step(
+        self,
+        *,
+        append_terminal: bool = True,
+    ) -> tuple[ResearchStepDecision, ResearchStepTerminal]:
+        action = action_for(self.spec.initial_frontier_digest)
+        self.journal.persist_proposed_action(action)
+        target_digest = action.envelope.target_digest
+        decision = ResearchStepDecision(
+            campaign_digest=self.spec.campaign_digest,
+            ordinal=0,
+            frontier_digest=self.spec.initial_frontier_digest,
+            candidate_action_digests=(action.binding.action_digest,),
+            selected_action_digest=action.binding.action_digest,
+            selected_envelope_digest=action.envelope.payload_digest,
+            input_blob_digests=(target_digest,),
+            new_input_blob_digests=(target_digest,),
+        ).with_digest()
+        self.journal.append_decision(decision)
+
+        submission = wrap_worker_outputs(
+            action.envelope,
+            action.binding.worker_identity_digest,
+            (("application/octet-stream", b"candidate"),),
+        )
+        check = bind_check_outcome(
+            action,
+            submission,
+            RawResearchCheckOutcome(
+                ResearchCheckVerdict.VALID_CANDIDATE,
+                (submission.outputs[0].payload_digest,),
+                ("fixture-valid",),
+            ),
+        )
+        telemetry = ResearchNodeTelemetry(
+            action.envelope.payload_digest,
+            action.binding.worker_identity_digest,
+            "submitted",
+            submission.payload_digest,
+            "",
+            "measured",
+            4,
+            4096,
+            0,
+            0,
+        )
+        attempt = CheckedResearchAttempt(action, submission, telemetry, check)
+        self.journal.persist_attempt(attempt)
+
+        derived = ResearchOutputBlob.capture("application/octet-stream", b"derived")
+        delta = ResearchGraphDelta(
+            action_digest=action.binding.action_digest,
+            check_result_digest=check.check_digest,
+            artifacts=(),
+            claims=(),
+            edges=(),
+            assessments=(),
+            opaque_observation_digests=(derived.payload_digest,),
+        ).with_digest()
+        promoted = (submission.outputs[0].payload_digest,)
+        self.journal.persist_delta(
+            delta,
+            new_blobs=(derived,),
+            promoted_output_digests=promoted,
+        )
+        ordinary = tuple(sorted({target_digest, derived.payload_digest, *promoted}))
+        terminal = ResearchStepTerminal(
+            campaign_digest=self.spec.campaign_digest,
+            ordinal=0,
+            decision_digest=decision.decision_digest,
+            action_digest=action.binding.action_digest,
+            outcome=ResearchStepOutcome.COMPLETED,
+            submission_digest=submission.payload_digest,
+            telemetry_digest=telemetry.payload_digest,
+            check_result_digest=check.check_digest,
+            delta_digest=delta.delta_digest,
+            resulting_frontier_digest=research_frontier_digest(
+                decision.frontier_digest,
+                action.binding.action_digest,
+                delta.delta_digest,
+                ResearchStepOutcome.COMPLETED,
+            ),
+            ordinary_blob_digests=ordinary,
+            quarantined_blob_digests=promoted,
+            derived_blob_digests=(derived.payload_digest,),
+            promoted_blob_digests=promoted,
+            charged_output_bytes=len(b"targetcandidate derived".replace(b" ", b"")),
+            charged_wall_time_ms=4,
+        ).with_digest()
+        if append_terminal:
+            self.journal.append_step_terminal(terminal)
+        return decision, terminal
+
+    def test_append_resume_and_semantic_frontier_survive_reopen(self) -> None:
+        decision, terminal = self.commit_valid_step()
+        state = self.journal.resume(self.spec.campaign_digest)
+        self.assertEqual(state.frontier_digest, terminal.resulting_frontier_digest)
+        self.assertNotEqual(state.frontier_digest, terminal.terminal_digest)
+        self.assertEqual(state.initial_graph, self.initial_graph)
+        self.assertEqual(state.failed_steps, 0)
+
+        campaign_terminal = ResearchCampaignTerminal(
+            campaign_digest=self.spec.campaign_digest,
+            head_step_terminal_digest=terminal.terminal_digest,
+            completed_steps=1,
+            failed_steps=0,
+            total_output_bytes=terminal.charged_output_bytes,
+            total_wall_time_ms=4,
+            stop_reason=ResearchStopReason.REQUESTED_STOP,
+        ).with_digest()
+        self.journal.append_campaign_terminal(campaign_terminal)
+        self.ledger.close()
+        self.ledger = SQLiteLedger(self.ledger_path)
+        self.journal = ResearchJournal(self.ledger, self.store)
+        resumed = self.journal.resume(self.spec.campaign_digest)
+        self.assertEqual(resumed.decisions, (decision,))
+        self.assertEqual(resumed.campaign_terminal, campaign_terminal)
+
+    def test_next_decision_links_terminal_but_uses_semantic_frontier(self) -> None:
+        _, terminal = self.commit_valid_step()
+        action = action_for(terminal.resulting_frontier_digest)
+        self.journal.persist_proposed_action(action)
+        next_decision = ResearchStepDecision(
+            campaign_digest=self.spec.campaign_digest,
+            ordinal=1,
+            previous_terminal_digest=terminal.terminal_digest,
+            frontier_digest=terminal.resulting_frontier_digest,
+            candidate_action_digests=(action.binding.action_digest,),
+            selected_action_digest=action.binding.action_digest,
+            selected_envelope_digest=action.envelope.payload_digest,
+            input_blob_digests=(action.envelope.target_digest,),
+            new_input_blob_digests=(action.envelope.target_digest,),
+        ).with_digest()
+        self.journal.append_decision(next_decision)
+        self.assertEqual(
+            self.journal.resume(self.spec.campaign_digest).open_decision,
+            next_decision,
+        )
+
+    def test_missing_input_and_forged_fork_fail_closed(self) -> None:
+        action = action_for(self.spec.initial_frontier_digest)
+        # Persist only action metadata, deliberately omitting the proposed input blob.
+        empty_action = ProposedResearchAction(action.binding, action.envelope)
+        self.journal.persist_proposed_action(empty_action)
+        decision = ResearchStepDecision(
+            campaign_digest=self.spec.campaign_digest,
+            ordinal=0,
+            frontier_digest=self.spec.initial_frontier_digest,
+            candidate_action_digests=(action.binding.action_digest,),
+            selected_action_digest=action.binding.action_digest,
+            selected_envelope_digest=action.envelope.payload_digest,
+            input_blob_digests=(action.envelope.target_digest,),
+            new_input_blob_digests=(action.envelope.target_digest,),
+        ).with_digest()
+        with self.assertRaisesRegex(ResearchJournalIntegrityError, "missing ordinary"):
+            self.journal.append_decision(decision)
+
+        self.journal.persist_proposed_action(action)
+        self.journal.append_decision(decision)
+        fork = replace(decision, decision_digest="").with_digest()
+        # Change exact bytes while retaining ordinal zero to forge a second branch.
+        fork = replace(fork, new_input_blob_digests=()).with_digest()
+        self.ledger.append_record(
+            STEP_DECISION_RECORD_KIND,
+            canonical_json_bytes(fork.to_dict()),
+            identity_field="decision_digest",
+            expected_id=fork.decision_digest,
+        )
+        with self.assertRaisesRegex(ResearchJournalIntegrityError, "fork or gap"):
+            self.journal.resume(self.spec.campaign_digest)
+
+    def test_terminal_facts_are_rederived_before_commit(self) -> None:
+        _, terminal = self.commit_valid_step(append_terminal=False)
+        mutations = (
+            ("outcome", replace(terminal, terminal_digest="", outcome=ResearchStepOutcome.FAILED)),
+            ("output charge", replace(terminal, terminal_digest="", charged_output_bytes=0)),
+            (
+                "campaign output cap",
+                replace(
+                    terminal,
+                    terminal_digest="",
+                    charged_output_bytes=(
+                        self.spec.limits.max_total_output_bytes + 1
+                    ),
+                ),
+            ),
+            ("quarantine", replace(terminal, terminal_digest="", quarantined_blob_digests=())),
+            (
+                "ordinary",
+                replace(
+                    terminal,
+                    terminal_digest="",
+                    ordinary_blob_digests=tuple(
+                        sorted(
+                            {
+                                *terminal.derived_blob_digests,
+                                *terminal.promoted_blob_digests,
+                            }
+                        )
+                    ),
+                ),
+            ),
+        )
+        for label, mutated in mutations:
+            with self.subTest(label=label):
+                with self.assertRaises(ResearchJournalIntegrityError):
+                    self.journal.append_step_terminal(mutated.with_digest())
+        self.assertEqual(
+            self.journal.resume(self.spec.campaign_digest).step_terminals,
+            (),
+        )
+
+    def test_manual_decision_cannot_bypass_the_remaining_budget_reserve(self) -> None:
+        tiny_spec = ResearchCampaignSpec(
+            root_question_digest=self.initial_graph.root_question_digest,
+            initial_state_digest=self.initial_graph.initial_state_digest,
+            initial_frontier_digest=self.initial_graph.initial_state_digest,
+            adapter_id="fixture",
+            limits=ResearchCampaignLimits(
+                max_steps=1,
+                max_failures=1,
+                max_wall_time_ms=1,
+                max_total_output_bytes=1,
+            ),
+        ).with_digest()
+        self.journal.append_campaign(tiny_spec)
+        action = action_for(tiny_spec.initial_frontier_digest)
+        self.journal.persist_proposed_action(action)
+        decision = ResearchStepDecision(
+            campaign_digest=tiny_spec.campaign_digest,
+            ordinal=0,
+            frontier_digest=tiny_spec.initial_frontier_digest,
+            candidate_action_digests=(action.binding.action_digest,),
+            selected_action_digest=action.binding.action_digest,
+            selected_envelope_digest=action.envelope.payload_digest,
+            input_blob_digests=(action.envelope.target_digest,),
+            new_input_blob_digests=(action.envelope.target_digest,),
+        ).with_digest()
+        with self.assertRaisesRegex(
+            ResearchJournalIntegrityError,
+            "remaining campaign output reserve",
+        ):
+            self.journal.append_decision(decision)
+        self.assertEqual(
+            self.journal.resume(tiny_spec.campaign_digest).decisions,
+            (),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
