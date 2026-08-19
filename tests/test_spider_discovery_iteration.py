@@ -76,6 +76,15 @@ class SpiderDiscoveryIterationTests(unittest.TestCase):
             experiment_id="proofgraph.spiders.research.iteration-exact15-low/1",
             classification="known-non-blind-small-inconclusive-loop",
         )
+        cls.retry_sources = (*cls.sources, cls.low.new_source)
+        cls.retry_root = cls.root / "retry-exact15"
+        cls.retry = run_spider_discovery_iteration(
+            cls.retry_sources,
+            cls.retry_root,
+            node_limit=2_000,
+            experiment_id="proofgraph.spiders.research.iteration-exact15-retry/1",
+            classification="known-non-blind-evidence-driven-retry",
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -193,6 +202,57 @@ class SpiderDiscoveryIterationTests(unittest.TestCase):
         self.assertFalse(report["negative_evidence_created"])
         self.assertFalse(report["refutation_created"])
 
+    def test_evidence_driven_retry_resolves_only_the_open_exact15_layer(self) -> None:
+        result = self.retry
+        self.assertEqual(
+            result.before_synthesis.challenge_kind, CHALLENGE_COMPLETE_CURRENT
+        )
+        unresolved = tuple(
+            profile["instance_payload_digest"]
+            for profile in result.input_corpus.report()["layers"][-1]["profiles"]
+            if profile["status"] == SPIDER_SWEEP_UNRESOLVED
+        )
+        self.assertEqual(
+            tuple(target.payload_digest for target in result.generated_plan.targets),
+            unresolved,
+        )
+        self.assertEqual(result.generated_plan.targets, exact_six_arm_edge_layer(15))
+        self.assertEqual(result.workbench_run.worker_call_count, 3)
+        self.assertEqual(result.trace.checked_instance_count, 3)
+        self.assertEqual(result.trace.inconclusive_count, 0)
+
+        layer15 = result.output_corpus.report()["layers"][-1]
+        self.assertEqual(layer15["resolution"], SPIDER_SWEEP_CHECKED_POSITIVE)
+        for profile in layer15["profiles"]:
+            self.assertEqual(profile["attempt_count"], 2)
+            self.assertEqual(
+                {attempt["status"] for attempt in profile["attempts"]},
+                {SPIDER_SWEEP_CHECKED_POSITIVE, SPIDER_SWEEP_UNRESOLVED},
+            )
+            self.assertEqual(
+                {attempt["source_report_payload_digest"]
+                 for attempt in profile["attempts"]},
+                {
+                    self.low.new_source.report_payload_digest,
+                    result.new_source.report_payload_digest,
+                },
+            )
+        self.assertEqual(result.after_synthesis.challenge_kind, CHALLENGE_NEXT_LAYER)
+        self.assertEqual(result.after_synthesis.next_complete_layer_edge_count, 16)
+        report = build_spider_discovery_iteration_report(result, self.retry_root)
+        self.assertFalse(report["negative_evidence_created"])
+        self.assertFalse(report["refutation_created"])
+
+        resumed = run_spider_discovery_iteration(
+            self.retry_sources,
+            self.retry_root,
+            node_limit=2_000,
+            experiment_id="proofgraph.spiders.research.iteration-exact15-retry/1",
+            classification="known-non-blind-evidence-driven-retry",
+        )
+        self.assertEqual(resumed.workbench_run.worker_call_count, 0)
+        self.assertEqual(resumed.trace, result.trace)
+
     def test_precondition_and_trace_splice_fail_before_misreporting(self) -> None:
         with patch(
             "proofgraph_spider_research.discovery_iteration."
@@ -200,7 +260,7 @@ class SpiderDiscoveryIterationTests(unittest.TestCase):
             side_effect=AssertionError("invalid frontier must not run"),
         ) as runner:
             with self.assertRaisesRegex(
-                SpiderDiscoveryIterationError, "next-complete-layer"
+                SpiderDiscoveryIterationError, "executable nonterminal"
             ):
                 run_spider_discovery_iteration(
                     (self.sources[-1],),

@@ -42,6 +42,10 @@ _CHALLENGES = frozenset({
     CHALLENGE_INSUFFICIENT_SUPPORT, CHALLENGE_NEXT_LAYER,
     CHALLENGE_TAIL_SUCCESSORS,
 })
+_EXECUTABLE_CHALLENGES = frozenset({
+    CHALLENGE_COMPLETE_CURRENT, CHALLENGE_NEXT_LAYER,
+    CHALLENGE_TAIL_SUCCESSORS,
+})
 _DELTA_FIELDS = frozenset(
     "after_support_parameter_count after_supporting_instance_count "
     "before_support_parameter_count before_supporting_instance_count "
@@ -470,8 +474,8 @@ def _rebuild(
         _fail("offline iteration new source has the wrong type")
     input_corpus = SpiderSweepCorpus.from_sources(ordered)
     before = synthesize_spider_patterns(input_corpus)
-    if before.challenge_kind != CHALLENGE_NEXT_LAYER:
-        _fail("discovery iteration requires a next-complete-layer challenge")
+    if before.challenge_kind not in _EXECUTABLE_CHALLENGES or not before.targets:
+        _fail("discovery iteration requires an executable nonterminal challenge")
     parameters = new_source.plan if plan_parameters is None else plan_parameters
     if type(parameters) is not SpiderFrontierPlan:
         _fail("iteration plan parameters have the wrong type")
@@ -506,13 +510,13 @@ def run_spider_discovery_iteration(
     experiment_id: str,
     classification: str,
 ) -> SpiderDiscoveryIterationResult:
-    """Execute exactly one candidate-guided complete-layer iteration."""
+    """Execute exactly one candidate-guided nonterminal challenge."""
 
     ordered = _ordered_sources(sources, permit_reordering=True)
     input_corpus = SpiderSweepCorpus.from_sources(ordered)
     before = synthesize_spider_patterns(input_corpus)
-    if before.challenge_kind != CHALLENGE_NEXT_LAYER:
-        _fail("discovery iteration requires a next-complete-layer challenge")
+    if before.challenge_kind not in _EXECUTABLE_CHALLENGES or not before.targets:
+        _fail("discovery iteration requires an executable nonterminal challenge")
     plan = build_spider_pattern_challenge_plan(
         before,
         node_limit=node_limit,
