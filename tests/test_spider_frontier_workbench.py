@@ -416,7 +416,7 @@ class SpiderFrontierWorkbenchTests(unittest.TestCase):
         ) as temporary:
             root = Path(temporary)
             plan_path = root / "plan.json"
-            plan_path.write_bytes(plan.to_bytes())
+            plan_path.write_bytes(plan.to_bytes() + b"\n")
             completed = subprocess.run(
                 (
                     sys.executable,

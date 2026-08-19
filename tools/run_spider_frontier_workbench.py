@@ -41,7 +41,12 @@ def main(argv: list[str] | None = None) -> int:
         help="dedicated directory for the research CAS and append-only ledger",
     )
     args = parser.parse_args(argv)
-    plan = SpiderFrontierPlan.from_bytes(args.plan.read_bytes())
+    plan_payload = args.plan.read_bytes()
+    if plan_payload.endswith(b"\n"):
+        if plan_payload.endswith(b"\n\n"):
+            raise ValueError("frontier plan file has more than one final LF")
+        plan_payload = plan_payload[:-1]
+    plan = SpiderFrontierPlan.from_bytes(plan_payload)
     run = run_spider_frontier_workbench(args.runtime_root, plan)
     report = build_spider_frontier_workbench_report(run, args.runtime_root)
     sys.stdout.buffer.write(
