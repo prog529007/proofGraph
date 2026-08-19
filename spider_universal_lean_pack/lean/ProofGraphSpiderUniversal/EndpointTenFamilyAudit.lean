@@ -1,0 +1,38 @@
+import ProofGraphSpiderUniversal.EndpointTenFamily
+
+/-!
+# Direct audit for the constructive endpoint-ten family
+
+This module is intentionally executable as a standalone Lean audit.  It checks
+the exact closed premise and its two downstream corollaries, then prints their
+foundational dependency surfaces together with representative finite and
+symbolic layers.
+-/
+
+#check ProofGraphSpiderUniversal.IsEndpointTenResidualPermutation
+#check ProofGraphSpiderUniversal.endpointTenBaseCertificate_isGraceful
+#check ProofGraphSpiderUniversal.endpointTenResidualCertificate_isGraceful
+#check ProofGraphSpiderUniversal.endpointTenEvenBlock_differences
+#check ProofGraphSpiderUniversal.endpointTenPairBlock_differences
+#check ProofGraphSpiderUniversal.endpointTenPairPrefix_differences
+#check ProofGraphSpiderUniversal.endpointTenPrefix_labels
+#check ProofGraphSpiderUniversal.endpointTenPrefix_differences
+#check ProofGraphSpiderUniversal.endpointTenAssemble_isGraceful
+#check ProofGraphSpiderUniversal.endpointTenLength_decomposition
+#check ProofGraphSpiderUniversal.endpointTenResidualLength_bounds
+#check ProofGraphSpiderUniversal.endpointTenGracefulFamily_closed
+#check ProofGraphSpiderUniversal.endpointTen_oneOutlierQ_all
+#check ProofGraphSpiderUniversal.endpointTen_all_s2223q_hubZero
+
+#print axioms ProofGraphSpiderUniversal.endpointTenBaseCertificate_isGraceful
+#print axioms ProofGraphSpiderUniversal.endpointTenResidualCertificate_isGraceful
+#print axioms ProofGraphSpiderUniversal.endpointTenPairBlock_differences
+#print axioms ProofGraphSpiderUniversal.endpointTenPairPrefix_differences
+#print axioms ProofGraphSpiderUniversal.endpointTenPrefix_labels
+#print axioms ProofGraphSpiderUniversal.endpointTenPrefix_differences
+#print axioms ProofGraphSpiderUniversal.endpointTenAssemble_isGraceful
+#print axioms ProofGraphSpiderUniversal.endpointTenLength_decomposition
+#print axioms ProofGraphSpiderUniversal.endpointTenResidualLength_bounds
+#print axioms ProofGraphSpiderUniversal.endpointTenGracefulFamily_closed
+#print axioms ProofGraphSpiderUniversal.endpointTen_oneOutlierQ_all
+#print axioms ProofGraphSpiderUniversal.endpointTen_all_s2223q_hubZero

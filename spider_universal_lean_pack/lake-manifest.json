@@ -1,0 +1,13 @@
+{"version": "1.2.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"type": "path",
+   "scope": "",
+   "name": "ProofGraphSpiders",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "../spider_pack",
+   "configFile": "lakefile.toml"}],
+ "name": "ProofGraphSpiderUniversal",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

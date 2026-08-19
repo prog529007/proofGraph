@@ -1,0 +1,53 @@
+import ProofGraphSpiderUniversal.ResidualCPQExceptional
+
+/-!
+# Direct audit for the eight exceptional residual rays
+
+The endpoint-ten length-eleven seam is checked separately.  The `p=13` ray
+has no base theorem because its ordered range begins at the symbolic seam.
+-/
+
+#check ProofGraphSpiderUniversal.endpointTenElevenCertificate_isGraceful
+#check ProofGraphSpiderUniversal.endpointTenGraceful_atLeastEleven
+#check ProofGraphSpiderUniversal.residualCPQExceptional_five_prefix
+#check ProofGraphSpiderUniversal.residualCPQExceptional_six_prefix
+#check ProofGraphSpiderUniversal.residualCPQExceptional_thirteen_prefix
+#check ProofGraphSpiderUniversal.residualCPQ_five_bases
+#check ProofGraphSpiderUniversal.residualCPQ_six_bases
+#check ProofGraphSpiderUniversal.residualCPQ_seven_bases
+#check ProofGraphSpiderUniversal.residualCPQ_eight_bases
+#check ProofGraphSpiderUniversal.residualCPQ_ten_bases
+#check ProofGraphSpiderUniversal.residualCPQ_eleven_bases
+#check ProofGraphSpiderUniversal.residualCPQ_twelve_bases
+#check ProofGraphSpiderUniversal.residualCPQ_thirteen_tail
+#check ProofGraphSpiderUniversal.residualCPQ_five_all
+#check ProofGraphSpiderUniversal.residualCPQ_six_all
+#check ProofGraphSpiderUniversal.residualCPQ_seven_all
+#check ProofGraphSpiderUniversal.residualCPQ_eight_all
+#check ProofGraphSpiderUniversal.residualCPQ_ten_all
+#check ProofGraphSpiderUniversal.residualCPQ_eleven_all
+#check ProofGraphSpiderUniversal.residualCPQ_twelve_all
+#check ProofGraphSpiderUniversal.residualCPQ_thirteen_all
+#check ProofGraphSpiderUniversal.residualCPQ_exceptional_all
+#check ProofGraphSpiderUniversal.residualCPQ_exceptional_all_s222pq_hubZero
+
+#print axioms ProofGraphSpiderUniversal.endpointTenElevenCertificate_isGraceful
+#print axioms ProofGraphSpiderUniversal.endpointTenGraceful_atLeastEleven
+#print axioms ProofGraphSpiderUniversal.residualCPQ_five_bases
+#print axioms ProofGraphSpiderUniversal.residualCPQ_six_bases
+#print axioms ProofGraphSpiderUniversal.residualCPQ_seven_bases
+#print axioms ProofGraphSpiderUniversal.residualCPQ_eight_bases
+#print axioms ProofGraphSpiderUniversal.residualCPQ_ten_bases
+#print axioms ProofGraphSpiderUniversal.residualCPQ_eleven_bases
+#print axioms ProofGraphSpiderUniversal.residualCPQ_twelve_bases
+#print axioms ProofGraphSpiderUniversal.residualCPQ_thirteen_tail
+#print axioms ProofGraphSpiderUniversal.residualCPQ_five_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_six_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_seven_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_eight_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_ten_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_eleven_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_twelve_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_thirteen_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_exceptional_all
+#print axioms ProofGraphSpiderUniversal.residualCPQ_exceptional_all_s222pq_hubZero

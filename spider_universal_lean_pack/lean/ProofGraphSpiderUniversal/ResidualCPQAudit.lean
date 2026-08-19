@@ -1,0 +1,36 @@
+import ProofGraphSpiderUniversal.ResidualCPQ
+
+/-!
+# Direct audit for the residual `C(p,q)` promotion slice
+
+These checks expose the exact sparse predicate, its graph-semantic bridge,
+the kernel-checked `p=4` bases, and the conditional endpoint-12 tail.  This
+module creates no ProofGraph authority.
+-/
+
+#check ProofGraphSpiderUniversal.residualCPQLabels
+#check ProofGraphSpiderUniversal.residualCPQDifferences
+#check ProofGraphSpiderUniversal.IsResidualCPQWitness
+#check ProofGraphSpiderUniversal.ResidualCPQ
+#check ProofGraphSpiderUniversal.s222pq
+#check ProofGraphSpiderUniversal.s222pqCertificate
+#check ProofGraphSpiderUniversal.residualCPQWitness_implies_s222pq_hubZero
+#check ProofGraphSpiderUniversal.residualCPQ_implies_exists_s222pq_hubZero
+#check ProofGraphSpiderUniversal.residualCPQFourBaseBlocks
+#check ProofGraphSpiderUniversal.residualCPQ_four_through_twentyNine
+#check ProofGraphSpiderUniversal.IsEndpointTwelveGracefulPermutation
+#check ProofGraphSpiderUniversal.EndpointTwelveGracefulFamily
+#check ProofGraphSpiderUniversal.residualCPQFourPrefix_eq_displayed
+#check ProofGraphSpiderUniversal.assembleResidualCPQFour_isWitness
+#check ProofGraphSpiderUniversal.residualCPQ_four_of_endpointTwelve
+#check ProofGraphSpiderUniversal.residualCPQ_four_all_of_endpointTwelveFamily
+#check ProofGraphSpiderUniversal.endpointTwelveFamily_implies_all_s2224q_hubZero
+
+#print axioms ProofGraphSpiderUniversal.residualCPQWitness_implies_s222pq_hubZero
+#print axioms ProofGraphSpiderUniversal.residualCPQ_implies_exists_s222pq_hubZero
+#print axioms ProofGraphSpiderUniversal.residualCPQ_four_through_twentyNine
+#print axioms ProofGraphSpiderUniversal.residualCPQFourPrefix_eq_displayed
+#print axioms ProofGraphSpiderUniversal.assembleResidualCPQFour_isWitness
+#print axioms ProofGraphSpiderUniversal.residualCPQ_four_of_endpointTwelve
+#print axioms ProofGraphSpiderUniversal.residualCPQ_four_all_of_endpointTwelveFamily
+#print axioms ProofGraphSpiderUniversal.endpointTwelveFamily_implies_all_s2224q_hubZero

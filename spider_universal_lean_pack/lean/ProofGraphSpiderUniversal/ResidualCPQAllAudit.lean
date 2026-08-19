@@ -1,0 +1,46 @@
+import ProofGraphSpiderUniversal.ResidualCPQAll
+
+/-!
+# Direct audit for the large-`p` residual `C(p,q)` formalization
+
+These commands expose the exact `T` predicate, its constructive recurrence,
+the fourteen kernel-checked bases, and the conditional `T -> C -> spider`
+surface.  The arbitrary-interior-endpoint path result remains an ordinary
+theorem parameter.  This module creates no ProofGraph authority.
+-/
+
+#check ProofGraphSpiderUniversal.residualTCut
+#check ProofGraphSpiderUniversal.residualTLabels
+#check ProofGraphSpiderUniversal.residualTDifferences
+#check ProofGraphSpiderUniversal.AlternatesAcrossCut
+#check ProofGraphSpiderUniversal.IsResidualTWitness
+#check ProofGraphSpiderUniversal.ResidualT
+#check ProofGraphSpiderUniversal.residualTForcedEndpoint
+#check ProofGraphSpiderUniversal.IsResidualTInvariantWitness
+#check ProofGraphSpiderUniversal.ResidualTInvariant
+#check ProofGraphSpiderUniversal.residualTBaseRow
+#check ProofGraphSpiderUniversal.residualT_fourteen_through_twentySeven
+#check ProofGraphSpiderUniversal.residualTStepRow
+#check ProofGraphSpiderUniversal.residualTInvariant_step_fourteen
+#check ProofGraphSpiderUniversal.residualTInvariant_all_atLeastFourteen
+#check ProofGraphSpiderUniversal.residualT_all_atLeastFourteen
+#check ProofGraphSpiderUniversal.residualT_step_fourteen
+#check ProofGraphSpiderUniversal.IsInteriorEndpointGracefulPermutation
+#check ProofGraphSpiderUniversal.InteriorEndpointGracefulPathFamily
+#check ProofGraphSpiderUniversal.residualTLiftValue
+#check ProofGraphSpiderUniversal.residualTLiftPBlock
+#check ProofGraphSpiderUniversal.residualTLiftQBlock
+#check ProofGraphSpiderUniversal.residualTLift_isWitness
+#check ProofGraphSpiderUniversal.residualT_implies_residualCPQ
+#check ProofGraphSpiderUniversal.residualCPQ_all_atLeastFourteen_of_interiorEndpointFamily
+#check ProofGraphSpiderUniversal.all_s222pq_hubZero_atLeastFourteen_of_interiorEndpointFamily
+
+#print axioms ProofGraphSpiderUniversal.residualT_fourteen_through_twentySeven
+#print axioms ProofGraphSpiderUniversal.residualTInvariant_step_fourteen
+#print axioms ProofGraphSpiderUniversal.residualTInvariant_all_atLeastFourteen
+#print axioms ProofGraphSpiderUniversal.residualT_all_atLeastFourteen
+#print axioms ProofGraphSpiderUniversal.residualT_step_fourteen
+#print axioms ProofGraphSpiderUniversal.residualTLift_isWitness
+#print axioms ProofGraphSpiderUniversal.residualT_implies_residualCPQ
+#print axioms ProofGraphSpiderUniversal.residualCPQ_all_atLeastFourteen_of_interiorEndpointFamily
+#print axioms ProofGraphSpiderUniversal.all_s222pq_hubZero_atLeastFourteen_of_interiorEndpointFamily
