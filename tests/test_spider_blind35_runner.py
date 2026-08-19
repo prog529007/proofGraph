@@ -423,6 +423,45 @@ class Blind35RunnerTests(unittest.TestCase):
                 )
             generic_builder.assert_not_called()
 
+    def test_inconclusive_node_counts_follow_the_preregistered_semantics(self) -> None:
+        run = SimpleNamespace(worker_call_count=1)
+
+        for nodes_visited in (1, 913, BLIND35_NODE_LIMIT):
+            with self.subTest(outcome="exhausted", nodes_visited=nodes_visited):
+                generic = _generic_report("exhausted")
+                generic["nodes_visited"] = nodes_visited
+                with patch.object(
+                    blind35,
+                    "build_single_spider_experiment_report",
+                    return_value=generic,
+                ):
+                    report = build_blind35_report(
+                        run,
+                        Path("unused-mocked-runtime"),
+                    )
+                self.assertEqual(report["outcome"], "exhausted")
+
+        invalid_cases = (
+            ("exhausted", 0),
+            ("exhausted", BLIND35_NODE_LIMIT + 1),
+            ("exhausted", True),
+            ("node_limit", BLIND35_NODE_LIMIT - 1),
+        )
+        for outcome, nodes_visited in invalid_cases:
+            with self.subTest(outcome=outcome, nodes_visited=nodes_visited):
+                generic = _generic_report(outcome)
+                generic["nodes_visited"] = nodes_visited
+                with patch.object(
+                    blind35,
+                    "build_single_spider_experiment_report",
+                    return_value=generic,
+                ):
+                    with self.assertRaises(Blind35ExperimentError):
+                        build_blind35_report(
+                            run,
+                            Path("unused-mocked-runtime"),
+                        )
+
     def test_render_is_canonical_lf_and_tests_never_call_target_search(self) -> None:
         generic = _generic_report("exhausted")
         run = SimpleNamespace(worker_call_count=1)

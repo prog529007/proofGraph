@@ -536,9 +536,6 @@ def _require_generic_report(
         return _ACCEPTANCE["found"]  # type: ignore[return-value]
 
     if outcome in {"node_limit", "exhausted"}:
-        expected_nodes = (
-            BLIND35_NODE_LIMIT if outcome == "node_limit" else report["nodes_visited"]
-        )
         if (
             report["protocol_completed"] is not True
             or report["completed_steps"] != 1
@@ -548,7 +545,10 @@ def _require_generic_report(
             or report["verification_paths"] != []
             or type(report["nodes_visited"]) is not int
             or not 1 <= report["nodes_visited"] <= BLIND35_NODE_LIMIT
-            or report["nodes_visited"] != expected_nodes
+            or (
+                outcome == "node_limit"
+                and report["nodes_visited"] != BLIND35_NODE_LIMIT
+            )
         ):
             raise Blind35ExperimentError(
                 "blind-35 inconclusive report does not satisfy its acceptance route"
