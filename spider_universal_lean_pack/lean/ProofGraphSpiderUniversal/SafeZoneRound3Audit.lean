@@ -1,0 +1,29 @@
+import ProofGraphSpiderUniversal.SafeZoneParityCompletion
+
+/-!
+# Direct audit for the round-3 Safe-Zone parity completion
+
+This module imports the completion directly, checks the four routed theorem
+surfaces and the resulting construction theorem, and prints their kernel
+foundation dependencies.
+-/
+
+#check ProofGraphSpiderUniversal.evenSafeZoneCandidate_assembledCanonicalLabels
+#check ProofGraphSpiderUniversal.evenSafeZoneCandidate_primaryDifferencesExact
+#check ProofGraphSpiderUniversal.oddSafeZoneCandidate_assembledCanonicalLabels
+#check ProofGraphSpiderUniversal.oddSafeZoneCandidate_primaryDifferencesExact
+#check ProofGraphSpiderUniversal.evenSafeZoneCandidate_valid
+#check ProofGraphSpiderUniversal.oddSafeZoneCandidate_valid
+#check ProofGraphSpiderUniversal.allSpiders_have_validSafeZoneCandidate
+#check ProofGraphSpiderUniversal.safeZoneAssemblyObligation_closed
+#check ProofGraphSpiderUniversal.universal_of_hubZeroFive
+
+#print axioms ProofGraphSpiderUniversal.evenSafeZoneCandidate_assembledCanonicalLabels
+#print axioms ProofGraphSpiderUniversal.evenSafeZoneCandidate_primaryDifferencesExact
+#print axioms ProofGraphSpiderUniversal.oddSafeZoneCandidate_assembledCanonicalLabels
+#print axioms ProofGraphSpiderUniversal.oddSafeZoneCandidate_primaryDifferencesExact
+#print axioms ProofGraphSpiderUniversal.evenSafeZoneCandidate_valid
+#print axioms ProofGraphSpiderUniversal.oddSafeZoneCandidate_valid
+#print axioms ProofGraphSpiderUniversal.allSpiders_have_validSafeZoneCandidate
+#print axioms ProofGraphSpiderUniversal.safeZoneAssemblyObligation_closed
+#print axioms ProofGraphSpiderUniversal.universal_of_hubZeroFive

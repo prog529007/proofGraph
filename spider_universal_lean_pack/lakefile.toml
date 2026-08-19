@@ -1,0 +1,11 @@
+name = "ProofGraphSpiderUniversal"
+version = "0.1.0"
+defaultTargets = ["ProofGraphSpiderUniversal"]
+
+[[require]]
+name = "ProofGraphSpiders"
+path = "../spider_pack"
+
+[[lean_lib]]
+name = "ProofGraphSpiderUniversal"
+srcDir = "lean"

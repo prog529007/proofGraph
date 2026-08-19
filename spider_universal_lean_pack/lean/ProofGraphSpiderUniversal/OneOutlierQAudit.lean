@@ -1,0 +1,45 @@
+import ProofGraphSpiderUniversal.OneOutlierQ
+
+/-!
+# Direct audit for the one-outlier `Q(q)` promotion slice
+
+The checks below expose the exact predicate, the conditional infinite
+constructor, the kernel-checked finite block, its explicit remaining premise,
+and the hub-zero spider bridge.  This module creates no proof-graph authority.
+-/
+
+#check ProofGraphSpiderUniversal.IsOneOutlierQWitness
+#check ProofGraphSpiderUniversal.OneOutlierQ
+#check ProofGraphSpiderUniversal.IsEndpointTenGracefulPermutation
+#check ProofGraphSpiderUniversal.EndpointTenGracefulFamily
+#check ProofGraphSpiderUniversal.assembleOneOutlierQ_isWitness
+#check ProofGraphSpiderUniversal.oneOutlierQ_of_endpointTen
+#check ProofGraphSpiderUniversal.oneOutlierQ_seven_through_twentyThree
+#check ProofGraphSpiderUniversal.endpointTenElevenCertificate_isGraceful
+#check ProofGraphSpiderUniversal.oneOutlierQ_twentyFour
+#check ProofGraphSpiderUniversal.oneOutlierQ_all_of_endpointTenFamily
+#check ProofGraphSpiderUniversal.oneOutlierQ_implies_s2223q_hubZero
+#check ProofGraphSpiderUniversal.oneOutlierQ_implies_exists_s2223q_hubZero
+#check ProofGraphSpiderUniversal.endpointTenFamily_implies_s2223q_hubZero
+#check ProofGraphSpiderUniversal.s22233_smallCertificate_hubZero
+#check ProofGraphSpiderUniversal.s22234_smallCertificate_hubZero
+#check ProofGraphSpiderUniversal.s22235_smallCertificate_hubZero
+#check ProofGraphSpiderUniversal.s22236_smallCertificate_hubZero
+#check ProofGraphSpiderUniversal.s2223q_three_through_six_hubZero
+#check ProofGraphSpiderUniversal.endpointTenFamily_implies_all_s2223q_hubZero
+
+#print axioms ProofGraphSpiderUniversal.assembleOneOutlierQ_isWitness
+#print axioms ProofGraphSpiderUniversal.oneOutlierQ_of_endpointTen
+#print axioms ProofGraphSpiderUniversal.oneOutlierQ_seven_through_twentyThree
+#print axioms ProofGraphSpiderUniversal.endpointTenElevenCertificate_isGraceful
+#print axioms ProofGraphSpiderUniversal.oneOutlierQ_twentyFour
+#print axioms ProofGraphSpiderUniversal.oneOutlierQ_all_of_endpointTenFamily
+#print axioms ProofGraphSpiderUniversal.oneOutlierQ_implies_s2223q_hubZero
+#print axioms ProofGraphSpiderUniversal.oneOutlierQ_implies_exists_s2223q_hubZero
+#print axioms ProofGraphSpiderUniversal.endpointTenFamily_implies_s2223q_hubZero
+#print axioms ProofGraphSpiderUniversal.s22233_smallCertificate_hubZero
+#print axioms ProofGraphSpiderUniversal.s22234_smallCertificate_hubZero
+#print axioms ProofGraphSpiderUniversal.s22235_smallCertificate_hubZero
+#print axioms ProofGraphSpiderUniversal.s22236_smallCertificate_hubZero
+#print axioms ProofGraphSpiderUniversal.s2223q_three_through_six_hubZero
+#print axioms ProofGraphSpiderUniversal.endpointTenFamily_implies_all_s2223q_hubZero

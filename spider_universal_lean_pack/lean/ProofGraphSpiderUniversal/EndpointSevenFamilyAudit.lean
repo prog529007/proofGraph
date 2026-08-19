@@ -1,0 +1,21 @@
+import ProofGraphSpiderUniversal.EndpointSevenFamily
+
+/-!
+# Direct audit for the constructive endpoint-seven family
+-/
+
+#check ProofGraphSpiderUniversal.IsEndpointSevenGracefulPermutation
+#check ProofGraphSpiderUniversal.EndpointSevenGracefulFamily
+#check ProofGraphSpiderUniversal.endpointSevenPrefix_differences
+#check ProofGraphSpiderUniversal.endpointSevenPrefix_labels
+#check ProofGraphSpiderUniversal.endpointSevenBaseCertificate_isGraceful
+#check ProofGraphSpiderUniversal.endpointSevenReflect_isResidual
+#check ProofGraphSpiderUniversal.endpointSevenAssemble_isGraceful
+#check ProofGraphSpiderUniversal.endpointSevenGracefulFamily_closed
+
+#print axioms ProofGraphSpiderUniversal.endpointSevenPrefix_differences
+#print axioms ProofGraphSpiderUniversal.endpointSevenPrefix_labels
+#print axioms ProofGraphSpiderUniversal.endpointSevenBaseCertificate_isGraceful
+#print axioms ProofGraphSpiderUniversal.endpointSevenReflect_isResidual
+#print axioms ProofGraphSpiderUniversal.endpointSevenAssemble_isGraceful
+#print axioms ProofGraphSpiderUniversal.endpointSevenGracefulFamily_closed
