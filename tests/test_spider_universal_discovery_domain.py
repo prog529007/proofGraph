@@ -32,6 +32,7 @@ from proofgraph_spider_universal.artifacts import (
     universal_root_statement,
 )
 from proofgraph_spider_universal.blueprint import (
+    CAMPAIGN_NONAUTHORITATIVE_AUXILIARY_DIRECTORIES,
     CAMPAIGN_SOURCE_INVENTORY,
     UniversalDiscoveryBlueprint,
     default_universal_discovery_blueprint,
@@ -93,9 +94,22 @@ def _walk(value: object):
 
 class UniversalDiscoverySourcePackageTests(unittest.TestCase):
     def test_exact_source_inventory_is_canonical_and_gate_free(self) -> None:
-        self.assertEqual(tuple(sorted(path.name for path in PACKAGE.iterdir())), CAMPAIGN_SOURCE_INVENTORY)
+        self.assertEqual(
+            tuple(sorted(path.name for path in PACKAGE.iterdir())),
+            tuple(
+                sorted(
+                    (
+                        *CAMPAIGN_SOURCE_INVENTORY,
+                        *CAMPAIGN_NONAUTHORITATIVE_AUXILIARY_DIRECTORIES,
+                    )
+                )
+            ),
+        )
         inventory = json.loads((PACKAGE / "source.inventory.json").read_bytes())
         self.assertEqual(tuple(inventory["files"]), CAMPAIGN_SOURCE_INVENTORY)
+        self.assertEqual(
+            inventory["non_authoritative_auxiliary_directories"], ["fixtures/v1"]
+        )
         for name in CAMPAIGN_SOURCE_INVENTORY:
             if name.endswith(".json"):
                 payload = (PACKAGE / name).read_bytes()

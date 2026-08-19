@@ -37,6 +37,47 @@ conditional dependency theorem.  The conditional theorem does not establish
 the premise, the assembly obligation, Proposition 3.8 as a completed route, or
 the universal root.
 
+## Portable historical replay fixtures
+
+`fixtures/v1/` contains exact, non-authoritative historical worker outputs and
+a deterministic archive of the reviewed round-eleven workspace.  The fixture
+manifest binds every stored payload by byte size and SHA-256.  These auxiliary
+files are intentionally outside `campaign.blueprint.json`'s authority-bearing
+source inventory: staging or replaying them cannot activate a campaign,
+validate evidence, or change claim status.
+
+From a clean checkout, `make test` performs the bootstrap automatically before
+test discovery.  To stage the legacy ignored paths, rebuild rounds one through
+ten with their existing frozen runners, and safely install round eleven
+without running the full test suite, use:
+
+```console
+make bootstrap-spider-universal-fixtures
+```
+
+Run that bootstrap before invoking the historical round, frontier, or Lean
+tests directly, and before any direct universal-spider discovery/replay entry
+point that consumes the legacy runtime paths.  The full `make check` target
+and the ordinary `make test` target both run the bootstrap automatically.
+
+The bootstrap performs no discovery search.  Round twelve is omitted unless
+both external Shan--Zhong inputs are explicitly supplied:
+
+```console
+PYTHONPATH=src python3 -B tools/bootstrap_spider_universal_fixtures.py \
+  --shan-zhong-pdf /path/to/five_arm_complement_shan_zhong_v2.pdf \
+  --shan-zhong-text /path/to/five_arm_complement_shan_zhong_v2.txt
+```
+
+The PDF must be exactly 381,044 bytes with SHA-256
+`ff93c4587735be31f7339e17b5c7472696b83ec1bf852c807ec07d7a376fe36f`.
+The corresponding `pdftotext -layout` output must be exactly 48,543 bytes
+with SHA-256
+`6ac3cbbcc7eef724d2cdaa449aee01f49ff45553229a73c822d91a8f534bf06b`.
+The historical round also requires a regular, non-symlink
+`/usr/bin/pdftotext` whose `-layout` output exactly reproduces those bytes.
+The tool verifies both files in place and never copies the PDF into the repository.
+
 ## Registration is not acceptance
 
 Applications may explicitly construct the codec registration only by passing
@@ -58,4 +99,5 @@ There is no `problem.yaml`, acceptance policy, validator registry, lock,
 semantic approval, preflight, activation, runtime result, closure, theorem
 claim, `ClaimStatus`, or campaign profile here.  `campaign.blueprint.json` is
 explicitly ineligible for execution and creates no core records.  The exact
-directory inventory is frozen in `source.inventory.json`.
+authority-bearing file inventory and the excluded non-authoritative fixture
+directory are recorded separately in `source.inventory.json`.

@@ -20,6 +20,9 @@ from proofgraph.models import Claim, ClaimStatus, EvidenceEdge
 from proofgraph.research import ResearchSubmission
 from proofgraph.storage import FilesystemStorage
 from proofgraph_spider_universal_round2 import ROUTE_TYPE_ORDER, FrontierRoutingPlan
+from tools.bootstrap_spider_universal_fixtures import (
+    round12_external_inputs_available,
+)
 import tools.run_spider_universal_research_round12 as round12_materializer
 from tools.run_spider_universal_research_round12 import (
     DEFAULT_OUTPUTS_RELEASED,
@@ -117,6 +120,10 @@ def _inode_tree_fingerprint(root: Path):
     return tuple(rows)
 
 
+@unittest.skipUnless(
+    round12_external_inputs_available(),
+    "exact external Shan--Zhong PDF and pdftotext -layout inputs are unavailable",
+)
 class UniversalSpiderResearchRound12Tests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(

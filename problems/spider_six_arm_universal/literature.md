@@ -20,3 +20,4 @@ planning snapshot, not a frozen semantic review or proof source archive.
 Conflicting broad claims about the Graceful Tree Conjecture must be explicitly
 adjudicated in any future frozen review.  Nothing in this source seed resolves
 that literature dispute or the universal six-arm problem.
+

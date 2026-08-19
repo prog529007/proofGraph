@@ -65,6 +65,12 @@ CAMPAIGN_SOURCE_INVENTORY: Final[tuple[str, ...]] = (
     "source.inventory.json",
     "statements.catalog.json",
 )
+# Historical replay fixtures live beside the source-only proposal for portable
+# testing, but are deliberately excluded from the authority-bearing blueprint
+# inventory and therefore cannot change its frozen payload digest.
+CAMPAIGN_NONAUTHORITATIVE_AUXILIARY_DIRECTORIES: Final[tuple[str, ...]] = (
+    "fixtures",
+)
 
 _ADAPTER_TARGETS: Final[frozenset[str]] = frozenset(
     {
