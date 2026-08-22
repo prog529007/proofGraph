@@ -1,0 +1,1200 @@
+"""Checked action components for the exact cubic 3DC research POC.
+
+The opaque memo stages validate routing and byte bindings only.  Certificate
+discovery is stronger: its submitted certificate is replayed through both
+Python semantic checkers.  The aggregate audit accepts only the real ordered
+Lean leaf receipts and the passing assembly observation.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Final, Protocol
+
+from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
+from proofgraph.research import (
+    ResearchNetworkPolicy,
+    ResearchNodeEnvelope,
+    ResearchOutputBlob,
+    ResearchResourceBudget,
+    ResearchSubmission,
+    ResearchToolPolicy,
+)
+from proofgraph.storage import ContentAddressedStore
+from proofgraph_graphs.models import SimpleGraph
+from proofgraph_research.models import (
+    ProposedResearchAction,
+    RawResearchCheckOutcome,
+    ResearchActionBinding,
+    ResearchCheckVerdict,
+)
+
+import proofgraph_cubic3dc.independent as independent_module
+import proofgraph_cubic3dc.predicates as primary_module
+from proofgraph_cubic3dc.independent import verify_three_decomposition_independent
+from proofgraph_cubic3dc.instances import (
+    FROZEN_INSTANCES,
+    FROZEN_MANIFEST,
+    graph_for_house_of_graphs_id,
+)
+from proofgraph_cubic3dc.models import (
+    EXACT_HOG_IDS,
+    ExactInstanceManifest,
+    ThreeDecompositionCertificate,
+)
+from proofgraph_cubic3dc.predicates import verify_three_decomposition
+
+from .lean import (
+    CUBIC3DC_ASSEMBLY_GOAL_KIND,
+    CUBIC3DC_LEAF_GOAL_KIND,
+    Cubic3DCCheckedLeafReceipt,
+    Cubic3DCLeanGoal,
+    Cubic3DCLeanObservation,
+)
+
+from .wire import (
+    CAMPAIGN_SCOPE,
+    MAX_WIRE_BYTES,
+    MEMO_STAGES,
+    STAGE_ASSEMBLY,
+    STAGE_CERTIFICATE_DISCOVERY,
+    STAGE_EXPLORATION,
+    STAGE_LEAF_CHECK_PLACEHOLDER,
+    STAGE_LEAF_FORMALIZATION,
+    STAGE_SKEPTIC,
+    Cubic3DCFinalAuditReport,
+    Cubic3DCFinalAuditRequest,
+    Cubic3DCStageMemo,
+    Cubic3DCStageRequest,
+    expected_graph_digest,
+    hog_id_for_scope,
+    scope_for_hog_id,
+)
+
+
+class Cubic3DCResearchComponentError(ValueError):
+    """A cubic 3DC action, worker, checker, or resolved input is malformed."""
+
+
+EXPLORE_ACTION_KIND: Final[str] = "explore-cubic3dc-instance"
+DISCOVER_ACTION_KIND: Final[str] = "discover-cubic3dc-certificate"
+FORMALIZE_ACTION_KIND: Final[str] = "formalize-cubic3dc-leaf"
+LEAF_CHECK_PLACEHOLDER_ACTION_KIND: Final[str] = "prepare-cubic3dc-leaf-check"
+ASSEMBLY_ACTION_KIND: Final[str] = "assemble-cubic3dc-candidate"
+SKEPTIC_ACTION_KIND: Final[str] = "skeptic-cubic3dc-candidate"
+FINAL_AUDIT_ACTION_KIND: Final[str] = "audit-cubic3dc-poc"
+
+_ACTION_KIND_BY_STAGE: Final[Mapping[str, str]] = {
+    STAGE_EXPLORATION: EXPLORE_ACTION_KIND,
+    STAGE_CERTIFICATE_DISCOVERY: DISCOVER_ACTION_KIND,
+    STAGE_LEAF_FORMALIZATION: FORMALIZE_ACTION_KIND,
+    STAGE_LEAF_CHECK_PLACEHOLDER: LEAF_CHECK_PLACEHOLDER_ACTION_KIND,
+    STAGE_ASSEMBLY: ASSEMBLY_ACTION_KIND,
+    STAGE_SKEPTIC: SKEPTIC_ACTION_KIND,
+}
+_STAGE_BY_ACTION_KIND: Final[Mapping[str, str]] = {
+    action_kind: stage for stage, action_kind in _ACTION_KIND_BY_STAGE.items()
+}
+ACTION_KINDS: Final[frozenset[str]] = frozenset(
+    {*_STAGE_BY_ACTION_KIND, FINAL_AUDIT_ACTION_KIND}
+)
+MEMO_ACTION_KINDS: Final[frozenset[str]] = frozenset(
+    _ACTION_KIND_BY_STAGE[stage] for stage in MEMO_STAGES
+)
+
+_CAPABILITY_BY_ACTION_KIND: Final[Mapping[str, str]] = {
+    EXPLORE_ACTION_KIND: "check-cubic3dc-exploration-memo",
+    DISCOVER_ACTION_KIND: "check-cubic3dc-certificate-dual",
+    FORMALIZE_ACTION_KIND: "check-cubic3dc-leaf-candidate-binding",
+    LEAF_CHECK_PLACEHOLDER_ACTION_KIND: "check-cubic3dc-leaf-check-handoff",
+    ASSEMBLY_ACTION_KIND: "check-cubic3dc-assembly-binding",
+    SKEPTIC_ACTION_KIND: "check-cubic3dc-skeptic-memo",
+    FINAL_AUDIT_ACTION_KIND: "check-cubic3dc-aggregate-poc",
+}
+
+STAGE_REQUEST_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.cubic3dc-stage-request+json"
+)
+STAGE_MEMO_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.cubic3dc-stage-memo+json"
+)
+CERTIFICATE_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.cubic3dc-certificate+json"
+)
+FINAL_AUDIT_REQUEST_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.cubic3dc-final-audit-request+json"
+)
+FINAL_AUDIT_REPORT_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.cubic3dc-final-audit+json"
+)
+
+_GRAPH_BY_HOG: Final[Mapping[int, SimpleGraph]] = {
+    house_of_graphs_id: graph_for_house_of_graphs_id(house_of_graphs_id)
+    for house_of_graphs_id in EXACT_HOG_IDS
+}
+
+
+def _source_digest(path: str) -> str:
+    return sha256_digest(Path(path).read_bytes())
+
+
+_CHECKER_CLOSURE_DIGEST: Final[str] = sha256_digest(
+    canonical_json_bytes(
+        {
+            "component_source": _source_digest(__file__),
+            "independent_source": _source_digest(independent_module.__file__),
+            "primary_source": _source_digest(primary_module.__file__),
+            "wire_source": _source_digest(
+                str(Path(__file__).with_name("wire.py"))
+            ),
+        }
+    )
+)
+
+
+class StageBodyProducer(Protocol):
+    def __call__(
+        self,
+        request: Cubic3DCStageRequest,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> str: ...
+
+
+class CertificateFinder(Protocol):
+    def __call__(
+        self, graph: SimpleGraph
+    ) -> ThreeDecompositionCertificate | None: ...
+
+
+def _fail(message: str) -> None:
+    raise Cubic3DCResearchComponentError(message)
+
+
+def _digest(value: object, *, label: str) -> str:
+    if type(value) is not str:
+        _fail(f"{label} must be a canonical digest")
+    try:
+        return validate_digest(value)
+    except (TypeError, ValueError) as exc:
+        raise Cubic3DCResearchComponentError(
+            f"{label} must be a canonical digest"
+        ) from exc
+
+
+def _action_kind(value: object) -> str:
+    if type(value) is not str or value not in ACTION_KINDS:
+        _fail("cubic 3DC component action kind is unsupported")
+    return value
+
+
+def _stage_action_kind(stage: str) -> str:
+    try:
+        return _ACTION_KIND_BY_STAGE[stage]
+    except (KeyError, TypeError) as exc:
+        raise Cubic3DCResearchComponentError(
+            "cubic 3DC request stage has no action kind"
+        ) from exc
+
+
+def _implementation_digest(value: object) -> str:
+    return _digest(value, label="component implementation identity")
+
+
+def cubic3dc_worker_identity(
+    action_kind: str, implementation_identity_digest: str | None = None
+) -> str:
+    selected = _action_kind(action_kind)
+    if selected == FINAL_AUDIT_ACTION_KIND:
+        if implementation_identity_digest is not None:
+            _fail("static final audit does not accept an injected implementation")
+        implementation = _CHECKER_CLOSURE_DIGEST
+        worker_profile = "proofgraph.cubic3dc.research/static-audit-worker@1"
+    else:
+        implementation = _implementation_digest(implementation_identity_digest)
+        worker_profile = "proofgraph.cubic3dc.research/injected-worker@1"
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "action_kind": selected,
+                "component_closure_digest": _CHECKER_CLOSURE_DIGEST,
+                "implementation_identity_digest": implementation,
+                "profile": worker_profile,
+            }
+        )
+    )
+
+
+def cubic3dc_checker_identity(
+    action_kind: str, worker_identity_digest: str
+) -> str:
+    selected = _action_kind(action_kind)
+    worker = _digest(worker_identity_digest, label="checked worker identity")
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "action_kind": selected,
+                "capability": _CAPABILITY_BY_ACTION_KIND[selected],
+                "component_closure_digest": _CHECKER_CLOSURE_DIGEST,
+                "profile": "proofgraph.cubic3dc.research/checker@1",
+                "worker_identity_digest": worker,
+            }
+        )
+    )
+
+
+def _sandbox_policy_digest(action_kind: str) -> str:
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "action_kind": _action_kind(action_kind),
+                "network": "caller-selected",
+                "profile": "proofgraph.cubic3dc.research/action-sandbox@1",
+                "tools": "caller-selected",
+            }
+        )
+    )
+
+
+def _default_budget() -> ResearchResourceBudget:
+    return ResearchResourceBudget(
+        max_output_blobs=1,
+        max_output_blob_bytes=MAX_WIRE_BYTES,
+        max_total_output_bytes=MAX_WIRE_BYTES,
+        max_wall_time_ms=60_000,
+        max_peak_memory_bytes=1 << 30,
+        max_tool_calls=0,
+        max_network_requests=0,
+    )
+
+
+def _exact_inputs(
+    envelope: ResearchNodeEnvelope, resolved_inputs: Mapping[str, bytes]
+) -> dict[str, bytes]:
+    if type(envelope) is not ResearchNodeEnvelope:
+        _fail("cubic 3DC component envelope has wrong type")
+    envelope.__post_init__()
+    required = {envelope.target_digest, *envelope.context_digests}
+    if not isinstance(resolved_inputs, Mapping) or set(resolved_inputs) != required:
+        _fail("cubic 3DC component inputs differ from its exact envelope")
+    result = dict(resolved_inputs)
+    for digest_value, payload in result.items():
+        if type(payload) is not bytes or sha256_digest(payload) != digest_value:
+            _fail("cubic 3DC component input bytes differ from their digest")
+    return result
+
+
+def _require_frozen_manifest(payload: bytes) -> None:
+    if ExactInstanceManifest.from_bytes(payload) != FROZEN_MANIFEST:
+        _fail("cubic 3DC component resolved another instance manifest")
+
+
+def _require_frozen_graph(scope: str, payload: bytes) -> SimpleGraph:
+    observed = SimpleGraph.from_bytes(payload)
+    expected = _GRAPH_BY_HOG[hog_id_for_scope(scope)]
+    if observed != expected or observed.to_bytes() != payload:
+        _fail("cubic 3DC component resolved another exact graph")
+    return observed
+
+
+def _require_memo(
+    payload: bytes,
+    *,
+    stage: str,
+    scope: str,
+    ordered_inputs: tuple[str, ...] | None = None,
+) -> Cubic3DCStageMemo:
+    memo = Cubic3DCStageMemo.from_bytes(payload)
+    if memo.stage != stage or memo.scope != scope:
+        _fail("cubic 3DC memo is cross-spliced across stage or scope")
+    if ordered_inputs is not None and memo.ordered_input_digests != ordered_inputs:
+        _fail("cubic 3DC memo is cross-spliced across semantic inputs")
+    return memo
+
+
+def _dual_verify(graph: SimpleGraph, payload: bytes) -> ThreeDecompositionCertificate:
+    certificate = ThreeDecompositionCertificate.from_bytes(payload)
+    primary_valid = verify_three_decomposition(graph, certificate)
+    independent_valid = verify_three_decomposition_independent(graph, certificate)
+    if not primary_valid or not independent_valid:
+        _fail("cubic 3DC certificate failed dual semantic replay")
+    return certificate
+
+
+def _validate_stage_inputs(
+    request: Cubic3DCStageRequest,
+    inputs: Mapping[str, bytes],
+) -> None:
+    request.__post_init__()
+    ordered = request.ordered_input_digests
+    if request.stage == STAGE_EXPLORATION:
+        manifest_digest, graph_digest = ordered
+        _require_frozen_manifest(inputs[manifest_digest])
+        _require_frozen_graph(request.scope, inputs[graph_digest])
+        return
+    if request.stage == STAGE_CERTIFICATE_DISCOVERY:
+        manifest_digest, graph_digest, memo_digest = ordered
+        _require_frozen_manifest(inputs[manifest_digest])
+        _require_frozen_graph(request.scope, inputs[graph_digest])
+        _require_memo(
+            inputs[memo_digest],
+            stage=STAGE_EXPLORATION,
+            scope=request.scope,
+            ordered_inputs=(manifest_digest, graph_digest),
+        )
+        return
+    if request.stage == STAGE_LEAF_FORMALIZATION:
+        graph_digest, certificate_digest, memo_digest = ordered
+        graph = _require_frozen_graph(request.scope, inputs[graph_digest])
+        _dual_verify(graph, inputs[certificate_digest])
+        _require_memo(
+            inputs[memo_digest],
+            stage=STAGE_EXPLORATION,
+            scope=request.scope,
+        )
+        return
+    if request.stage == STAGE_LEAF_CHECK_PLACEHOLDER:
+        _require_memo(
+            inputs[ordered[0]],
+            stage=STAGE_LEAF_FORMALIZATION,
+            scope=request.scope,
+        )
+        return
+    if request.stage == STAGE_ASSEMBLY:
+        for house_of_graphs_id, digest_value in zip(
+            EXACT_HOG_IDS, ordered, strict=True
+        ):
+            _require_memo(
+                inputs[digest_value],
+                stage=STAGE_LEAF_CHECK_PLACEHOLDER,
+                scope=scope_for_hog_id(house_of_graphs_id),
+            )
+        return
+    if request.stage == STAGE_SKEPTIC:
+        manifest_digest = ordered[0]
+        exploration_digests = ordered[1:4]
+        graph_digests = ordered[4:7]
+        certificate_digests = ordered[7:10]
+        base_project_digest = ordered[10]
+        leaf_source_digests = ordered[11:14]
+        leaf_goal_digests = ordered[14:17]
+        leaf_observation_digests = ordered[17:20]
+        leaf_receipt_digests = ordered[20:23]
+        assembly_source_digest = ordered[23]
+        assembly_goal_digest = ordered[24]
+        assembly_observation_digest = ordered[25]
+
+        _require_frozen_manifest(inputs[manifest_digest])
+        for index, house_of_graphs_id in enumerate(EXACT_HOG_IDS):
+            scope = scope_for_hog_id(house_of_graphs_id)
+            graph = _require_frozen_graph(scope, inputs[graph_digests[index]])
+            _require_memo(
+                inputs[exploration_digests[index]],
+                stage=STAGE_EXPLORATION,
+                scope=scope,
+                ordered_inputs=(manifest_digest, graph_digests[index]),
+            )
+            _dual_verify(graph, inputs[certificate_digests[index]])
+            goal = Cubic3DCLeanGoal.from_bytes(inputs[leaf_goal_digests[index]])
+            observation = Cubic3DCLeanObservation.from_bytes(
+                inputs[leaf_observation_digests[index]]
+            )
+            receipt = Cubic3DCCheckedLeafReceipt.from_bytes(
+                inputs[leaf_receipt_digests[index]]
+            )
+            receipt.require_for(goal, observation)
+            if (
+                goal.goal_kind != CUBIC3DC_LEAF_GOAL_KIND
+                or goal.house_of_graphs_id != house_of_graphs_id
+                or goal.certificate_payload_digest
+                != certificate_digests[index]
+                or goal.candidate_source_payload_digest
+                != leaf_source_digests[index]
+                or goal.base_project_payload_digest != base_project_digest
+            ):
+                _fail("cubic 3DC skeptic leaf proof inventory changed")
+        assembly_goal = Cubic3DCLeanGoal.from_bytes(inputs[assembly_goal_digest])
+        assembly = Cubic3DCLeanObservation.from_bytes(
+            inputs[assembly_observation_digest]
+        )
+        assembly.require_for(assembly_goal)
+        if (
+            assembly_goal.goal_kind != CUBIC3DC_ASSEMBLY_GOAL_KIND
+            or assembly_goal.candidate_source_payload_digest
+            != assembly_source_digest
+            or assembly_goal.base_project_payload_digest != base_project_digest
+            or assembly_goal.support_source_payload_digests
+            != leaf_source_digests
+            or assembly_goal.support_goal_payload_digests != leaf_goal_digests
+            or assembly_goal.support_observation_payload_digests
+            != leaf_observation_digests
+            or assembly_goal.support_receipt_payload_digests
+            != leaf_receipt_digests
+            or assembly.result != "pass"
+            or assembly.raw_exit_status != "succeeded"
+            or assembly.raw_exit_code != 0
+        ):
+            _fail("cubic 3DC skeptic assembly observation did not pass")
+        return
+    _fail("cubic 3DC stage input validation missed a stage")
+
+
+def _stage_request(
+    envelope: ResearchNodeEnvelope,
+    inputs: Mapping[str, bytes],
+    *,
+    action_kind: str,
+) -> Cubic3DCStageRequest:
+    request = Cubic3DCStageRequest.from_bytes(inputs[envelope.target_digest])
+    if _stage_action_kind(request.stage) != action_kind:
+        _fail("cubic 3DC action kind differs from its request stage")
+    if envelope.context_digests != tuple(sorted(request.ordered_input_digests)):
+        _fail("cubic 3DC action contexts differ from its request")
+    _validate_stage_inputs(request, inputs)
+    return request
+
+
+def _audit_report(
+    envelope: ResearchNodeEnvelope, inputs: Mapping[str, bytes]
+) -> Cubic3DCFinalAuditReport:
+    request = Cubic3DCFinalAuditRequest.from_bytes(inputs[envelope.target_digest])
+    if envelope.context_digests != request.context_digests:
+        _fail("cubic 3DC audit contexts differ from its request")
+    _require_frozen_manifest(inputs[request.manifest_payload_digest])
+
+    leaf_goals: list[Cubic3DCLeanGoal] = []
+    for index, house_of_graphs_id in enumerate(EXACT_HOG_IDS):
+        scope = scope_for_hog_id(house_of_graphs_id)
+        graph = _GRAPH_BY_HOG[house_of_graphs_id]
+        _require_memo(
+            inputs[request.exploration_memo_digests[index]],
+            stage=STAGE_EXPLORATION,
+            scope=scope,
+            ordered_inputs=(
+                request.manifest_payload_digest,
+                graph.payload_digest,
+            ),
+        )
+        _dual_verify(graph, inputs[request.certificate_payload_digests[index]])
+        goal = Cubic3DCLeanGoal.from_bytes(
+            inputs[request.leaf_goal_payload_digests[index]]
+        )
+        observation = Cubic3DCLeanObservation.from_bytes(
+            inputs[request.leaf_observation_payload_digests[index]]
+        )
+        receipt = Cubic3DCCheckedLeafReceipt.from_bytes(
+            inputs[request.leaf_receipt_payload_digests[index]]
+        )
+        receipt.require_for(goal, observation)
+        if (
+            goal.goal_kind != CUBIC3DC_LEAF_GOAL_KIND
+            or goal.house_of_graphs_id != house_of_graphs_id
+            or goal.certificate_payload_digest
+            != request.certificate_payload_digests[index]
+        ):
+            _fail("cubic 3DC audit leaf goal order changed")
+        leaf_goals.append(goal)
+
+    assembly_goal = Cubic3DCLeanGoal.from_bytes(
+        inputs[request.assembly_goal_payload_digest]
+    )
+    assembly_observation = Cubic3DCLeanObservation.from_bytes(
+        inputs[request.assembly_observation_payload_digest]
+    )
+    assembly_observation.require_for(assembly_goal)
+    if (
+        assembly_goal.goal_kind != CUBIC3DC_ASSEMBLY_GOAL_KIND
+        or len({item.base_project_payload_digest for item in leaf_goals}) != 1
+        or assembly_goal.base_project_payload_digest
+        != leaf_goals[0].base_project_payload_digest
+        or assembly_observation.result != "pass"
+        or assembly_observation.raw_exit_status != "succeeded"
+        or assembly_observation.raw_exit_code != 0
+        or assembly_goal.support_goal_payload_digests
+        != request.leaf_goal_payload_digests
+        or assembly_goal.support_source_payload_digests
+        != tuple(item.candidate_source_payload_digest for item in leaf_goals)
+        or assembly_goal.support_observation_payload_digests
+        != request.leaf_observation_payload_digests
+        or assembly_goal.support_receipt_payload_digests
+        != request.leaf_receipt_payload_digests
+    ):
+        _fail("cubic 3DC audit assembly chain changed or did not pass")
+    _require_memo(
+        inputs[request.skeptic_memo_digest],
+        stage=STAGE_SKEPTIC,
+        scope=CAMPAIGN_SCOPE,
+        ordered_inputs=(
+            request.manifest_payload_digest,
+            *request.exploration_memo_digests,
+            *(
+                _GRAPH_BY_HOG[house_of_graphs_id].payload_digest
+                for house_of_graphs_id in EXACT_HOG_IDS
+            ),
+            *request.certificate_payload_digests,
+            leaf_goals[0].base_project_payload_digest,
+            *(item.candidate_source_payload_digest for item in leaf_goals),
+            *request.leaf_goal_payload_digests,
+            *request.leaf_observation_payload_digests,
+            *request.leaf_receipt_payload_digests,
+            assembly_goal.candidate_source_payload_digest,
+            request.assembly_goal_payload_digest,
+            request.assembly_observation_payload_digest,
+        ),
+    )
+    report = Cubic3DCFinalAuditReport(
+        request_payload_digest=request.payload_digest,
+        checked_input_digests=request.ordered_input_digests,
+    )
+    report.require_for(request)
+    return report
+
+
+def _build_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    action_kind: str,
+    target_payload: bytes,
+    target_media_type: str,
+    scope: str,
+    context_digests: tuple[str, ...],
+    instruction: str,
+    worker_identity_digest: str,
+    checker_identity_digest: str,
+    budget: ResearchResourceBudget | None = None,
+    tool_policy: ResearchToolPolicy | None = None,
+    network_policy: ResearchNetworkPolicy | None = None,
+) -> ProposedResearchAction:
+    selected = _action_kind(action_kind)
+    _digest(frontier_digest, label="cubic 3DC action frontier")
+    target_digest = sha256_digest(target_payload)
+    if (
+        type(context_digests) is not tuple
+        or context_digests != tuple(sorted(set(context_digests)))
+    ):
+        _fail("cubic 3DC action contexts must be sorted and duplicate-free")
+    for index, digest_value in enumerate(context_digests):
+        _digest(digest_value, label=f"cubic 3DC action context[{index}]")
+    selected_budget = _default_budget() if budget is None else budget
+    selected_tools = (
+        ResearchToolPolicy(_sandbox_policy_digest(selected))
+        if tool_policy is None
+        else tool_policy
+    )
+    selected_network = (
+        ResearchNetworkPolicy() if network_policy is None else network_policy
+    )
+    envelope = ResearchNodeEnvelope(
+        node_id=f"cubic3dc-{selected}-{scope}-{target_digest[7:17]}",
+        frontier_digest=frontier_digest,
+        target_digest=target_digest,
+        context_digests=context_digests,
+        instruction=instruction,
+        budget=selected_budget,
+        tool_policy=selected_tools,
+        network_policy=selected_network,
+    )
+    binding = ResearchActionBinding(
+        node_envelope_digest=envelope.payload_digest,
+        adapter_id=adapter_id,
+        action_kind=selected,
+        strategy_id=f"{selected}-v1",
+        worker_identity_digest=worker_identity_digest,
+        checker_capability=_CAPABILITY_BY_ACTION_KIND[selected],
+        checker_identity_digest=checker_identity_digest,
+    ).with_digest()
+    blob = ResearchOutputBlob.capture(target_media_type, target_payload)
+    return ProposedResearchAction(binding, envelope, (blob,))
+
+
+def build_stage_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    request: Cubic3DCStageRequest,
+    implementation_identity_digest: str,
+    instruction: str,
+    budget: ResearchResourceBudget | None = None,
+    tool_policy: ResearchToolPolicy | None = None,
+    network_policy: ResearchNetworkPolicy | None = None,
+) -> ProposedResearchAction:
+    if type(request) is not Cubic3DCStageRequest:
+        _fail("cubic 3DC stage action request has wrong type")
+    request.__post_init__()
+    action_kind = _stage_action_kind(request.stage)
+    worker = cubic3dc_worker_identity(
+        action_kind, _implementation_digest(implementation_identity_digest)
+    )
+    checker = cubic3dc_checker_identity(action_kind, worker)
+    return _build_action(
+        adapter_id=adapter_id,
+        frontier_digest=frontier_digest,
+        action_kind=action_kind,
+        target_payload=request.to_bytes(),
+        target_media_type=STAGE_REQUEST_MEDIA_TYPE,
+        scope=request.scope,
+        context_digests=tuple(sorted(request.ordered_input_digests)),
+        instruction=instruction,
+        worker_identity_digest=worker,
+        checker_identity_digest=checker,
+        budget=budget,
+        tool_policy=tool_policy,
+        network_policy=network_policy,
+    )
+
+
+def build_exploration_actions(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    subject_claim_digests: Mapping[int, str],
+    implementation_identity_digest: str,
+    budget: ResearchResourceBudget | None = None,
+    tool_policy: ResearchToolPolicy | None = None,
+    network_policy: ResearchNetworkPolicy | None = None,
+) -> tuple[ProposedResearchAction, ...]:
+    if not isinstance(subject_claim_digests, Mapping) or set(
+        subject_claim_digests
+    ) != set(EXACT_HOG_IDS):
+        _fail("exploration actions require one subject claim per exact HoG id")
+    actions: list[ProposedResearchAction] = []
+    for house_of_graphs_id in EXACT_HOG_IDS:
+        request = Cubic3DCStageRequest(
+            stage=STAGE_EXPLORATION,
+            scope=scope_for_hog_id(house_of_graphs_id),
+            subject_claim_digest=subject_claim_digests[house_of_graphs_id],
+            ordered_input_digests=(
+                FROZEN_MANIFEST.payload_digest,
+                expected_graph_digest(scope_for_hog_id(house_of_graphs_id)),
+            ),
+        )
+        actions.append(
+            build_stage_action(
+                adapter_id=adapter_id,
+                frontier_digest=frontier_digest,
+                request=request,
+                implementation_identity_digest=implementation_identity_digest,
+                instruction=(
+                    "Explore exact House of Graphs instance "
+                    f"{house_of_graphs_id}; return a bound research memo."
+                ),
+                budget=budget,
+                tool_policy=tool_policy,
+                network_policy=network_policy,
+            )
+        )
+    return tuple(actions)
+
+
+def build_certificate_discovery_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    house_of_graphs_id: int,
+    subject_claim_digest: str,
+    exploration_memo_digest: str,
+    finder_identity_digest: str,
+) -> ProposedResearchAction:
+    scope = scope_for_hog_id(house_of_graphs_id)
+    request = Cubic3DCStageRequest(
+        stage=STAGE_CERTIFICATE_DISCOVERY,
+        scope=scope,
+        subject_claim_digest=subject_claim_digest,
+        ordered_input_digests=(
+            FROZEN_MANIFEST.payload_digest,
+            expected_graph_digest(scope),
+            _digest(exploration_memo_digest, label="exploration memo"),
+        ),
+    )
+    return build_stage_action(
+        adapter_id=adapter_id,
+        frontier_digest=frontier_digest,
+        request=request,
+        implementation_identity_digest=finder_identity_digest,
+        instruction=(
+            "Discover one G/R/B 3-decomposition certificate for exact House "
+            f"of Graphs instance {house_of_graphs_id}."
+        ),
+    )
+
+
+def build_leaf_formalization_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    house_of_graphs_id: int,
+    subject_claim_digest: str,
+    certificate_payload_digest: str,
+    exploration_memo_digest: str,
+    implementation_identity_digest: str,
+    **execution_options: object,
+) -> ProposedResearchAction:
+    scope = scope_for_hog_id(house_of_graphs_id)
+    request = Cubic3DCStageRequest(
+        stage=STAGE_LEAF_FORMALIZATION,
+        scope=scope,
+        subject_claim_digest=subject_claim_digest,
+        ordered_input_digests=(
+            expected_graph_digest(scope),
+            _digest(certificate_payload_digest, label="leaf certificate"),
+            _digest(exploration_memo_digest, label="leaf exploration memo"),
+        ),
+    )
+    return build_stage_action(
+        adapter_id=adapter_id,
+        frontier_digest=frontier_digest,
+        request=request,
+        implementation_identity_digest=implementation_identity_digest,
+        instruction=f"Formalize exact cubic 3DC leaf {house_of_graphs_id}.",
+        **execution_options,
+    )
+
+
+def build_leaf_check_placeholder_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    house_of_graphs_id: int,
+    subject_claim_digest: str,
+    formalization_memo_digest: str,
+    implementation_identity_digest: str,
+) -> ProposedResearchAction:
+    request = Cubic3DCStageRequest(
+        stage=STAGE_LEAF_CHECK_PLACEHOLDER,
+        scope=scope_for_hog_id(house_of_graphs_id),
+        subject_claim_digest=subject_claim_digest,
+        ordered_input_digests=(
+            _digest(formalization_memo_digest, label="formalization memo"),
+        ),
+    )
+    return build_stage_action(
+        adapter_id=adapter_id,
+        frontier_digest=frontier_digest,
+        request=request,
+        implementation_identity_digest=implementation_identity_digest,
+        instruction=(
+            "Prepare the exact leaf candidate for a later independent Lean "
+            "check; do not claim that a formal proof was checked."
+        ),
+    )
+
+
+def build_assembly_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    subject_claim_digest: str,
+    leaf_check_memo_digests: tuple[str, ...],
+    implementation_identity_digest: str,
+) -> ProposedResearchAction:
+    request = Cubic3DCStageRequest(
+        stage=STAGE_ASSEMBLY,
+        scope=CAMPAIGN_SCOPE,
+        subject_claim_digest=subject_claim_digest,
+        ordered_input_digests=leaf_check_memo_digests,
+    )
+    return build_stage_action(
+        adapter_id=adapter_id,
+        frontier_digest=frontier_digest,
+        request=request,
+        implementation_identity_digest=implementation_identity_digest,
+        instruction="Assemble the three ordered exact-instance leaf candidates.",
+    )
+
+
+def build_skeptic_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    subject_claim_digest: str,
+    manifest_payload_digest: str,
+    exploration_memo_digests: tuple[str, ...],
+    graph_payload_digests: tuple[str, ...],
+    certificate_payload_digests: tuple[str, ...],
+    base_project_payload_digest: str,
+    leaf_source_payload_digests: tuple[str, ...],
+    leaf_goal_payload_digests: tuple[str, ...],
+    leaf_observation_payload_digests: tuple[str, ...],
+    leaf_receipt_payload_digests: tuple[str, ...],
+    assembly_source_payload_digest: str,
+    assembly_goal_payload_digest: str,
+    assembly_observation_payload_digest: str,
+    implementation_identity_digest: str,
+    **execution_options: object,
+) -> ProposedResearchAction:
+    request = Cubic3DCStageRequest(
+        stage=STAGE_SKEPTIC,
+        scope=CAMPAIGN_SCOPE,
+        subject_claim_digest=subject_claim_digest,
+        ordered_input_digests=(
+            _digest(manifest_payload_digest, label="skeptic manifest"),
+            *exploration_memo_digests,
+            *graph_payload_digests,
+            *certificate_payload_digests,
+            _digest(
+                base_project_payload_digest,
+                label="skeptic Lean base project",
+            ),
+            *leaf_source_payload_digests,
+            *leaf_goal_payload_digests,
+            *leaf_observation_payload_digests,
+            *leaf_receipt_payload_digests,
+            _digest(
+                assembly_source_payload_digest,
+                label="skeptic assembly source",
+            ),
+            _digest(
+                assembly_goal_payload_digest,
+                label="skeptic assembly goal",
+            ),
+            _digest(
+                assembly_observation_payload_digest,
+                label="assembly observation",
+            ),
+        ),
+    )
+    return build_stage_action(
+        adapter_id=adapter_id,
+        frontier_digest=frontier_digest,
+        request=request,
+        implementation_identity_digest=implementation_identity_digest,
+        instruction="Skeptically review all three leaves and their assembly.",
+        **execution_options,
+    )
+
+
+def build_final_audit_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    request: Cubic3DCFinalAuditRequest,
+) -> ProposedResearchAction:
+    if type(request) is not Cubic3DCFinalAuditRequest:
+        _fail("cubic 3DC final audit request has wrong type")
+    request.__post_init__()
+    worker = cubic3dc_worker_identity(FINAL_AUDIT_ACTION_KIND)
+    checker = cubic3dc_checker_identity(FINAL_AUDIT_ACTION_KIND, worker)
+    return _build_action(
+        adapter_id=adapter_id,
+        frontier_digest=frontier_digest,
+        action_kind=FINAL_AUDIT_ACTION_KIND,
+        target_payload=request.to_bytes(),
+        target_media_type=FINAL_AUDIT_REQUEST_MEDIA_TYPE,
+        scope=CAMPAIGN_SCOPE,
+        context_digests=request.context_digests,
+        instruction="Recompute the authority-inert cubic 3DC POC aggregate audit.",
+        worker_identity_digest=worker,
+        checker_identity_digest=checker,
+    )
+
+
+class Cubic3DCStageWorker:
+    """Run an injected memo/source producer behind a bound worker identity."""
+
+    interface_version = "research.worker/1"
+
+    def __init__(
+        self,
+        action_kind: str,
+        store: ContentAddressedStore,
+        producer: StageBodyProducer,
+        implementation_identity_digest: str,
+    ) -> None:
+        selected = _action_kind(action_kind)
+        if selected not in MEMO_ACTION_KINDS:
+            _fail("cubic 3DC memo worker requires a memo action kind")
+        if not isinstance(store, ContentAddressedStore):
+            _fail("cubic 3DC memo worker requires a content-addressed store")
+        if not callable(producer):
+            _fail("cubic 3DC memo producer must be callable")
+        self.action_kind = selected
+        self.store = store
+        self.producer = producer
+        self.worker_identity_digest = cubic3dc_worker_identity(
+            selected, implementation_identity_digest
+        )
+
+    def __call__(
+        self, envelope: ResearchNodeEnvelope
+    ) -> tuple[tuple[str, bytes], ...]:
+        inputs = _exact_inputs(
+            envelope,
+            {
+                digest_value: self.store.get(digest_value)
+                for digest_value in {
+                    envelope.target_digest,
+                    *envelope.context_digests,
+                }
+            },
+        )
+        request = _stage_request(
+            envelope, inputs, action_kind=self.action_kind
+        )
+        body = self.producer(request, inputs)
+        memo = Cubic3DCStageMemo.for_request(request, body=body)
+        return ((STAGE_MEMO_MEDIA_TYPE, memo.to_bytes()),)
+
+
+class Cubic3DCStageChecker:
+    """Validate a bound opaque stage candidate without granting authority."""
+
+    interface_version = "research.checker/1"
+
+    def __init__(
+        self, action_kind: str, implementation_identity_digest: str
+    ) -> None:
+        selected = _action_kind(action_kind)
+        if selected not in MEMO_ACTION_KINDS:
+            _fail("cubic 3DC memo checker requires a memo action kind")
+        self.action_kind = selected
+        self.expected_worker_identity_digest = cubic3dc_worker_identity(
+            selected, implementation_identity_digest
+        )
+        self.capability = _CAPABILITY_BY_ACTION_KIND[selected]
+        self.checker_identity_digest = cubic3dc_checker_identity(
+            selected, self.expected_worker_identity_digest
+        )
+
+    def check(
+        self,
+        envelope: ResearchNodeEnvelope,
+        submission: ResearchSubmission,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> RawResearchCheckOutcome:
+        try:
+            if type(submission) is not ResearchSubmission:
+                _fail("cubic 3DC memo submission has wrong type")
+            submission.require_for(envelope)
+            inputs = _exact_inputs(envelope, resolved_inputs)
+            request = _stage_request(
+                envelope, inputs, action_kind=self.action_kind
+            )
+            if (
+                submission.worker_identity_digest
+                != self.expected_worker_identity_digest
+                or len(submission.outputs) != 1
+                or submission.outputs[0].media_type != STAGE_MEMO_MEDIA_TYPE
+            ):
+                _fail("cubic 3DC memo submission routing changed")
+            memo = Cubic3DCStageMemo.from_bytes(submission.outputs[0].payload)
+            memo.require_for(request)
+        except Exception:
+            return RawResearchCheckOutcome(
+                ResearchCheckVerdict.INVALID_CANDIDATE,
+                (),
+                ("cubic3dc-stage-candidate-invalid",),
+            )
+        return RawResearchCheckOutcome(
+            ResearchCheckVerdict.VALID_CANDIDATE,
+            (submission.outputs[0].payload_digest,),
+            ("cubic3dc-stage-candidate-bound",),
+        )
+
+
+class Cubic3DCCertificateDiscoveryWorker:
+    """Invoke an injected search function; the checker owns acceptance."""
+
+    interface_version = "research.worker/1"
+
+    def __init__(
+        self,
+        store: ContentAddressedStore,
+        finder: CertificateFinder,
+        finder_identity_digest: str,
+    ) -> None:
+        if not isinstance(store, ContentAddressedStore):
+            _fail("cubic 3DC discovery worker requires a content-addressed store")
+        if not callable(finder):
+            _fail("cubic 3DC certificate finder must be callable")
+        self.store = store
+        self.finder = finder
+        self.worker_identity_digest = cubic3dc_worker_identity(
+            DISCOVER_ACTION_KIND, finder_identity_digest
+        )
+
+    def __call__(
+        self, envelope: ResearchNodeEnvelope
+    ) -> tuple[tuple[str, bytes], ...]:
+        inputs = _exact_inputs(
+            envelope,
+            {
+                digest_value: self.store.get(digest_value)
+                for digest_value in {
+                    envelope.target_digest,
+                    *envelope.context_digests,
+                }
+            },
+        )
+        request = _stage_request(
+            envelope, inputs, action_kind=DISCOVER_ACTION_KIND
+        )
+        graph = _require_frozen_graph(
+            request.scope, inputs[request.ordered_input_digests[1]]
+        )
+        certificate = self.finder(graph)
+        if type(certificate) is not ThreeDecompositionCertificate:
+            _fail("cubic 3DC finder returned no exact certificate")
+        return ((CERTIFICATE_MEDIA_TYPE, certificate.to_bytes()),)
+
+
+class Cubic3DCCertificateDiscoveryChecker:
+    """Replay a discovered certificate through both independent semantics."""
+
+    interface_version = "research.checker/1"
+    capability = _CAPABILITY_BY_ACTION_KIND[DISCOVER_ACTION_KIND]
+
+    def __init__(self, finder_identity_digest: str) -> None:
+        self.expected_worker_identity_digest = cubic3dc_worker_identity(
+            DISCOVER_ACTION_KIND, finder_identity_digest
+        )
+        self.checker_identity_digest = cubic3dc_checker_identity(
+            DISCOVER_ACTION_KIND, self.expected_worker_identity_digest
+        )
+
+    def check(
+        self,
+        envelope: ResearchNodeEnvelope,
+        submission: ResearchSubmission,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> RawResearchCheckOutcome:
+        try:
+            if type(submission) is not ResearchSubmission:
+                _fail("cubic 3DC discovery submission has wrong type")
+            submission.require_for(envelope)
+            inputs = _exact_inputs(envelope, resolved_inputs)
+            request = _stage_request(
+                envelope, inputs, action_kind=DISCOVER_ACTION_KIND
+            )
+            if (
+                submission.worker_identity_digest
+                != self.expected_worker_identity_digest
+                or len(submission.outputs) != 1
+                or submission.outputs[0].media_type != CERTIFICATE_MEDIA_TYPE
+            ):
+                _fail("cubic 3DC discovery submission routing changed")
+            graph = _require_frozen_graph(
+                request.scope, inputs[request.ordered_input_digests[1]]
+            )
+            _dual_verify(graph, submission.outputs[0].payload)
+        except Exception:
+            return RawResearchCheckOutcome(
+                ResearchCheckVerdict.INVALID_CANDIDATE,
+                (),
+                ("cubic3dc-certificate-invalid",),
+            )
+        return RawResearchCheckOutcome(
+            ResearchCheckVerdict.VALID_CANDIDATE,
+            (submission.outputs[0].payload_digest,),
+            ("cubic3dc-certificate-dual-checked",),
+        )
+
+
+class Cubic3DCFinalAuditWorker:
+    """Deterministically recompute the checked POC proof inventory."""
+
+    interface_version = "research.worker/1"
+    worker_identity_digest = cubic3dc_worker_identity(FINAL_AUDIT_ACTION_KIND)
+
+    def __init__(self, store: ContentAddressedStore) -> None:
+        if not isinstance(store, ContentAddressedStore):
+            _fail("cubic 3DC final audit requires a content-addressed store")
+        self.store = store
+
+    def __call__(
+        self, envelope: ResearchNodeEnvelope
+    ) -> tuple[tuple[str, bytes], ...]:
+        inputs = _exact_inputs(
+            envelope,
+            {
+                digest_value: self.store.get(digest_value)
+                for digest_value in {
+                    envelope.target_digest,
+                    *envelope.context_digests,
+                }
+            },
+        )
+        return ((FINAL_AUDIT_REPORT_MEDIA_TYPE, _audit_report(envelope, inputs).to_bytes()),)
+
+
+class Cubic3DCFinalAuditChecker:
+    """Byte-recompute the exact certificate-and-Lean audit output."""
+
+    interface_version = "research.checker/1"
+    capability = _CAPABILITY_BY_ACTION_KIND[FINAL_AUDIT_ACTION_KIND]
+    expected_worker_identity_digest = cubic3dc_worker_identity(
+        FINAL_AUDIT_ACTION_KIND
+    )
+    checker_identity_digest = cubic3dc_checker_identity(
+        FINAL_AUDIT_ACTION_KIND, expected_worker_identity_digest
+    )
+
+    def check(
+        self,
+        envelope: ResearchNodeEnvelope,
+        submission: ResearchSubmission,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> RawResearchCheckOutcome:
+        try:
+            if type(submission) is not ResearchSubmission:
+                _fail("cubic 3DC audit submission has wrong type")
+            submission.require_for(envelope)
+            inputs = _exact_inputs(envelope, resolved_inputs)
+            expected = _audit_report(envelope, inputs).to_bytes()
+            if (
+                submission.worker_identity_digest
+                != self.expected_worker_identity_digest
+                or len(submission.outputs) != 1
+                or submission.outputs[0].media_type
+                != FINAL_AUDIT_REPORT_MEDIA_TYPE
+                or submission.outputs[0].payload != expected
+            ):
+                _fail("cubic 3DC final audit output differs")
+        except Exception:
+            return RawResearchCheckOutcome(
+                ResearchCheckVerdict.INVALID_CANDIDATE,
+                (),
+                ("cubic3dc-final-audit-invalid",),
+            )
+        return RawResearchCheckOutcome(
+            ResearchCheckVerdict.VALID_CANDIDATE,
+            (submission.outputs[0].payload_digest,),
+            ("cubic3dc-final-audit-formal-chain",),
+        )
+
+
+__all__ = [
+    "ACTION_KINDS",
+    "ASSEMBLY_ACTION_KIND",
+    "CERTIFICATE_MEDIA_TYPE",
+    "DISCOVER_ACTION_KIND",
+    "EXPLORE_ACTION_KIND",
+    "FINAL_AUDIT_ACTION_KIND",
+    "FINAL_AUDIT_REPORT_MEDIA_TYPE",
+    "FINAL_AUDIT_REQUEST_MEDIA_TYPE",
+    "FORMALIZE_ACTION_KIND",
+    "LEAF_CHECK_PLACEHOLDER_ACTION_KIND",
+    "MEMO_ACTION_KINDS",
+    "SKEPTIC_ACTION_KIND",
+    "STAGE_MEMO_MEDIA_TYPE",
+    "STAGE_REQUEST_MEDIA_TYPE",
+    "CertificateFinder",
+    "Cubic3DCCertificateDiscoveryChecker",
+    "Cubic3DCCertificateDiscoveryWorker",
+    "Cubic3DCFinalAuditChecker",
+    "Cubic3DCFinalAuditWorker",
+    "Cubic3DCResearchComponentError",
+    "Cubic3DCStageChecker",
+    "Cubic3DCStageWorker",
+    "StageBodyProducer",
+    "build_assembly_action",
+    "build_certificate_discovery_action",
+    "build_exploration_actions",
+    "build_final_audit_action",
+    "build_leaf_check_placeholder_action",
+    "build_leaf_formalization_action",
+    "build_skeptic_action",
+    "build_stage_action",
+    "cubic3dc_checker_identity",
+    "cubic3dc_worker_identity",
+]

@@ -1,0 +1,718 @@
+"""Live Codex boundary for cubic 3-decomposition research memos.
+
+This module deliberately reuses the inspected Spider deployment boundary and
+the generic Codex executor.  It adds only the exact cubic3dc prompt, semantic
+output role, action reconstruction, and an authority-inert transport checker.
+The checker validates canonical bytes and provenance; it does not endorse the
+mathematical contents of a memo.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+import re
+from typing import Final
+
+from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
+from proofgraph.research import (
+    ResearchNetworkPolicy,
+    ResearchOutputBlob,
+    ResearchResourceBudget,
+    ResearchSubmission,
+    ResearchToolPolicy,
+    wrap_worker_outputs,
+)
+from proofgraph.storage import ContentAddressedStore
+import proofgraph_research.codex_executor as codex_executor_module
+from proofgraph_research.codex_executor import (
+    CODEX_RUN_OBSERVATION_MEDIA_TYPE,
+    CodexCliResearchExecutor,
+    CodexRunObservation,
+)
+import proofgraph_research.codex_worker as codex_worker_module
+from proofgraph_research.codex_worker import (
+    CODEX_COMMAND_TOOL,
+    CODEX_FILE_CHANGE_TOOL,
+    CODEX_WEB_SEARCH_TOOL,
+    CodexCliResearchWorker,
+    CodexOutputRoleSpec,
+)
+from proofgraph_research.models import (
+    ProposedResearchAction,
+    RawResearchCheckOutcome,
+    ResearchCheckVerdict,
+)
+from proofgraph_spider_research.end_to_end_codex import CODEX_ROLE_CONSTRUCTOR
+import proofgraph_spider_research.end_to_end_live as live_module
+from proofgraph_spider_research.end_to_end_live import (
+    SPIDER_LIVE_CODEX_BOUNDARY_MANIFEST_PROFILE,
+    SpiderLiveCodexBoundaryConfig,
+    SpiderLiveCodexBoundaryManifest,
+    SpiderLiveCodexExecutorFactory,
+)
+
+import proofgraph_cubic3dc_research.components as components_module
+from proofgraph_cubic3dc_research.components import (
+    EXPLORE_ACTION_KIND,
+    SKEPTIC_ACTION_KIND,
+    STAGE_MEMO_MEDIA_TYPE,
+    Cubic3DCStageChecker,
+    build_stage_action,
+)
+import proofgraph_cubic3dc_research.wire as wire_module
+from proofgraph_cubic3dc_research.wire import (
+    CUBIC3DC_STAGE_MEMO_TYPE,
+    MAX_WIRE_BYTES,
+    STAGE_EXPLORATION,
+    STAGE_SKEPTIC,
+    Cubic3DCStageMemo,
+    Cubic3DCStageRequest,
+)
+
+
+class Cubic3DCCodexBoundaryError(ValueError):
+    """A cubic3dc live action, result, or deployment binding is malformed."""
+
+
+CUBIC3DC_CODEX_PROMPT_PROFILE: Final[str] = (
+    "proofgraph.cubic3dc.research/live-stage-memo-prompt@1"
+)
+CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE: Final[str] = (
+    "proofgraph.cubic3dc.research/live-codex-stage-implementation@1"
+)
+CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE: Final[str] = (
+    "proofgraph.cubic3dc.research/live-codex-source-closure@1"
+)
+CUBIC3DC_CODEX_OUTPUT_ROLE: Final[str] = "cubic3dc_stage_memo"
+CUBIC3DC_CODEX_OUTPUT_PATH: Final[str] = "stage_memo.json"
+
+CUBIC3DC_CODEX_MAX_WALL_TIME_MS: Final[int] = 2 * 60 * 60 * 1000
+CUBIC3DC_CODEX_MAX_TOOL_CALLS: Final[int] = 4096
+CUBIC3DC_CODEX_MAX_NETWORK_REQUESTS: Final[int] = 4096
+
+_SUPPORTED_STAGE_ACTIONS: Final[dict[str, str]] = {
+    STAGE_EXPLORATION: EXPLORE_ACTION_KIND,
+    STAGE_SKEPTIC: SKEPTIC_ACTION_KIND,
+}
+_ALLOWED_TOOLS: Final[tuple[str, ...]] = tuple(
+    sorted((CODEX_COMMAND_TOOL, CODEX_FILE_CHANGE_TOOL, CODEX_WEB_SEARCH_TOOL))
+)
+_MODEL = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}\Z")
+
+
+def _fail(message: str) -> None:
+    raise Cubic3DCCodexBoundaryError(message)
+
+
+def _source_digest(module: object) -> str:
+    source_path = getattr(module, "__file__", None)
+    if type(source_path) is not str:
+        _fail("cubic3dc Codex source closure contains a non-file module")
+    return sha256_digest(Path(source_path).read_bytes())
+
+
+_SOURCE_CLOSURE_DIGEST: Final[str] = sha256_digest(
+    canonical_json_bytes(
+        {
+            "codex_executor_source": _source_digest(codex_executor_module),
+            "codex_worker_source": _source_digest(codex_worker_module),
+            "components_source": _source_digest(components_module),
+            "live_boundary_source": _source_digest(live_module),
+            "profile": CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE,
+            "stage_codex_source": sha256_digest(Path(__file__).read_bytes()),
+            "wire_source": _source_digest(wire_module),
+        }
+    )
+)
+
+
+def _stage(stage: object) -> str:
+    if type(stage) is not str or stage not in _SUPPORTED_STAGE_ACTIONS:
+        _fail("cubic3dc Codex supports only exploration and skeptic stages")
+    return stage
+
+
+def _model(model: object) -> str:
+    if type(model) is not str or _MODEL.fullmatch(model) is None:
+        _fail("cubic3dc Codex model must be a bounded identifier")
+    return model
+
+
+def _boundary(
+    *,
+    boundary_manifest_digest: object,
+    boundary_profile: object,
+) -> tuple[str, str]:
+    try:
+        digest = validate_digest(boundary_manifest_digest)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise Cubic3DCCodexBoundaryError(
+            "cubic3dc Codex boundary manifest digest is invalid"
+        ) from exc
+    expected = f"{SPIDER_LIVE_CODEX_BOUNDARY_MANIFEST_PROFILE}@{digest}"
+    if type(boundary_profile) is not str or boundary_profile != expected:
+        _fail("cubic3dc Codex boundary profile differs from its manifest digest")
+    return digest, boundary_profile
+
+
+def cubic3dc_codex_output_role_specs() -> tuple[CodexOutputRoleSpec, ...]:
+    """Return the one and only model-controlled cubic3dc output role."""
+
+    return (
+        CodexOutputRoleSpec(
+            role=CUBIC3DC_CODEX_OUTPUT_ROLE,
+            min_count=1,
+            max_count=1,
+            media_types=(STAGE_MEMO_MEDIA_TYPE,),
+        ),
+    )
+
+
+def cubic3dc_codex_implementation_identity(
+    *,
+    stage: str,
+    model: str,
+    boundary_manifest_digest: str,
+    boundary_profile: str,
+) -> str:
+    """Bind one injected worker identity to its exact live implementation."""
+
+    selected = _stage(stage)
+    selected_model = _model(model)
+    manifest_digest, profile = _boundary(
+        boundary_manifest_digest=boundary_manifest_digest,
+        boundary_profile=boundary_profile,
+    )
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "action_kind": _SUPPORTED_STAGE_ACTIONS[selected],
+                "boundary_manifest_digest": manifest_digest,
+                "boundary_profile": profile,
+                "model": selected_model,
+                "output_path": CUBIC3DC_CODEX_OUTPUT_PATH,
+                "output_role_specs": [
+                    item.to_dict() for item in cubic3dc_codex_output_role_specs()
+                ],
+                "output_wire_type": CUBIC3DC_STAGE_MEMO_TYPE,
+                "profile": CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE,
+                "prompt_profile": CUBIC3DC_CODEX_PROMPT_PROFILE,
+                "source_closure_digest": _SOURCE_CLOSURE_DIGEST,
+                "stage": selected,
+            }
+        )
+    )
+
+
+def _budget(
+    *,
+    max_wall_time_ms: int,
+    max_tool_calls: int,
+    max_network_requests: int,
+) -> ResearchResourceBudget:
+    if (
+        type(max_wall_time_ms) is not int
+        or not 1 <= max_wall_time_ms <= CUBIC3DC_CODEX_MAX_WALL_TIME_MS
+    ):
+        _fail("cubic3dc Codex wall-time budget is outside its bound")
+    if (
+        type(max_tool_calls) is not int
+        or not 1 <= max_tool_calls <= CUBIC3DC_CODEX_MAX_TOOL_CALLS
+    ):
+        _fail("cubic3dc Codex tool-call budget is outside its bound")
+    if (
+        type(max_network_requests) is not int
+        or not 1
+        <= max_network_requests
+        <= CUBIC3DC_CODEX_MAX_NETWORK_REQUESTS
+    ):
+        _fail("cubic3dc Codex network-request budget is outside its bound")
+    return ResearchResourceBudget(
+        # One StageMemo plus the executor-owned CodexRunObservation.
+        max_output_blobs=2,
+        max_output_blob_bytes=1024 * 1024,
+        max_total_output_bytes=2 * 1024 * 1024,
+        max_wall_time_ms=max_wall_time_ms,
+        max_peak_memory_bytes=4 << 30,
+        max_tool_calls=max_tool_calls,
+        max_network_requests=max_network_requests,
+    )
+
+
+def _instruction(request: Cubic3DCStageRequest, *, model: str) -> str:
+    request.__post_init__()
+    selected_model = _model(model)
+    if request.stage == STAGE_EXPLORATION:
+        mathematical_task = (
+            "Investigate this exact 30-vertex cubic House of Graphs instance. "
+            "Research the Hoffmann--Ostenhof 3-Decomposition conjecture and "
+            "develop concrete, instance-specific routes to a spanning-tree / "
+            "matching / cycle decomposition. Inspect the supplied canonical "
+            "graph bytes, compute useful invariants, and record attempted or "
+            "promising certificate constructions."
+        )
+    else:
+        mathematical_task = (
+            "Act as a mathematical skeptic for the three exact-instance leaf "
+            "artifacts and their assembly. You are supplied the frozen "
+            "manifest, three exploration memos, the three exact graph "
+            "payloads, three G/R/B certificates, the Lean base archive, the "
+            "three generated leaf sources/goals/observations/receipts, and "
+            "the assembly source/goal/observation, in exactly that grouped "
+            "order in ordered_input_digests. Inspect the actual bytes. Check "
+            "that every decomposition has the intended spanning-tree, "
+            "matching, and 2-regular/cycle semantics; check that generated "
+            "Lean statements match those finite claims and that the assembly "
+            "uses all three leaves; identify cross-splices, unchecked "
+            "assumptions, and any gap between the finite certificates and the "
+            "campaign claim."
+        )
+    return (
+        f"{CUBIC3DC_CODEX_PROMPT_PROFILE}\n"
+        f"Configured model identity: {selected_model}\n"
+        f"Exact stage: {request.stage}; exact scope: {request.scope}.\n\n"
+        f"{mathematical_task}\n\n"
+        "Internet research is enabled. Use hosted web search and networked "
+        "commands when useful; cite URLs in the memo and distinguish external "
+        "claims from your deductions. The supplied target and contexts remain "
+        "the only digest-bound campaign inputs.\n\n"
+        "Read inputs/target.bin as UTF-8 JSON. It is the exact canonical "
+        "Cubic3DCStageRequest. Read control/request.json to locate every "
+        "digest-named context file, and inspect those context bytes directly. "
+        "Do substantive mathematical research before writing the result.\n\n"
+        "Create exactly outputs/stage_memo.json with semantic role "
+        f"{CUBIC3DC_CODEX_OUTPUT_ROLE!r} and media type "
+        f"{STAGE_MEMO_MEDIA_TYPE!r}. The file must be exactly one canonical "
+        "Cubic3DCStageMemo JSON value: UTF-8, no trailing newline, keys sorted, "
+        "separators ',' and ':', and ensure_ascii=False. Construct it from the "
+        "parsed inputs/target.bin request: copy stage, scope, "
+        "subject_claim_digest, and ordered_input_digests unchanged; set "
+        "request_payload_digest to SHA-256 of the exact target bytes in "
+        "sha256:<lowercase hex> form; set result_kind to 'exploration-memo' "
+        "for exploration or 'skeptic-memo' for skeptic; set type to "
+        f"{CUBIC3DC_STAGE_MEMO_TYPE!r}, schema_version to 1, authority_effect "
+        "to 'none', and authoritative_status_created, closure_created, and "
+        "universal_claim_created all to false. Put the complete nonempty "
+        "mathematical research memo in body, whose UTF-8 encoding must be at "
+        "most 262144 bytes. A safe way to obtain exact bytes "
+        "is Python json.dumps(record, ensure_ascii=False, sort_keys=True, "
+        "separators=(',', ':')).encode('utf-8'). Return no other deliverable. "
+        "Schema acceptance checks provenance and canonical shape, never "
+        "mathematical truth or proof authority."
+    )
+
+
+def build_cubic3dc_codex_stage_action(
+    *,
+    adapter_id: str,
+    frontier_digest: str,
+    request: Cubic3DCStageRequest,
+    model: str,
+    boundary_manifest_digest: str,
+    boundary_profile: str,
+    max_wall_time_ms: int = 60 * 60 * 1000,
+    max_tool_calls: int = 256,
+    max_network_requests: int = 256,
+) -> ProposedResearchAction:
+    """Build an exact exploration or skeptic action for the live boundary."""
+
+    if type(request) is not Cubic3DCStageRequest:
+        _fail("cubic3dc Codex action requires an exact stage request")
+    selected = _stage(request.stage)
+    implementation = cubic3dc_codex_implementation_identity(
+        stage=selected,
+        model=model,
+        boundary_manifest_digest=boundary_manifest_digest,
+        boundary_profile=boundary_profile,
+    )
+    sandbox_digest = sha256_digest(
+        canonical_json_bytes(
+            {
+                "allowed_tools": list(_ALLOWED_TOOLS),
+                "boundary_manifest_digest": boundary_manifest_digest,
+                "profile": "proofgraph.cubic3dc.research/live-codex-tools@1",
+                "stage": selected,
+            }
+        )
+    )
+    return build_stage_action(
+        adapter_id=adapter_id,
+        frontier_digest=frontier_digest,
+        request=request,
+        implementation_identity_digest=implementation,
+        instruction=_instruction(request, model=model),
+        budget=_budget(
+            max_wall_time_ms=max_wall_time_ms,
+            max_tool_calls=max_tool_calls,
+            max_network_requests=max_network_requests,
+        ),
+        tool_policy=ResearchToolPolicy(
+            sandbox_policy_digest=sandbox_digest,
+            allowed_tool_ids=_ALLOWED_TOOLS,
+        ),
+        network_policy=ResearchNetworkPolicy(mode="unrestricted"),
+    )
+
+
+def _invalid(reason: str) -> RawResearchCheckOutcome:
+    return RawResearchCheckOutcome(
+        ResearchCheckVerdict.INVALID_CANDIDATE,
+        (),
+        (reason,),
+    )
+
+
+def _inconclusive(
+    observation_output: ResearchOutputBlob,
+    reason: str,
+) -> RawResearchCheckOutcome:
+    return RawResearchCheckOutcome(
+        ResearchCheckVerdict.INCONCLUSIVE,
+        (observation_output.payload_digest,),
+        (reason,),
+    )
+
+
+def _exact_inputs(
+    action: ProposedResearchAction,
+    resolved_inputs: Mapping[str, bytes],
+) -> dict[str, bytes]:
+    if not isinstance(resolved_inputs, Mapping):
+        _fail("cubic3dc Codex resolved inputs must be a mapping")
+    required = {
+        action.envelope.target_digest,
+        *action.envelope.context_digests,
+    }
+    if set(resolved_inputs) != required:
+        _fail("cubic3dc Codex resolved inputs differ from the envelope")
+    result = dict(resolved_inputs)
+    for digest, payload in result.items():
+        if type(payload) is not bytes or sha256_digest(payload) != digest:
+            _fail("cubic3dc Codex resolved input bytes differ from their digest")
+    return result
+
+
+def _canonical_request_for_action(
+    action: ProposedResearchAction,
+    inputs: Mapping[str, bytes],
+    *,
+    model: str,
+    boundary_manifest_digest: str,
+    boundary_profile: str,
+) -> tuple[Cubic3DCStageRequest, ProposedResearchAction]:
+    try:
+        request = Cubic3DCStageRequest.from_bytes(
+            inputs[action.envelope.target_digest]
+        )
+        _stage(request.stage)
+        budget = action.envelope.budget
+        expected = build_cubic3dc_codex_stage_action(
+            adapter_id=action.binding.adapter_id,
+            frontier_digest=action.envelope.frontier_digest,
+            request=request,
+            model=model,
+            boundary_manifest_digest=boundary_manifest_digest,
+            boundary_profile=boundary_profile,
+            max_wall_time_ms=budget.max_wall_time_ms,
+            max_tool_calls=budget.max_tool_calls,
+            max_network_requests=budget.max_network_requests,
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Cubic3DCCodexBoundaryError(
+            "cubic3dc Codex target is not a canonical supported task"
+        ) from exc
+    if (
+        action.binding != expected.binding
+        or action.envelope != expected.envelope
+        or action.new_input_blobs not in ((), expected.new_input_blobs)
+    ):
+        _fail("cubic3dc Codex action differs from its canonical task binding")
+    return request, expected
+
+
+class Cubic3DCCodexStageChecker:
+    """Check exact StageMemo transport and Codex run provenance, never truth."""
+
+    interface_version = "research.checker/1"
+
+    def __init__(
+        self,
+        action: ProposedResearchAction,
+        *,
+        model: str,
+        boundary_manifest_digest: str,
+        boundary_profile: str,
+    ) -> None:
+        if type(action) is not ProposedResearchAction:
+            _fail("cubic3dc Codex checker action has another type")
+        action.__post_init__()
+        self.action = action
+        self.model = _model(model)
+        self.boundary_manifest_digest, self.boundary_profile = _boundary(
+            boundary_manifest_digest=boundary_manifest_digest,
+            boundary_profile=boundary_profile,
+        )
+        self.capability = action.binding.checker_capability
+
+    def check(
+        self,
+        envelope,
+        submission: ResearchSubmission,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> RawResearchCheckOutcome:
+        try:
+            if envelope != self.action.envelope:
+                _fail("cubic3dc Codex checker received another envelope")
+            if type(submission) is not ResearchSubmission:
+                _fail("cubic3dc Codex submission has another type")
+            submission.require_for(envelope)
+            inputs = _exact_inputs(self.action, resolved_inputs)
+            request, expected = _canonical_request_for_action(
+                self.action,
+                inputs,
+                model=self.model,
+                boundary_manifest_digest=self.boundary_manifest_digest,
+                boundary_profile=self.boundary_profile,
+            )
+            if (
+                submission.worker_identity_digest
+                != expected.binding.worker_identity_digest
+            ):
+                _fail("cubic3dc Codex submission worker binding changed")
+
+            observation_indexes = tuple(
+                index
+                for index, output in enumerate(submission.outputs)
+                if output.media_type == CODEX_RUN_OBSERVATION_MEDIA_TYPE
+            )
+            if observation_indexes != (len(submission.outputs) - 1,):
+                _fail("cubic3dc Codex observation must occur exactly once and last")
+            observation_output = submission.outputs[-1]
+            observation = CodexRunObservation.from_bytes(
+                observation_output.payload
+            )
+            if (
+                observation.action_digest != expected.binding.action_digest
+                or observation.node_envelope_digest != envelope.payload_digest
+                or observation.worker_identity_digest
+                != expected.binding.worker_identity_digest
+                or observation.worker_identity_digest
+                != submission.worker_identity_digest
+                or observation.checker_identity_digest
+                != expected.binding.checker_identity_digest
+            ):
+                _fail("cubic3dc Codex observation binding changed")
+
+            output_artifacts = tuple(
+                item
+                for item in observation.retained_artifacts
+                if item.path.startswith("outputs/")
+            )
+            if observation.status != "succeeded":
+                if (
+                    len(submission.outputs) != 1
+                    or observation.submission_mode
+                    != "observation_only_worker_failure"
+                    or observation.declared_output_digests
+                    or output_artifacts
+                    or observation.telemetry.output_files != 0
+                    or observation.telemetry.output_bytes != 0
+                ):
+                    _fail("cubic3dc Codex failed observation has another shape")
+                return _inconclusive(
+                    observation_output,
+                    "cubic3dc-codex-run-failed-inconclusive",
+                )
+
+            if (
+                observation.submission_mode
+                not in {
+                    "declared_outputs_and_observation",
+                    "observation_only_output_budget",
+                    "observation_only_resource_budget",
+                }
+            ):
+                _fail("cubic3dc Codex successful observation mode changed")
+            if len(output_artifacts) != 1:
+                _fail("cubic3dc Codex retained output count changed")
+            retained = output_artifacts[0]
+            if (
+                retained.path != f"outputs/{CUBIC3DC_CODEX_OUTPUT_PATH}"
+                or retained.role != CUBIC3DC_CODEX_OUTPUT_ROLE
+                or retained.media_type != STAGE_MEMO_MEDIA_TYPE
+                or not 0 < retained.size_bytes <= MAX_WIRE_BYTES
+                or observation.declared_output_digests
+                != (retained.payload_digest,)
+                or observation.telemetry.output_files != 1
+                or observation.telemetry.output_bytes != retained.size_bytes
+            ):
+                _fail("cubic3dc Codex retained memo contract changed")
+            model_indexes = tuple(
+                index
+                for index, argument in enumerate(observation.invocation_argv)
+                if argument == "--model"
+            )
+            if (
+                len(model_indexes) != 1
+                or model_indexes[0] + 1 >= len(observation.invocation_argv)
+                or observation.invocation_argv[model_indexes[0] + 1]
+                != self.model
+            ):
+                _fail("cubic3dc Codex observation model binding changed")
+            if observation.submission_mode != "declared_outputs_and_observation":
+                if len(submission.outputs) != 1:
+                    _fail("cubic3dc Codex omitted-output submission has another shape")
+                return _inconclusive(
+                    observation_output,
+                    "cubic3dc-codex-run-output-omitted-inconclusive",
+                )
+            if len(submission.outputs) != 2:
+                _fail("cubic3dc Codex successful submission must be memo plus observation")
+            memo_output = submission.outputs[0]
+            if (
+                memo_output.media_type != STAGE_MEMO_MEDIA_TYPE
+                or not 0 < memo_output.size_bytes <= MAX_WIRE_BYTES
+            ):
+                _fail("cubic3dc Codex memo media or size changed")
+            memo = Cubic3DCStageMemo.from_bytes(memo_output.payload)
+            memo.require_for(request)
+
+            implementation = cubic3dc_codex_implementation_identity(
+                stage=request.stage,
+                model=self.model,
+                boundary_manifest_digest=self.boundary_manifest_digest,
+                boundary_profile=self.boundary_profile,
+            )
+            base_submission = wrap_worker_outputs(
+                envelope,
+                submission.worker_identity_digest,
+                ((STAGE_MEMO_MEDIA_TYPE, memo_output.payload),),
+            )
+            base_outcome = Cubic3DCStageChecker(
+                expected.binding.action_kind,
+                implementation,
+            ).check(envelope, base_submission, inputs)
+            if base_outcome.verdict is not ResearchCheckVerdict.VALID_CANDIDATE:
+                _fail("cubic3dc Codex memo failed the stage checker")
+
+            if observation.declared_output_digests != (
+                memo_output.payload_digest,
+            ):
+                _fail("cubic3dc Codex declared memo digest changed")
+            if (
+                retained.payload_digest != memo_output.payload_digest
+                or retained.size_bytes != memo_output.size_bytes
+            ):
+                _fail("cubic3dc Codex retained memo bytes changed")
+        except Exception:
+            return _invalid("cubic3dc-codex-stage-output-invalid")
+        return RawResearchCheckOutcome(
+            ResearchCheckVerdict.VALID_CANDIDATE,
+            tuple(sorted(item.payload_digest for item in submission.outputs)),
+            ("cubic3dc-codex-stage-output-bound",),
+        )
+
+
+class Cubic3DCLiveCodexExecutorFactory(SpiderLiveCodexExecutorFactory):
+    """Recover an exact cubic3dc task from CAS and compose the shared worker."""
+
+    __slots__ = ()
+
+    @staticmethod
+    def _request_for_action(
+        action: ProposedResearchAction,
+        inputs: Mapping[str, bytes],
+        *,
+        model: str,
+        boundary_manifest_digest: str,
+        boundary_profile: str,
+    ) -> Cubic3DCStageRequest:
+        exact_inputs = _exact_inputs(action, inputs)
+        request, _expected = _canonical_request_for_action(
+            action,
+            exact_inputs,
+            model=model,
+            boundary_manifest_digest=boundary_manifest_digest,
+            boundary_profile=boundary_profile,
+        )
+        return request
+
+    def __call__(
+        self,
+        action: ProposedResearchAction,
+        store: ContentAddressedStore,
+    ) -> CodexCliResearchExecutor:
+        if type(action) is not ProposedResearchAction:
+            _fail("cubic3dc live factory action has another type")
+        action.__post_init__()
+        if not isinstance(store, ContentAddressedStore):
+            _fail("cubic3dc live factory requires a content-addressed store")
+        self._require_current_boundary()
+        self._install_manifest(store)
+        inputs = self._store_inputs(action, store)
+        self._request_for_action(
+            action,
+            inputs,
+            model=self.manifest.model,
+            boundary_manifest_digest=self.manifest.payload_digest,
+            boundary_profile=self.manifest.boundary_profile,
+        )
+
+        # Preserve every inspected deployment setting.  Only the semantic
+        # output role differs from the existing constructor configuration.
+        constructor_config = self.config.worker_config_for_role(
+            CODEX_ROLE_CONSTRUCTOR
+        )
+        worker_config = replace(
+            constructor_config,
+            output_role_specs=cubic3dc_codex_output_role_specs(),
+        )
+        if not worker_config.internet_access:
+            _fail("cubic3dc live worker unexpectedly lost internet access")
+        worker = CodexCliResearchWorker(worker_config, environment={})
+        checker = Cubic3DCCodexStageChecker(
+            action,
+            model=self.manifest.model,
+            boundary_manifest_digest=self.manifest.payload_digest,
+            boundary_profile=self.manifest.boundary_profile,
+        )
+        return CodexCliResearchExecutor(
+            worker,
+            worker_identity_digest=action.binding.worker_identity_digest,
+            store=store,
+            checkers={action.binding.checker_identity_digest: checker},
+        )
+
+
+def boundary_fields(
+    manifest: SpiderLiveCodexBoundaryManifest,
+) -> tuple[str, str, str]:
+    """Return the model, manifest digest, and profile for action construction."""
+
+    if type(manifest) is not SpiderLiveCodexBoundaryManifest:
+        _fail("cubic3dc Codex boundary fields require an exact manifest")
+    manifest.__post_init__()
+    if SpiderLiveCodexBoundaryManifest.from_bytes(manifest.to_bytes()) != manifest:
+        _fail("cubic3dc Codex boundary manifest is not canonical")
+    return manifest.model, manifest.payload_digest, manifest.boundary_profile
+
+
+__all__ = [
+    "CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE",
+    "CUBIC3DC_CODEX_MAX_NETWORK_REQUESTS",
+    "CUBIC3DC_CODEX_MAX_TOOL_CALLS",
+    "CUBIC3DC_CODEX_MAX_WALL_TIME_MS",
+    "CUBIC3DC_CODEX_OUTPUT_PATH",
+    "CUBIC3DC_CODEX_OUTPUT_ROLE",
+    "CUBIC3DC_CODEX_PROMPT_PROFILE",
+    "Cubic3DCCodexBoundaryError",
+    "Cubic3DCCodexStageChecker",
+    "Cubic3DCLiveCodexExecutorFactory",
+    "SpiderLiveCodexBoundaryConfig",
+    "boundary_fields",
+    "build_cubic3dc_codex_stage_action",
+    "cubic3dc_codex_implementation_identity",
+    "cubic3dc_codex_output_role_specs",
+]
