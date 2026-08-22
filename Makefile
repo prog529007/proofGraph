@@ -1,7 +1,11 @@
 .PHONY: \
 	test check calibration-registry bootstrap-spider-universal-fixtures \
 	doctor check-frozen-rounds check-lean-declarations check-portable \
-	check-browser check-linux check-lean
+	check-browser check-linux check-lean calibration-image \
+	calibration-registry-container check-calibration-exact \
+	check-calibration-container
+
+CALIBRATION_IMAGE := proofgraph-calibration-exact:ubuntu-26.04-python-3.14.4-lean-4.32.2-v1
 
 PORTABLE_TEST_MODULES := \
 	tests.test_research \
@@ -44,6 +48,13 @@ LEAN_TEST_MODULES := \
 	tests.test_spider_lean_role_runtime \
 	tests.test_spider_universal_lean
 
+CALIBRATION_EXACT_TEST_MODULES := \
+	tests.test_calibration_registry \
+	tests.test_generated_gf2_campaign_package \
+	tests.test_php54_sat_lrat_campaign_package \
+	tests.test_ramsey_r33_lock \
+	tests.test_spider_s2x6_discovery_package
+
 test: bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -m unittest discover -s tests -v
 
@@ -82,8 +93,39 @@ check-lean:
 	PYTHONPATH=src python3 -m unittest -v $(LEAN_TEST_MODULES)
 
 calibration-registry:
+	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py \
+		--require calibration-exact
 	PYTHONPATH=src python3 -B tools/check_calibration_registry.py \
 		--root . --registry calibrations/registry.json
+
+check-calibration-exact: calibration-registry
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -B -m unittest -v \
+		$(CALIBRATION_EXACT_TEST_MODULES)
+
+calibration-image:
+	docker build --platform linux/amd64 \
+		--tag $(CALIBRATION_IMAGE) tools/calibration
+
+calibration-registry-container: calibration-image
+	docker run --rm --platform linux/amd64 --network none --read-only \
+		--cap-drop ALL --security-opt no-new-privileges \
+		--tmpfs /tmp:rw,nosuid,nodev,size=1g \
+		--mount type=bind,source="$(CURDIR)",target=/workspace,readonly \
+		$(CALIBRATION_IMAGE) /bin/sh -ec \
+		'python3 -B tools/proofgraph_doctor.py --require calibration-exact && \
+		 python3 -B tools/check_calibration_registry.py \
+		 --root . --registry calibrations/registry.json'
+
+check-calibration-container: calibration-image
+	docker run --rm --platform linux/amd64 --network none --read-only \
+		--cap-drop ALL --security-opt no-new-privileges \
+		--tmpfs /tmp:rw,nosuid,nodev,size=1g \
+		--mount type=bind,source="$(CURDIR)",target=/workspace,readonly \
+		$(CALIBRATION_IMAGE) /bin/sh -ec \
+		'python3 -B tools/proofgraph_doctor.py --require calibration-exact && \
+		 python3 -B tools/check_calibration_registry.py \
+		 --root . --registry calibrations/registry.json && \
+		 python3 -B -m unittest -v $(CALIBRATION_EXACT_TEST_MODULES)'
 
 bootstrap-spider-universal-fixtures:
 	PYTHONPATH=src python3 -B tools/bootstrap_spider_universal_fixtures.py

@@ -157,7 +157,8 @@ The import-audit branch additionally checks ordinary and relative imports,
 cycles, missing core/domain/locker imports, unresolved imports, deterministic
 sorted output, path/symlink escape rejection, and zero writes.
 
-The integration branch runs `make calibration-registry`, all six package-lock
+The integration branch runs `make calibration-registry` on the exact native
+host, or `make check-calibration-container` elsewhere, plus all six package-lock
 checks, both new suites, the existing GF(2)/PHP/R33/spider calibration suites,
 and finally `make check`. Environment-specific skips or host-toolchain drift
 must be reported explicitly rather than described as green.

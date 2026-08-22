@@ -142,7 +142,11 @@ kept only if it exercises a new framework boundary.
 The authority-inert machine-readable projection of this ladder is
 [`calibrations/registry.json`](../calibrations/registry.json). Run
 `make calibration-registry` to check its self-digests and closed package
-bindings without supplying approval or activation authority.
+bindings without supplying approval or activation authority when the native
+host matches the frozen calibration environment. On other hosts, run
+`make calibration-registry-container`; this reconstructs the pinned x86-64
+Ubuntu/Python/Lean environment, mounts the checkout read-only, and performs the
+same strict check without rotating any identity.
 
 ## Current calibration matrix
 

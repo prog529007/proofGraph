@@ -1123,6 +1123,7 @@ tests run in the offline bootstrap environment:
 
 ```sh
 make check
+make calibration-registry-container
 PYTHONPATH=src python3 tools/lock_synthetic_packages.py --check
 PYTHONPATH=src python3 tools/lock_graph_c5_package.py --check
 PYTHONPATH=src:. python3 tools/lock_ramsey_r33_package.py --check

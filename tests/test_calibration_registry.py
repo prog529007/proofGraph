@@ -79,6 +79,9 @@ def _entry(value: dict[str, object], calibration_id: str) -> dict[str, object]:
 class CalibrationRegistryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        import tools.lock_generated_gf2_package as preimported_locker
+
+        original_error = preimported_locker.LockError
         cls.payload = REGISTRY.read_bytes()
         cls.registry = parse_calibration_registry(cls.payload)
         paths = [REGISTRY]
@@ -92,6 +95,10 @@ class CalibrationRegistryTests(unittest.TestCase):
         cls.report = check_calibration_registry(ROOT, REGISTRY)
         after = {path: sha256_digest(path.read_bytes()) for path in cls.bound_paths}
         cls.check_was_read_only = before == after
+        cls.preimported_locker_identity_was_preserved = (
+            sys.modules[preimported_locker.__name__] is preimported_locker
+            and preimported_locker.LockError is original_error
+        )
 
     def test_checked_in_registry_is_canonical_current_and_non_authorizing(self) -> None:
         self.assertEqual(
@@ -507,7 +514,7 @@ class CalibrationRegistryTests(unittest.TestCase):
             path = Path(directory) / "registry.json"
             path.write_bytes(_wire(value))
             with patch(
-                "tools.check_calibration_registry.importlib.import_module",
+                "tools.check_calibration_registry._import_bound_locker",
                 side_effect=AssertionError("locker import attempted before binding"),
             ):
                 report = check_calibration_registry(ROOT, path)
@@ -516,6 +523,9 @@ class CalibrationRegistryTests(unittest.TestCase):
             item for item in report.entries if item.calibration_id == "php54-negative"
         )
         self.assertIn("php54-negative locker payload drift; import refused", php.errors)
+
+    def test_check_does_not_replace_preimported_locker_module_classes(self) -> None:
+        self.assertTrue(self.preimported_locker_identity_was_preserved)
 
     def test_registry_path_symlink_is_rejected_before_following(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

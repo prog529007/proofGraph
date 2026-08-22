@@ -47,6 +47,13 @@ jobs:
       - run: sudo apt-get install --yes bubblewrap libseccomp2
       - run: make check-linux
 
+  calibration:
+    name: Exact calibration environment
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make check-calibration-container
+
   lean:
     name: Pinned Lean
     runs-on: ubuntu-latest

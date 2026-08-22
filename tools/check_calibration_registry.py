@@ -23,7 +23,7 @@ sys.pycache_prefix = "/dev/null/proofgraph-calibration-registry"
 
 import argparse
 from dataclasses import dataclass
-import importlib
+import importlib.util
 import json
 from pathlib import Path
 import stat
@@ -433,7 +433,13 @@ def _locker_result(module: Any, repository: Path) -> tuple[str, ...]:
     checker = getattr(module, "check_outputs", None)
     if not callable(checker):
         return (f"{module.__name__} exposes no callable check_outputs",)
-    result = checker(repository)
+    try:
+        result = checker(repository)
+    except Exception as exc:
+        return (
+            "lock derivation unavailable: "
+            f"{type(exc).__name__}: {exc}",
+        )
     if not isinstance(result, tuple) or any(not isinstance(item, str) for item in result):
         return (f"{module.__name__}.check_outputs returned an invalid result",)
     return result
@@ -443,6 +449,41 @@ def _payload_digest(repository: Path, declaration: str) -> str:
     return sha256_digest(
         _read_regular(repository / declaration, label=f"bound file {declaration}")
     )
+
+
+def _import_bound_locker(repository: Path, adapter: _Adapter) -> Any:
+    """Import reviewed locker bytes without replacing a caller's module object.
+
+    ``importlib.reload`` mutates the process-global module in place.  A library
+    caller that already imported a locker's exception classes would then hold
+    stale class identities, making ordinary ``except LockError`` handlers miss
+    exceptions raised after a registry check.  Load the digest-preflighted file
+    under a checker-private name instead.  The private entry is removed from
+    ``sys.modules`` immediately after execution, while the returned module
+    remains usable for this read-only check.
+    """
+
+    source = (repository / adapter.locker_path).resolve(strict=True)
+    private_name = (
+        "_proofgraph_calibration_locker_"
+        + adapter.locker_module.replace(".", "_")
+    )
+    if private_name in sys.modules:
+        raise CalibrationRegistryEnvironmentError(
+            f"private locker module name is already in use: {private_name}"
+        )
+    spec = importlib.util.spec_from_file_location(private_name, source)
+    if spec is None or spec.loader is None:
+        raise CalibrationRegistryEnvironmentError(
+            f"cannot create an import spec for {adapter.locker_path}"
+        )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[private_name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(private_name, None)
+    return module
 
 
 def _derived_auxiliary(
@@ -549,21 +590,30 @@ def _command_boundary_errors(
         errors.append("withheld producer context differs from the closed adapter")
     if adapter.calibration_id == "ramsey-r33":
         return errors
-    if adapter.calibration_id == "spider-s2x6":
-        command = locker.discovery_command_spec(repository)
-        input_count = 0
-        exit_code = 0
-    elif adapter.calibration_id.startswith("generated-gf2-"):
-        assert adapter.case is not None
-        statement = locker.statement_artifact(repository, adapter.case)
-        command = locker.discovery_command_spec(repository, adapter.case, statement)
-        input_count = len(command.declared_problem_inputs)
-        exit_code = command.expected_exit_code
-    else:
-        statement = locker.statement_artifact(repository)
-        command = locker.discovery_command_spec(repository, statement)
-        input_count = len(command.declared_problem_inputs)
-        exit_code = command.expected_exit_code
+    try:
+        if adapter.calibration_id == "spider-s2x6":
+            command = locker.discovery_command_spec(repository)
+            input_count = 0
+            exit_code = 0
+        elif adapter.calibration_id.startswith("generated-gf2-"):
+            assert adapter.case is not None
+            statement = locker.statement_artifact(repository, adapter.case)
+            command = locker.discovery_command_spec(
+                repository, adapter.case, statement
+            )
+            input_count = len(command.declared_problem_inputs)
+            exit_code = command.expected_exit_code
+        else:
+            statement = locker.statement_artifact(repository)
+            command = locker.discovery_command_spec(repository, statement)
+            input_count = len(command.declared_problem_inputs)
+            exit_code = command.expected_exit_code
+    except Exception as exc:
+        errors.append(
+            "exact producer command boundary unavailable: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        return errors
     declared = entry.producer_boundary
     if declared.declared_artifact_input_count != input_count:
         errors.append("declared Artifact input count differs from producer command")
@@ -726,18 +776,34 @@ def _check_entry(
     if not any("projection drift" in item or "policy drift" in item for item in errors):
         verified.append("policy_capability_and_reproduction_projection")
 
-    actual_auxiliary = _derived_auxiliary(repository, adapter, locker)
-    declared_auxiliary = tuple(
-        (item.name, item.digest) for item in binding.auxiliary_bindings
-    )
-    if actual_auxiliary != declared_auxiliary:
-        errors.append("auxiliary command/profile/input/tool binding drift")
+    try:
+        actual_auxiliary = _derived_auxiliary(repository, adapter, locker)
+    except Exception as exc:
+        errors.append(
+            "exact auxiliary binding derivation unavailable: "
+            f"{type(exc).__name__}: {exc}"
+        )
     else:
-        verified.append("auxiliary_producer_bindings")
-    boundary_errors = _command_boundary_errors(entry, adapter, locker, repository)
-    errors.extend(boundary_errors)
-    if adapter.calibration_id != "ramsey-r33" and not boundary_errors:
-        verified.append("producer_command_boundary")
+        declared_auxiliary = tuple(
+            (item.name, item.digest) for item in binding.auxiliary_bindings
+        )
+        if actual_auxiliary != declared_auxiliary:
+            errors.append("auxiliary command/profile/input/tool binding drift")
+        else:
+            verified.append("auxiliary_producer_bindings")
+    try:
+        boundary_errors = _command_boundary_errors(
+            entry, adapter, locker, repository
+        )
+    except Exception as exc:
+        errors.append(
+            "exact producer command boundary unavailable: "
+            f"{type(exc).__name__}: {exc}"
+        )
+    else:
+        errors.extend(boundary_errors)
+        if adapter.calibration_id != "ramsey-r33" and not boundary_errors:
+            verified.append("producer_command_boundary")
 
     return CalibrationEntryReport(
         calibration_id=entry.calibration_id,
@@ -824,8 +890,7 @@ def check_calibration_registry(
                 continue
             context = locker_context.get(adapter.locker_module)
             if context is None:
-                locker = importlib.import_module(adapter.locker_module)
-                locker = importlib.reload(locker)
+                locker = _import_bound_locker(repository, adapter)
                 context = (locker, _locker_result(locker, repository))
                 locker_context[adapter.locker_module] = context
             locker, locker_failures = context

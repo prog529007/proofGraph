@@ -1,8 +1,7 @@
 # Development checks
 
-The original `make check` target remains unchanged. The hardening branch adds
-explicit lanes so a missing platform prerequisite cannot be mistaken for a
-passing test:
+The hardening lanes make platform prerequisites explicit so an unavailable
+environment cannot be mistaken for a passing test:
 
 - `make doctor` reports all detected profiles as JSON without requiring them.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
@@ -13,6 +12,12 @@ passing test:
   and Bubblewrap before running isolation tests.
 - `make check-lean` requires the exact elan toolchain in `lean-toolchain`,
   builds every checked-in Lake project, and runs the Lean-focused Python tests.
+- `make calibration-registry` requires the historical native calibration
+  environment before checking the five frozen registry entries.
+- `make calibration-registry-container` reconstructs that environment in a
+  pinned `linux/amd64` container and performs the same read-only check.
+- `make check-calibration-container` additionally runs the package/lock tests
+  whose output identities depend on that exact environment.
 
 Install the optional browser lane with:
 
@@ -21,6 +26,20 @@ python3 -m pip install -e '.[browser-tests]'
 python3 -m playwright install chromium
 ```
 
-The GitHub workflow runs portable, Chromium, Linux-isolation, and pinned-Lean
-jobs separately. The doctor exits nonzero when a requested profile is missing;
-it does not silently downgrade a required lane to skipped tests.
+ProofGraph currently requires Python 3.14. Earlier interpreters are rejected
+explicitly because their slotted-dataclass behavior is incompatible with the
+reviewed, digest-bound model sources; rewriting those sources would rotate
+existing package and approval identities. The GitHub workflow runs portable,
+Chromium, Linux-isolation, pinned-Lean, and exact-calibration jobs separately.
+The doctor exits nonzero when a requested profile is missing; it does not
+silently downgrade a required lane to skipped tests.
+
+The frozen calibration identities are reproduced by Ubuntu 26.04's x86-64
+system Python 3.14.4 and Lean 4.32.2. Their executor authority intentionally
+includes the Linux runtime path layout, and their toolchain locks bind the
+executable bytes. Consequently, running the native calibration target on macOS
+is expected to fail its `calibration-exact` doctor profile. The container image
+pins the Ubuntu base and package versions, verifies the locked Python and Lean
+executable digests while building, mounts the checkout read-only, and disables
+networking for the check. It revalidates existing records; it never rewrites or
+relocks them.

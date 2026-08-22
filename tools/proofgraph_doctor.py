@@ -20,12 +20,29 @@ if __package__ in (None, ""):
 else:
     _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
-from proofgraph.canonical import canonical_json_bytes
+from proofgraph.campaign import BoundedLocalCampaignExecutor
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.sandbox import sandbox_capabilities
 
 
 DOCTOR_TYPE = "proofgraph.development-doctor/1"
-SUPPORTED_PROFILES = ("browser", "lean", "linux-sandbox", "portable")
+MINIMUM_PYTHON = (3, 14)
+CALIBRATION_PYTHON_EXECUTABLE_DIGEST = (
+    "sha256:b8d8288faefdd300201f43fcf00f6f539a27218eeed3a3dff5ab10b9c4c99700"
+)
+CALIBRATION_EXECUTOR_AUTHORITY_DIGEST = (
+    "sha256:c961f036e03addb01e56456de0943f149bd0527f7347f2b6b252aa8547ac9532"
+)
+CALIBRATION_LEAN_EXECUTABLE_DIGEST = (
+    "sha256:e8baaa71855a616dc351028f3ad2200051b0671f423a1696a100e809302d5550"
+)
+SUPPORTED_PROFILES = (
+    "browser",
+    "calibration-exact",
+    "lean",
+    "linux-sandbox",
+    "portable",
+)
 _PROFILE_CHECKS = {
     "portable": ("python", "source-imports", "web-ui-assets"),
     "browser": (
@@ -34,6 +51,15 @@ _PROFILE_CHECKS = {
         "web-ui-assets",
         "playwright-package",
         "chromium-binary",
+    ),
+    "calibration-exact": (
+        "python",
+        "source-imports",
+        "linux-x86-64",
+        "lean-toolchain-declaration",
+        "calibration-python-executable",
+        "calibration-executor-authority",
+        "calibration-lean-executable",
     ),
     "lean": (
         "python",
@@ -193,6 +219,42 @@ def _lean_checks(repository_root: Path) -> tuple[DoctorCheck, DoctorCheck, Docto
     )
 
 
+def _calibration_checks(repository_root: Path) -> tuple[DoctorCheck, ...]:
+    try:
+        python_path = Path(sys.executable).resolve(strict=True)
+        python_digest = sha256_digest(python_path.read_bytes())
+    except OSError as exc:
+        python_digest = f"unavailable:{type(exc).__name__}"
+    try:
+        executor_digest = BoundedLocalCampaignExecutor.authority_digest()
+    except OSError as exc:
+        executor_digest = f"unavailable:{type(exc).__name__}"
+
+    _identifier, lean_path, _lake_path = _pinned_tool_paths(repository_root)
+    try:
+        lean_digest = sha256_digest(lean_path.read_bytes())
+    except OSError as exc:
+        lean_digest = f"unavailable:{type(exc).__name__}"
+
+    return (
+        _check(
+            "calibration-python-executable",
+            python_digest == CALIBRATION_PYTHON_EXECUTABLE_DIGEST,
+            python_digest,
+        ),
+        _check(
+            "calibration-executor-authority",
+            executor_digest == CALIBRATION_EXECUTOR_AUTHORITY_DIGEST,
+            executor_digest,
+        ),
+        _check(
+            "calibration-lean-executable",
+            lean_digest == CALIBRATION_LEAN_EXECUTABLE_DIGEST,
+            lean_digest,
+        ),
+    )
+
+
 def _linux_checks() -> tuple[DoctorCheck, ...]:
     machine = platform.machine().lower()
     native = sys.platform.startswith("linux") and machine in {"x86_64", "amd64"}
@@ -224,7 +286,7 @@ def _linux_checks() -> tuple[DoctorCheck, ...]:
 
 
 def collect_checks(repository_root: Path = _REPOSITORY_ROOT) -> tuple[DoctorCheck, ...]:
-    python_available = sys.version_info >= (3, 11)
+    python_available = sys.version_info >= MINIMUM_PYTHON
     checks = (
         _check(
             "python",
@@ -235,6 +297,7 @@ def collect_checks(repository_root: Path = _REPOSITORY_ROOT) -> tuple[DoctorChec
         _web_asset_check(repository_root),
         *_playwright_checks(),
         *_lean_checks(repository_root),
+        *_calibration_checks(repository_root),
         *_linux_checks(),
     )
     return tuple(sorted(checks, key=lambda item: item.name))

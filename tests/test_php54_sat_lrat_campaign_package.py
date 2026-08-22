@@ -134,7 +134,9 @@ class PHP54CampaignPackageTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
-            timeout=60,
+            # Exact x86 package derivation can exceed one minute when this
+            # suite runs through architecture emulation on an arm64 host.
+            timeout=300,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr.decode())
         self.assertEqual(
