@@ -155,6 +155,12 @@ class FourTwosV5CodexTaskTests(unittest.TestCase):
                 "(cd work/checker && lake build ProofGraphSpiderUniversal)",
                 instruction,
             )
+            self.assertIn(
+                "Never run `lake build` from the parent project", instruction
+            )
+            self.assertIn("source_payload_digest", instruction)
+            self.assertIn("You may import and reuse them", instruction)
+            self.assertIn("direct transport identity", instruction)
             self.assertIn("Internet research is enabled", instruction)
             self.assertIn("networked commands may be used", instruction)
             self.assertNotIn(

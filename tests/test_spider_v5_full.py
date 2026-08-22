@@ -86,6 +86,8 @@ class _CrashBeforeSecondLeaf:
     def __init__(self, delegate) -> None:
         self.delegate = delegate
         self.crashed = False
+        self.context_digests: tuple[str, ...] = ()
+        self.checked_source_payload_digests: tuple[str, ...] = ()
 
     def execute(
         self,
@@ -105,6 +107,18 @@ class _CrashBeforeSecondLeaf:
             and task.obligation_id == FOUR_TWOS_V5_LEAF_SPECS[1].obligation_id
         ):
             self.crashed = True
+            self.context_digests = action.envelope.context_digests
+            receipts = []
+            for digest in self.context_digests:
+                try:
+                    receipts.append(
+                        CheckedLeanModuleManifest.from_bytes(resolved_inputs[digest])
+                    )
+                except (TypeError, ValueError):
+                    continue
+            self.checked_source_payload_digests = tuple(
+                receipt.source_payload_digest for receipt in receipts
+            )
             raise _Crash("crash after the first leaf receipt committed")
         return self.delegate.execute(action, resolved_inputs)
 
@@ -260,6 +274,10 @@ class SpiderV5FullCampaignTests(unittest.TestCase):
                 )
             )
             self.assertEqual(
+                tuple(len(goal.support_source_paths) for goal in checked_goals),
+                (0, 1, 2, 3, 4, 4),
+            )
+            self.assertEqual(
                 tuple(item.obligation_spec_digest for item in receipts[1:]),
                 tuple(item.payload_digest for item in FOUR_TWOS_V5_LEAF_SPECS),
             )
@@ -350,6 +368,12 @@ class SpiderV5FullCampaignTests(unittest.TestCase):
                     ResearchJournal(ledger, store), base_executor
                 ).run(prepared.spec, prepared.initial_graph, prepared.adapter)
             self.assertTrue(crash.crashed)
+            self.assertTrue(crash.checked_source_payload_digests)
+            self.assertTrue(
+                set(crash.checked_source_payload_digests).issubset(
+                    crash.context_digests
+                )
+            )
             cursors = self._v5_cursors(result, store)
             self.assertTrue(any(len(item.completed_receipt_digests) >= 2 for item in cursors))
             self.assertEqual(cursors[-1].stage, V5_STAGE_COMPLETE)

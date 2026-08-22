@@ -98,7 +98,7 @@ FOUR_TWOS_V5_CODEX_TASK_MEDIA_TYPE: Final[str] = (
     "application/vnd.proofgraph.four-twos-v5-codex-role-task+json"
 )
 FOUR_TWOS_V5_CODEX_PROMPT_PROFILE: Final[str] = (
-    "proofgraph.spiders.research.four-twos-v5-obligation-codex-prompt/1"
+    "proofgraph.spiders.research.four-twos-v5-obligation-codex-prompt/2"
 )
 FOUR_TWOS_V5_CODEX_WORKER_PROFILE: Final[str] = (
     "proofgraph.spiders.research.bound-four-twos-v5-codex-worker/1"
@@ -663,7 +663,9 @@ def _instruction(task: FourTwosV5CodexRoleTask) -> str:
             "for only the primary routing spec. It is digest-bound to BOTH "
             "parity sibling obligations below. Give separate named sections "
             "for the even and odd routes/attacks and do not treat one as a "
-            "substitute for the other:\n"
+            "substitute for the other. After those sections, explicitly test "
+            "for a cross-parity transport identity that could derive one "
+            "sibling from the other:\n"
             f"{rows}\n\n"
         )
     if task.role in {CODEX_ROLE_FORMALIZER, CODEX_ROLE_REPAIR}:
@@ -686,12 +688,23 @@ def _instruction(task: FourTwosV5CodexRoleTask) -> str:
             f"work/checker/lean/{root_overlay} with exactly the single line "
             f"`import {task.audit_module}` followed by a newline. Then run the "
             "exact command `(cd work/checker && lake build "
-            "ProofGraphSpiderUniversal)` and iterate symbolically. Do not "
+            "ProofGraphSpiderUniversal)` and iterate symbolically. Run that "
+            "subshell as a standalone command from the workspace root. Never "
+            "run `lake build` from the parent project, pipe or wrap the build "
+            "command, or infer success from truncated output; only its exact "
+            "exit status zero counts. Do not "
             "download or substitute another Lean toolchain, and never claim "
             "successful compilation unless that exact command exited zero.\n\n"
             "This is a universal symbolic obligation, not permission to replace "
-            "the theorem by finitely many calculations. Treat every checked leaf "
-            "module in the contexts as immutable digest-bound input.\n\n"
+            "the theorem by finitely many calculations. For each checked-module "
+            "manifest in the contexts, locate the context blob matching its "
+            "`source_payload_digest`; the obligation manifest gives that module's "
+            "runner-owned `source_path`. Restore it beneath `work/checker/lean/` "
+            "at that path before testing imports. Independent replay supplies "
+            "the same prior checked modules at those paths. You may import and "
+            "reuse them, but treat their bytes as immutable digest-bound input. "
+            "Before reproving a sibling obligation, test whether a direct "
+            "transport identity lets you derive it from a checked theorem.\n\n"
         )
     if task.role == CODEX_ROLE_REPAIR:
         repair_contract = (

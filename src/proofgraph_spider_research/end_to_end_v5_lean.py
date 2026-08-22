@@ -2,9 +2,10 @@
 
 This module is deliberately additive.  The v4 Lean boundary remains byte-for-
 byte unchanged, while v5 adds an outer goal contract which binds every source
-file by both role and digest.  A leaf overlays exactly an aggregate root, one
-candidate, and its deterministic audit.  An assembly overlays those three
-files plus exactly four already checked leaf modules.
+file by both role and digest.  A leaf overlays an aggregate root, one candidate,
+its deterministic audit, and any modules checked earlier in the obligation
+order.  An assembly overlays those three files plus exactly four checked leaf
+modules.
 
 The worker still uses the existing bounded, disabled-network Lean sandbox.
 The checker independently materializes and executes the same CAS-bound project
@@ -96,6 +97,7 @@ V5_LEAN_ASSEMBLY_KIND: Final[str] = "assembly"
 V5_LEAN_GOAL_KINDS: Final[frozenset[str]] = frozenset(
     {V5_LEAN_LEAF_KIND, V5_LEAN_ASSEMBLY_KIND}
 )
+V5_LEAN_LEAF_MAX_SUPPORT_COUNT: Final[int] = 4
 V5_LEAN_ASSEMBLY_SUPPORT_COUNT: Final[int] = 4
 
 _V5_GOAL_LIMITS: Final[CanonicalJSONLimits] = CanonicalJSONLimits(
@@ -250,15 +252,21 @@ class V5LeanGoal:
             _fail("V5LeanGoal support paths and digests must align one-for-one")
         if paths != tuple(sorted(set(paths))):
             _fail("V5LeanGoal support paths must be sorted and duplicate-free")
-        expected_count = (
-            0
-            if self.goal_kind == V5_LEAN_LEAF_KIND
-            else V5_LEAN_ASSEMBLY_SUPPORT_COUNT
-        )
-        if len(paths) != expected_count:
+        if (
+            self.goal_kind == V5_LEAN_LEAF_KIND
+            and len(paths) > V5_LEAN_LEAF_MAX_SUPPORT_COUNT
+        ):
             _fail(
-                f"V5LeanGoal {self.goal_kind} requires exactly "
-                f"{expected_count} support modules"
+                "V5LeanGoal leaf permits at most "
+                f"{V5_LEAN_LEAF_MAX_SUPPORT_COUNT} support modules"
+            )
+        if (
+            self.goal_kind == V5_LEAN_ASSEMBLY_KIND
+            and len(paths) != V5_LEAN_ASSEMBLY_SUPPORT_COUNT
+        ):
+            _fail(
+                "V5LeanGoal assembly requires exactly "
+                f"{V5_LEAN_ASSEMBLY_SUPPORT_COUNT} support modules"
             )
         reserved = {
             self.lean_goal.source_path,
@@ -791,9 +799,10 @@ _V5_LEAN_SANDBOX_POLICY_DIGEST: Final[str] = sha256_digest(
             "assembly_support_count": V5_LEAN_ASSEMBLY_SUPPORT_COUNT,
             "dependency_source_digest": _V4_BOUNDARY_SOURCE_DIGEST,
             "execution_profile": _V5_EXECUTION_PROFILE,
+            "leaf_max_support_count": V5_LEAN_LEAF_MAX_SUPPORT_COUNT,
             "local_executor_authority_digest": LocalExecutor.authority_digest(),
             "network": "disabled",
-            "profile": "proofgraph.spiders.research.v5-lean-tool-policy/1",
+            "profile": "proofgraph.spiders.research.v5-lean-tool-policy/2",
             "root_source_path": V5_LEAN_ROOT_SOURCE_PATH,
             "stderr_max_bytes": LEAN_TOOL_MAX_STREAM_BYTES,
             "stdout_max_bytes": LEAN_TOOL_MAX_STREAM_BYTES,
@@ -1105,6 +1114,7 @@ __all__ = [
     "V5_LEAN_GOAL_MEDIA_TYPE",
     "V5_LEAN_GOAL_TYPE",
     "V5_LEAN_LEAF_KIND",
+    "V5_LEAN_LEAF_MAX_SUPPORT_COUNT",
     "V5_LEAN_ROOT_SOURCE_PATH",
     "V5_LEAN_TOOL_ID",
     "V5DeterministicLeanAttemptExecutor",

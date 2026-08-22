@@ -581,6 +581,30 @@ class SpiderV5Adapter(v4.SpiderEndToEndAdapter):
             result.append((spec.source_path, self.store.get(receipt.source_payload_digest)))
         return tuple(sorted(result))
 
+    def _completed_supports(
+        self, cursor: V5CampaignState
+    ) -> tuple[tuple[str, bytes], ...]:
+        """Restore every earlier checked module at its runner-owned path."""
+
+        count = len(cursor.completed_receipt_digests)
+        if count > len(FOUR_TWOS_V5_PREASSEMBLY_SPECS):
+            _fail("completed v5 receipt prefix exceeds the obligation manifest")
+        result = []
+        for spec, receipt_digest in zip(
+            FOUR_TWOS_V5_PREASSEMBLY_SPECS[:count],
+            cursor.completed_receipt_digests,
+            strict=True,
+        ):
+            receipt = CheckedLeanModuleManifest.from_bytes(
+                self.store.get(receipt_digest)
+            )
+            if receipt.obligation_spec_digest != spec.payload_digest:
+                _fail("completed v5 support receipt order changed")
+            result.append(
+                (spec.source_path, self.store.get(receipt.source_payload_digest))
+            )
+        return tuple(sorted(result))
+
     def _expected_codex_action(
         self,
         state: ResearchStateView,
@@ -597,6 +621,15 @@ class SpiderV5Adapter(v4.SpiderEndToEndAdapter):
             *cursor.label_role_payload_digests,
             *cursor.difference_role_payload_digests,
         }
+        # A checked-module manifest binds the accepted source, but it does not
+        # contain that source.  Downstream proof-search nodes need both so they
+        # can inspect and reuse already checked lemmas instead of reproving
+        # sibling obligations from scratch.
+        for receipt_digest in cursor.completed_receipt_digests:
+            receipt = CheckedLeanModuleManifest.from_bytes(
+                self.store.get(receipt_digest)
+            )
+            contexts.add(receipt.source_payload_digest)
         repair_round = 0
         if cursor.stage == V5_STAGE_EXPLORE_LABELS:
             spec = FOUR_TWOS_V5_EVEN_LABELS_SPEC
@@ -1100,6 +1133,7 @@ class SpiderV5Adapter(v4.SpiderEndToEndAdapter):
                 spec=spec,
                 task_claim_digest=claim.claim_digest,
                 candidate=output.payload,
+                supports=self._completed_supports(current),
             )
             cursor = replace(
                 current,

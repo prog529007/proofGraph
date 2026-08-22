@@ -312,11 +312,13 @@ inequalities, derive adjacent long-arm values by residue class, and handle the
 first and final partial cycles.
 
 Each of the four leaf statements must have an exact runner-owned signature,
-its own audit module, and immediate deterministic Lean replay.  A checked leaf
-becomes a digest-bound module input to the assembly formalizer.  Repairs remain
-local to one leaf: after one or two attempts with the same normalized goals,
-the adapter must decompose further or switch representation instead of adding
-more whole-theorem retries.  Useful subordinate leaves include the long-label
+its own audit module, and immediate deterministic Lean replay.  Every checked
+module becomes an immutable, digest-bound source input to later leaf
+formalizers, while the four stable leaves remain the module inputs to the
+assembly formalizer.  Repairs remain local to one leaf: after one or two
+attempts with the same normalized goals, the adapter must decompose further or
+switch representation instead of adding more whole-theorem retries.  Useful
+subordinate leaves include the long-label
 residue partition, short-label complement, short-arm `absDiff` table, adjacent
 long-arm formulas, and final difference-range partition.
 

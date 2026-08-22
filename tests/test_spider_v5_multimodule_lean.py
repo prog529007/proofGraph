@@ -37,6 +37,7 @@ class _Fixture:
         root: Path,
         *,
         assembly: bool,
+        leaf_support_count: int = 0,
         allowed_axioms: tuple[str, ...] = (),
         reported_axioms: tuple[str, ...] = (),
     ) -> None:
@@ -52,11 +53,14 @@ class _Fixture:
             path: f"theorem checkedSupport{index} : True := True.intro\n".encode()
             for index, path in enumerate(SUPPORT_PATHS)
         }
+        support_paths = (
+            SUPPORT_PATHS if assembly else SUPPORT_PATHS[:leaf_support_count]
+        )
         self.sources = {
             v5_lean.V5_LEAN_ROOT_SOURCE_PATH: self.root_source,
             SOURCE_PATH: self.candidate,
             AUDIT_PATH: self.audit,
-            **(self.supports if assembly else {}),
+            **{path: self.supports[path] for path in support_paths},
         }
 
         expected_paths = tuple(sorted(self.sources))
@@ -103,7 +107,6 @@ class _Fixture:
             command_digest=lean_command_digest(command),
             allowed_axioms=allowed_axioms,
         )
-        support_paths = SUPPORT_PATHS if assembly else ()
         self.goal = v5_lean.V5LeanGoal(
             goal_kind=(
                 v5_lean.V5_LEAN_ASSEMBLY_KIND
@@ -241,6 +244,20 @@ class V5LeanGoalContractTests(unittest.TestCase):
                     ),
                 )
 
+            leaf = _Fixture(Path(tmp), assembly=False)
+            with self.assertRaisesRegex(ValueError, "at most 4"):
+                replace(
+                    leaf.goal,
+                    support_source_paths=(
+                        *SUPPORT_PATHS,
+                        "ProofGraphSpiderUniversal/CheckedSupport4.lean",
+                    ),
+                    support_source_payload_digests=tuple(
+                        sha256_digest(f"leaf support {index}".encode())
+                        for index in range(5)
+                    ),
+                )
+
     def test_archive_rejects_missing_extra_swapped_and_executable_sources(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = _Fixture(Path(tmp), assembly=True)
@@ -312,6 +329,33 @@ class V5LeanGoalContractTests(unittest.TestCase):
 
 
 class V5LeanExecutionTests(unittest.TestCase):
+    def test_leaf_with_prior_checked_support_runs_and_replays_from_cas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = _Fixture(
+                Path(tmp), assembly=False, leaf_support_count=3
+            )
+            self.assertEqual(fixture.goal.support_source_paths, SUPPORT_PATHS[:3])
+            reconstructed = v5_lean.reconstruct_v5_lean_check_action_from_cas(
+                store=fixture.store,
+                adapter_id=ADAPTER,
+                frontier_digest=FRONTIER,
+                goal_payload_digest=fixture.goal.payload_digest,
+                max_wall_time_ms=5_000,
+                max_peak_memory_bytes=512 * 1024 * 1024,
+            )
+            ticks = iter((1_000_000_000, 1_005_000_000))
+            attempt = v5_lean.V5DeterministicLeanAttemptExecutor(
+                fixture.store,
+                monotonic_ns=ticks.__next__,
+                peak_memory_bytes=lambda: 1_024,
+            ).execute(reconstructed, fixture.resolved)
+            self.assertIsNotNone(attempt.check_result)
+            assert attempt.check_result is not None
+            self.assertIs(
+                attempt.check_result.verdict,
+                ResearchCheckVerdict.VALID_CANDIDATE,
+            )
+
     def test_allowed_axiom_surface_passes_but_custom_axiom_is_partial(self) -> None:
         cases = (
             (
