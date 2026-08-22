@@ -241,6 +241,8 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             "node-detail",
             "artifact-preview",
             "dossier-panel",
+            "research-readiness-badge",
+            "research-readiness-detail",
             "blocker-list",
             "resource-meters",
             "connection-status",
@@ -286,7 +288,7 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b'addEventListener("dblclick"',
         ):
             self.assertIn(graph_navigation_contract, script_body)
-        for v5_semantic_contract in (
+        for semantic_display_contract in (
             b'"check-cubic3dc-lean-assembly"',
             b'"check-cubic3dc-lean-leaf"',
             b'"lean-check-four-twos"',
@@ -296,10 +298,15 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"latestAssessmentsBySubject(snapshot.assessments, actions)",
             b"const displayLabel = claimLabel(claim)",
             b"label: displayLabel",
-            b"const heading = value.display_label || value.kind",
+            b'const heading = selection.type === "artifact"',
             b"latest_lean_diagnostic: latestLean ? latestLean.diagnostic",
+            b"links.push(...artifactParentLinks(snapshot.artifacts))",
+            b"label: artifactLabel(value)",
+            b"artifactProvenanceEntries(value)",
+            b"const action = actionForEvent(event, actions)",
+            b"latestRootResearchReadiness(state.snapshot)",
         ):
-            self.assertIn(v5_semantic_contract, script_body)
+            self.assertIn(semantic_display_contract, script_body)
         for graph_navigation_style in (
             b"cursor: grab;",
             b"cursor: grabbing;",
@@ -340,6 +347,7 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                     "\n".join(
                         (
                             'const LEAN_CHECK_ACTION_KINDS = new Set(["check-cubic3dc-lean-assembly", "check-cubic3dc-lean-leaf", "lean-check-four-twos", "lean-check-four-twos-v5-module"]);',
+                            'const shortDigest = (value) => value;',
                             helpers,
                             'const actions = new Map([["codex", {action_kind: "formalize-four-twos-v5-obligation", decision_ordinal: 0}], ["v4", {action_kind: "lean-check-four-twos", decision_ordinal: 1}], ["v5", {action_kind: "lean-check-four-twos-v5-module", decision_ordinal: 2}], ["cubicLeaf", {action_kind: "check-cubic3dc-lean-leaf", decision_ordinal: 3}], ["cubicAssembly", {action_kind: "check-cubic3dc-lean-assembly", decision_ordinal: 4}], ["latest", {action_kind: "research", decision_ordinal: 5}]]);',
                             'const checks = new Map([["ok", {verdict: "valid_candidate", reason_codes: []}], ["bad", {verdict: "inconclusive", reason_codes: ["lean-compile_error"]}]]);',
@@ -351,7 +359,15 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                             'const odd = claimLabel({kind: "lemma_obligation: Vertex labels form the exact canonical permutation for L = 2*k+1 with k >= 3."});',
                             'const finite = claimLabel({kind: "lemma_obligation: Kernel-checked exceptional FourTwos cases at long-arm lengths 2, 3, 4, and 5."});',
                             'const stable = claimLabel({kind: "lemma_obligation: All FourTwos instances with long arm L >= 6 reduce to four parity leaves."});',
-                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable}));',
+                            'const memoArtifact = {artifact_digest: "memo", kind: "proofgraph.research/Cubic3DCExplorationMemo@2", parent_artifact_digests: [], provenance: {stage: "exploration", role: "memo", source: "live-stage-memo", house_of_graphs_id: 30869}};',
+                            'const candidateArtifact = {artifact_digest: "candidate", kind: "proofgraph.research/Cubic3DCExplorationCandidate@1", parent_artifact_digests: ["memo"], provenance: {stage: "exploration", role: "candidate", source: "live-exploration-dual-checked-candidate", house_of_graphs_id: 30869, action_digest: "action"}};',
+                            'const checkedArtifact = {artifact_digest: "checked", kind: "proofgraph.research/Cubic3DCCertificate@1", parent_artifact_digests: ["candidate"], provenance: {stage: "checked-certificate", role: "certificate"}};',
+                            'const parentLinks = artifactParentLinks([memoArtifact, candidateArtifact, checkedArtifact]);',
+                            'const provenance = Object.fromEntries(artifactProvenanceEntries(candidateArtifact));',
+                            'const readiness = latestRootResearchReadiness({root_question_digest: "root", actions: [{action_digest: "audit", action_kind: "audit-cubic3dc-poc", strategy_id: "audit-cubic3dc-poc-v2", decision_ordinal: 9}], assessments: [{assessment_digest: "assessment", subject_claim_digest: "root", action_digest: "audit", kind: "ready_for_certification", diagnostic: "clear skeptic report passed"}]});',
+                            'const blockedReadiness = latestRootResearchReadiness({root_question_digest: "root", actions: [{action_digest: "audit", action_kind: "audit-cubic3dc-poc", strategy_id: "audit-cubic3dc-poc-v2", decision_ordinal: 9}], assessments: [{assessment_digest: "blocked", subject_claim_digest: "root", action_digest: "audit", kind: "inconclusive", diagnostic: "the skeptic report blocked certification readiness"}]});',
+                            'const resolvedEventAction = actionForEvent({action_digests: ["promotion"]}, new Map([["promotion", {action_kind: "promote-cubic3dc-certificate", strategy_id: "promote-cubic3dc-certificate-v1"}]]));',
+                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind}));',
                         )
                     ),
                 ),
@@ -386,6 +402,27 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             self.assertEqual(semantics["finite"].split(" · ", 1)[0], "Finite handoff")
             self.assertEqual(semantics["stable"].split(" · ", 1)[0], "Stable range")
             self.assertEqual(len(set(semantics[key] for key in ("even", "odd", "finite", "stable"))), 4)
+            self.assertEqual(semantics["candidateLabel"], "3DC Exploration Candidate")
+            self.assertEqual(
+                semantics["candidateSubtitle"],
+                "exploration · candidate · HoG 30869",
+            )
+            self.assertEqual(
+                semantics["parentLinks"],
+                [["memo", "candidate"], ["candidate", "checked"]],
+            )
+            self.assertEqual(semantics["provenance"]["stage"], "exploration")
+            self.assertEqual(semantics["provenance"]["role"], "candidate")
+            self.assertEqual(semantics["provenance"]["house_of_graphs_id"], 30869)
+            self.assertEqual(semantics["readinessLabel"], "Ready for certification")
+            self.assertEqual(semantics["readinessTone"], "valid")
+            self.assertEqual(semantics["blockedLabel"], "Blocked / inconclusive")
+            self.assertEqual(semantics["blockedTone"], "warning")
+            self.assertIn("blocked certification readiness", semantics["blockedDetail"])
+            self.assertEqual(
+                semantics["resolvedEventAction"],
+                "promote-cubic3dc-certificate",
+            )
 
         head_status, head_headers, head_body = self.request("/", method="HEAD")
         self.assertEqual(head_status, 200)

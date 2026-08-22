@@ -25,6 +25,7 @@
     "graph-viewport", "inspector-heading", "inspector-kicker",
     "lifecycle-badge", "lifecycle-detail", "load-error",
     "load-error-message", "node-detail", "proof-graph", "refresh-button",
+    "research-readiness-badge", "research-readiness-detail",
     "resource-meters", "resource-mini", "retry-button", "show-unselected",
     "toast", "zoom-in", "zoom-out"
   ].map((id) => [id, document.getElementById(id)]));
@@ -95,6 +96,53 @@
     return titleCase(detailed).replace(/\s+V\d+$/i, "");
   }
 
+  function compactArtifactKind(value) {
+    const leaf = String(value || "Artifact").split("/").pop().replace(/@\d+$/, "");
+    return leaf
+      .replace(/^Cubic3DC/, "3DC ")
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
+      .replace(/\s+/g, " ")
+      .trim() || "Artifact";
+  }
+
+  function artifactLabel(artifact) {
+    return compactArtifactKind(artifact && artifact.kind);
+  }
+
+  function artifactSubtitle(artifact) {
+    const provenance = artifact && artifact.provenance;
+    if (!provenance || typeof provenance !== "object" || Array.isArray(provenance)) return "";
+    const parts = [];
+    if (typeof provenance.stage === "string" && provenance.stage) parts.push(provenance.stage);
+    if (typeof provenance.role === "string" && provenance.role) parts.push(provenance.role);
+    if (Number.isInteger(provenance.house_of_graphs_id)) parts.push(`HoG ${provenance.house_of_graphs_id}`);
+    return parts.join(" · ");
+  }
+
+  function artifactProvenanceEntries(value) {
+    const provenance = value && value.provenance;
+    if (!provenance || typeof provenance !== "object" || Array.isArray(provenance)) return [];
+    const preferred = [
+      "stage", "role", "source", "house_of_graphs_id",
+      "action_digest", "plan_payload_digest"
+    ];
+    return preferred
+      .filter((key) => Object.hasOwn(provenance, key))
+      .map((key) => [key, provenance[key]])
+      .filter(([, item]) => item === null || ["string", "number", "boolean"].includes(typeof item));
+  }
+
+  function artifactParentLinks(artifacts) {
+    const ids = new Set((artifacts || []).map((artifact) => artifact.artifact_digest));
+    const links = [];
+    (artifacts || []).forEach((artifact) => {
+      (artifact.parent_artifact_digests || []).forEach((parentDigest) => {
+        if (ids.has(parentDigest)) links.push([parentDigest, artifact.artifact_digest]);
+      });
+    });
+    return links;
+  }
+
   function claimLabel(claim) {
     const kind = String(claim && claim.kind || "Claim");
     if (!kind.startsWith("lemma_obligation:")) return kind;
@@ -140,6 +188,48 @@
       }
     });
     return latest;
+  }
+
+  function latestRootResearchReadiness(snapshot) {
+    const actions = new Map(
+      (snapshot.actions || []).map((action) => [action.action_digest, action]),
+    );
+    const latest = latestAssessmentsBySubject(snapshot.assessments, actions)
+      .get(snapshot.root_question_digest)?.assessment || null;
+    if (!latest) {
+      return {
+        assessment: null,
+        label: "Not assessed",
+        tone: "neutral",
+        detail: "No root-level research assessment has been recorded yet."
+      };
+    }
+    let label = titleCase(latest.kind);
+    let tone = "neutral";
+    if (latest.kind === "ready_for_certification") {
+      label = "Ready for certification";
+      tone = "valid";
+    } else if (["rejected", "refuted_by_checked_counterexample"].includes(latest.kind)) {
+      label = "Blocked";
+      tone = "invalid";
+    } else if (latest.kind === "inconclusive") {
+      label = "Blocked / inconclusive";
+      tone = "warning";
+    }
+    const action = actions.get(latest.action_digest);
+    return {
+      assessment: latest,
+      label,
+      tone,
+      detail: latest.diagnostic || (action ? actionLabel(action) : shortDigest(latest.assessment_digest, 18))
+    };
+  }
+
+  function actionForEvent(event, actions) {
+    const digest = Array.isArray(event && event.action_digests)
+      ? event.action_digests[0]
+      : null;
+    return digest ? actions.get(digest) || null : null;
   }
 
   function replace(node, ...children) {
@@ -224,6 +314,7 @@
     renderFrontier();
     renderGraph();
     renderTimeline();
+    renderResearchReadiness();
     renderDossier();
     renderBlockers();
     if (state.selected) renderDetails(state.selected);
@@ -391,7 +482,15 @@
       });
     });
     (snapshot.edges || []).forEach((value) => add({ id: value.edge_digest, kind: "evidence", label: value.kind, status: "neutral", value }));
-    (snapshot.artifacts || []).forEach((value) => add({ id: value.artifact_digest, kind: "artifact", label: value.kind, status: "neutral", value, previewDigest: value.payload_digest }));
+    (snapshot.artifacts || []).forEach((value) => add({
+      id: value.artifact_digest,
+      kind: "artifact",
+      label: artifactLabel(value),
+      subtitle: artifactSubtitle(value),
+      status: "neutral",
+      value,
+      previewDigest: value.payload_digest
+    }));
     (snapshot.assessments || []).forEach((value) => add({ id: value.assessment_digest, kind: "assessment", label: value.kind, status: assessmentStatus(value.kind), value }));
 
     (snapshot.claims || []).forEach((claim) => {
@@ -407,6 +506,7 @@
       links.push([assessment.subject_claim_digest, assessment.assessment_digest]);
       (assessment.evidence_artifact_digests || []).forEach((digest) => links.push([digest, assessment.assessment_digest]));
     });
+    links.push(...artifactParentLinks(snapshot.artifacts));
     return { nodes, links: links.filter(([from, to]) => ids.has(from) && ids.has(to)) };
   }
 
@@ -457,7 +557,10 @@
     const typeFilter = dom["filter-type"].value;
     const statusFilter = dom["filter-status"].value;
     const visible = (node) => {
-      const matchesText = !query || `${node.id} ${node.kind} ${node.label}`.toLowerCase().includes(query);
+      const originalKind = node.value && typeof node.value.kind === "string"
+        ? node.value.kind
+        : "";
+      const matchesText = !query || `${node.id} ${node.kind} ${node.label} ${node.subtitle || ""} ${originalKind}`.toLowerCase().includes(query);
       const matchesType = typeFilter === "all" || node.kind === typeFilter;
       const matchesStatus = statusFilter === "all" || node.status === statusFilter;
       return matchesText && matchesType && matchesStatus;
@@ -493,9 +596,11 @@
       const typeText = svgElement("text", { class: "node-type", x: 22, y: 16 });
       typeText.textContent = node.kind;
       const labelText = svgElement("text", { class: "node-label", x: 22, y: 34 });
-      labelText.textContent = titleCase(node.label).slice(0, 23);
+      labelText.textContent = titleCase(node.label).slice(0, 27);
       const digestText = svgElement("text", { class: "node-digest", x: 22, y: 49 });
-      digestText.textContent = node.latestVerdict ? `Lean: ${node.latestVerdict}` : shortDigest(node.id, 15);
+      digestText.textContent = node.latestVerdict
+        ? `Lean: ${node.latestVerdict}`
+        : node.subtitle ? titleCase(node.subtitle).slice(0, 30) : shortDigest(node.id, 15);
       group.append(typeText, labelText, digestText);
       group.addEventListener("click", () => selectGraphNode(node));
       group.addEventListener("keydown", (event) => {
@@ -533,7 +638,11 @@
       replace(dom["execution-lane"], item);
       return;
     }
+    const actions = new Map(
+      (state.snapshot.actions || []).map((action) => [action.action_digest, action]),
+    );
     replace(dom["execution-lane"], ...events.map((event) => {
+      const action = actionForEvent(event, actions);
       const item = element("li", "timeline-entry");
       item.dataset.tone = eventTone(event);
       item.dataset.eventCursor = String(event.cursor);
@@ -542,8 +651,14 @@
       button.type = "button";
       button.append(
         element("time", "", `cursor ${event.cursor}`),
-        element("strong", "", titleCase(event.event_type)),
-        element("p", "", event.action_digests && event.action_digests.length ? shortDigest(event.action_digests[0], 16) : shortDigest(event.record.record_id, 16))
+        element("strong", "", action ? actionLabel(action) : titleCase(event.event_type)),
+        element(
+          "p",
+          "",
+          action
+            ? `${titleCase(event.event_type)} · ${titleCase(action.action_kind)}`
+            : shortDigest(event.record.record_id, 16)
+        )
       );
       button.addEventListener("click", () => select({ type: "event", value: event }));
       item.append(button);
@@ -561,6 +676,13 @@
       list.append(element("dt", "", titleCase(key)), element("dd", "", value === null || value === undefined ? "—" : String(value)));
     });
     return list;
+  }
+
+  function renderResearchReadiness() {
+    const readiness = latestRootResearchReadiness(state.snapshot);
+    dom["research-readiness-badge"].textContent = readiness.label;
+    dom["research-readiness-badge"].className = `badge badge-${readiness.tone}`;
+    dom["research-readiness-detail"].textContent = readiness.detail;
   }
 
   function renderDossier() {
@@ -627,7 +749,9 @@
 
   function renderDetails(selection) {
     const value = selection.value || {};
-    const heading = value.display_label || value.kind || value.action_kind || value.event_type || value.status || "Selection details";
+    const heading = selection.type === "artifact"
+      ? artifactLabel(value)
+      : value.display_label || value.kind || value.action_kind || value.event_type || value.status || "Selection details";
     dom["inspector-kicker"].textContent = titleCase(selection.type);
     dom["inspector-heading"].textContent = titleCase(heading);
     const header = element("div", "detail-header");
@@ -641,6 +765,30 @@
       .slice(0, 14)
       .map(([key, item]) => [key, digestPattern.test(String(item)) ? shortDigest(String(item), 18) : item]);
     const children = [header, keyValueGrid(scalarEntries)];
+    const provenanceEntries = artifactProvenanceEntries(value)
+      .map(([key, item]) => [key, digestPattern.test(String(item)) ? shortDigest(String(item), 18) : item]);
+    if (provenanceEntries.length) {
+      const section = element("section", "detail-section");
+      section.append(
+        element("h4", "", "Artifact provenance"),
+        keyValueGrid(provenanceEntries, "detail-grid provenance-grid")
+      );
+      children.push(section);
+    }
+    if (Array.isArray(value.parent_artifact_digests) && value.parent_artifact_digests.length) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Artifact parents"));
+      const list = element("div", "digest-list");
+      value.parent_artifact_digests.forEach((digest) => {
+        const button = element("button", "digest-link");
+        button.type = "button";
+        button.append(element("span", "", shortDigest(digest, 22)), element("b", "", "inspect"));
+        button.addEventListener("click", () => selectGraphNode(state.graphById.get(digest)));
+        list.append(button);
+      });
+      section.append(list);
+      children.push(section);
+    }
     const digestValues = [];
     Object.entries(value).forEach(([key, item]) => {
       if (key === "payload_digest" && digestPattern.test(item)) digestValues.push([item, key]);
