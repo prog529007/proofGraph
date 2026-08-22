@@ -28,10 +28,18 @@ SUPPORT_PATHS = tuple(
     f"ProofGraphSpiderUniversal/CheckedSupport{index}.lean"
     for index in range(4)
 )
+RUNTIME_ALLOWED_AXIOMS = ("Classical.choice", "Quot.sound", "propext")
 
 
 class _Fixture:
-    def __init__(self, root: Path, *, assembly: bool) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        assembly: bool,
+        allowed_axioms: tuple[str, ...] = (),
+        reported_axioms: tuple[str, ...] = (),
+    ) -> None:
         self.root = root
         self.candidate = b"theorem target : True := True.intro\n"
         self.audit = v5_lean.build_deterministic_lean_audit_source(
@@ -52,6 +60,12 @@ class _Fixture:
         }
 
         expected_paths = tuple(sorted(self.sources))
+        axiom_report = (
+            f"'{THEOREM}' depends on axioms: "
+            f"[{',\n '.join(reported_axioms)}]"
+            if reported_axioms
+            else f"'{THEOREM}' does not depend on any axioms"
+        )
         script = (
             "from pathlib import Path\n"
             f"expected = {expected_paths!r}\n"
@@ -61,7 +75,7 @@ class _Fixture:
             f"{v5_lean.V5_LEAN_ROOT_SOURCE_PATH!r}).read_bytes() == "
             f"{self.root_source!r}\n"
             f"print({v5_lean.LEAN_EXACT_TYPE_AUDIT_MARKER!r})\n"
-            f"print(\"'{THEOREM}' does not depend on any axioms\")\n"
+            f"print({axiom_report!r})\n"
         ).encode()
         base_files = {
             "fake_lean.py": script,
@@ -87,6 +101,7 @@ class _Fixture:
             toolchain_digest=v5_lean.resolved_lean_toolchain_digest(command),
             command=command,
             command_digest=lean_command_digest(command),
+            allowed_axioms=allowed_axioms,
         )
         support_paths = SUPPORT_PATHS if assembly else ()
         self.goal = v5_lean.V5LeanGoal(
@@ -297,6 +312,41 @@ class V5LeanGoalContractTests(unittest.TestCase):
 
 
 class V5LeanExecutionTests(unittest.TestCase):
+    def test_allowed_axiom_surface_passes_but_custom_axiom_is_partial(self) -> None:
+        cases = (
+            (
+                "runtime allowlist",
+                RUNTIME_ALLOWED_AXIOMS,
+                ResearchCheckVerdict.VALID_CANDIDATE,
+                ("v5-lean-goal-exact-pass",),
+            ),
+            (
+                "unallowed custom axiom",
+                (*RUNTIME_ALLOWED_AXIOMS, "Synthetic.custom"),
+                ResearchCheckVerdict.INCONCLUSIVE,
+                ("v5-lean-goal-partial",),
+            ),
+        )
+        for label, reported_axioms, verdict, reasons in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                fixture = _Fixture(
+                    Path(tmp),
+                    assembly=False,
+                    allowed_axioms=RUNTIME_ALLOWED_AXIOMS,
+                    reported_axioms=reported_axioms,
+                )
+                ticks = iter((1_000_000_000, 1_005_000_000))
+                attempt = v5_lean.V5DeterministicLeanAttemptExecutor(
+                    fixture.store,
+                    monotonic_ns=ticks.__next__,
+                    peak_memory_bytes=lambda: 1_024,
+                ).execute(fixture.action, fixture.resolved)
+
+                self.assertIsNotNone(attempt.check_result)
+                assert attempt.check_result is not None
+                self.assertIs(attempt.check_result.verdict, verdict)
+                self.assertEqual(attempt.check_result.reason_codes, reasons)
+
     def test_fake_multimodule_command_runs_and_replays_from_cas(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = _Fixture(Path(tmp), assembly=True)

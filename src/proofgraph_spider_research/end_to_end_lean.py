@@ -1343,10 +1343,14 @@ def _audit_facts(
         stderr_text = stderr.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         return _AuditFacts((), (), escape_tokens)
-    lines = tuple(
-        _lean_audit_message(goal, line)
-        for line in (*stdout_text.splitlines(), *stderr_text.splitlines())
+    line_groups = tuple(
+        tuple(
+            _lean_audit_message(goal, line)
+            for line in stream.splitlines()
+        )
+        for stream in (stdout_text, stderr_text)
     )
+    lines = tuple(line for group in line_groups for line in group)
     type_markers = sum(
         line == LEAN_EXACT_TYPE_AUDIT_MARKER for line in lines
     )
@@ -1354,32 +1358,36 @@ def _audit_facts(
         (goal.expected_rendered_type,) if type_markers == 1 else ()
     )
     no_axioms = _NO_AXIOMS_TEMPLATE.format(theorem=goal.theorem_name)
+    # Lake wraps long `#print axioms` surfaces onto space-indented lines.
     depends = re.compile(
-        rf"\A'{re.escape(goal.theorem_name)}' depends on axioms: "
-        r"\[([^\]\r\n]*)\]\Z"
+        rf"(?:\A|\n)'{re.escape(goal.theorem_name)}' depends on axioms: "
+        r"\[([^\]\r\n]*(?:\n [^\]\r\n]*)*)\](?=\n|\Z)"
     )
-    surfaces: list[tuple[str, ...]] = []
-    for line in lines:
-        if line == no_axioms:
-            surfaces.append(())
-            continue
-        match = depends.fullmatch(line)
-        if match is None:
-            continue
-        items = tuple(
-            item.strip()
-            for item in match.group(1).split(",")
-            if item.strip()
-        )
-        if (
-            all(_LEAN_NAME.fullmatch(item) is not None for item in items)
-            and len(items) == len(set(items))
-            and len(items) <= LEAN_MAX_AXIOMS
-        ):
-            surfaces.append(tuple(sorted(items)))
-        if len(surfaces) > LEAN_MAX_SURFACES:
-            surfaces = []
+    surfaces: list[tuple[str, ...]] = [
+        () for line in lines if line == no_axioms
+    ]
+    too_many_surfaces = len(surfaces) > LEAN_MAX_SURFACES
+    for group in line_groups:
+        if too_many_surfaces:
             break
+        stream = "\n".join(group)
+        for match in depends.finditer(stream):
+            items = tuple(
+                item.strip()
+                for item in match.group(1).split(",")
+                if item.strip()
+            )
+            if (
+                all(_LEAN_NAME.fullmatch(item) is not None for item in items)
+                and len(items) == len(set(items))
+                and len(items) <= LEAN_MAX_AXIOMS
+            ):
+                surfaces.append(tuple(sorted(items)))
+            if len(surfaces) > LEAN_MAX_SURFACES:
+                too_many_surfaces = True
+                break
+    if too_many_surfaces:
+        surfaces = []
     axiom_surfaces = tuple(surfaces)
     if len(theorem_types) != len(axiom_surfaces):
         theorem_types = ()

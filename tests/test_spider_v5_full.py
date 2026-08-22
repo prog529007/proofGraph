@@ -39,6 +39,7 @@ from proofgraph_spider_research.end_to_end_v5_fakes import (
 )
 from proofgraph_spider_research.end_to_end_v5_lean import (
     V5DeterministicLeanAttemptExecutor,
+    V5LeanGoal,
     V5_LEAN_CHECK_ACTION_KIND,
     V5_LEAN_ROOT_SOURCE_PATH,
     resolved_lean_toolchain_digest,
@@ -57,6 +58,7 @@ from proofgraph_spider_research.sweep import exact_six_arm_edge_layer
 
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_ALLOWED_AXIOMS = ("Classical.choice", "Quot.sound", "propext")
 
 
 class _Crash(BaseException):
@@ -117,7 +119,8 @@ class SpiderV5FullCampaignTests(unittest.TestCase):
             "audit = Path('lean', *audit_module.split('.')).with_suffix('.lean')\n"
             "theorem = next(line.split()[-1] for line in audit.read_text().splitlines() if line.startswith('#print axioms '))\n"
             f"print({LEAN_EXACT_TYPE_AUDIT_MARKER!r})\n"
-            "print(chr(39) + theorem + chr(39) + ' does not depend on any axioms')\n"
+            "print(chr(39) + theorem + chr(39) + "
+            f"' depends on axioms: [{',\\n '.join(RUNTIME_ALLOWED_AXIOMS)}]')\n"
         ).encode("utf-8")
 
     def _prepare(
@@ -148,6 +151,7 @@ class SpiderV5FullCampaignTests(unittest.TestCase):
             command=command,
             command_digest=lean_command_digest(command),
             toolchain_digest=resolved_lean_toolchain_digest(command),
+            allowed_axioms=RUNTIME_ALLOWED_AXIOMS,
             max_wall_time_ms=10_000,
             max_peak_memory_bytes=512 * 1024 * 1024,
         )
@@ -241,6 +245,20 @@ class SpiderV5FullCampaignTests(unittest.TestCase):
                 CheckedLeanModuleManifest.from_bytes(store.get(digest))
                 for digest in cursors[-1].completed_receipt_digests
             ]
+            assembly_receipt = CheckedLeanModuleManifest.from_bytes(
+                store.get(cursors[-1].assembly_receipt_digest)  # type: ignore[arg-type]
+            )
+            checked_goals = tuple(
+                V5LeanGoal.from_bytes(store.get(receipt.v5_goal_payload_digest))
+                for receipt in (*receipts, assembly_receipt)
+            )
+            self.assertTrue(checked_goals)
+            self.assertTrue(
+                all(
+                    goal.lean_goal.allowed_axioms == RUNTIME_ALLOWED_AXIOMS
+                    for goal in checked_goals
+                )
+            )
             self.assertEqual(
                 tuple(item.obligation_spec_digest for item in receipts[1:]),
                 tuple(item.payload_digest for item in FOUR_TWOS_V5_LEAF_SPECS),

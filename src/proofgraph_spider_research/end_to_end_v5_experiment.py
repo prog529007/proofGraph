@@ -528,6 +528,7 @@ class SpiderV5Adapter(v4.SpiderEndToEndAdapter):
             toolchain_digest=runtime.toolchain_digest,
             command=runtime.command,
             command_digest=lean_command_digest(runtime.command),
+            allowed_axioms=runtime.allowed_axioms,
         )
         root = build_v5_lean_root_source(inner_stub)
         ordered_supports = tuple(sorted(supports))
