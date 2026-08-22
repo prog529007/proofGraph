@@ -7,6 +7,10 @@
   const MIN_GRAPH_SCALE = 0.04;
   const MAX_GRAPH_SCALE = 20;
   const PAN_THRESHOLD_PX = 3;
+  const LEAN_CHECK_ACTION_KINDS = new Set([
+    "lean-check-four-twos",
+    "lean-check-four-twos-v5-module"
+  ]);
   const digestPattern = /^sha256:[0-9a-f]{64}$/;
 
   const dom = Object.fromEntries([
@@ -81,6 +85,45 @@
     return String(value || "unknown")
       .replace(/[_-]+/g, " ")
       .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  }
+
+  function actionLabel(action) {
+    if (!action) return "Unknown action";
+    const detailed = action.strategy_id || action.node_id || action.action_kind;
+    return titleCase(detailed).replace(/\s+V\d+$/i, "");
+  }
+
+  function claimLabel(claim) {
+    const kind = String(claim && claim.kind || "Claim");
+    if (!kind.startsWith("lemma_obligation:")) return kind;
+    const summary = kind.slice(kind.indexOf(":") + 1).trim();
+    const lower = summary.toLowerCase();
+    if (lower.includes("exceptional fourtwos cases")) return `Finite handoff · ${summary}`;
+    if (lower.includes("reduce to four parity leaves")) return `Stable range · ${summary}`;
+    const parity = summary.includes("2*k+1") ? "Odd" : summary.includes("2*k") ? "Even" : "";
+    const subject = lower.includes("vertex labels")
+      ? "labels"
+      : lower.includes("edge differences") ? "differences" : "obligation";
+    return parity ? `${parity} ${subject} · ${summary}` : summary;
+  }
+
+  function isLeanCheckAssessment(assessment, actions) {
+    const action = actions.get(assessment.action_digest);
+    return Boolean(action && LEAN_CHECK_ACTION_KINDS.has(action.action_kind));
+  }
+
+  function leanAssessmentVerdict(assessment, checks) {
+    if (!assessment || !assessment.check_result_digest) return null;
+    const check = checks.get(assessment.check_result_digest);
+    if (!check) return null;
+    if (check.verdict === "valid_candidate") return "pass";
+    const reasons = check.reason_codes || [];
+    const diagnostic = String(assessment.diagnostic || "");
+    if (
+      reasons.some((reason) => /compile[-_ ]?error/i.test(String(reason)))
+      || /compile[-_ ]?error|compil(?:e|ation) failed/i.test(diagnostic)
+    ) return "compile error";
+    return titleCase(check.verdict);
   }
 
   function replace(node, ...children) {
@@ -196,7 +239,7 @@
       return;
     }
     const action = (snapshot.actions || []).find((item) => item.action_digest === active.action_digest);
-    button.textContent = action ? `${titleCase(action.action_kind)} · ${shortDigest(action.action_digest)}` : shortDigest(active.action_digest);
+    button.textContent = action ? `${actionLabel(action)} · ${shortDigest(action.action_digest)}` : shortDigest(active.action_digest);
     button.disabled = false;
     button.onclick = () => select({ type: "attempt", value: active });
   }
@@ -266,7 +309,10 @@
       button.setAttribute("aria-current", state.selected && state.selected.value === action ? "true" : "false");
       button.append(element("span", "candidate-rank", `#${action.candidate_rank + 1}`));
       const main = element("span", "frontier-main");
-      main.append(element("strong", "", titleCase(action.action_kind)), element("small", "", shortDigest(action.action_digest, 16)));
+      main.append(
+        element("strong", "", actionLabel(action)),
+        element("small", "", `${titleCase(action.action_kind)} · ${shortDigest(action.action_digest, 16)}`)
+      );
       button.append(main, element("span", "selection-tag", action.selected ? "selected" : "candidate"));
       button.addEventListener("click", () => select({ type: "action", value: action }));
       return button;
@@ -287,6 +333,26 @@
     const artifactPayloads = new Map(
       (snapshot.artifacts || []).map((artifact) => [artifact.artifact_digest, artifact.payload_digest]),
     );
+    const actions = new Map(
+      (snapshot.actions || []).map((action) => [action.action_digest, action]),
+    );
+    const checks = new Map(
+      (snapshot.checks || []).map((check) => [check.check_result_digest, check]),
+    );
+    const latestByClaim = new Map();
+    const latestLeanByClaim = new Map();
+    (snapshot.assessments || []).forEach((assessment) => {
+      const action = actions.get(assessment.action_digest);
+      const ordinal = action ? action.decision_ordinal : -1;
+      const prior = latestByClaim.get(assessment.subject_claim_digest);
+      if (!prior || ordinal >= prior.ordinal) latestByClaim.set(assessment.subject_claim_digest, { assessment, ordinal });
+      if (isLeanCheckAssessment(assessment, actions)) {
+        const priorLean = latestLeanByClaim.get(assessment.subject_claim_digest);
+        if (!priorLean || ordinal >= priorLean.ordinal) {
+          latestLeanByClaim.set(assessment.subject_claim_digest, { assessment, ordinal });
+        }
+      }
+    });
     const add = (node) => {
       if (!node.id || ids.has(node.id)) return;
       ids.add(node.id);
@@ -294,7 +360,28 @@
     };
 
     add({ id: snapshot.root_question_digest, kind: "question", label: "Root research question", status: activeAttempt() ? "active" : "neutral", value: snapshot });
-    (snapshot.claims || []).forEach((value) => add({ id: value.claim_digest, kind: "claim", label: value.kind, status: "neutral", value, previewDigest: artifactPayloads.get(value.statement_artifact_digest) }));
+    (snapshot.claims || []).forEach((claim) => {
+      const latest = latestByClaim.get(claim.claim_digest)?.assessment || null;
+      const latestLean = latestLeanByClaim.get(claim.claim_digest)?.assessment || null;
+      const verdict = leanAssessmentVerdict(latestLean, checks);
+      const displayLabel = claimLabel(claim);
+      const value = {
+        ...claim,
+        display_label: displayLabel,
+        latest_lean_verdict: verdict || "not checked",
+        latest_lean_diagnostic: latestLean ? latestLean.diagnostic || "" : "",
+        latest_assessment_digest: latest ? latest.assessment_digest : "",
+      };
+      add({
+        id: claim.claim_digest,
+        kind: "claim",
+        label: displayLabel,
+        status: latest ? assessmentStatus(latest.kind) : "neutral",
+        value,
+        latestVerdict: verdict,
+        previewDigest: artifactPayloads.get(claim.statement_artifact_digest),
+      });
+    });
     (snapshot.edges || []).forEach((value) => add({ id: value.edge_digest, kind: "evidence", label: value.kind, status: "neutral", value }));
     (snapshot.artifacts || []).forEach((value) => add({ id: value.artifact_digest, kind: "artifact", label: value.kind, status: "neutral", value, previewDigest: value.payload_digest }));
     (snapshot.assessments || []).forEach((value) => add({ id: value.assessment_digest, kind: "assessment", label: value.kind, status: assessmentStatus(value.kind), value }));
@@ -400,7 +487,7 @@
       const labelText = svgElement("text", { class: "node-label", x: 22, y: 34 });
       labelText.textContent = titleCase(node.label).slice(0, 23);
       const digestText = svgElement("text", { class: "node-digest", x: 22, y: 49 });
-      digestText.textContent = shortDigest(node.id, 15);
+      digestText.textContent = node.latestVerdict ? `Lean: ${node.latestVerdict}` : shortDigest(node.id, 15);
       group.append(typeText, labelText, digestText);
       group.addEventListener("click", () => selectGraphNode(node));
       group.addEventListener("keydown", (event) => {
@@ -529,12 +616,13 @@
 
   function renderDetails(selection) {
     const value = selection.value || {};
+    const heading = value.display_label || value.kind || value.action_kind || value.event_type || value.status || "Selection details";
     dom["inspector-kicker"].textContent = titleCase(selection.type);
-    dom["inspector-heading"].textContent = titleCase(value.kind || value.action_kind || value.event_type || value.status || "Selection details");
+    dom["inspector-heading"].textContent = titleCase(heading);
     const header = element("div", "detail-header");
     header.append(badge(titleCase(selection.type), value.verdict === "invalid_candidate" ? "invalid" : "neutral"));
     const identity = selection.graphId || value.action_digest || value.check_digest || value.payload_digest || value.record_id || value.assessment_digest || value.artifact_digest || value.claim_digest || value.edge_digest;
-    header.append(element("h3", "", titleCase(value.kind || value.action_kind || value.event_type || value.status || "Observed record")));
+    header.append(element("h3", "", titleCase(heading)));
     if (identity) header.append(element("span", "detail-digest", identity));
 
     const scalarEntries = Object.entries(value)

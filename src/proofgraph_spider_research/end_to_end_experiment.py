@@ -534,11 +534,13 @@ def _rebind_search_action(
     config: SingleSpiderExperimentConfig,
     frontier_digest: str,
     plan_payload_digest: str,
+    *,
+    adapter_id: str = END_TO_END_ADAPTER_ID,
 ) -> ProposedResearchAction:
     base = _proposal(config, frontier_digest, plan_payload_digest)
     binding = ResearchActionBinding(
         node_envelope_digest=base.binding.node_envelope_digest,
-        adapter_id=END_TO_END_ADAPTER_ID,
+        adapter_id=adapter_id,
         action_kind=base.binding.action_kind,
         strategy_id=base.binding.strategy_id,
         worker_identity_digest=base.binding.worker_identity_digest,
@@ -650,7 +652,7 @@ class SpiderEndToEndAdapter:
             CANONICAL_RETAINED_SOURCE_MANIFEST
         ),
     ) -> None:
-        if type(config) is not SpiderEndToEndExperimentConfig:
+        if not isinstance(config, SpiderEndToEndExperimentConfig):
             _fail("end-to-end adapter config has wrong type")
         if type(plan) is not SpiderFrontierPlan:
             _fail("end-to-end adapter plan has wrong type")
@@ -760,6 +762,7 @@ class SpiderEndToEndAdapter:
                     config,
                     state.frontier_digest,
                     self.plan.payload_digest,
+                    adapter_id=self.adapter_id,
                 ),
             )
         if cursor.phase == CAMPAIGN_PHASE_SYNTHESIS:
@@ -1698,7 +1701,10 @@ class SpiderEndToEndAdapter:
             _fail("end-to-end search action violated the ordered frontier")
         single = self.configs_by_target[target_digest]
         expected = _rebind_search_action(
-            single, state.frontier_digest, self.plan.payload_digest
+            single,
+            state.frontier_digest,
+            self.plan.payload_digest,
+            adapter_id=self.adapter_id,
         )
         if not _same_action_route(attempt.action, expected):
             _fail("end-to-end search attempt differs from its exact proposal")
