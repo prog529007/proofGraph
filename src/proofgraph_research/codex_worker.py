@@ -2045,7 +2045,7 @@ object required by the schema.
                 continue
             if len(raw_line) > self.config.max_event_bytes:
                 raise ValueError("event exceeds its byte cap")
-            event = self._strict_json_object(raw_line, "event")
+            event = self._strict_event_object(raw_line)
             if type(event.get("type")) is not str:
                 raise ValueError("event type is missing")
             events.append(event)
@@ -2106,6 +2106,78 @@ object required by the schema.
             output_tokens=token_fields["output_tokens"],
             reasoning_output_tokens=token_fields["reasoning_output_tokens"],
         )
+
+    @staticmethod
+    def _strict_event_object(payload: bytes) -> dict[str, Any]:
+        """Decode one Codex JSONL event with one CLI compatibility exception.
+
+        Current Codex CLI hosted-search items contain both the normal item id and
+        the search execution id under the JSON key ``id``.  Retain the first id,
+        which is the stable identity shared by item.started and item.completed.
+        All other duplicate keys remain invalid, including duplicate ids on
+        non-search tools and duplicates anywhere outside the top-level item.
+        """
+
+        text = payload.decode("utf-8", errors="strict")
+
+        class ObjectPairs(list):
+            pass
+
+        def reject_number(value: str) -> Any:
+            raise ValueError(f"unsupported event number {value!r}")
+
+        decoded = json.loads(
+            text,
+            object_pairs_hook=ObjectPairs,
+            parse_float=reject_number,
+            parse_constant=reject_number,
+        )
+        if type(decoded) is not ObjectPairs:
+            raise ValueError("event must be an object")
+
+        accepted_search_duplicate = False
+
+        def materialize(value: Any, path: tuple[str, ...]) -> Any:
+            nonlocal accepted_search_duplicate
+            if type(value) is ObjectPairs:
+                counts: dict[str, int] = {}
+                for key, _ in value:
+                    counts[key] = counts.get(key, 0) + 1
+                duplicates = {key for key, count in counts.items() if count > 1}
+                id_values = [item for key, item in value if key == "id"]
+                type_values = [item for key, item in value if key == "type"]
+                allow_search_ids = (
+                    path == ("item",)
+                    and duplicates == {"id"}
+                    and len(id_values) == 2
+                    and all(type(item) is str and item for item in id_values)
+                    and id_values[0] != id_values[1]
+                    and type_values == ["web_search"]
+                )
+                if duplicates and not allow_search_ids:
+                    raise ValueError("duplicate event key")
+                if allow_search_ids:
+                    accepted_search_duplicate = True
+
+                result: dict[str, Any] = {}
+                for key, item in value:
+                    if key in result:
+                        # The only possible duplicate here is the hosted-search
+                        # execution id; preserve the first, stable item id.
+                        continue
+                    result[key] = materialize(item, path + (key,))
+                return result
+            if type(value) is list:
+                return [materialize(item, path + ("[]",)) for item in value]
+            return value
+
+        event = materialize(decoded, ())
+        if accepted_search_duplicate and event.get("type") not in {
+            "item.started",
+            "item.completed",
+        }:
+            raise ValueError("duplicate web-search ids outside an item event")
+        return event
 
     @staticmethod
     def _strict_json_object(payload: bytes, label: str) -> dict[str, Any]:

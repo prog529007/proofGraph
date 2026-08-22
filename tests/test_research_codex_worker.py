@@ -249,6 +249,46 @@ elif scenario == "input_tamper":
     target.write_bytes(b"tampered")
     emit_success_events()
     write_manifest()
+elif scenario == "duplicate_web_search_id":
+    print(json.dumps({"type": "thread.started", "thread_id": "fake-thread"}), flush=True)
+    print(json.dumps({"type": "turn.started"}), flush=True)
+    print(
+        '{"type":"item.started","item":{"id":"item-1",'
+        '"type":"web_search","id":"exec-1","query":"",'
+        '"action":{"type":"other"}}}',
+        flush=True,
+    )
+    print(
+        '{"type":"item.completed","item":{"id":"item-1",'
+        '"type":"web_search","id":"exec-1","query":"",'
+        '"action":{"type":"other"}}}',
+        flush=True,
+    )
+    print(
+        json.dumps(
+            {
+                "type": "turn.completed",
+                "usage": {
+                    "input_tokens": 17,
+                    "cached_input_tokens": 3,
+                    "output_tokens": 11,
+                    "reasoning_output_tokens": 5,
+                },
+            }
+        ),
+        flush=True,
+    )
+    write_manifest()
+elif scenario == "duplicate_command_id":
+    print(json.dumps({"type": "thread.started", "thread_id": "fake-thread"}), flush=True)
+    print(json.dumps({"type": "turn.started"}), flush=True)
+    print(
+        '{"type":"item.started","item":{"id":"item-1",'
+        '"type":"command_execution","id":"exec-1"}}',
+        flush=True,
+    )
+    print(json.dumps({"type": "turn.completed"}), flush=True)
+    write_manifest()
 elif scenario == "tool_violation":
     emit_success_events(web_count=1)
     write_manifest()
@@ -608,6 +648,54 @@ class CodexWorkerTests(unittest.TestCase):
         )
         self.assertEqual(over_budget.telemetry.status, "tool_policy_violated")
         self.assertEqual(over_budget.telemetry.network_requests, 2)
+
+    def test_current_web_search_duplicate_id_shape_is_narrowly_accepted(self) -> None:
+        worker = CodexCliResearchWorker(
+            self.config(internet_access=True),
+            environment={},
+        )
+        web = worker.run(
+            self.envelope(
+                "duplicate_web_search_id",
+                tools=(CODEX_WEB_SEARCH_TOOL,),
+                internet_access=True,
+                max_network_requests=1,
+            ),
+            self.inputs,
+        )
+
+        self.assertTrue(web.succeeded, web.telemetry)
+        self.assertEqual(web.telemetry.tool_calls, 1)
+        self.assertEqual(web.telemetry.network_requests, 1)
+
+        command = worker.run(
+            self.envelope(
+                "duplicate_command_id",
+                internet_access=True,
+                max_network_requests=1,
+            ),
+            self.inputs,
+        )
+        self.assertEqual(command.telemetry.status, "invalid_events")
+        self.assertEqual(command.outputs, ())
+
+        for malformed in (
+            b'{"type":"item.started","item":{"id":"same",'
+            b'"type":"web_search","id":"same"}}',
+            b'{"type":"item.started","item":{"id":"item-1",'
+            b'"type":"web_search","id":"exec-1","query":"",'
+            b'"query":"again"}}',
+            b'{"type":"item.started","type":"item.completed"}',
+        ):
+            with self.subTest(malformed=malformed):
+                with self.assertRaisesRegex(ValueError, "duplicate event key"):
+                    worker._strict_event_object(malformed)
+
+        with self.assertRaisesRegex(ValueError, "duplicate manifest key"):
+            worker._strict_json_object(
+                b'{"status":"completed","status":"completed"}',
+                "manifest",
+            )
 
     def test_bubblewrap_command_exposes_only_explicit_roots_and_scratch(self) -> None:
         bwrap = Path(shutil.which("bwrap") or "").resolve(strict=True)
