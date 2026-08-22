@@ -8,6 +8,8 @@
   const MAX_GRAPH_SCALE = 20;
   const PAN_THRESHOLD_PX = 3;
   const LEAN_CHECK_ACTION_KINDS = new Set([
+    "check-cubic3dc-lean-assembly",
+    "check-cubic3dc-lean-leaf",
     "lean-check-four-twos",
     "lean-check-four-twos-v5-module"
   ]);
@@ -124,6 +126,20 @@
       || /compile[-_ ]?error|compil(?:e|ation) failed/i.test(diagnostic)
     ) return "compile error";
     return titleCase(check.verdict);
+  }
+
+  function latestAssessmentsBySubject(assessments, actions, predicate = () => true) {
+    const latest = new Map();
+    (assessments || []).forEach((assessment) => {
+      if (!predicate(assessment)) return;
+      const action = actions.get(assessment.action_digest);
+      const ordinal = action ? action.decision_ordinal : -1;
+      const prior = latest.get(assessment.subject_claim_digest);
+      if (!prior || ordinal >= prior.ordinal) {
+        latest.set(assessment.subject_claim_digest, { assessment, ordinal });
+      }
+    });
+    return latest;
   }
 
   function replace(node, ...children) {
@@ -339,20 +355,12 @@
     const checks = new Map(
       (snapshot.checks || []).map((check) => [check.check_result_digest, check]),
     );
-    const latestByClaim = new Map();
-    const latestLeanByClaim = new Map();
-    (snapshot.assessments || []).forEach((assessment) => {
-      const action = actions.get(assessment.action_digest);
-      const ordinal = action ? action.decision_ordinal : -1;
-      const prior = latestByClaim.get(assessment.subject_claim_digest);
-      if (!prior || ordinal >= prior.ordinal) latestByClaim.set(assessment.subject_claim_digest, { assessment, ordinal });
-      if (isLeanCheckAssessment(assessment, actions)) {
-        const priorLean = latestLeanByClaim.get(assessment.subject_claim_digest);
-        if (!priorLean || ordinal >= priorLean.ordinal) {
-          latestLeanByClaim.set(assessment.subject_claim_digest, { assessment, ordinal });
-        }
-      }
-    });
+    const latestByClaim = latestAssessmentsBySubject(snapshot.assessments, actions);
+    const latestLeanByClaim = latestAssessmentsBySubject(
+      snapshot.assessments,
+      actions,
+      (assessment) => isLeanCheckAssessment(assessment, actions),
+    );
     const add = (node) => {
       if (!node.id || ids.has(node.id)) return;
       ids.add(node.id);
@@ -589,7 +597,10 @@
     (snapshot.checks || []).forEach((check) => {
       if (check.verdict !== "valid_candidate") blockers.push([titleCase(check.verdict), (check.reason_codes || []).join(", ")]);
     });
-    (snapshot.assessments || []).forEach((assessment) => {
+    const actions = new Map(
+      (snapshot.actions || []).map((action) => [action.action_digest, action]),
+    );
+    latestAssessmentsBySubject(snapshot.assessments, actions).forEach(({ assessment }) => {
       if (["inconclusive", "rejected", "refuted_by_checked_counterexample"].includes(assessment.kind)) blockers.push([titleCase(assessment.kind), assessment.diagnostic || shortDigest(assessment.assessment_digest)]);
     });
     dom["blocker-count"].textContent = String(blockers.length);

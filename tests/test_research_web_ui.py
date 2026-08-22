@@ -287,10 +287,13 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         ):
             self.assertIn(graph_navigation_contract, script_body)
         for v5_semantic_contract in (
+            b'"check-cubic3dc-lean-assembly"',
+            b'"check-cubic3dc-lean-leaf"',
             b'"lean-check-four-twos"',
             b'"lean-check-four-twos-v5-module"',
             b"isLeanCheckAssessment(assessment, actions)",
             b"leanAssessmentVerdict(latestLean, checks)",
+            b"latestAssessmentsBySubject(snapshot.assessments, actions)",
             b"const displayLabel = claimLabel(claim)",
             b"label: displayLabel",
             b"const heading = value.display_label || value.kind",
@@ -336,16 +339,19 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                     "-e",
                     "\n".join(
                         (
-                            'const LEAN_CHECK_ACTION_KINDS = new Set(["lean-check-four-twos", "lean-check-four-twos-v5-module"]);',
+                            'const LEAN_CHECK_ACTION_KINDS = new Set(["check-cubic3dc-lean-assembly", "check-cubic3dc-lean-leaf", "lean-check-four-twos", "lean-check-four-twos-v5-module"]);',
                             helpers,
-                            'const actions = new Map([["codex", {action_kind: "formalize-four-twos-v5-obligation"}], ["v4", {action_kind: "lean-check-four-twos"}], ["v5", {action_kind: "lean-check-four-twos-v5-module"}]]);',
+                            'const actions = new Map([["codex", {action_kind: "formalize-four-twos-v5-obligation", decision_ordinal: 0}], ["v4", {action_kind: "lean-check-four-twos", decision_ordinal: 1}], ["v5", {action_kind: "lean-check-four-twos-v5-module", decision_ordinal: 2}], ["cubicLeaf", {action_kind: "check-cubic3dc-lean-leaf", decision_ordinal: 3}], ["cubicAssembly", {action_kind: "check-cubic3dc-lean-assembly", decision_ordinal: 4}], ["latest", {action_kind: "research", decision_ordinal: 5}]]);',
                             'const checks = new Map([["ok", {verdict: "valid_candidate", reason_codes: []}], ["bad", {verdict: "inconclusive", reason_codes: ["lean-compile_error"]}]]);',
                             'const nonLean = {action_digest: "codex", check_result_digest: "ok", diagnostic: "valid research output"};',
+                            'const assessments = [{subject_claim_digest: "superseded", action_digest: "latest", kind: "empirically_supported"}, {subject_claim_digest: "superseded", action_digest: "codex", kind: "inconclusive"}, {subject_claim_digest: "current-inconclusive", action_digest: "latest", kind: "inconclusive"}, {subject_claim_digest: "current-rejected", action_digest: "v5", kind: "rejected"}, {subject_claim_digest: "current-refuted", action_digest: "cubicAssembly", kind: "refuted_by_checked_counterexample"}];',
+                            'const latestKinds = Array.from(latestAssessmentsBySubject(assessments, actions).values(), ({assessment}) => assessment.kind);',
+                            'const blockerKinds = latestKinds.filter((kind) => ["inconclusive", "rejected", "refuted_by_checked_counterexample"].includes(kind));',
                             'const even = claimLabel({kind: "lemma_obligation: Vertex labels form the exact canonical permutation for L = 2*k with k >= 3."});',
                             'const odd = claimLabel({kind: "lemma_obligation: Vertex labels form the exact canonical permutation for L = 2*k+1 with k >= 3."});',
                             'const finite = claimLabel({kind: "lemma_obligation: Kernel-checked exceptional FourTwos cases at long-arm lengths 2, 3, 4, and 5."});',
                             'const stable = claimLabel({kind: "lemma_obligation: All FourTwos instances with long arm L >= 6 reduce to four parity leaves."});',
-                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), even, odd, finite, stable}));',
+                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable}));',
                         )
                     ),
                 ),
@@ -359,7 +365,22 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             self.assertIsNone(semantics["nonLeanDisplayed"])
             self.assertTrue(semantics["v4Lean"])
             self.assertTrue(semantics["v5Lean"])
+            self.assertTrue(semantics["cubicLeafLean"])
+            self.assertTrue(semantics["cubicAssemblyLean"])
             self.assertEqual(semantics["compileError"], "compile error")
+            self.assertEqual(
+                semantics["latestKinds"],
+                [
+                    "empirically_supported",
+                    "inconclusive",
+                    "rejected",
+                    "refuted_by_checked_counterexample",
+                ],
+            )
+            self.assertEqual(
+                semantics["blockerKinds"],
+                ["inconclusive", "rejected", "refuted_by_checked_counterexample"],
+            )
             self.assertEqual(semantics["even"].split(" · ", 1)[0], "Even labels")
             self.assertEqual(semantics["odd"].split(" · ", 1)[0], "Odd labels")
             self.assertEqual(semantics["finite"].split(" · ", 1)[0], "Finite handoff")
