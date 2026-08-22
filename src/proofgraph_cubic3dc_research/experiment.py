@@ -31,9 +31,9 @@ class Cubic3DCExperimentError(ValueError):
     """The exact cubic 3DC campaign identity or seed graph is malformed."""
 
 
-CUBIC3DC_ADAPTER_ID: Final[str] = "proofgraph.cubic3dc.research.exact-hog-30.v1"
+CUBIC3DC_ADAPTER_ID: Final[str] = "proofgraph.cubic3dc.research.exact-hog-30.v2"
 CUBIC3DC_EXPERIMENT_ID: Final[str] = (
-    "proofgraph.cubic3dc.research.exact-hog-30/1"
+    "proofgraph.cubic3dc.research.exact-hog-30/2"
 )
 CUBIC3DC_DOMAIN_PACK: Final[str] = "proofgraph.cubic3dc@1"
 CUBIC3DC_PLAN_TYPE: Final[str] = "proofgraph.cubic3dc.research/CampaignPlan@1"

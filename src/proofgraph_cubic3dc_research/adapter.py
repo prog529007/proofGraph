@@ -3,9 +3,11 @@
 The adapter is deliberately a small state machine over graph records.  It has
 no private step counter or deployment state: the next stage is reconstructed
 from checked, stage-tagged artifacts already present in ``ResearchStateView``.
-The successful path is exactly three exploration memos, three independently
-checked certificates, three exact Lean leaves, one Lean assembly, one skeptic
-memo, and one final aggregate audit.
+The primary path has three exploration memos with three bound live candidate
+certificates, three byte-identical promoted certificates, three exact Lean
+leaves, one Lean assembly, one structured skeptic report, and one final
+aggregate audit. A deterministic finder may replace promotion for an instance
+only after its live exploration explicitly falls back without a candidate.
 """
 
 from __future__ import annotations
@@ -43,13 +45,16 @@ from .codex import (
 )
 from .components import (
     CERTIFICATE_MEDIA_TYPE,
-    DISCOVER_ACTION_KIND,
     EXPLORE_ACTION_KIND,
+    FIND_FALLBACK_ACTION_KIND,
     FINAL_AUDIT_ACTION_KIND,
     FINAL_AUDIT_REPORT_MEDIA_TYPE,
+    PROMOTE_ACTION_KIND,
+    SKEPTIC_REPORT_MEDIA_TYPE,
     SKEPTIC_ACTION_KIND,
     STAGE_MEMO_MEDIA_TYPE,
-    build_certificate_discovery_action,
+    build_certificate_fallback_action,
+    build_certificate_promotion_action,
     build_final_audit_action,
     build_stage_action,
 )
@@ -78,12 +83,17 @@ from .lean_components import (
 )
 from .wire import (
     CAMPAIGN_SCOPE,
+    STAGE_CERTIFICATE_FALLBACK,
+    STAGE_CERTIFICATE_PROMOTION,
     STAGE_EXPLORATION,
     STAGE_SKEPTIC,
     Cubic3DCFinalAuditReport,
     Cubic3DCFinalAuditRequest,
+    Cubic3DCSkepticReport,
     Cubic3DCStageMemo,
     Cubic3DCStageRequest,
+    SKEPTIC_DISPOSITION_BLOCKED,
+    SKEPTIC_DISPOSITION_CLEAR,
     hog_id_for_scope,
     scope_for_hog_id,
 )
@@ -94,7 +104,10 @@ class Cubic3DCCampaignAdapterError(ValueError):
 
 
 CUBIC3DC_EXPLORATION_ARTIFACT_KIND: Final[str] = (
-    "proofgraph.research/Cubic3DCExplorationMemo@1"
+    "proofgraph.research/Cubic3DCExplorationMemo@2"
+)
+CUBIC3DC_EXPLORATION_CANDIDATE_ARTIFACT_KIND: Final[str] = (
+    "proofgraph.research/Cubic3DCExplorationCandidate@1"
 )
 CUBIC3DC_CERTIFICATE_ARTIFACT_KIND: Final[str] = (
     "proofgraph.research/Cubic3DCCertificate@1"
@@ -111,18 +124,20 @@ CUBIC3DC_LEAN_OBSERVATION_ARTIFACT_KIND: Final[str] = (
 CUBIC3DC_LEAN_RECEIPT_ARTIFACT_KIND: Final[str] = (
     "proofgraph.research/Cubic3DCCheckedLeafReceipt@1"
 )
-CUBIC3DC_SKEPTIC_ARTIFACT_KIND: Final[str] = (
-    "proofgraph.research/Cubic3DCSkepticMemo@1"
+CUBIC3DC_SKEPTIC_REPORT_ARTIFACT_KIND: Final[str] = (
+    "proofgraph.research/Cubic3DCSkepticReport@1"
 )
 CUBIC3DC_FINAL_AUDIT_ARTIFACT_KIND: Final[str] = (
-    "proofgraph.research/Cubic3DCFinalAudit@1"
+    "proofgraph.research/Cubic3DCFinalAudit@2"
 )
 
 STAGE_LEAN_LEAF: Final[str] = "lean-leaf"
 STAGE_LEAN_ASSEMBLY: Final[str] = "lean-assembly"
 STAGE_FINAL_AUDIT: Final[str] = "final-audit"
+STAGE_CHECKED_CERTIFICATE: Final[str] = "checked-certificate"
 
 ROLE_MEMO: Final[str] = "memo"
+ROLE_CANDIDATE: Final[str] = "candidate"
 ROLE_CERTIFICATE: Final[str] = "certificate"
 ROLE_SOURCE: Final[str] = "source"
 ROLE_GOAL: Final[str] = "goal"
@@ -132,7 +147,7 @@ ROLE_REPORT: Final[str] = "report"
 
 _LEAN_SOURCE_MEDIA_TYPE: Final[str] = "text/x-lean; charset=utf-8"
 _FALLBACK_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/deterministic-stage-fallback@1"
+    "proofgraph.cubic3dc.research/deterministic-stage-fallback@2"
 )
 _FINDER_PROFILE: Final[str] = (
     "proofgraph.cubic3dc.research/scipy-milp-finder-source-closure@1"
@@ -198,7 +213,7 @@ def cubic3dc_fallback_stage_body(
     request: Cubic3DCStageRequest,
     resolved_inputs: Mapping[str, bytes],
 ) -> str:
-    """Create an explicit, authority-inert memo after live transport failure."""
+    """Describe an explicit, authority-inert fallback after live failure."""
 
     if type(request) is not Cubic3DCStageRequest or request.stage not in {
         STAGE_EXPLORATION,
@@ -218,10 +233,10 @@ def cubic3dc_fallback_stage_body(
             "mathematical evidence or proof authority."
         )
     return (
-        "The live skeptic boundary did not return a usable memo. This "
+        "The live skeptic boundary did not return a usable report. This "
         "deterministic fallback records the transport failure only. The final "
         "audit must still replay the three ordered checked Lean receipts and "
-        "the passing aggregate observation; this memo grants no authority."
+        "the passing aggregate observation; this report grants no authority."
     )
 
 
@@ -240,7 +255,7 @@ def _same_route(
 
 
 class Cubic3DCResearchCampaignAdapter:
-    """Join live research, runtime discovery, and exact Lean replay end to end."""
+    """Join live research, checked certificates, and exact Lean replay end to end."""
 
     interface_version = "research.domain-adapter/1"
     adapter_id = CUBIC3DC_ADAPTER_ID
@@ -410,6 +425,11 @@ class Cubic3DCResearchCampaignAdapter:
         state: ResearchStateView,
         request: Cubic3DCStageRequest,
     ) -> ProposedResearchAction:
+        result_label = (
+            "structured blocked skeptic report"
+            if request.stage == STAGE_SKEPTIC
+            else "exploration memo"
+        )
         return build_stage_action(
             adapter_id=self.adapter_id,
             frontier_digest=state.frontier_digest,
@@ -418,8 +438,8 @@ class Cubic3DCResearchCampaignAdapter:
                 cubic3dc_fallback_implementation_identity(request.stage)
             ),
             instruction=(
-                "Record the deterministic authority-inert fallback memo after "
-                "the live research boundary failed."
+                "Record the deterministic authority-inert fallback "
+                f"{result_label} after the live research boundary failed."
             ),
         )
 
@@ -435,6 +455,44 @@ class Cubic3DCResearchCampaignAdapter:
                 self.seed.graph_artifacts[house_of_graphs_id].payload_digest,
             ),
         )
+
+    def _exploration_handoff(
+        self,
+        state: ResearchStateView,
+        house_of_graphs_id: int,
+    ) -> tuple[Artifact, Artifact | None]:
+        """Reconstruct the exact memo/candidate handoff retained in the graph."""
+
+        memo_artifact = self._required_artifact(
+            state,
+            stage=STAGE_EXPLORATION,
+            role=ROLE_MEMO,
+            house_of_graphs_id=house_of_graphs_id,
+        )
+        memo = Cubic3DCStageMemo.from_bytes(
+            self.store.get(memo_artifact.payload_digest)
+        )
+        memo.require_for(self._exploration_request(house_of_graphs_id))
+        candidate_artifact = self._artifact(
+            state,
+            stage=STAGE_EXPLORATION,
+            role=ROLE_CANDIDATE,
+            house_of_graphs_id=house_of_graphs_id,
+        )
+        candidate_digest = memo.candidate_certificate_payload_digest
+        if candidate_digest is None:
+            if candidate_artifact is not None:
+                _fail("cubic 3DC fallback memo has an unbound candidate artifact")
+            return memo_artifact, None
+        if (
+            candidate_artifact is None
+            or candidate_artifact.payload_digest != candidate_digest
+        ):
+            _fail("cubic 3DC live memo lost its exact candidate artifact")
+        ThreeDecompositionCertificate.from_bytes(
+            self.store.get(candidate_artifact.payload_digest)
+        )
+        return memo_artifact, candidate_artifact
 
     def _skeptic_request(
         self,
@@ -455,7 +513,7 @@ class Cubic3DCResearchCampaignAdapter:
         certificates = tuple(
             self._required_artifact(
                 state,
-                stage="certificate-discovery",
+                stage=STAGE_CHECKED_CERTIFICATE,
                 role=ROLE_CERTIFICATE,
                 house_of_graphs_id=item,
             ).payload_digest
@@ -577,27 +635,52 @@ class Cubic3DCResearchCampaignAdapter:
         for house_of_graphs_id in EXACT_HOG_IDS:
             if self._artifact(
                 state,
-                stage="certificate-discovery",
+                stage=STAGE_CHECKED_CERTIFICATE,
                 role=ROLE_CERTIFICATE,
                 house_of_graphs_id=house_of_graphs_id,
             ) is not None:
                 continue
             scope = scope_for_hog_id(house_of_graphs_id)
+            memo, candidate = self._exploration_handoff(
+                state, house_of_graphs_id
+            )
+            if candidate is not None:
+                # A promotion failure is terminal for this instance.  The
+                # live memo binds this candidate, so silently replacing it
+                # with a finder result would sever mathematical causality.
+                if self._failed(
+                    state,
+                    stage=STAGE_CERTIFICATE_PROMOTION,
+                    scope=scope,
+                    route="promotion",
+                ):
+                    continue
+                pending.append(
+                    build_certificate_promotion_action(
+                        adapter_id=self.adapter_id,
+                        frontier_digest=state.frontier_digest,
+                        house_of_graphs_id=house_of_graphs_id,
+                        subject_claim_digest=(
+                            self.seed.instance_claims[
+                                house_of_graphs_id
+                            ].claim_digest
+                        ),
+                        exploration_memo_digest=memo.payload_digest,
+                        candidate_certificate_payload_digest=(
+                            candidate.payload_digest
+                        ),
+                    )
+                )
+                continue
             if self._failed(
                 state,
-                stage="certificate-discovery",
+                stage=STAGE_CERTIFICATE_FALLBACK,
                 scope=scope,
-                route="primary",
+                route="finder-fallback",
             ):
                 continue
-            memo = self._required_artifact(
-                state,
-                stage=STAGE_EXPLORATION,
-                role=ROLE_MEMO,
-                house_of_graphs_id=house_of_graphs_id,
-            )
             pending.append(
-                build_certificate_discovery_action(
+                build_certificate_fallback_action(
                     adapter_id=self.adapter_id,
                     frontier_digest=state.frontier_digest,
                     house_of_graphs_id=house_of_graphs_id,
@@ -613,7 +696,7 @@ class Cubic3DCResearchCampaignAdapter:
         if any(
             self._artifact(
                 state,
-                stage="certificate-discovery",
+                stage=STAGE_CHECKED_CERTIFICATE,
                 role=ROLE_CERTIFICATE,
                 house_of_graphs_id=item,
             )
@@ -641,7 +724,7 @@ class Cubic3DCResearchCampaignAdapter:
                 continue
             certificate_artifact = self._required_artifact(
                 state,
-                stage="certificate-discovery",
+                stage=STAGE_CHECKED_CERTIFICATE,
                 role=ROLE_CERTIFICATE,
                 house_of_graphs_id=house_of_graphs_id,
             )
@@ -712,7 +795,7 @@ class Cubic3DCResearchCampaignAdapter:
             )
 
         skeptic = self._artifact(
-            state, stage=STAGE_SKEPTIC, role=ROLE_MEMO
+            state, stage=STAGE_SKEPTIC, role=ROLE_REPORT
         )
         if skeptic is None:
             request = self._skeptic_request(state)
@@ -771,7 +854,7 @@ class Cubic3DCResearchCampaignAdapter:
         return result
 
     def _final_audit_request(
-        self, state: ResearchStateView, skeptic_memo_digest: str
+        self, state: ResearchStateView, skeptic_report_payload_digest: str
     ) -> Cubic3DCFinalAuditRequest:
         return Cubic3DCFinalAuditRequest(
             subject_claim_digest=self.seed.root_claim.claim_digest,
@@ -788,7 +871,7 @@ class Cubic3DCResearchCampaignAdapter:
             certificate_payload_digests=tuple(
                 self._required_artifact(
                     state,
-                    stage="certificate-discovery",
+                    stage=STAGE_CHECKED_CERTIFICATE,
                     role=ROLE_CERTIFICATE,
                     house_of_graphs_id=item,
                 ).payload_digest
@@ -827,8 +910,9 @@ class Cubic3DCResearchCampaignAdapter:
             assembly_observation_payload_digest=self._required_artifact(
                 state, stage=STAGE_LEAN_ASSEMBLY, role=ROLE_OBSERVATION
             ).payload_digest,
-            skeptic_memo_digest=_digest(
-                skeptic_memo_digest, label="cubic 3DC skeptic memo"
+            skeptic_report_payload_digest=_digest(
+                skeptic_report_payload_digest,
+                label="cubic 3DC skeptic report",
             ),
         )
 
@@ -857,8 +941,8 @@ class Cubic3DCResearchCampaignAdapter:
         kind = attempt.action.binding.action_kind
         if kind in {EXPLORE_ACTION_KIND, SKEPTIC_ACTION_KIND}:
             return self._derive_memo(state, attempt, resolved_inputs)
-        if kind == DISCOVER_ACTION_KIND:
-            return self._derive_discovery(state, attempt, resolved_inputs)
+        if kind in {PROMOTE_ACTION_KIND, FIND_FALLBACK_ACTION_KIND}:
+            return self._derive_certificate(state, attempt, resolved_inputs)
         if kind in {LEAN_LEAF_ACTION_KIND, LEAN_ASSEMBLY_ACTION_KIND}:
             return self._derive_lean(state, attempt, resolved_inputs)
         if kind == FINAL_AUDIT_ACTION_KIND:
@@ -968,9 +1052,43 @@ class Cubic3DCResearchCampaignAdapter:
             _fail("cubic 3DC memo attempt names another stage")
         if request != canonical_request:
             _fail("cubic 3DC memo request differs from campaign state")
+        retained_role = (
+            ROLE_MEMO
+            if request.stage == STAGE_EXPLORATION
+            else ROLE_REPORT
+        )
+        retained_hog_id = (
+            hog_id_for_scope(request.scope)
+            if request.stage == STAGE_EXPLORATION
+            else None
+        )
+        if self._artifact(
+            state,
+            stage=request.stage,
+            role=retained_role,
+            house_of_graphs_id=retained_hog_id,
+        ) is not None:
+            _fail("cubic 3DC live/fallback result was already retained")
         expected, route = self._memo_expected(state, attempt, request)
         if not _same_route(attempt.action, expected):
             _fail("cubic 3DC memo attempt differs from its proposal")
+        live_failed = self._failed(
+            state,
+            stage=request.stage,
+            scope=request.scope,
+            route="live",
+        )
+        if route == "fallback" and not live_failed:
+            _fail("cubic 3DC memo fallback precedes a live-route failure")
+        if route == "live" and live_failed:
+            _fail("cubic 3DC live memo route was already exhausted")
+        if self._failed(
+            state,
+            stage=request.stage,
+            scope=request.scope,
+            route=route,
+        ):
+            _fail("cubic 3DC memo route was already attempted and failed")
         if not self._valid(attempt):
             return self._failure_delta(
                 attempt,
@@ -979,13 +1097,26 @@ class Cubic3DCResearchCampaignAdapter:
                 scope=request.scope,
                 route=route,
             )
+        if request.stage == STAGE_SKEPTIC:
+            return self._derive_skeptic_report(
+                state,
+                attempt,
+                request=request,
+                route=route,
+            )
         assert attempt.submission is not None
         memo_outputs = tuple(
             item
             for item in attempt.submission.outputs
             if item.media_type == STAGE_MEMO_MEDIA_TYPE
         )
-        expected_count = 2 if route == "live" else 1
+        candidate_outputs = tuple(
+            item
+            for item in attempt.submission.outputs
+            if item.media_type == CERTIFICATE_MEDIA_TYPE
+        )
+        live_exploration = route == "live"
+        expected_count = 3 if live_exploration else 1
         if len(attempt.submission.outputs) != expected_count or len(memo_outputs) != 1:
             _fail("cubic 3DC checked memo output inventory changed")
         if route == "live" and attempt.submission.outputs[-1].media_type != (
@@ -998,38 +1129,30 @@ class Cubic3DCResearchCampaignAdapter:
         if memo_output.payload_digest not in attempt.check_result.checked_output_digests:  # type: ignore[union-attr]
             _fail("cubic 3DC memo was not among checker-approved outputs")
 
-        house_of_graphs_id = (
-            None
-            if request.stage == STAGE_SKEPTIC
-            else hog_id_for_scope(request.scope)
-        )
+        candidate_output = None
+        if live_exploration:
+            if len(candidate_outputs) != 1:
+                _fail("cubic 3DC live exploration lacks its exact candidate")
+            candidate_output = candidate_outputs[0]
+            ThreeDecompositionCertificate.from_bytes(candidate_output.payload)
+            if (
+                memo.candidate_certificate_payload_digest
+                != candidate_output.payload_digest
+                or candidate_output.payload_digest
+                not in attempt.check_result.checked_output_digests  # type: ignore[union-attr]
+            ):
+                _fail("cubic 3DC exploration memo does not bind its candidate")
+        elif candidate_outputs or memo.candidate_certificate_payload_digest is not None:
+            _fail("cubic 3DC fallback exploration memo names a candidate")
+
+        house_of_graphs_id = hog_id_for_scope(request.scope)
         claim = self._claim(request.subject_claim_digest)
-        if request.stage == STAGE_EXPLORATION:
-            parent = self.seed.graph_artifacts[house_of_graphs_id]  # type: ignore[index]
-            artifact_kind = CUBIC3DC_EXPLORATION_ARTIFACT_KIND
-        else:
-            parent = self._required_artifact(
-                state, stage=STAGE_LEAN_ASSEMBLY, role=ROLE_OBSERVATION
-            )
-            artifact_kind = CUBIC3DC_SKEPTIC_ARTIFACT_KIND
+        parent = self.seed.graph_artifacts[house_of_graphs_id]
         parents = (parent.artifact_digest,)
-        if request.stage == STAGE_SKEPTIC:
-            parents = (
-                *parents,
-                *(
-                    self._required_artifact(
-                        state,
-                        stage=STAGE_LEAN_LEAF,
-                        role=ROLE_RECEIPT,
-                        house_of_graphs_id=item,
-                    ).artifact_digest
-                    for item in EXACT_HOG_IDS
-                ),
-            )
         artifact = self._make_artifact(
             payload_digest=memo_output.payload_digest,
             media_type=STAGE_MEMO_MEDIA_TYPE,
-            kind=artifact_kind,
+            kind=CUBIC3DC_EXPLORATION_ARTIFACT_KIND,
             claim=claim,
             attempt=attempt,
             parents=parents,
@@ -1038,6 +1161,23 @@ class Cubic3DCResearchCampaignAdapter:
             house_of_graphs_id=house_of_graphs_id,
             source=f"{route}-stage-memo",
         )
+        candidate_artifact = None
+        if candidate_output is not None:
+            # This parent edge records attestation/retention lineage, not
+            # filesystem write order: the memo digest-binds the already-final
+            # candidate bytes emitted by the same checked attempt.
+            candidate_artifact = self._make_artifact(
+                payload_digest=candidate_output.payload_digest,
+                media_type=CERTIFICATE_MEDIA_TYPE,
+                kind=CUBIC3DC_EXPLORATION_CANDIDATE_ARTIFACT_KIND,
+                claim=claim,
+                attempt=attempt,
+                parents=(artifact.artifact_digest,),
+                stage=STAGE_EXPLORATION,
+                role=ROLE_CANDIDATE,
+                house_of_graphs_id=house_of_graphs_id,
+                source="live-exploration-dual-checked-candidate",
+            )
         observations = _sorted_digests(
             tuple(item.payload_digest for item in attempt.submission.outputs)
         )
@@ -1054,12 +1194,99 @@ class Cubic3DCResearchCampaignAdapter:
         ).with_digest()
         return self._delta(
             attempt,
+            artifacts=(
+                (artifact,)
+                if candidate_artifact is None
+                else (artifact, candidate_artifact)
+            ),
+            assessments=(assessment,),
+            observations=observations,
+        )
+
+    def _derive_skeptic_report(
+        self,
+        state: ResearchStateView,
+        attempt: CheckedResearchAttempt,
+        *,
+        request: Cubic3DCStageRequest,
+        route: str,
+    ) -> DerivedResearchDelta:
+        """Retain a checked clear/blocked disposition without adding authority."""
+
+        assert attempt.submission is not None and attempt.check_result is not None
+        reports = tuple(
+            item
+            for item in attempt.submission.outputs
+            if item.media_type == SKEPTIC_REPORT_MEDIA_TYPE
+        )
+        expected_count = 2 if route == "live" else 1
+        if len(attempt.submission.outputs) != expected_count or len(reports) != 1:
+            _fail("cubic 3DC checked skeptic output inventory changed")
+        if route == "live" and attempt.submission.outputs[-1].media_type != (
+            CODEX_RUN_OBSERVATION_MEDIA_TYPE
+        ):
+            _fail("cubic 3DC live skeptic lacks its Codex observation")
+        output = reports[0]
+        report = Cubic3DCSkepticReport.from_bytes(output.payload)
+        report.require_for(request)
+        if route == "fallback" and report.disposition != (
+            SKEPTIC_DISPOSITION_BLOCKED
+        ):
+            _fail("cubic 3DC skeptic fallback cannot clear certification")
+        if output.payload_digest not in attempt.check_result.checked_output_digests:
+            _fail("cubic 3DC skeptic report was not checker-approved")
+
+        claim = self._claim(request.subject_claim_digest)
+        assembly = self._required_artifact(
+            state, stage=STAGE_LEAN_ASSEMBLY, role=ROLE_OBSERVATION
+        )
+        parents = (
+            assembly.artifact_digest,
+            *(
+                self._required_artifact(
+                    state,
+                    stage=STAGE_LEAN_LEAF,
+                    role=ROLE_RECEIPT,
+                    house_of_graphs_id=item,
+                ).artifact_digest
+                for item in EXACT_HOG_IDS
+            ),
+        )
+        artifact = self._make_artifact(
+            payload_digest=output.payload_digest,
+            media_type=SKEPTIC_REPORT_MEDIA_TYPE,
+            kind=CUBIC3DC_SKEPTIC_REPORT_ARTIFACT_KIND,
+            claim=claim,
+            attempt=attempt,
+            parents=parents,
+            stage=STAGE_SKEPTIC,
+            role=ROLE_REPORT,
+            house_of_graphs_id=None,
+            source=f"{route}-structured-skeptic-report",
+        )
+        observations = _sorted_digests(
+            tuple(item.payload_digest for item in attempt.submission.outputs)
+        )
+        assessment = ResearchAssessment(
+            action_digest=attempt.action.binding.action_digest,
+            subject_claim_digest=claim.claim_digest,
+            check_result_digest=attempt.check_result.check_digest,
+            kind=ResearchAssessmentKind.INCONCLUSIVE,
+            evidence_artifact_digests=(),
+            observation_payload_digests=observations,
+            diagnostic=(
+                "authority-inert structured skeptic report retained via "
+                f"{route} route with {report.disposition} disposition"
+            ),
+        ).with_digest()
+        return self._delta(
+            attempt,
             artifacts=(artifact,),
             assessments=(assessment,),
             observations=observations,
         )
 
-    def _derive_discovery(
+    def _derive_certificate(
         self,
         state: ResearchStateView,
         attempt: CheckedResearchAttempt,
@@ -1069,54 +1296,101 @@ class Cubic3DCResearchCampaignAdapter:
             resolved_inputs[attempt.action.envelope.target_digest]
         )
         house_of_graphs_id = hog_id_for_scope(request.scope)
-        memo = self._required_artifact(
+        if self._artifact(
             state,
-            stage=STAGE_EXPLORATION,
-            role=ROLE_MEMO,
+            stage=STAGE_CHECKED_CERTIFICATE,
+            role=ROLE_CERTIFICATE,
             house_of_graphs_id=house_of_graphs_id,
-        )
-        expected = build_certificate_discovery_action(
-            adapter_id=self.adapter_id,
-            frontier_digest=state.frontier_digest,
-            house_of_graphs_id=house_of_graphs_id,
-            subject_claim_digest=(
-                self.seed.instance_claims[house_of_graphs_id].claim_digest
-            ),
-            exploration_memo_digest=memo.payload_digest,
-            finder_identity_digest=self.plan.finder_implementation_digest,
-        )
+        ) is not None:
+            _fail("cubic 3DC checked certificate was already retained")
+        memo, candidate = self._exploration_handoff(state, house_of_graphs_id)
+        kind = attempt.action.binding.action_kind
+        if kind == PROMOTE_ACTION_KIND:
+            if request.stage != STAGE_CERTIFICATE_PROMOTION or candidate is None:
+                _fail("cubic 3DC promotion lacks its bound live candidate")
+            expected = build_certificate_promotion_action(
+                adapter_id=self.adapter_id,
+                frontier_digest=state.frontier_digest,
+                house_of_graphs_id=house_of_graphs_id,
+                subject_claim_digest=(
+                    self.seed.instance_claims[house_of_graphs_id].claim_digest
+                ),
+                exploration_memo_digest=memo.payload_digest,
+                candidate_certificate_payload_digest=candidate.payload_digest,
+            )
+            failure_stage = STAGE_CERTIFICATE_PROMOTION
+            route = "promotion"
+        elif kind == FIND_FALLBACK_ACTION_KIND:
+            if request.stage != STAGE_CERTIFICATE_FALLBACK or candidate is not None:
+                _fail("cubic 3DC finder fallback received a live candidate")
+            expected = build_certificate_fallback_action(
+                adapter_id=self.adapter_id,
+                frontier_digest=state.frontier_digest,
+                house_of_graphs_id=house_of_graphs_id,
+                subject_claim_digest=(
+                    self.seed.instance_claims[house_of_graphs_id].claim_digest
+                ),
+                exploration_memo_digest=memo.payload_digest,
+                finder_identity_digest=self.plan.finder_implementation_digest,
+            )
+            failure_stage = STAGE_CERTIFICATE_FALLBACK
+            route = "finder-fallback"
+        else:
+            _fail("cubic 3DC certificate derivation received another action kind")
         if not _same_route(attempt.action, expected):
-            _fail("cubic 3DC discovery attempt differs from its proposal")
+            _fail("cubic 3DC certificate attempt differs from its proposal")
+        if self._failed(
+            state,
+            stage=failure_stage,
+            scope=request.scope,
+            route=route,
+        ):
+            _fail("cubic 3DC certificate route was already attempted and failed")
         if not self._valid(attempt):
             return self._failure_delta(
                 attempt,
                 subject_claim_digest=request.subject_claim_digest,
-                stage="certificate-discovery",
+                stage=failure_stage,
                 scope=request.scope,
-                route="primary",
+                route=route,
             )
         assert attempt.submission is not None and attempt.check_result is not None
         if (
             len(attempt.submission.outputs) != 1
             or attempt.submission.outputs[0].media_type != CERTIFICATE_MEDIA_TYPE
         ):
-            _fail("cubic 3DC discovery output inventory changed")
+            _fail("cubic 3DC certificate output inventory changed")
         output = attempt.submission.outputs[0]
         ThreeDecompositionCertificate.from_bytes(output.payload)
         if output.payload_digest not in attempt.check_result.checked_output_digests:
             _fail("cubic 3DC certificate was not checker-approved")
+        if candidate is not None and (
+            output.payload_digest != candidate.payload_digest
+            or output.payload
+            != self.store.get(candidate.payload_digest)
+        ):
+            _fail("cubic 3DC promotion changed its live candidate bytes")
         claim = self._claim(request.subject_claim_digest)
+        parents = (
+            (memo.artifact_digest,)
+            if candidate is None
+            else (candidate.artifact_digest,)
+        )
         artifact = self._make_artifact(
             payload_digest=output.payload_digest,
             media_type=CERTIFICATE_MEDIA_TYPE,
             kind=CUBIC3DC_CERTIFICATE_ARTIFACT_KIND,
             claim=claim,
             attempt=attempt,
-            parents=(memo.artifact_digest,),
-            stage="certificate-discovery",
+            parents=parents,
+            stage=STAGE_CHECKED_CERTIFICATE,
             role=ROLE_CERTIFICATE,
             house_of_graphs_id=house_of_graphs_id,
-            source="runtime-milp-dual-replay",
+            source=(
+                "live-exploration-candidate-byte-promotion"
+                if candidate is not None
+                else "explicit-runtime-milp-finder-fallback-dual-replay"
+            ),
         )
         edge = EvidenceEdge(
             kind="tests",
@@ -1131,7 +1405,12 @@ class Cubic3DCResearchCampaignAdapter:
             kind=ResearchAssessmentKind.CHECKED_INSTANCE,
             evidence_artifact_digests=(artifact.artifact_digest,),
             observation_payload_digests=(output.payload_digest,),
-            diagnostic="exact runtime certificate passed both Python semantics",
+            diagnostic=(
+                "live exploration certificate was promoted byte-identically "
+                "after dual semantic replay"
+                if candidate is not None
+                else "explicit finder fallback certificate passed both Python semantics"
+            ),
         ).with_digest()
         return self._delta(
             attempt,
@@ -1155,7 +1434,7 @@ class Cubic3DCResearchCampaignAdapter:
                 _fail("cubic 3DC leaf goal lost its exact graph id")
             certificate_artifact = self._required_artifact(
                 state,
-                stage="certificate-discovery",
+                stage=STAGE_CHECKED_CERTIFICATE,
                 role=ROLE_CERTIFICATE,
                 house_of_graphs_id=goal.house_of_graphs_id,
             )
@@ -1238,7 +1517,7 @@ class Cubic3DCResearchCampaignAdapter:
             assert goal.house_of_graphs_id is not None
             certificate_artifact = self._required_artifact(
                 state,
-                stage="certificate-discovery",
+                stage=STAGE_CHECKED_CERTIFICATE,
                 role=ROLE_CERTIFICATE,
                 house_of_graphs_id=goal.house_of_graphs_id,
             )
@@ -1364,7 +1643,7 @@ class Cubic3DCResearchCampaignAdapter:
             resolved_inputs[attempt.action.envelope.target_digest]
         )
         skeptic = self._required_artifact(
-            state, stage=STAGE_SKEPTIC, role=ROLE_MEMO
+            state, stage=STAGE_SKEPTIC, role=ROLE_REPORT
         )
         if request != self._final_audit_request(state, skeptic.payload_digest):
             _fail("cubic 3DC final audit request differs from campaign state")
@@ -1392,7 +1671,11 @@ class Cubic3DCResearchCampaignAdapter:
             _fail("cubic 3DC final audit output inventory changed")
         output = attempt.submission.outputs[0]
         report = Cubic3DCFinalAuditReport.from_bytes(output.payload)
-        report.require_for(request)
+        skeptic_report = Cubic3DCSkepticReport.from_bytes(
+            self.store.get(skeptic.payload_digest)
+        )
+        skeptic_report.require_for(self._skeptic_request(state))
+        report.require_for(request, skeptic_report)
         if output.payload_digest not in attempt.check_result.checked_output_digests:
             _fail("cubic 3DC final audit report was not checker-approved")
         claim = self._claim(request.subject_claim_digest)
@@ -1411,28 +1694,46 @@ class Cubic3DCResearchCampaignAdapter:
             house_of_graphs_id=None,
             source="formal-chain-audit-replay",
         )
-        edge = EvidenceEdge(
-            kind="tests",
-            parent_claim_digest=claim.claim_digest,
-            child_claim_digests=(),
-            evidence_artifact_digests=(artifact.artifact_digest,),
-        ).with_digest()
+        ready = skeptic_report.disposition == SKEPTIC_DISPOSITION_CLEAR
+        edges = ()
+        evidence = ()
+        if ready:
+            evidence = (artifact.artifact_digest,)
+            edges = (
+                EvidenceEdge(
+                    kind="tests",
+                    parent_claim_digest=claim.claim_digest,
+                    child_claim_digests=(),
+                    evidence_artifact_digests=evidence,
+                ).with_digest(),
+            )
         assessment = ResearchAssessment(
             action_digest=attempt.action.binding.action_digest,
             subject_claim_digest=claim.claim_digest,
             check_result_digest=attempt.check_result.check_digest,
-            kind=ResearchAssessmentKind.READY_FOR_CERTIFICATION,
-            evidence_artifact_digests=(artifact.artifact_digest,),
+            kind=(
+                ResearchAssessmentKind.READY_FOR_CERTIFICATION
+                if ready
+                else ResearchAssessmentKind.INCONCLUSIVE
+            ),
+            evidence_artifact_digests=evidence,
             observation_payload_digests=(output.payload_digest,),
             diagnostic=(
-                "all three exact certificates, Lean leaves, assembly, and "
-                "skeptic input chain passed the final authority-inert audit"
+                (
+                    "all three exact certificates, Lean leaves, assembly, and "
+                    "clear skeptic report passed the final authority-inert audit"
+                )
+                if ready
+                else (
+                    "formal chain passed the final authority-inert audit, but "
+                    "the skeptic report blocked certification readiness"
+                )
             ),
         ).with_digest()
         return self._delta(
             attempt,
             artifacts=(artifact,),
-            edges=(edge,),
+            edges=edges,
             assessments=(assessment,),
             observations=(output.payload_digest,),
         )
@@ -1520,13 +1821,16 @@ class Cubic3DCResearchCampaignAdapter:
 
 __all__ = [
     "CUBIC3DC_CERTIFICATE_ARTIFACT_KIND",
+    "CUBIC3DC_EXPLORATION_CANDIDATE_ARTIFACT_KIND",
     "CUBIC3DC_EXPLORATION_ARTIFACT_KIND",
     "CUBIC3DC_FINAL_AUDIT_ARTIFACT_KIND",
     "CUBIC3DC_LEAN_GOAL_ARTIFACT_KIND",
     "CUBIC3DC_LEAN_OBSERVATION_ARTIFACT_KIND",
     "CUBIC3DC_LEAN_RECEIPT_ARTIFACT_KIND",
     "CUBIC3DC_LEAN_SOURCE_ARTIFACT_KIND",
-    "CUBIC3DC_SKEPTIC_ARTIFACT_KIND",
+    "CUBIC3DC_SKEPTIC_REPORT_ARTIFACT_KIND",
+    "ROLE_CANDIDATE",
+    "STAGE_CHECKED_CERTIFICATE",
     "STAGE_FINAL_AUDIT",
     "STAGE_LEAN_ASSEMBLY",
     "STAGE_LEAN_LEAF",

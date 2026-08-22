@@ -29,8 +29,14 @@ from proofgraph_cubic3dc.instances import graph_for_house_of_graphs_id
 from proofgraph_cubic3dc.models import EXACT_HOG_IDS
 from proofgraph_cubic3dc.search import find_three_decomposition
 from proofgraph_cubic3dc_research.adapter import (
+    CUBIC3DC_CERTIFICATE_ARTIFACT_KIND,
+    CUBIC3DC_EXPLORATION_CANDIDATE_ARTIFACT_KIND,
+    CUBIC3DC_EXPLORATION_ARTIFACT_KIND,
     CUBIC3DC_FINAL_AUDIT_ARTIFACT_KIND,
     CUBIC3DC_LEAN_RECEIPT_ARTIFACT_KIND,
+    CUBIC3DC_SKEPTIC_REPORT_ARTIFACT_KIND,
+    STAGE_CHECKED_CERTIFICATE,
+    Cubic3DCCampaignAdapterError,
     Cubic3DCResearchCampaignAdapter,
     cubic3dc_finder_implementation_identity,
 )
@@ -40,10 +46,12 @@ from proofgraph_cubic3dc_research.codex import (
 )
 from proofgraph_cubic3dc_research.components import (
     CERTIFICATE_MEDIA_TYPE,
-    DISCOVER_ACTION_KIND,
     EXPLORE_ACTION_KIND,
+    FIND_FALLBACK_ACTION_KIND,
     FINAL_AUDIT_ACTION_KIND,
     FINAL_AUDIT_REPORT_MEDIA_TYPE,
+    PROMOTE_ACTION_KIND,
+    SKEPTIC_REPORT_MEDIA_TYPE,
     SKEPTIC_ACTION_KIND,
     STAGE_MEMO_MEDIA_TYPE,
 )
@@ -70,8 +78,11 @@ from proofgraph_cubic3dc_research.wire import (
     STAGE_SKEPTIC,
     Cubic3DCFinalAuditReport,
     Cubic3DCFinalAuditRequest,
+    Cubic3DCSkepticReport,
     Cubic3DCStageMemo,
     Cubic3DCStageRequest,
+    SKEPTIC_DISPOSITION_BLOCKED,
+    SKEPTIC_DISPOSITION_CLEAR,
 )
 
 
@@ -92,11 +103,21 @@ class _DeterministicAttemptExecutor:
         certificates,
         *,
         fail_first_live_exploration: bool = False,
+        fail_first_promotion: bool = False,
+        fail_live_skeptic: bool = False,
+        live_skeptic_disposition: str = SKEPTIC_DISPOSITION_CLEAR,
+        fallback_skeptic_disposition: str = SKEPTIC_DISPOSITION_BLOCKED,
     ):
         self.store = store
         self.certificates = certificates
         self.fail_first_live_exploration = fail_first_live_exploration
         self.failed_live_exploration = False
+        self.fail_first_promotion = fail_first_promotion
+        self.failed_promotion = False
+        self.fail_live_skeptic = fail_live_skeptic
+        self.failed_live_skeptic = False
+        self.live_skeptic_disposition = live_skeptic_disposition
+        self.fallback_skeptic_disposition = fallback_skeptic_disposition
 
     def _observation(self, goal: Cubic3DCLeanGoal) -> Cubic3DCLeanObservation:
         empty = self.store.put(b"")
@@ -144,15 +165,70 @@ class _DeterministicAttemptExecutor:
                     ),
                 )
                 verdict = ResearchCheckVerdict.INCONCLUSIVE
+            elif (
+                self.fail_live_skeptic
+                and not self.failed_live_skeptic
+                and live
+                and request.stage == STAGE_SKEPTIC
+            ):
+                self.failed_live_skeptic = True
+                outputs = (
+                    (
+                        CODEX_RUN_OBSERVATION_MEDIA_TYPE,
+                        b"deterministic failed live skeptic observation",
+                    ),
+                )
+                verdict = ResearchCheckVerdict.INCONCLUSIVE
+            elif request.stage == STAGE_SKEPTIC:
+                disposition = (
+                    self.live_skeptic_disposition
+                    if live
+                    else self.fallback_skeptic_disposition
+                )
+                report = Cubic3DCSkepticReport.for_request(
+                    request,
+                    disposition=disposition,
+                    blocking_issues=(
+                        ()
+                        if disposition == SKEPTIC_DISPOSITION_CLEAR
+                        else ("The structured skeptic did not clear the proof.",)
+                    ),
+                    body=(
+                        "Deterministic fake-boundary structured skeptic report."
+                    ),
+                )
+                outputs = ((SKEPTIC_REPORT_MEDIA_TYPE, report.to_bytes()),)
+                if live:
+                    outputs = (
+                        *outputs,
+                        (
+                            CODEX_RUN_OBSERVATION_MEDIA_TYPE,
+                            b"deterministic successful live skeptic observation",
+                        ),
+                    )
             else:
+                candidate = None
+                if live:
+                    house_of_graphs_id = int(
+                        request.scope.removeprefix("hog-")
+                    )
+                    candidate = self.certificates[house_of_graphs_id]
                 memo = Cubic3DCStageMemo.for_request(
                     request,
                     body=(
                         "Deterministic fake-boundary mathematical memo for "
                         f"{request.stage} over {request.scope}."
                     ),
+                    candidate_certificate_payload_digest=(
+                        None if candidate is None else candidate.payload_digest
+                    ),
                 )
                 outputs = ((STAGE_MEMO_MEDIA_TYPE, memo.to_bytes()),)
+                if candidate is not None:
+                    outputs = (
+                        *outputs,
+                        (CERTIFICATE_MEDIA_TYPE, candidate.to_bytes()),
+                    )
                 if live:
                     outputs = (
                         *outputs,
@@ -161,13 +237,30 @@ class _DeterministicAttemptExecutor:
                             b"deterministic successful live observation",
                         ),
                     )
-        elif kind == DISCOVER_ACTION_KIND:
+        elif kind == PROMOTE_ACTION_KIND:
+            request = Cubic3DCStageRequest.from_bytes(
+                resolved_inputs[action.envelope.target_digest]
+            )
+            outputs = (
+                (
+                    CERTIFICATE_MEDIA_TYPE,
+                    resolved_inputs[request.ordered_input_digests[3]],
+                ),
+            )
+            if self.fail_first_promotion and not self.failed_promotion:
+                self.failed_promotion = True
+                verdict = ResearchCheckVerdict.INVALID_CANDIDATE
+        elif kind == FIND_FALLBACK_ACTION_KIND:
             request = Cubic3DCStageRequest.from_bytes(
                 resolved_inputs[action.envelope.target_digest]
             )
             house_of_graphs_id = int(request.scope.removeprefix("hog-"))
-            certificate = self.certificates[house_of_graphs_id]
-            outputs = ((CERTIFICATE_MEDIA_TYPE, certificate.to_bytes()),)
+            outputs = (
+                (
+                    CERTIFICATE_MEDIA_TYPE,
+                    self.certificates[house_of_graphs_id].to_bytes(),
+                ),
+            )
         elif kind in {LEAN_LEAF_ACTION_KIND, LEAN_ASSEMBLY_ACTION_KIND}:
             goal = Cubic3DCLeanGoal.from_bytes(
                 resolved_inputs[action.envelope.target_digest]
@@ -189,9 +282,13 @@ class _DeterministicAttemptExecutor:
             request = Cubic3DCFinalAuditRequest.from_bytes(
                 resolved_inputs[action.envelope.target_digest]
             )
+            skeptic = Cubic3DCSkepticReport.from_bytes(
+                resolved_inputs[request.skeptic_report_payload_digest]
+            )
             report = Cubic3DCFinalAuditReport(
                 request_payload_digest=request.payload_digest,
                 checked_input_digests=request.ordered_input_digests,
+                skeptic_disposition=skeptic.disposition,
             )
             outputs = ((FINAL_AUDIT_REPORT_MEDIA_TYPE, report.to_bytes()),)
         else:
@@ -280,7 +377,16 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
         )
         return root, store, seed, adapter
 
-    def _run(self, temporary: str, *, fail_first: bool):  # type: ignore[no-untyped-def]
+    def _run(
+        self,
+        temporary: str,
+        *,
+        fail_first: bool,
+        fail_first_promotion: bool = False,
+        fail_live_skeptic: bool = False,
+        live_skeptic_disposition: str = SKEPTIC_DISPOSITION_CLEAR,
+        fallback_skeptic_disposition: str = SKEPTIC_DISPOSITION_BLOCKED,
+    ):  # type: ignore[no-untyped-def]
         # This is an adapter/state-machine test, so freeze the already tested
         # toolchain resolver instead of spawning `lake --version` repeatedly
         # during every canonical goal reconstruction.
@@ -297,6 +403,12 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
                         store,
                         self.certificates,
                         fail_first_live_exploration=fail_first,
+                        fail_first_promotion=fail_first_promotion,
+                        fail_live_skeptic=fail_live_skeptic,
+                        live_skeptic_disposition=live_skeptic_disposition,
+                        fallback_skeptic_disposition=(
+                            fallback_skeptic_disposition
+                        ),
                     ),
                 ).run(seed.spec, seed.initial_graph, adapter)
                 action_kinds = tuple(
@@ -318,7 +430,7 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
             action_kinds,
             (
                 *(EXPLORE_ACTION_KIND for _ in EXACT_HOG_IDS),
-                *(DISCOVER_ACTION_KIND for _ in EXACT_HOG_IDS),
+                *(PROMOTE_ACTION_KIND for _ in EXACT_HOG_IDS),
                 *(LEAN_LEAF_ACTION_KIND for _ in EXACT_HOG_IDS),
                 LEAN_ASSEMBLY_ACTION_KIND,
                 SKEPTIC_ACTION_KIND,
@@ -332,19 +444,117 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
             ),
             3,
         )
-        self.assertTrue(
-            any(
-                item.kind == CUBIC3DC_FINAL_AUDIT_ARTIFACT_KIND
-                for item in result.state.artifacts
+        candidates = tuple(
+            item
+            for item in result.state.artifacts
+            if item.kind == CUBIC3DC_EXPLORATION_CANDIDATE_ARTIFACT_KIND
+        )
+        certificates = tuple(
+            item
+            for item in result.state.artifacts
+            if item.kind == CUBIC3DC_CERTIFICATE_ARTIFACT_KIND
+        )
+        self.assertEqual(len(candidates), 3)
+        self.assertEqual(len(certificates), 3)
+        self.assertEqual(
+            {item.payload_digest for item in candidates},
+            {item.payload_digest for item in certificates},
+        )
+        artifacts_by_digest = {
+            item.artifact_digest: item for item in result.state.artifacts
+        }
+        for candidate in candidates:
+            self.assertEqual(len(candidate.parent_artifact_digests), 1)
+            memo = artifacts_by_digest[candidate.parent_artifact_digests[0]]
+            self.assertEqual(memo.kind, CUBIC3DC_EXPLORATION_ARTIFACT_KIND)
+            self.assertEqual(len(memo.parent_artifact_digests), 1)
+            graph = artifacts_by_digest[memo.parent_artifact_digests[0]]
+            self.assertEqual(
+                graph.payload_digest,
+                graph_for_house_of_graphs_id(
+                    candidate.provenance["house_of_graphs_id"]
+                ).payload_digest,
             )
+            promoted = next(
+                item
+                for item in certificates
+                if item.payload_digest == candidate.payload_digest
+            )
+            self.assertEqual(
+                promoted.parent_artifact_digests,
+                (candidate.artifact_digest,),
+            )
+        self.assertTrue(
+            all(
+                item.provenance["stage"] == STAGE_CHECKED_CERTIFICATE
+                and item.provenance["source"]
+                == "live-exploration-candidate-byte-promotion"
+                for item in certificates
+            )
+        )
+        final_artifact = next(
+            item
+            for item in result.state.artifacts
+            if item.kind == CUBIC3DC_FINAL_AUDIT_ARTIFACT_KIND
+        )
+        skeptic_reports = tuple(
+            item
+            for item in result.state.artifacts
+            if item.kind == CUBIC3DC_SKEPTIC_REPORT_ARTIFACT_KIND
+        )
+        self.assertEqual(len(skeptic_reports), 1)
+        self.assertEqual(skeptic_reports[0].provenance["role"], "report")
+        ready = next(
+            item
+            for item in result.state.assessments
+            if item.kind.value == "ready_for_certification"
+            and item.subject_claim_digest == result.state.root_question_digest
+        )
+        self.assertEqual(
+            ready.evidence_artifact_digests,
+            (final_artifact.artifact_digest,),
         )
         self.assertTrue(
             any(
-                item.kind.value == "ready_for_certification"
-                and item.subject_claim_digest == result.state.root_question_digest
-                for item in result.state.assessments
+                edge.evidence_artifact_digests
+                == (final_artifact.artifact_digest,)
+                for edge in result.state.edges
             )
         )
+
+    def test_adapter_rejects_fallback_before_recorded_live_failure(self) -> None:
+        with (
+            tempfile.TemporaryDirectory(
+                prefix="proofgraph-cubic3dc-premature-fallback-"
+            ) as tmp,
+            mock.patch(
+                "proofgraph_spider_research.end_to_end_lean.resolved_lean_toolchain_digest",
+                return_value=FIXTURE_TOOLCHAIN_DIGEST,
+            ),
+        ):
+            _root, store, seed, adapter = self._prepare(tmp)
+            state = seed.initial_graph.materialize(
+                campaign_digest=seed.spec.campaign_digest,
+                frontier_digest=seed.spec.initial_frontier_digest,
+            )
+            request = adapter._exploration_request(EXACT_HOG_IDS[0])
+            action = adapter._fallback_action(state, request)
+            for blob in action.new_input_blobs:
+                store.put(blob.payload, expected_id=blob.payload_digest)
+            resolved = {
+                digest: store.get(digest)
+                for digest in {
+                    action.envelope.target_digest,
+                    *action.envelope.context_digests,
+                }
+            }
+            attempt = _DeterministicAttemptExecutor(
+                store, self.certificates
+            ).execute(action, resolved)
+            with self.assertRaisesRegex(
+                ValueError, "precedes a live-route failure"
+            ):
+                adapter.derive_delta(state, attempt, resolved)
 
     def test_one_live_transport_failure_uses_one_static_fallback(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-fallback-") as tmp:
@@ -354,6 +564,8 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
         self.assertEqual(result.state.completed_steps, 13)
         self.assertEqual(result.state.failed_steps, 1)
         self.assertEqual(action_kinds.count(EXPLORE_ACTION_KIND), 4)
+        self.assertEqual(action_kinds.count(PROMOTE_ACTION_KIND), 2)
+        self.assertEqual(action_kinds.count(FIND_FALLBACK_ACTION_KIND), 1)
         self.assertTrue(
             any(
                 item.diagnostic.endswith(":exploration:hog-30869:live")
@@ -366,6 +578,91 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
                 for item in result.state.artifacts
             )
         )
+
+    def test_rejected_bound_promotion_fails_closed_without_finder(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-promotion-") as tmp:
+            result, action_kinds = self._run(
+                tmp,
+                fail_first=False,
+                fail_first_promotion=True,
+            )
+
+        self.assertEqual(result.terminal.stop_reason.value, "no_actions")
+        self.assertEqual(result.state.failed_steps, 1)
+        self.assertEqual(action_kinds.count(PROMOTE_ACTION_KIND), 3)
+        self.assertNotIn(FIND_FALLBACK_ACTION_KIND, action_kinds)
+        self.assertFalse(
+            any(
+                item.kind == CUBIC3DC_FINAL_AUDIT_ARTIFACT_KIND
+                for item in result.state.artifacts
+            )
+        )
+
+    def test_valid_blocked_live_skeptic_does_not_fallback_or_certify(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-blocked-") as tmp:
+            result, action_kinds = self._run(
+                tmp,
+                fail_first=False,
+                live_skeptic_disposition=SKEPTIC_DISPOSITION_BLOCKED,
+            )
+
+        self.assertEqual(result.state.completed_steps, 12)
+        self.assertEqual(result.state.failed_steps, 0)
+        self.assertEqual(action_kinds.count(SKEPTIC_ACTION_KIND), 1)
+        self.assertEqual(action_kinds[-1], FINAL_AUDIT_ACTION_KIND)
+        final = next(
+            item
+            for item in result.state.assessments
+            if "skeptic report blocked certification readiness" in item.diagnostic
+        )
+        self.assertEqual(final.kind.value, "inconclusive")
+        self.assertEqual(final.evidence_artifact_digests, ())
+        self.assertFalse(
+            any(
+                item.kind.value == "ready_for_certification"
+                and item.subject_claim_digest == result.state.root_question_digest
+                for item in result.state.assessments
+            )
+        )
+
+    def test_failed_live_skeptic_falls_back_blocked_and_still_audits(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-skeptic-fallback-") as tmp:
+            result, action_kinds = self._run(
+                tmp,
+                fail_first=False,
+                fail_live_skeptic=True,
+            )
+
+        self.assertEqual(result.state.completed_steps, 13)
+        self.assertEqual(result.state.failed_steps, 1)
+        self.assertEqual(action_kinds.count(SKEPTIC_ACTION_KIND), 2)
+        self.assertEqual(action_kinds[-1], FINAL_AUDIT_ACTION_KIND)
+        self.assertTrue(
+            any(
+                item.diagnostic.endswith(":skeptic:campaign:live")
+                for item in result.state.assessments
+            )
+        )
+        final = next(
+            item
+            for item in result.state.assessments
+            if "skeptic report blocked certification readiness" in item.diagnostic
+        )
+        self.assertEqual(final.kind.value, "inconclusive")
+        self.assertEqual(final.evidence_artifact_digests, ())
+
+    def test_adapter_rejects_manufactured_clear_skeptic_fallback(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-false-clear-") as tmp:
+            with self.assertRaisesRegex(
+                Cubic3DCCampaignAdapterError,
+                "skeptic fallback cannot clear certification",
+            ):
+                self._run(
+                    tmp,
+                    fail_first=False,
+                    fail_live_skeptic=True,
+                    fallback_skeptic_disposition=SKEPTIC_DISPOSITION_CLEAR,
+                )
 
 
 if __name__ == "__main__":

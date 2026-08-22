@@ -23,15 +23,20 @@ from proofgraph_cubic3dc.instances import (
 from proofgraph_cubic3dc.models import EXACT_HOG_IDS
 from proofgraph_cubic3dc.search import find_three_decomposition
 from proofgraph_cubic3dc_research.components import (
-    DISCOVER_ACTION_KIND,
-    Cubic3DCCertificateDiscoveryChecker,
-    Cubic3DCCertificateDiscoveryWorker,
-    build_certificate_discovery_action,
+    FIND_FALLBACK_ACTION_KIND,
+    PROMOTE_ACTION_KIND,
+    Cubic3DCCertificateFallbackChecker,
+    Cubic3DCCertificateFallbackWorker,
+    Cubic3DCCertificatePromotionChecker,
+    Cubic3DCCertificatePromotionWorker,
+    build_certificate_fallback_action,
+    build_certificate_promotion_action,
 )
 from proofgraph_cubic3dc_research.executor import (
     Cubic3DCExecutionError,
     Cubic3DCHeterogeneousAttemptExecutor,
 )
+from proofgraph_cubic3dc_research.experiment import CUBIC3DC_ADAPTER_ID
 from proofgraph_cubic3dc_research.lean_components import LEAN_LEAF_ACTION_KIND
 from proofgraph_cubic3dc_research.wire import (
     STAGE_EXPLORATION,
@@ -47,7 +52,7 @@ class _UnexpectedCodexFactory:
 
 
 class Cubic3DCResearchExecutorTests(unittest.TestCase):
-    def test_static_discovery_uses_registered_dual_checked_route(self) -> None:
+    def test_static_promotion_uses_registered_byte_identical_route(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic-executor-") as tmp:
             store = FilesystemContentAddressedStore(Path(tmp) / "cas")
             house_of_graphs_id = EXACT_HOG_IDS[0]
@@ -64,29 +69,30 @@ class Cubic3DCResearchExecutorTests(unittest.TestCase):
                     graph.payload_digest,
                 ),
             )
+            candidate = find_three_decomposition(graph)
+            if candidate is None:
+                raise AssertionError("fixture finder returned no candidate")
+            candidate_digest = store.put(candidate.to_bytes())
             memo_digest = store.put(
                 Cubic3DCStageMemo.for_request(
-                    exploration_request, body="bound exploration memo"
+                    exploration_request,
+                    body="bound exploration memo",
+                    candidate_certificate_payload_digest=candidate_digest,
                 ).to_bytes()
             )
-            finder_identity = sha256_digest(b"focused finder implementation")
-            action = build_certificate_discovery_action(
-                adapter_id="proofgraph.cubic3dc.research.exact-hog-30.v1",
+            action = build_certificate_promotion_action(
+                adapter_id=CUBIC3DC_ADAPTER_ID,
                 frontier_digest=sha256_digest(b"frontier"),
                 house_of_graphs_id=house_of_graphs_id,
                 subject_claim_digest=claim_digest,
                 exploration_memo_digest=memo_digest,
-                finder_identity_digest=finder_identity,
+                candidate_certificate_payload_digest=candidate_digest,
             )
             for blob in action.new_input_blobs:
                 store.put(blob.payload)
 
-            worker = Cubic3DCCertificateDiscoveryWorker(
-                store,
-                find_three_decomposition,
-                finder_identity,
-            )
-            checker = Cubic3DCCertificateDiscoveryChecker(finder_identity)
+            worker = Cubic3DCCertificatePromotionWorker(store)
+            checker = Cubic3DCCertificatePromotionChecker()
             registry = ResearchComponentRegistry(
                 workers={worker.worker_identity_digest: worker},
                 checkers={checker.checker_identity_digest: checker},
@@ -113,7 +119,88 @@ class Cubic3DCResearchExecutorTests(unittest.TestCase):
                 attempt.check_result.verdict,
                 ResearchCheckVerdict.VALID_CANDIDATE,
             )
-            self.assertEqual(action.binding.action_kind, DISCOVER_ACTION_KIND)
+            self.assertEqual(action.binding.action_kind, PROMOTE_ACTION_KIND)
+            assert attempt.submission is not None
+            self.assertEqual(
+                attempt.submission.outputs[0].payload,
+                candidate.to_bytes(),
+            )
+
+    def test_static_finder_runs_only_on_explicit_fallback_route(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-cubic-fallback-") as tmp:
+            store = FilesystemContentAddressedStore(Path(tmp) / "cas")
+            house_of_graphs_id = EXACT_HOG_IDS[0]
+            graph = graph_for_house_of_graphs_id(house_of_graphs_id)
+            store.put(FROZEN_MANIFEST.to_bytes())
+            store.put(graph.to_bytes())
+            claim_digest = sha256_digest(b"fallback claim")
+            exploration_request = Cubic3DCStageRequest(
+                stage=STAGE_EXPLORATION,
+                scope=scope_for_hog_id(house_of_graphs_id),
+                subject_claim_digest=claim_digest,
+                ordered_input_digests=(
+                    FROZEN_MANIFEST.payload_digest,
+                    graph.payload_digest,
+                ),
+            )
+            memo_digest = store.put(
+                Cubic3DCStageMemo.for_request(
+                    exploration_request,
+                    body="explicit no-candidate exploration fallback",
+                ).to_bytes()
+            )
+            finder_identity = sha256_digest(b"focused fallback finder")
+            action = build_certificate_fallback_action(
+                adapter_id=CUBIC3DC_ADAPTER_ID,
+                frontier_digest=sha256_digest(b"fallback frontier"),
+                house_of_graphs_id=house_of_graphs_id,
+                subject_claim_digest=claim_digest,
+                exploration_memo_digest=memo_digest,
+                finder_identity_digest=finder_identity,
+            )
+            for blob in action.new_input_blobs:
+                store.put(blob.payload)
+            calls: list[int] = []
+
+            def finder(selected):  # type: ignore[no-untyped-def]
+                calls.append(house_of_graphs_id)
+                return find_three_decomposition(selected)
+
+            worker = Cubic3DCCertificateFallbackWorker(
+                store, finder, finder_identity
+            )
+            checker = Cubic3DCCertificateFallbackChecker(finder_identity)
+            registry = ResearchComponentRegistry(
+                workers={worker.worker_identity_digest: worker},
+                checkers={checker.checker_identity_digest: checker},
+            )
+            executor = Cubic3DCHeterogeneousAttemptExecutor(
+                store=store,
+                in_process_executor=InProcessResearchExecutor(registry),
+                static_routes={
+                    worker.worker_identity_digest: checker.checker_identity_digest
+                },
+                codex_executor_factory=_UnexpectedCodexFactory(),
+            )
+            resolved = {
+                digest: store.get(digest)
+                for digest in {
+                    action.envelope.target_digest,
+                    *action.envelope.context_digests,
+                }
+            }
+            attempt = executor.execute(action, resolved)
+            self.assertEqual(
+                calls,
+                [house_of_graphs_id],
+                msg=repr(attempt.telemetry),
+            )
+            self.assertEqual(action.binding.action_kind, FIND_FALLBACK_ACTION_KIND)
+            assert attempt.check_result is not None
+            self.assertIs(
+                attempt.check_result.verdict,
+                ResearchCheckVerdict.VALID_CANDIDATE,
+            )
 
     def test_fake_lean_label_cannot_bypass_exact_goal_reconstruction(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic-route-") as tmp:
@@ -132,26 +219,29 @@ class Cubic3DCResearchExecutorTests(unittest.TestCase):
                     graph.payload_digest,
                 ),
             )
+            candidate = find_three_decomposition(graph)
+            if candidate is None:
+                raise AssertionError("fixture finder returned no candidate")
+            candidate_digest = store.put(candidate.to_bytes())
             memo_digest = store.put(
                 Cubic3DCStageMemo.for_request(
-                    exploration_request, body="bound exploration memo"
+                    exploration_request,
+                    body="bound exploration memo",
+                    candidate_certificate_payload_digest=candidate_digest,
                 ).to_bytes()
             )
-            finder_identity = sha256_digest(b"focused finder implementation")
-            action = build_certificate_discovery_action(
-                adapter_id="proofgraph.cubic3dc.research.exact-hog-30.v1",
+            action = build_certificate_promotion_action(
+                adapter_id=CUBIC3DC_ADAPTER_ID,
                 frontier_digest=sha256_digest(b"frontier"),
                 house_of_graphs_id=house_of_graphs_id,
                 subject_claim_digest=claim_digest,
                 exploration_memo_digest=memo_digest,
-                finder_identity_digest=finder_identity,
+                candidate_certificate_payload_digest=candidate_digest,
             )
             for blob in action.new_input_blobs:
                 store.put(blob.payload)
-            worker = Cubic3DCCertificateDiscoveryWorker(
-                store, find_three_decomposition, finder_identity
-            )
-            checker = Cubic3DCCertificateDiscoveryChecker(finder_identity)
+            worker = Cubic3DCCertificatePromotionWorker(store)
+            checker = Cubic3DCCertificatePromotionChecker()
             in_process = InProcessResearchExecutor(
                 ResearchComponentRegistry(
                     workers={worker.worker_identity_digest: worker},

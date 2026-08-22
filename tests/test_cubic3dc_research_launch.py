@@ -23,6 +23,7 @@ from proofgraph_spider_research.end_to_end_live import (
 )
 
 from proofgraph_cubic3dc_research.adapter import (
+    STAGE_CHECKED_CERTIFICATE,
     STAGE_LEAN_ASSEMBLY,
     STAGE_LEAN_LEAF,
     Cubic3DCResearchCampaignAdapter,
@@ -32,6 +33,10 @@ from proofgraph_cubic3dc_research.codex import (
 )
 from proofgraph_cubic3dc_research.executor import (
     Cubic3DCHeterogeneousAttemptExecutor,
+)
+from proofgraph_cubic3dc_research.components import (
+    Cubic3DCSkepticFallbackChecker,
+    Cubic3DCSkepticFallbackWorker,
 )
 from proofgraph_cubic3dc_research.launch import (
     Cubic3DCLaunchError,
@@ -147,6 +152,22 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
         self.assertIsInstance(
             launch.attempt_executor, Cubic3DCHeterogeneousAttemptExecutor
         )
+        self.assertEqual(
+            len(launch.attempt_executor.static_worker_identity_digests),
+            5,
+        )
+        self.assertTrue(
+            any(
+                isinstance(worker, Cubic3DCSkepticFallbackWorker)
+                for worker in launch.registry._workers.values()
+            )
+        )
+        self.assertTrue(
+            any(
+                isinstance(checker, Cubic3DCSkepticFallbackChecker)
+                for checker in launch.registry._checkers.values()
+            )
+        )
 
         with open_cubic3dc_observation(launch.locator) as opened:
             snapshot = opened.observer.snapshot()
@@ -227,7 +248,7 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
                 label=f"exploration-{house_of_graphs_id}",
             )
             add(
-                stage="certificate-discovery",
+                stage=STAGE_CHECKED_CERTIFICATE,
                 role="certificate",
                 claim=claim,
                 house_of_graphs_id=house_of_graphs_id,

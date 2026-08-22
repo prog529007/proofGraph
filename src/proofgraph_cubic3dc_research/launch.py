@@ -49,11 +49,14 @@ from .codex import (
 )
 from .components import (
     EXPLORE_ACTION_KIND,
-    SKEPTIC_ACTION_KIND,
-    Cubic3DCCertificateDiscoveryChecker,
-    Cubic3DCCertificateDiscoveryWorker,
+    Cubic3DCCertificateFallbackChecker,
+    Cubic3DCCertificateFallbackWorker,
+    Cubic3DCCertificatePromotionChecker,
+    Cubic3DCCertificatePromotionWorker,
     Cubic3DCFinalAuditChecker,
     Cubic3DCFinalAuditWorker,
+    Cubic3DCSkepticFallbackChecker,
+    Cubic3DCSkepticFallbackWorker,
     Cubic3DCStageChecker,
     Cubic3DCStageWorker,
 )
@@ -359,31 +362,48 @@ def _execution_stack(
         if static:
             routes[worker_identity] = checker_identity
 
-    discovery_worker = Cubic3DCCertificateDiscoveryWorker(
+    promotion_worker = Cubic3DCCertificatePromotionWorker(store)
+    promotion_checker = Cubic3DCCertificatePromotionChecker()
+    register(promotion_worker, promotion_checker, static=True)
+
+    fallback_worker = Cubic3DCCertificateFallbackWorker(
         store,
         find_three_decomposition,
         plan.finder_implementation_digest,
     )
-    discovery_checker = Cubic3DCCertificateDiscoveryChecker(
+    fallback_checker = Cubic3DCCertificateFallbackChecker(
         plan.finder_implementation_digest
     )
-    register(discovery_worker, discovery_checker, static=True)
+    register(fallback_worker, fallback_checker, static=True)
 
-    for stage, action_kind in (
-        (STAGE_EXPLORATION, EXPLORE_ACTION_KIND),
-        (STAGE_SKEPTIC, SKEPTIC_ACTION_KIND),
-    ):
-        implementation = cubic3dc_fallback_implementation_identity(stage)
-        register(
-            Cubic3DCStageWorker(
-                action_kind,
-                store,
-                cubic3dc_fallback_stage_body,
-                implementation,
-            ),
-            Cubic3DCStageChecker(action_kind, implementation),
-            static=True,
-        )
+    exploration_fallback_identity = cubic3dc_fallback_implementation_identity(
+        STAGE_EXPLORATION
+    )
+    register(
+        Cubic3DCStageWorker(
+            EXPLORE_ACTION_KIND,
+            store,
+            cubic3dc_fallback_stage_body,
+            exploration_fallback_identity,
+        ),
+        Cubic3DCStageChecker(
+            EXPLORE_ACTION_KIND, exploration_fallback_identity
+        ),
+        static=True,
+    )
+
+    skeptic_fallback_identity = cubic3dc_fallback_implementation_identity(
+        STAGE_SKEPTIC
+    )
+    register(
+        Cubic3DCSkepticFallbackWorker(
+            store,
+            cubic3dc_fallback_stage_body,
+            skeptic_fallback_identity,
+        ),
+        Cubic3DCSkepticFallbackChecker(skeptic_fallback_identity),
+        static=True,
+    )
 
     for action_kind in (LEAN_LEAF_ACTION_KIND, LEAN_ASSEMBLY_ACTION_KIND):
         register(
