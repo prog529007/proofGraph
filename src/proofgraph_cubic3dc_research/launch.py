@@ -86,7 +86,7 @@ class Cubic3DCLaunchError(ValueError):
 
 _SNAPSHOT_ROOTS = (
     "cubic3dc_lean_pack",
-    "problems/hoffmann_ostenhof_3dc_exact30",
+    "problems/hoffmann_ostenhof_3dc_exact44_batch2",
     "src/proofgraph_cubic3dc",
     "src/proofgraph_cubic3dc_research",
 )

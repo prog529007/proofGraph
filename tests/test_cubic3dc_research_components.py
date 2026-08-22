@@ -49,6 +49,7 @@ from proofgraph_cubic3dc_research.components import (
 )
 from proofgraph_cubic3dc_research.wire import (
     CAMPAIGN_SCOPE,
+    CUBIC3DC_RESEARCH_PROFILE,
     SKEPTIC_DISPOSITION_BLOCKED,
     SKEPTIC_DISPOSITION_CLEAR,
     STAGE_ASSEMBLY,
@@ -78,6 +79,7 @@ ADAPTER_ID = "proofgraph.cubic3dc.research.test.v1"
 FRONTIER = sha256_digest(b"cubic3dc-test-frontier")
 MEMO_IMPLEMENTATION = sha256_digest(b"cubic3dc-test-memo-producer")
 SEARCH_IMPLEMENTATION = sha256_digest(Path(search_module.__file__).read_bytes())
+FIRST_HOG_ID = EXACT_HOG_IDS[0]
 
 
 def _id(label: str) -> str:
@@ -160,17 +162,21 @@ def _memo_from_action(
 
 class Cubic3DCResearchWireTests(unittest.TestCase):
     def test_stage_and_audit_records_round_trip_canonically(self) -> None:
-        graph = graph_for_house_of_graphs_id(30869)
+        self.assertEqual(
+            CUBIC3DC_RESEARCH_PROFILE,
+            "proofgraph.cubic3dc.research/exact-hog-44-batch2-poc@2",
+        )
+        graph = graph_for_house_of_graphs_id(FIRST_HOG_ID)
         request = Cubic3DCStageRequest(
             stage=STAGE_EXPLORATION,
-            scope=scope_for_hog_id(30869),
-            subject_claim_digest=_id("claim-30869"),
+            scope=scope_for_hog_id(FIRST_HOG_ID),
+            subject_claim_digest=_id(f"claim-{FIRST_HOG_ID}"),
             ordered_input_digests=(
                 FROZEN_MANIFEST.payload_digest,
                 graph.payload_digest,
             ),
         )
-        candidate_digest = _id("candidate-30869")
+        candidate_digest = _id(f"candidate-{FIRST_HOG_ID}")
         memo = Cubic3DCStageMemo.for_request(
             request,
             body="Explore this graph.",
@@ -190,8 +196,8 @@ class Cubic3DCResearchWireTests(unittest.TestCase):
 
         formalization_request = Cubic3DCStageRequest(
             stage=STAGE_LEAF_FORMALIZATION,
-            scope=scope_for_hog_id(30869),
-            subject_claim_digest=_id("claim-30869"),
+            scope=scope_for_hog_id(FIRST_HOG_ID),
+            subject_claim_digest=_id(f"claim-{FIRST_HOG_ID}"),
             ordered_input_digests=(
                 graph.payload_digest,
                 candidate_digest,
@@ -311,11 +317,11 @@ class Cubic3DCResearchWireTests(unittest.TestCase):
             )
 
     def test_wire_rejects_noncanonical_constants_aliases_and_cross_scope(self) -> None:
-        graph = graph_for_house_of_graphs_id(30869)
+        graph = graph_for_house_of_graphs_id(FIRST_HOG_ID)
         request = Cubic3DCStageRequest(
             stage=STAGE_EXPLORATION,
-            scope=scope_for_hog_id(30869),
-            subject_claim_digest=_id("claim-30869"),
+            scope=scope_for_hog_id(FIRST_HOG_ID),
+            subject_claim_digest=_id(f"claim-{FIRST_HOG_ID}"),
             ordered_input_digests=(
                 FROZEN_MANIFEST.payload_digest,
                 graph.payload_digest,
@@ -332,7 +338,7 @@ class Cubic3DCResearchWireTests(unittest.TestCase):
         with self.assertRaises(Cubic3DCResearchWireError):
             Cubic3DCStageRequest(
                 stage=STAGE_ASSEMBLY,
-                scope=scope_for_hog_id(30869),
+                scope=scope_for_hog_id(FIRST_HOG_ID),
                 subject_claim_digest=_id("root"),
                 ordered_input_digests=tuple(_id(f"leaf-{i}") for i in range(3)),
             )
@@ -421,8 +427,10 @@ class Cubic3DCResearchComponentTests(unittest.TestCase):
             )
             self.assertIs(result.verdict, ResearchCheckVerdict.VALID_CANDIDATE)
             memo = Cubic3DCStageMemo.from_bytes(outputs[0][1])
-            self.assertEqual(memo.scope, scope_for_hog_id(30869))
-            self.assertEqual(memo.subject_claim_digest, _id("claim-30869"))
+            self.assertEqual(memo.scope, scope_for_hog_id(FIRST_HOG_ID))
+            self.assertEqual(
+                memo.subject_claim_digest, _id(f"claim-{FIRST_HOG_ID}")
+            )
 
             wrong_worker = wrap_worker_outputs(
                 action.envelope, _id("wrong-worker"), outputs
@@ -456,7 +464,7 @@ class Cubic3DCResearchComponentTests(unittest.TestCase):
             store = FilesystemContentAddressedStore(Path(temporary) / "store")
             _put_frozen_inputs(store)
             subjects = {item: _id(f"claim-{item}") for item in EXACT_HOG_IDS}
-            graph = graph_for_house_of_graphs_id(30869)
+            graph = graph_for_house_of_graphs_id(FIRST_HOG_ID)
             certificate = find_three_decomposition(graph)
             self.assertIsNotNone(certificate)
             assert certificate is not None
@@ -479,8 +487,8 @@ class Cubic3DCResearchComponentTests(unittest.TestCase):
             action = build_certificate_promotion_action(
                 adapter_id=ADAPTER_ID,
                 frontier_digest=FRONTIER,
-                house_of_graphs_id=30869,
-                subject_claim_digest=subjects[30869],
+                house_of_graphs_id=FIRST_HOG_ID,
+                subject_claim_digest=subjects[FIRST_HOG_ID],
                 exploration_memo_digest=exploration_memo.payload_digest,
                 candidate_certificate_payload_digest=certificate.payload_digest,
             )
@@ -558,8 +566,8 @@ class Cubic3DCResearchComponentTests(unittest.TestCase):
             mismatched_action = build_certificate_promotion_action(
                 adapter_id=ADAPTER_ID,
                 frontier_digest=FRONTIER,
-                house_of_graphs_id=30869,
-                subject_claim_digest=subjects[30869],
+                house_of_graphs_id=FIRST_HOG_ID,
+                subject_claim_digest=subjects[FIRST_HOG_ID],
                 exploration_memo_digest=mismatched_memo.payload_digest,
                 candidate_certificate_payload_digest=certificate.payload_digest,
             )
@@ -582,8 +590,8 @@ class Cubic3DCResearchComponentTests(unittest.TestCase):
             subject_splice = build_certificate_promotion_action(
                 adapter_id=ADAPTER_ID,
                 frontier_digest=FRONTIER,
-                house_of_graphs_id=30869,
-                subject_claim_digest=subjects[30869],
+                house_of_graphs_id=FIRST_HOG_ID,
+                subject_claim_digest=subjects[FIRST_HOG_ID],
                 exploration_memo_digest=other_subject_memo.payload_digest,
                 candidate_certificate_payload_digest=certificate.payload_digest,
             )
@@ -609,8 +617,8 @@ class Cubic3DCResearchComponentTests(unittest.TestCase):
             action = build_certificate_fallback_action(
                 adapter_id=ADAPTER_ID,
                 frontier_digest=FRONTIER,
-                house_of_graphs_id=30869,
-                subject_claim_digest=subjects[30869],
+                house_of_graphs_id=FIRST_HOG_ID,
+                subject_claim_digest=subjects[FIRST_HOG_ID],
                 exploration_memo_digest=exploration_memo.payload_digest,
                 finder_identity_digest=SEARCH_IMPLEMENTATION,
             )
@@ -650,8 +658,8 @@ class Cubic3DCResearchComponentTests(unittest.TestCase):
             bypass = build_certificate_fallback_action(
                 adapter_id=ADAPTER_ID,
                 frontier_digest=FRONTIER,
-                house_of_graphs_id=30869,
-                subject_claim_digest=subjects[30869],
+                house_of_graphs_id=FIRST_HOG_ID,
+                subject_claim_digest=subjects[FIRST_HOG_ID],
                 exploration_memo_digest=live_memo.payload_digest,
                 finder_identity_digest=SEARCH_IMPLEMENTATION,
             )

@@ -8,12 +8,13 @@ import tempfile
 import unittest
 
 from proofgraph_cubic3dc.instances import graph_for_house_of_graphs_id
+from proofgraph_cubic3dc.models import EXACT_HOG_IDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "cubic3dc_lean_pack"
 LEAN = PACK / "lean"
-HOG_IDS = (30869, 30871, 30873)
+HOG_IDS = EXACT_HOG_IDS
 
 
 def _lean_edges(edges: tuple[tuple[int, int], ...]) -> str:

@@ -1,6 +1,7 @@
-"""Narrow Lean proof boundary for the exact three-instance cubic 3DC POC.
+"""Narrow Lean proof boundary for the exact order-44 batch-2 cubic 3DC POC.
 
-The module deliberately serves only House of Graphs 30869, 30871, and 30873.
+The module deliberately serves only the three frozen batch-2 House of Graphs
+instances named by ``EXACT_HOG_IDS``.
 It turns an already doubly checked edge-colour certificate into a deterministic
 Lean module, executes that module in the existing sealed Lean sandbox, and
 chains the three checked leaf receipts into one aggregate assembly build.
@@ -49,7 +50,7 @@ class Cubic3DCLeanBoundaryError(ValueError):
 
 
 CUBIC3DC_LEAN_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/exact-hog-30-lean-poc@1"
+    "proofgraph.cubic3dc.research/exact-hog-44-batch2-lean-poc@1"
 )
 CUBIC3DC_LEAN_GOAL_TYPE: Final[str] = (
     "proofgraph.cubic3dc.research/Cubic3DCLeanGoal@1"
@@ -91,13 +92,13 @@ CUBIC3DC_LEAF_THEOREMS: Final[tuple[str, ...]] = tuple(
     for house_of_graphs_id in EXACT_HOG_IDS
 )
 CUBIC3DC_ASSEMBLY_MODULE: Final[str] = (
-    "ProofGraphSpiderUniversal.ExactHog30Assembly"
+    "ProofGraphSpiderUniversal.ExactHog44Batch2Assembly"
 )
 CUBIC3DC_ASSEMBLY_PATH: Final[str] = (
     CUBIC3DC_ASSEMBLY_MODULE.replace(".", "/") + ".lean"
 )
 CUBIC3DC_ASSEMBLY_THEOREM: Final[str] = (
-    "ProofGraphCubic3DC.Experiment.exactHog30_hasThreeDecompositions"
+    "ProofGraphCubic3DC.Experiment.exactHog44Batch2_hasThreeDecompositions"
 )
 
 _MAX_WIRE_BYTES: Final[int] = 512 * 1024
@@ -360,23 +361,25 @@ end ProofGraphCubic3DC.Experiment
 def render_assembly_source() -> bytes:
     """Render the aggregate theorem importing exactly the three leaf modules."""
 
+    if len(EXACT_HOG_IDS) != 3:
+        _fail("assembly rendering requires the exact three-leaf campaign")
     imports = "\n".join(f"import {module}" for module in CUBIC3DC_LEAF_MODULES)
-    theorem_refs = "\n    ".join(
-        (
-            "⟨hog30869_hasThreeDecomposition,",
-            "hog30871_hasThreeDecomposition,",
-            "hog30873_hasThreeDecomposition⟩",
-        )
+    claims = " ∧\n    ".join(
+        f"HasThreeDecomposition hog{house_of_graphs_id}"
+        for house_of_graphs_id in EXACT_HOG_IDS
     )
+    theorem_refs = ",\n    ".join(
+        f"hog{house_of_graphs_id}_hasThreeDecomposition"
+        for house_of_graphs_id in EXACT_HOG_IDS
+    )
+    theorem_name = CUBIC3DC_ASSEMBLY_THEOREM.rsplit(".", maxsplit=1)[1]
     return f"""{imports}
 
 namespace ProofGraphCubic3DC.Experiment
 
-theorem exactHog30_hasThreeDecompositions :
-    HasThreeDecomposition hog30869 ∧
-    HasThreeDecomposition hog30871 ∧
-    HasThreeDecomposition hog30873 :=
-    {theorem_refs}
+theorem {theorem_name} :
+    {claims} :=
+    ⟨{theorem_refs}⟩
 
 end ProofGraphCubic3DC.Experiment
 """.encode("utf-8")

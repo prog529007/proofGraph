@@ -196,6 +196,9 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
         with tarfile.open(fileobj=BytesIO(first), mode="r:") as archive:
             names = tuple(item.name for item in archive)
         self.assertIn(
+            "problems/hoffmann_ostenhof_3dc_exact44_batch2/statement.md", names
+        )
+        self.assertNotIn(
             "problems/hoffmann_ostenhof_3dc_exact30/statement.md", names
         )
         self.assertIn(

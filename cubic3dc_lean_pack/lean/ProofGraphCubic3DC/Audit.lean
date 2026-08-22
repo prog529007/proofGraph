@@ -12,12 +12,12 @@ import ProofGraphCubic3DC.ExactInstances
 #check ProofGraphCubic3DC.checkThreeDecomposition
 #check ProofGraphCubic3DC.checkThreeDecomposition_sound
 #check ProofGraphCubic3DC.checked_hasThreeDecomposition
-#check ProofGraphCubic3DC.hog30869
-#check ProofGraphCubic3DC.hog30871
-#check ProofGraphCubic3DC.hog30873
+#check ProofGraphCubic3DC.hog25159
+#check ProofGraphCubic3DC.hog31145
+#check ProofGraphCubic3DC.hog31147
 
 #print axioms ProofGraphCubic3DC.checkThreeDecomposition_sound
 #print axioms ProofGraphCubic3DC.checked_hasThreeDecomposition
-#print axioms ProofGraphCubic3DC.hog30869_cubicSimple
-#print axioms ProofGraphCubic3DC.hog30871_cubicSimple
-#print axioms ProofGraphCubic3DC.hog30873_cubicSimple
+#print axioms ProofGraphCubic3DC.hog25159_cubicSimple
+#print axioms ProofGraphCubic3DC.hog31145_cubicSimple
+#print axioms ProofGraphCubic3DC.hog31147_cubicSimple

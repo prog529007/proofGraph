@@ -24,16 +24,22 @@ from proofgraph_cubic3dc.instances import (
     FROZEN_MANIFEST,
     graph_for_house_of_graphs_id,
 )
-from proofgraph_cubic3dc.models import EXACT_HOG_IDS, EXACT_PROBLEM_ID
+from proofgraph_cubic3dc.models import (
+    EXACT_HOG_IDS,
+    EXACT_PROBLEM_ID,
+    EXACT_VERTEX_COUNT,
+)
 
 
 class Cubic3DCExperimentError(ValueError):
     """The exact cubic 3DC campaign identity or seed graph is malformed."""
 
 
-CUBIC3DC_ADAPTER_ID: Final[str] = "proofgraph.cubic3dc.research.exact-hog-30.v2"
+CUBIC3DC_ADAPTER_ID: Final[str] = (
+    "proofgraph.cubic3dc.research.exact-hog-44-batch2.v2"
+)
 CUBIC3DC_EXPERIMENT_ID: Final[str] = (
-    "proofgraph.cubic3dc.research.exact-hog-30/2"
+    "proofgraph.cubic3dc.research.exact-hog-44-batch2/1"
 )
 CUBIC3DC_DOMAIN_PACK: Final[str] = "proofgraph.cubic3dc@1"
 CUBIC3DC_PLAN_TYPE: Final[str] = "proofgraph.cubic3dc.research/CampaignPlan@1"
@@ -267,18 +273,20 @@ def _instance_scope(house_of_graphs_id: int) -> ScopeRef:
 
 
 def _root_statement_bytes() -> bytes:
+    first, second, third = EXACT_HOG_IDS
     return (
-        "For each frozen labeled cubic graph House of Graphs 30869, 30871, "
-        "and 30873, there is an edge partition into a spanning tree, a "
+        f"For each frozen labeled order-{EXACT_VERTEX_COUNT} cubic graph "
+        f"House of Graphs {first}, {second}, and {third}, there is an edge "
+        "partition into a spanning tree, a "
         "2-regular subgraph, and a matching.\n"
     ).encode("utf-8")
 
 
 def _instance_statement_bytes(house_of_graphs_id: int) -> bytes:
     return (
-        f"The exact frozen labeled graph House of Graphs {house_of_graphs_id} "
-        "has a 3-decomposition: green spanning tree, red cycle union, and "
-        "blue matching.\n"
+        f"The exact frozen labeled order-{EXACT_VERTEX_COUNT} cubic graph "
+        f"House of Graphs {house_of_graphs_id} has a 3-decomposition: green "
+        "spanning tree, red cycle union, and blue matching.\n"
     ).encode("utf-8")
 
 

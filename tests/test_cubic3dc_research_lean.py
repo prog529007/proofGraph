@@ -18,10 +18,13 @@ from proofgraph_cubic3dc.models import (
 from proofgraph_cubic3dc.search import find_three_decomposition
 from proofgraph_cubic3dc_research.lean import (
     CUBIC3DC_ASSEMBLY_GOAL_KIND,
+    CUBIC3DC_ASSEMBLY_MODULE,
+    CUBIC3DC_ASSEMBLY_THEOREM,
     CUBIC3DC_DEFAULT_MEMORY_BYTES,
     CUBIC3DC_LEAF_MODULES,
     CUBIC3DC_LEAF_PATHS,
     CUBIC3DC_LEAN_COMMAND,
+    CUBIC3DC_LEAN_PROFILE,
     Cubic3DCCheckedLeafReceipt,
     Cubic3DCLeanBoundaryError,
     Cubic3DCLeanExecutor,
@@ -40,6 +43,42 @@ from proofgraph_spider_research.end_to_end_lean import PINNED_LEAN_NUM_THREADS
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "cubic3dc_lean_pack"
+
+
+class Cubic3DCResearchLeanIdentityTests(unittest.TestCase):
+    def test_exact_order_44_batch_2_surface(self) -> None:
+        self.assertEqual(EXACT_HOG_IDS, (25159, 31145, 31147))
+        self.assertEqual(
+            CUBIC3DC_LEAN_PROFILE,
+            "proofgraph.cubic3dc.research/exact-hog-44-batch2-lean-poc@1",
+        )
+        self.assertEqual(
+            CUBIC3DC_LEAF_MODULES,
+            (
+                "ProofGraphSpiderUniversal.Hog25159",
+                "ProofGraphSpiderUniversal.Hog31145",
+                "ProofGraphSpiderUniversal.Hog31147",
+            ),
+        )
+        self.assertEqual(
+            CUBIC3DC_ASSEMBLY_MODULE,
+            "ProofGraphSpiderUniversal.ExactHog44Batch2Assembly",
+        )
+        self.assertEqual(
+            CUBIC3DC_ASSEMBLY_THEOREM,
+            "ProofGraphCubic3DC.Experiment."
+            "exactHog44Batch2_hasThreeDecompositions",
+        )
+
+        assembly = render_assembly_source().decode("utf-8")
+        for house_of_graphs_id in EXACT_HOG_IDS:
+            self.assertIn(
+                f"HasThreeDecomposition hog{house_of_graphs_id}", assembly
+            )
+            self.assertIn(
+                f"hog{house_of_graphs_id}_hasThreeDecomposition", assembly
+            )
+        self.assertEqual(assembly.count("HasThreeDecomposition hog"), 3)
 
 
 class Cubic3DCResearchLeanTests(unittest.TestCase):

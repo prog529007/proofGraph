@@ -34,7 +34,7 @@ CUBIC3DC_FINAL_AUDIT_REPORT_TYPE: Final[str] = (
     "proofgraph.cubic3dc.research/FinalAuditReport@2"
 )
 CUBIC3DC_RESEARCH_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/exact-hog-30-poc@2"
+    "proofgraph.cubic3dc.research/exact-hog-44-batch2-poc@2"
 )
 
 STAGE_EXPLORATION: Final[str] = "exploration"

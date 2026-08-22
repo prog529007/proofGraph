@@ -26,16 +26,86 @@ from proofgraph_graphs.wire import (
 from .graph6 import GRAPH6_SMALL_ORDER_PROFILE, decode_graph6
 
 
-EXACT_HOG_IDS = (30869, 30871, 30873)
-EXACT_VERTEX_COUNT = 30
-EXACT_EDGE_COUNT = 45
-EXACT_PROBLEM_ID = "hoffmann-ostenhof-3-decomposition-exact-hog-30-v1"
+EXACT_HOG_IDS = (25159, 31145, 31147)
+EXACT_CANDIDATE_HOG_IDS = (
+    25159,
+    31145,
+    31147,
+    31149,
+    31151,
+    31153,
+    31155,
+    31157,
+    31159,
+    31161,
+    31163,
+    31165,
+    31167,
+    31169,
+    31171,
+    31173,
+    31175,
+    31177,
+    31179,
+    31181,
+    31183,
+    31185,
+    31187,
+    31190,
+    31192,
+    31194,
+    31196,
+    31198,
+    31200,
+    31202,
+    31204,
+)
+EXACT_VERTEX_COUNT = 44
+EXACT_EDGE_COUNT = 66
+EXACT_GIRTH = 5
+EXACT_PROBLEM_ID = "hoffmann-ostenhof-3-decomposition-exact-hog-44-batch2-v1"
 EXACT_MANIFEST_TYPE = "proofgraph.cubic3dc/ExactInstanceManifest@1"
 EXACT_SOURCE_NAME = "House of Graphs"
 EXACT_SOURCE_FIELD = "entity.canonicalForm"
 FROZEN_RETRIEVAL_DATE = "2026-08-22"
+EXACT_SELECTION_COUNT = 3
+EXACT_SELECTION_QUERY_DIGEST = (
+    "sha256:c8862e7f241138d33062dab7574e3ab028b67582fbc9a6f1cc841843b82e3033"
+)
+EXACT_SELECTION_POOL_DIGEST = (
+    "sha256:b8651d7043e41e0bfae15af334752a7c0268b1d40229cbcfc4cf0f021e0f6630"
+)
+EXACT_SELECTION_SORT = "house_of_graphs_id_ascending"
+EXACT_LOCAL_EXCLUSION = "no_petersen_graph_minus_one_vertex_subgraph"
 EDGE_COLOR_ORDER_PROFILE = "simple-graph-lexicographic-edges-g-r-b-v1"
 EDGE_COLORS = frozenset({"G", "R", "B"})
+
+
+def _girth(neighbors: list[set[int]]) -> int | None:
+    """Return the length of a shortest cycle in a finite simple graph."""
+
+    best: int | None = None
+    for root in range(len(neighbors)):
+        distances = [-1] * len(neighbors)
+        parents = [-1] * len(neighbors)
+        distances[root] = 0
+        frontier = [root]
+        cursor = 0
+        while cursor < len(frontier):
+            vertex = frontier[cursor]
+            cursor += 1
+            for adjacent in neighbors[vertex]:
+                if distances[adjacent] == -1:
+                    distances[adjacent] = distances[vertex] + 1
+                    parents[adjacent] = vertex
+                    frontier.append(adjacent)
+                elif parents[vertex] != adjacent:
+                    length = distances[vertex] + distances[adjacent] + 1
+                    if best is None or length < best:
+                        best = length
+        if best == 3:
+            return best
+    return best
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +204,10 @@ class ExactCubicInstance:
             raise GraphSchemaError(
                 "ExactCubicInstance decoded graph is not connected"
             )
+        if _girth(neighbors) != EXACT_GIRTH:
+            raise GraphSchemaError(
+                f"ExactCubicInstance decoded graph must have girth {EXACT_GIRTH}"
+            )
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "ExactCubicInstance":
@@ -185,6 +259,104 @@ class ExactCubicInstance:
             "source_url": self.source_url,
             "vertex_count": self.vertex_count,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class ExactSelectionPool:
+    """Result-free projection of the frozen House of Graphs query result."""
+
+    _FIELDS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "candidate_ids",
+            "local_exclusion",
+            "query_sha256",
+            "retrieved_on",
+            "sort",
+        }
+    )
+
+    candidate_ids: tuple[int, ...]
+    local_exclusion: str = EXACT_LOCAL_EXCLUSION
+    query_sha256: str = EXACT_SELECTION_QUERY_DIGEST
+    retrieved_on: str = FROZEN_RETRIEVAL_DATE
+    sort: str = EXACT_SELECTION_SORT
+
+    def __post_init__(self) -> None:
+        if type(self.candidate_ids) is not tuple or not self.candidate_ids:
+            raise GraphSchemaError(
+                "ExactSelectionPool.candidate_ids must be a nonempty tuple"
+            )
+        for index, value in enumerate(self.candidate_ids):
+            require_int(
+                value,
+                label=f"ExactSelectionPool.candidate_ids[{index}]",
+                minimum=1,
+            )
+        if tuple(sorted(set(self.candidate_ids))) != self.candidate_ids:
+            raise GraphSchemaError(
+                "ExactSelectionPool.candidate_ids must be unique and ascending"
+            )
+        if self.local_exclusion != EXACT_LOCAL_EXCLUSION:
+            raise GraphSchemaError("ExactSelectionPool.local_exclusion is unsupported")
+        require_canonical_digest(
+            self.query_sha256, label="ExactSelectionPool.query_sha256"
+        )
+        if self.query_sha256 != EXACT_SELECTION_QUERY_DIGEST:
+            raise GraphSchemaError(
+                "ExactSelectionPool.query_sha256 is not the frozen query digest"
+            )
+        if self.retrieved_on != FROZEN_RETRIEVAL_DATE:
+            raise GraphSchemaError(
+                "ExactSelectionPool.retrieved_on is not the frozen date"
+            )
+        if self.sort != EXACT_SELECTION_SORT:
+            raise GraphSchemaError("ExactSelectionPool.sort is unsupported")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ExactSelectionPool":
+        require_exact_keys(value, cls._FIELDS, label="ExactSelectionPool")
+        raw_ids = value["candidate_ids"]
+        if type(raw_ids) is not list:
+            raise GraphSchemaError(
+                "ExactSelectionPool.candidate_ids must be an array"
+            )
+        return cls(
+            candidate_ids=tuple(raw_ids),
+            local_exclusion=require_string(
+                value["local_exclusion"],
+                label="ExactSelectionPool.local_exclusion",
+            ),
+            query_sha256=require_canonical_digest(
+                value["query_sha256"], label="ExactSelectionPool.query_sha256"
+            ),
+            retrieved_on=require_string(
+                value["retrieved_on"], label="ExactSelectionPool.retrieved_on"
+            ),
+            sort=require_string(value["sort"], label="ExactSelectionPool.sort"),
+        )
+
+    @classmethod
+    def from_bytes(cls, payload: bytes) -> "ExactSelectionPool":
+        return cls.from_dict(
+            decode_canonical_object(payload, label="ExactSelectionPool")
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        self.__post_init__()
+        return {
+            "candidate_ids": list(self.candidate_ids),
+            "local_exclusion": self.local_exclusion,
+            "query_sha256": self.query_sha256,
+            "retrieved_on": self.retrieved_on,
+            "sort": self.sort,
+        }
+
+    def to_bytes(self) -> bytes:
+        return encode_canonical_object(self.to_dict(), label="ExactSelectionPool")
+
+    @property
+    def payload_digest(self) -> str:
+        return sha256_digest(self.to_bytes())
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,15 +571,23 @@ class ThreeDecompositionCertificate:
 __all__ = [
     "EDGE_COLORS",
     "EDGE_COLOR_ORDER_PROFILE",
+    "EXACT_CANDIDATE_HOG_IDS",
     "EXACT_EDGE_COUNT",
+    "EXACT_GIRTH",
     "EXACT_HOG_IDS",
+    "EXACT_LOCAL_EXCLUSION",
     "EXACT_MANIFEST_TYPE",
     "EXACT_PROBLEM_ID",
+    "EXACT_SELECTION_COUNT",
+    "EXACT_SELECTION_POOL_DIGEST",
+    "EXACT_SELECTION_QUERY_DIGEST",
+    "EXACT_SELECTION_SORT",
     "EXACT_SOURCE_FIELD",
     "EXACT_SOURCE_NAME",
     "EXACT_VERTEX_COUNT",
     "ExactCubicInstance",
     "ExactInstanceManifest",
+    "ExactSelectionPool",
     "FROZEN_RETRIEVAL_DATE",
     "ThreeDecompositionCertificate",
 ]

@@ -568,7 +568,9 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
         self.assertEqual(action_kinds.count(FIND_FALLBACK_ACTION_KIND), 1)
         self.assertTrue(
             any(
-                item.diagnostic.endswith(":exploration:hog-30869:live")
+                item.diagnostic.endswith(
+                    f":exploration:hog-{EXACT_HOG_IDS[0]}:live"
+                )
                 for item in result.state.assessments
             )
         )
