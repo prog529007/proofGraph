@@ -26,7 +26,7 @@ SOURCE_PATH = MODULE.replace(".", "/") + ".lean"
 AUDIT_PATH = AUDIT_MODULE.replace(".", "/") + ".lean"
 SUPPORT_PATHS = tuple(
     f"ProofGraphSpiderUniversal/CheckedSupport{index}.lean"
-    for index in range(4)
+    for index in range(5)
 )
 RUNTIME_ALLOWED_AXIOMS = ("Classical.choice", "Quot.sound", "propext")
 
@@ -176,7 +176,7 @@ class V5LeanGoalContractTests(unittest.TestCase):
                     ),
                     tuple(sorted(fixture.sources)),
                 )
-                expected_count = 4 if assembly else 0
+                expected_count = 5 if assembly else 0
                 self.assertEqual(len(reopened.support_source_paths), expected_count)
 
                 action = fixture.action
@@ -213,7 +213,7 @@ class V5LeanGoalContractTests(unittest.TestCase):
     def test_contract_rejects_support_count_order_and_path_collisions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             assembly = _Fixture(Path(tmp), assembly=True)
-            with self.assertRaisesRegex(ValueError, "exactly 4"):
+            with self.assertRaisesRegex(ValueError, "exactly 5"):
                 replace(
                     assembly.goal,
                     support_source_paths=assembly.goal.support_source_paths[:-1],
@@ -240,7 +240,7 @@ class V5LeanGoalContractTests(unittest.TestCase):
                     assembly.goal,
                     support_source_paths=tuple(sorted(colliding_paths)),
                     support_source_payload_digests=tuple(
-                        sha256_digest(b"collision") for _ in range(4)
+                        sha256_digest(b"collision") for _ in range(5)
                     ),
                 )
 
@@ -249,8 +249,8 @@ class V5LeanGoalContractTests(unittest.TestCase):
                 replace(
                     leaf.goal,
                     support_source_paths=(
-                        *SUPPORT_PATHS,
-                        "ProofGraphSpiderUniversal/CheckedSupport4.lean",
+                        *SUPPORT_PATHS[:4],
+                        "ProofGraphSpiderUniversal/CheckedSupport5.lean",
                     ),
                     support_source_payload_digests=tuple(
                         sha256_digest(f"leaf support {index}".encode())
@@ -441,7 +441,9 @@ class V5LeanExecutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = _Fixture(Path(tmp), assembly=True)
             incomplete = FilesystemContentAddressedStore(Path(tmp) / "incomplete-cas")
-            missing = sha256_digest(fixture.supports[SUPPORT_PATHS[0]])
+            # Exercise the fifth assembly-only support explicitly: dropping it
+            # must not silently weaken assembly to the old four-module shape.
+            missing = sha256_digest(fixture.supports[SUPPORT_PATHS[-1]])
             for digest, payload in fixture.resolved.items():
                 if digest != missing:
                     incomplete.put(payload, expected_id=digest)

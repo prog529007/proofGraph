@@ -566,13 +566,17 @@ class SpiderV5Adapter(v4.SpiderEndToEndAdapter):
         )
         return goal, blobs
 
-    def _leaf_supports(self, cursor: V5CampaignState) -> tuple[tuple[str, bytes], ...]:
+    def _preassembly_supports(
+        self, cursor: V5CampaignState
+    ) -> tuple[tuple[str, bytes], ...]:
+        """Restore the checked finite handoff and all four checked leaves."""
+
         if len(cursor.completed_receipt_digests) != len(FOUR_TWOS_V5_PREASSEMBLY_SPECS):
             _fail("assembly support reconstruction requires all preassembly receipts")
         result = []
         for spec, receipt_digest in zip(
-            FOUR_TWOS_V5_LEAF_SPECS,
-            cursor.completed_receipt_digests[1:],
+            FOUR_TWOS_V5_PREASSEMBLY_SPECS,
+            cursor.completed_receipt_digests,
             strict=True,
         ):
             receipt = CheckedLeanModuleManifest.from_bytes(self.store.get(receipt_digest))
@@ -694,7 +698,7 @@ class SpiderV5Adapter(v4.SpiderEndToEndAdapter):
             if subject is None:
                 _fail("v5 assembly repair lacks a check result")
             contexts.update({spec.payload_digest, self._lean_runtime().base_project_payload_digest, sha256_digest(v5_audit_source(spec))})
-            for receipt_digest in cursor.completed_receipt_digests[1:]:
+            for receipt_digest in cursor.completed_receipt_digests:
                 receipt = CheckedLeanModuleManifest.from_bytes(self.store.get(receipt_digest))
                 contexts.add(receipt.source_payload_digest)
             if role == CODEX_ROLE_REPAIR:
@@ -1154,7 +1158,7 @@ class SpiderV5Adapter(v4.SpiderEndToEndAdapter):
                 spec=FOUR_TWOS_V5_ASSEMBLY_SPEC,
                 task_claim_digest=claim.claim_digest,
                 candidate=output.payload,
-                supports=self._leaf_supports(current),
+                supports=self._preassembly_supports(current),
             )
             cursor = replace(
                 current,

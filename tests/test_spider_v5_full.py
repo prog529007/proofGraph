@@ -46,6 +46,7 @@ from proofgraph_spider_research.end_to_end_v5_lean import (
 )
 from proofgraph_spider_research.end_to_end_v5_wire import (
     FOUR_TWOS_V5_LEAF_SPECS,
+    FOUR_TWOS_V5_PREASSEMBLY_SPECS,
     V5_CAMPAIGN_STATE_TYPE,
     V5_STAGE_COMPLETE,
     V5_STAGE_STOPPED,
@@ -275,7 +276,35 @@ class SpiderV5FullCampaignTests(unittest.TestCase):
             )
             self.assertEqual(
                 tuple(len(goal.support_source_paths) for goal in checked_goals),
-                (0, 1, 2, 3, 4, 4),
+                (0, 1, 2, 3, 4, 5),
+            )
+            self.assertEqual(
+                assembly_receipt.v5_goal_payload_digest,
+                checked_goals[-1].payload_digest,
+            )
+            assembly_goal = checked_goals[-1]
+            expected_assembly_supports = tuple(
+                sorted(
+                    (
+                        spec.source_path,
+                        receipt.source_payload_digest,
+                    )
+                    for spec, receipt in zip(
+                        FOUR_TWOS_V5_PREASSEMBLY_SPECS,
+                        receipts,
+                        strict=True,
+                    )
+                )
+            )
+            self.assertEqual(
+                tuple(
+                    zip(
+                        assembly_goal.support_source_paths,
+                        assembly_goal.support_source_payload_digests,
+                        strict=True,
+                    )
+                ),
+                expected_assembly_supports,
             )
             self.assertEqual(
                 tuple(item.obligation_spec_digest for item in receipts[1:]),

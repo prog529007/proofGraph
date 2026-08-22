@@ -4,8 +4,8 @@ This module is deliberately additive.  The v4 Lean boundary remains byte-for-
 byte unchanged, while v5 adds an outer goal contract which binds every source
 file by both role and digest.  A leaf overlays an aggregate root, one candidate,
 its deterministic audit, and any modules checked earlier in the obligation
-order.  An assembly overlays those three files plus exactly four checked leaf
-modules.
+order.  An assembly overlays those three files plus exactly five checked
+preassembly modules: the finite handoff and four leaves.
 
 The worker still uses the existing bounded, disabled-network Lean sandbox.
 The checker independently materializes and executes the same CAS-bound project
@@ -98,7 +98,7 @@ V5_LEAN_GOAL_KINDS: Final[frozenset[str]] = frozenset(
     {V5_LEAN_LEAF_KIND, V5_LEAN_ASSEMBLY_KIND}
 )
 V5_LEAN_LEAF_MAX_SUPPORT_COUNT: Final[int] = 4
-V5_LEAN_ASSEMBLY_SUPPORT_COUNT: Final[int] = 4
+V5_LEAN_ASSEMBLY_SUPPORT_COUNT: Final[int] = 5
 
 _V5_GOAL_LIMITS: Final[CanonicalJSONLimits] = CanonicalJSONLimits(
     max_payload_bytes=256 * 1024,
@@ -106,7 +106,7 @@ _V5_GOAL_LIMITS: Final[CanonicalJSONLimits] = CanonicalJSONLimits(
     max_integer_digits=10,
 )
 _V5_EXECUTION_PROFILE: Final[str] = (
-    "proofgraph.spiders.research.bounded-sandboxed-v5-lean/1"
+    "proofgraph.spiders.research.bounded-sandboxed-v5-lean/2"
 )
 
 
@@ -525,6 +525,7 @@ def deterministic_v5_lean_worker_identity() -> str:
             {
                 "archive_profile": "canonical-ustar-v5-role-bound-sources/1",
                 "dependency_source_digest": _V4_BOUNDARY_SOURCE_DIGEST,
+                "environment": _v4._SEALED_LEAN_ENVIRONMENT,
                 "execution_profile": _V5_EXECUTION_PROFILE,
                 "local_executor_authority_digest": LocalExecutor.authority_digest(),
                 "profile": "proofgraph.spiders.research.v5-lean-worker/1",
@@ -544,6 +545,7 @@ def deterministic_v5_lean_checker_identity() -> str:
             {
                 "capability": V5_LEAN_CHECKER_CAPABILITY,
                 "dependency_source_digest": _V4_BOUNDARY_SOURCE_DIGEST,
+                "environment": _v4._SEALED_LEAN_ENVIRONMENT,
                 "execution_profile": _V5_EXECUTION_PROFILE,
                 "local_executor_authority_digest": LocalExecutor.authority_digest(),
                 "profile": "proofgraph.spiders.research.v5-lean-checker/1",
@@ -573,7 +575,7 @@ def _execute(
 
 
 class V5DeterministicLeanWorker:
-    """Execute one exact leaf or four-support assembly in the v5 sandbox."""
+    """Execute one exact leaf or five-support assembly in the v5 sandbox."""
 
     __slots__ = ("store", "_call_count")
 
@@ -798,11 +800,12 @@ _V5_LEAN_SANDBOX_POLICY_DIGEST: Final[str] = sha256_digest(
             "archive_max_bytes": LEAN_ARCHIVE_MAX_BYTES,
             "assembly_support_count": V5_LEAN_ASSEMBLY_SUPPORT_COUNT,
             "dependency_source_digest": _V4_BOUNDARY_SOURCE_DIGEST,
+            "environment": _v4._SEALED_LEAN_ENVIRONMENT,
             "execution_profile": _V5_EXECUTION_PROFILE,
             "leaf_max_support_count": V5_LEAN_LEAF_MAX_SUPPORT_COUNT,
             "local_executor_authority_digest": LocalExecutor.authority_digest(),
             "network": "disabled",
-            "profile": "proofgraph.spiders.research.v5-lean-tool-policy/2",
+            "profile": "proofgraph.spiders.research.v5-lean-tool-policy/3",
             "root_source_path": V5_LEAN_ROOT_SOURCE_PATH,
             "stderr_max_bytes": LEAN_TOOL_MAX_STREAM_BYTES,
             "stdout_max_bytes": LEAN_TOOL_MAX_STREAM_BYTES,

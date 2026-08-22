@@ -13,7 +13,8 @@ import unittest
 from unittest.mock import patch
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
-from proofgraph.interfaces import ExecutionResult
+from proofgraph.errors import IsolationError
+from proofgraph.interfaces import ExecutionRequest, ExecutionResult
 from proofgraph.research import wrap_worker_outputs
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.campaign import ResearchAttemptExecutor
@@ -28,6 +29,7 @@ from proofgraph_spider_research.end_to_end_lean import (
     LEAN_TOOL_MAX_STREAM_BYTES,
     LEAN_TRANSIENT_PROCESS_FAILURE_REASON,
     LEAN_TRANSIENT_THREAD_FAILURE_STDERR,
+    PINNED_LEAN_NUM_THREADS,
     DeterministicLeanAttemptExecutor,
     DeterministicLeanChecker,
     DeterministicLeanWorker,
@@ -190,7 +192,9 @@ class _LeanFixture:
         return worker, submission
 
 
-PASS_SCRIPT = f'''from pathlib import Path
+PASS_SCRIPT = f'''import os
+from pathlib import Path
+assert os.environ["LEAN_NUM_THREADS"] == {PINNED_LEAN_NUM_THREADS!r}
 assert Path("{LEAN_SOURCE_ROOT}/{SOURCE_PATH}").is_file()
 assert Path("{LEAN_SOURCE_ROOT}/{AUDIT_PATH}").is_file()
 print("{LEAN_EXACT_TYPE_AUDIT_MARKER}")
@@ -341,6 +345,23 @@ class LeanProjectArchiveTests(unittest.TestCase):
 
 
 class DeterministicLeanActionTests(unittest.TestCase):
+    def test_sealed_lean_threads_cannot_be_overridden_by_an_action(self) -> None:
+        request = ExecutionRequest(
+            attempt_id="override",
+            node_spec_digest=sha256_digest(b"override"),
+            command=(sys.executable, "-c", "pass"),
+            input_paths=(),
+            output_directory=Path("/not-reached/output"),
+            working_directory=Path("/not-reached"),
+            environment={"LEAN_NUM_THREADS": "99"},
+            timeout_seconds=1,
+            memory_bytes=512 * 1024 * 1024,
+            process_limit=None,
+            network_policy="disabled",
+        )
+        with self.assertRaisesRegex(IsolationError, "undeclared ambient inputs"):
+            end_to_end_lean._BoundedLeanExecutor().execute(request)
+
     def test_nonproduction_identity_is_cheap_but_lean_names_fail_closed(
         self,
     ) -> None:

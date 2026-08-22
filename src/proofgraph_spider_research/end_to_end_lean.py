@@ -120,6 +120,14 @@ PINNED_LEAN_PRODUCTION_COMMAND: Final[tuple[str, ...]] = (
     "build",
     "ProofGraphSpiderUniversal",
 )
+# Lean's default worker pool reserves more than 8 GiB of virtual address space
+# on the experiment VM even when resident use is small.  Keep the checker
+# deterministic and within its enforced RLIMIT_AS instead of weakening that
+# memory boundary.
+PINNED_LEAN_NUM_THREADS: Final[str] = "1"
+_SEALED_LEAN_ENVIRONMENT: Final[tuple[tuple[str, str], ...]] = (
+    ("LEAN_NUM_THREADS", PINNED_LEAN_NUM_THREADS),
+)
 
 _PINNED_ELAN_HOME: Final[Path] = Path("/root/.elan")
 _PINNED_ELAN_TOOLCHAIN_DIRECTORY: Final[str] = (
@@ -154,7 +162,7 @@ _EXECUTION_DIAGNOSTIC_PROFILE: Final[str] = (
     "proofgraph.spiders.research.lean-stream-diagnostic/1"
 )
 _EXECUTION_PROFILE: Final[str] = (
-    "proofgraph.spiders.research.bounded-sandboxed-lean/1"
+    "proofgraph.spiders.research.bounded-sandboxed-lean/2"
 )
 
 
@@ -1054,6 +1062,7 @@ class _BoundedLeanExecutor(LocalExecutor):
         }
         if Path("/root/.elan").is_dir():
             environment["ELAN_HOME"] = "/root/.elan"
+        environment.update(_SEALED_LEAN_ENVIRONMENT)
         environment.update(self._validate_environment(request.environment))
 
         sandbox_command = [
@@ -1512,6 +1521,7 @@ def deterministic_lean_worker_identity() -> str:
                 "archive_profile": "canonical-ustar-regular-files/1",
                 "execution_profile": _EXECUTION_PROFILE,
                 "local_executor_authority_digest": LocalExecutor.authority_digest(),
+                "lean_num_threads": PINNED_LEAN_NUM_THREADS,
                 "profile": "proofgraph.spiders.research.lean-worker/1",
                 "source_digest": _SOURCE_DIGEST,
                 "system_read_paths": tuple(
@@ -1529,6 +1539,7 @@ def deterministic_lean_checker_identity() -> str:
                 "capability": LEAN_CHECKER_CAPABILITY,
                 "execution_profile": _EXECUTION_PROFILE,
                 "local_executor_authority_digest": LocalExecutor.authority_digest(),
+                "lean_num_threads": PINNED_LEAN_NUM_THREADS,
                 "profile": "proofgraph.spiders.research.lean-checker/1",
                 "source_digest": _SOURCE_DIGEST,
                 "system_read_paths": tuple(
@@ -1873,9 +1884,10 @@ _LEAN_SANDBOX_POLICY_DIGEST: Final[str] = sha256_digest(
         {
             "archive_max_bytes": LEAN_ARCHIVE_MAX_BYTES,
             "execution_profile": _EXECUTION_PROFILE,
+            "environment": _SEALED_LEAN_ENVIRONMENT,
             "local_executor_authority_digest": LocalExecutor.authority_digest(),
             "network": "disabled",
-            "profile": "proofgraph.spiders.research.lean-tool-policy/1",
+            "profile": "proofgraph.spiders.research.lean-tool-policy/2",
             "stderr_max_bytes": LEAN_TOOL_MAX_STREAM_BYTES,
             "stdout_max_bytes": LEAN_TOOL_MAX_STREAM_BYTES,
             "system_read_paths": tuple(
@@ -2162,6 +2174,7 @@ __all__ = [
     "LEAN_TOOL_ID",
     "LEAN_TOOL_MAX_STREAM_BYTES",
     "PINNED_LEAN_PRODUCTION_COMMAND",
+    "PINNED_LEAN_NUM_THREADS",
     "PINNED_LEAN_TOOLCHAIN",
     "PINNED_LEAN_TOOLCHAIN_FILE_BYTES",
     "DeterministicLeanAttemptExecutor",
