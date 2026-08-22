@@ -19,7 +19,6 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import re
-import resource
 import selectors
 import shutil
 import signal
@@ -58,6 +57,7 @@ from proofgraph_research.models import (
     ResearchCheckVerdict,
     bind_check_outcome,
 )
+from proofgraph_research.resource_usage import process_peak_memory_bytes
 
 from .end_to_end_wire import (
     LEAN_CHECK_OBSERVATION_MEDIA_TYPE,
@@ -1944,11 +1944,6 @@ def build_lean_check_action(
     return ProposedResearchAction(binding, envelope, (goal_blob,))
 
 
-def _process_peak_memory_bytes() -> int:
-    usage = resource.getrusage(resource.RUSAGE_SELF)
-    return max(0, int(usage.ru_maxrss)) * 1024
-
-
 class DeterministicLeanAttemptExecutor:
     """Adapt the exact Lean worker/checker pair to the campaign runner."""
 
@@ -1966,7 +1961,7 @@ class DeterministicLeanAttemptExecutor:
         store: ContentAddressedStore,
         *,
         monotonic_ns: Callable[[], int] = time.monotonic_ns,
-        peak_memory_bytes: Callable[[], int] = _process_peak_memory_bytes,
+        peak_memory_bytes: Callable[[], int] = process_peak_memory_bytes,
     ) -> None:
         if not isinstance(store, ContentAddressedStore):
             _fail("Lean attempt executor requires a content-addressed store")

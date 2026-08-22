@@ -1,0 +1,61 @@
+name: Framework hardening
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framework-hardening-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: Portable / Python 3.14
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: make check-portable
+
+  browser:
+    name: Chromium UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --disable-pip-version-check -e '.[browser-tests]'
+      - run: python -m playwright install --with-deps chromium
+      - run: make check-browser
+
+  linux-sandbox:
+    name: Linux isolation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: sudo apt-get update
+      - run: sudo apt-get install --yes bubblewrap libseccomp2
+      - run: make check-linux
+
+  lean:
+    name: Pinned Lean
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+      - run: make check-lean

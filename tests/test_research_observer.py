@@ -16,6 +16,7 @@ from proofgraph_research.models import ProposedResearchAction
 from proofgraph_research.observer import (
     RESEARCH_OBSERVATION_AUTHORITY,
     ResearchObserver,
+    project_research_failure_facts,
 )
 from proofgraph_spider_research.experiment import (
     RUNTIME_LEDGER_NAME,
@@ -40,6 +41,33 @@ class ResearchObserverTests(unittest.TestCase):
         store = FilesystemContentAddressedStore(self.root / RUNTIME_STORE_NAME)
         return ledger, store, ResearchJournal(ledger, store)
 
+    def test_failure_facts_are_a_deterministic_observer_only_projection(self) -> None:
+        diagnostic = (
+            "worker-status:timed_out;resource-budget:max_wall_time_ms;"
+            "checker-failed:RuntimeError"
+        )
+        facts = project_research_failure_facts(diagnostic)
+        self.assertEqual(
+            tuple((item.stage, item.code, item.detail) for item in facts),
+            (
+                ("worker", "worker-status", "timed_out"),
+                ("resource", "resource-budget", "max_wall_time_ms"),
+                ("checker", "checker-failed", "RuntimeError"),
+            ),
+        )
+        self.assertTrue(all(item.authority_effect == "none" for item in facts))
+        self.assertTrue(all(item.retry_policy_effect == "none" for item in facts))
+        self.assertEqual(project_research_failure_facts(""), ())
+        unclassified = project_research_failure_facts("free form diagnostic")
+        self.assertEqual(unclassified[0].stage, "unclassified")
+        self.assertEqual(unclassified[0].code, "unclassified-diagnostic")
+        self.assertEqual(unclassified[0].detail, "free form diagnostic")
+        bounded = project_research_failure_facts(
+            ";".join("worker-failed:X" for _ in range(70))
+        )
+        self.assertEqual(len(bounded), 64)
+        self.assertIn(";worker-failed:X", bounded[-1].detail or "")
+
     def test_terminal_snapshot_exposes_the_complete_non_authoritative_run(self) -> None:
         result = run_exact16_experiment(self.root)
         ledger, _, journal = self.open_runtime()
@@ -62,6 +90,11 @@ class ResearchObserverTests(unittest.TestCase):
         self.assertEqual(len(snapshot.attempts), 5)
         self.assertTrue(all(item.journal_committed for item in snapshot.attempts))
         self.assertTrue(all(item.status == "completed" for item in snapshot.attempts))
+        self.assertTrue(all(item.diagnostic is None for item in snapshot.attempts))
+        self.assertTrue(all(item.failure_facts is None for item in snapshot.attempts))
+        for attempt in snapshot.attempts:
+            self.assertNotIn("diagnostic", attempt.to_dict())
+            self.assertNotIn("failure_facts", attempt.to_dict())
         self.assertEqual(len(snapshot.checks), 5)
         self.assertTrue(all(item.journal_committed for item in snapshot.checks))
         self.assertTrue(all(item.verdict == "valid_candidate" for item in snapshot.checks))

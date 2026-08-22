@@ -11,6 +11,9 @@ requires-python = ">=3.11"
 authors = [{ name = "ProofGraph contributors" }]
 dependencies = []
 
+[project.optional-dependencies]
+browser-tests = ["playwright==1.62.0"]
+
 [project.scripts]
 proofgraph = "proofgraph.cli:main"
 

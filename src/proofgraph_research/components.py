@@ -9,7 +9,6 @@ actually invoked.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-import resource
 import time
 
 from proofgraph.canonical import sha256_digest, validate_digest
@@ -25,6 +24,7 @@ from .models import (
     bind_check_outcome,
 )
 from .protocols import ResearchChecker
+from .resource_usage import process_peak_memory_bytes
 
 
 class ResearchComponentError(ValueError):
@@ -142,7 +142,7 @@ class InProcessResearchExecutor:
             raise ResearchComponentError("registry has wrong type")
         self._registry = registry
         self._monotonic_ns = monotonic_ns
-        self._peak_memory_bytes = peak_memory_bytes or _process_peak_memory_bytes
+        self._peak_memory_bytes = peak_memory_bytes or process_peak_memory_bytes
 
     def execute(
         self,
@@ -234,16 +234,6 @@ class InProcessResearchExecutor:
             0,
             0,
         )
-
-
-def _process_peak_memory_bytes() -> int:
-    """Return the process high-water mark on the supported Linux POC host."""
-
-    usage = resource.getrusage(resource.RUSAGE_SELF)
-    # Linux reports ru_maxrss in KiB.  The POC executor is Linux-only, as is
-    # the sandbox implementation used by the later withheld worker adapter.
-    return max(0, int(usage.ru_maxrss)) * 1024
-
 
 __all__ = [
     "InProcessResearchExecutor",

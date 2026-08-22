@@ -274,6 +274,8 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"dataset.selected",
             b'addEventListener("visibilitychange"',
             b"document.hidden",
+            b"attempt.failure_facts",
+            b'"Failure facts"',
         ):
             self.assertIn(interaction_contract, script_body)
         for graph_navigation_contract in (
