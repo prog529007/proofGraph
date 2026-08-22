@@ -1,0 +1,7 @@
+name = "ProofGraphCubic3DC"
+version = "0.1.0"
+defaultTargets = ["ProofGraphCubic3DC"]
+
+[[lean_lib]]
+name = "ProofGraphCubic3DC"
+srcDir = "lean"

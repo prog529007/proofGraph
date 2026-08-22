@@ -1,0 +1,23 @@
+import ProofGraphCubic3DC.ExactInstances
+
+#check ProofGraphCubic3DC.ExactGraph
+#check ProofGraphCubic3DC.ThreeDecompositionCertificate
+#check ProofGraphCubic3DC.ExactSimpleCubic
+#check ProofGraphCubic3DC.ExactColorCoverage
+#check ProofGraphCubic3DC.RankedGreenSpanningTreeCertificate
+#check ProofGraphCubic3DC.RedTwoRegular
+#check ProofGraphCubic3DC.BlueMatching
+#check ProofGraphCubic3DC.ThreeDecompositionSemantics
+#check ProofGraphCubic3DC.HasThreeDecomposition
+#check ProofGraphCubic3DC.checkThreeDecomposition
+#check ProofGraphCubic3DC.checkThreeDecomposition_sound
+#check ProofGraphCubic3DC.checked_hasThreeDecomposition
+#check ProofGraphCubic3DC.hog30869
+#check ProofGraphCubic3DC.hog30871
+#check ProofGraphCubic3DC.hog30873
+
+#print axioms ProofGraphCubic3DC.checkThreeDecomposition_sound
+#print axioms ProofGraphCubic3DC.checked_hasThreeDecomposition
+#print axioms ProofGraphCubic3DC.hog30869_cubicSimple
+#print axioms ProofGraphCubic3DC.hog30871_cubicSimple
+#print axioms ProofGraphCubic3DC.hog30873_cubicSimple
