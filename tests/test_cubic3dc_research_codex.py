@@ -29,6 +29,7 @@ from proofgraph_spider_research.end_to_end_live import (
 
 from proofgraph_cubic3dc.instances import FROZEN_MANIFEST, graph_for_house_of_graphs_id
 from proofgraph_cubic3dc.models import (
+    EXACT_EDGE_COUNT,
     EXACT_HOG_IDS,
     ThreeDecompositionCertificate,
 )
@@ -44,11 +45,13 @@ from proofgraph_cubic3dc_research.lean import (
 from proofgraph_cubic3dc_research.codex import (
     CUBIC3DC_CODEX_CERTIFICATE_OUTPUT_PATH,
     CUBIC3DC_CODEX_CERTIFICATE_OUTPUT_ROLE,
+    CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE,
     CUBIC3DC_CODEX_OUTPUT_PATH,
     CUBIC3DC_CODEX_OUTPUT_ROLE,
     CUBIC3DC_CODEX_PROMPT_PROFILE,
     CUBIC3DC_CODEX_SKEPTIC_OUTPUT_PATH,
     CUBIC3DC_CODEX_SKEPTIC_OUTPUT_ROLE,
+    CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE,
     Cubic3DCCodexStageChecker,
     Cubic3DCLiveCodexExecutorFactory,
     build_cubic3dc_codex_stage_action,
@@ -490,6 +493,18 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
     def test_action_is_live_research_enabled_and_identity_bound(self) -> None:
         exploration, _resolved = _exploration()
         skeptic, _skeptic_resolved = _skeptic()
+        self.assertEqual(
+            CUBIC3DC_CODEX_PROMPT_PROFILE,
+            "proofgraph.cubic3dc.research/live-causal-stage-prompt@4",
+        )
+        self.assertEqual(
+            CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE,
+            "proofgraph.cubic3dc.research/live-codex-stage-implementation@4",
+        )
+        self.assertEqual(
+            CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE,
+            "proofgraph.cubic3dc.research/live-codex-source-closure@4",
+        )
         expected_tools = tuple(
             sorted(
                 (CODEX_COMMAND_TOOL, CODEX_FILE_CHANGE_TOOL, CODEX_WEB_SEARCH_TOOL)
@@ -543,7 +558,27 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
                         action.envelope.instruction,
                     )
                     self.assertIn(
-                        "After the certificate file is final, hash its exact bytes",
+                        "edge_colors to a JSON array",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "edge_colors must never be a compact JSON string",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        f"exactly {EXACT_EDGE_COUNT} elements for this graph",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "one-character strings 'G', 'R', or 'B'",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "type(parsed_certificate['edge_colors']) is list",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "its length equals len(graph['edges'])",
                         action.envelope.instruction,
                     )
                 else:
@@ -899,6 +934,28 @@ class Cubic3DCCodexFakeBoundaryTests(unittest.TestCase):
             action,
             resolved,
             _result(action, candidate_payload=all_green),
+        )
+        assert attempt.check_result is not None
+        self.assertIs(
+            attempt.check_result.verdict,
+            ResearchCheckVerdict.INVALID_CANDIDATE,
+        )
+
+    def test_exploration_rejects_compact_string_edge_colors(self) -> None:
+        action, resolved = _exploration()
+        valid = _candidate(action)
+        compact_string = canonical_json_bytes(
+            {
+                "edge_colors": "".join(valid.edge_colors),
+                "edge_order": valid.edge_order,
+                "graph_payload_digest": valid.graph_payload_digest,
+                "schema_version": valid.schema_version,
+            }
+        )
+        _checker, attempt = _execute(
+            action,
+            resolved,
+            _result(action, candidate_payload=compact_string),
         )
         assert attempt.check_result is not None
         self.assertIs(

@@ -94,13 +94,13 @@ class Cubic3DCCodexBoundaryError(ValueError):
 
 
 CUBIC3DC_CODEX_PROMPT_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/live-causal-stage-prompt@3"
+    "proofgraph.cubic3dc.research/live-causal-stage-prompt@4"
 )
 CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/live-codex-stage-implementation@3"
+    "proofgraph.cubic3dc.research/live-codex-stage-implementation@4"
 )
 CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/live-codex-source-closure@3"
+    "proofgraph.cubic3dc.research/live-codex-source-closure@4"
 )
 CUBIC3DC_CODEX_OUTPUT_ROLE: Final[str] = "cubic3dc_stage_memo"
 CUBIC3DC_CODEX_OUTPUT_PATH: Final[str] = "stage_memo.json"
@@ -313,7 +313,8 @@ def _instruction(request: Cubic3DCStageRequest, *, model: str) -> str:
     selected_model = _model(model)
     if request.stage == STAGE_EXPLORATION:
         mathematical_task = (
-            "Investigate this exact 30-vertex cubic House of Graphs instance. "
+            f"Investigate this exact {cubic3dc_models_module.EXACT_VERTEX_COUNT}-vertex "
+            "cubic House of Graphs instance. "
             "Research the Hoffmann--Ostenhof 3-Decomposition conjecture and "
             "develop concrete, instance-specific routes to a spanning-tree / "
             "matching / cycle decomposition. Inspect the supplied canonical "
@@ -331,10 +332,20 @@ def _instruction(request: Cubic3DCStageRequest, *, model: str) -> str:
             "separators ',' and ':', and ensure_ascii=False. "
             "Set graph_payload_digest to ordered_input_digests[1], edge_order to "
             "'simple-graph-lexicographic-edges-g-r-b-v1', schema_version to 1, "
-            "and give one G/R/B color per graph edge in canonical edge order. "
+            "and set edge_colors to a JSON array with one element per graph edge "
+            "in canonical edge order (exactly "
+            f"{cubic3dc_models_module.EXACT_EDGE_COUNT} elements for this graph). Each "
+            "element must be exactly one of the one-character strings 'G', 'R', "
+            "or 'B'. edge_colors must never be a compact JSON string such as "
+            "\"GRBG...\". If a search routine represents its colors as a compact "
+            "string, convert it with list(colors) before constructing the record. "
             "The candidate must actually decompose the exact graph: G must be a "
             "spanning tree, R a vertex-disjoint union of cycles, and B a matching. "
-            "After the certificate file is final, hash its exact bytes with SHA-256. "
+            "Before hashing, parse certificate.json back and require "
+            "type(parsed_certificate['edge_colors']) is list, its length equals "
+            "len(graph['edges']), and every element is a one-character G/R/B "
+            "string. After that local type/length check, hash the final exact "
+            "certificate bytes with SHA-256. "
             f"Then create outputs/{CUBIC3DC_CODEX_OUTPUT_PATH} with semantic role "
             f"{CUBIC3DC_CODEX_OUTPUT_ROLE!r} and media type "
             f"{STAGE_MEMO_MEDIA_TYPE!r}. Set "
