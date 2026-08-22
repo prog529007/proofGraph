@@ -1,0 +1,825 @@
+(() => {
+  "use strict";
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const POLL_MS = 1800;
+  const MAX_TIMELINE_EVENTS = 180;
+  const MIN_GRAPH_SCALE = 0.04;
+  const MAX_GRAPH_SCALE = 20;
+  const PAN_THRESHOLD_PX = 3;
+  const digestPattern = /^sha256:[0-9a-f]{64}$/;
+
+  const dom = Object.fromEntries([
+    "active-node", "artifact-preview", "blocker-count", "blocker-list",
+    "campaign-digest", "checker-summary", "clear-filters", "close-inspector",
+    "connection-status", "copy-preview", "cursor-value", "dossier-content",
+    "dossier-panel", "execution-lane", "filter-search", "filter-status",
+    "filter-type", "fit-graph", "frontier-count", "frontier-list",
+    "graph-camera", "graph-edges", "graph-empty", "graph-nodes",
+    "graph-viewport", "inspector-heading", "inspector-kicker",
+    "lifecycle-badge", "lifecycle-detail", "load-error",
+    "load-error-message", "node-detail", "proof-graph", "refresh-button",
+    "resource-meters", "resource-mini", "retry-button", "show-unselected",
+    "toast", "zoom-in", "zoom-out"
+  ].map((id) => [id, document.getElementById(id)]));
+
+  const state = {
+    snapshot: null,
+    events: [],
+    eventCursor: 0,
+    selected: null,
+    graphNodes: [],
+    graphById: new Map(),
+    previewText: "",
+    polling: false,
+    stopped: false,
+    hashApplied: false,
+    camera: { scale: 1, x: 0, y: 0, userAdjusted: false },
+    drag: null,
+    graphExtent: "",
+    suppressGraphClickUntil: 0
+  };
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = String(text);
+    return node;
+  }
+
+  function svgElement(tag, attributes = {}) {
+    const node = document.createElementNS(SVG_NS, tag);
+    Object.entries(attributes).forEach(([name, value]) => {
+      node.setAttribute(name, String(value));
+    });
+    return node;
+  }
+
+  function shortDigest(value, length = 12) {
+    if (typeof value !== "string") return "—";
+    if (!digestPattern.test(value)) return value;
+    return `${value.slice(7, 7 + length)}…`;
+  }
+
+  function humanBytes(value) {
+    const amount = Number(value || 0);
+    if (amount < 1024) return `${amount} B`;
+    if (amount < 1024 ** 2) return `${(amount / 1024).toFixed(1)} KiB`;
+    if (amount < 1024 ** 3) return `${(amount / 1024 ** 2).toFixed(1)} MiB`;
+    return `${(amount / 1024 ** 3).toFixed(2)} GiB`;
+  }
+
+  function humanDuration(milliseconds) {
+    const value = Number(milliseconds || 0);
+    if (value < 1000) return `${value} ms`;
+    if (value < 60000) return `${(value / 1000).toFixed(1)} s`;
+    if (value < 3600000) return `${(value / 60000).toFixed(1)} min`;
+    return `${(value / 3600000).toFixed(1)} h`;
+  }
+
+  function titleCase(value) {
+    return String(value || "unknown")
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  }
+
+  function replace(node, ...children) {
+    node.replaceChildren(...children.filter(Boolean));
+  }
+
+  function showToast(message) {
+    dom.toast.textContent = message;
+    dom.toast.classList.add("visible");
+    window.setTimeout(() => dom.toast.classList.remove("visible"), 1700);
+  }
+
+  function setConnection(mode, label) {
+    dom["connection-status"].dataset.state = mode;
+    const target = dom["connection-status"].querySelector(".connection-label");
+    if (target) target.textContent = label;
+  }
+
+  async function requestJson(path) {
+    const response = await fetch(path, {
+      method: "GET",
+      cache: "no-store",
+      headers: { Accept: "application/json" }
+    });
+    let value;
+    try {
+      value = await response.json();
+    } catch (_error) {
+      throw new Error(`HTTP ${response.status}: invalid JSON response`);
+    }
+    if (!response.ok) {
+      const message = value && value.error && value.error.message;
+      throw new Error(message || `HTTP ${response.status}`);
+    }
+    return value;
+  }
+
+  async function fetchEventPages(after) {
+    const collected = [];
+    let cursor = after;
+    for (let pageNumber = 0; pageNumber < 64; pageNumber += 1) {
+      const page = await requestJson(`/api/v1/events?after=${cursor}&limit=500`);
+      if (!Array.isArray(page.events)) throw new Error("event page is malformed");
+      collected.push(...page.events);
+      cursor = Number(page.next_cursor);
+      if (!page.has_more) return { events: collected, cursor };
+    }
+    throw new Error("event pagination exceeded its UI bound");
+  }
+
+  async function refresh({ initial = false, force = false } = {}) {
+    if (state.polling || state.stopped || (document.hidden && !force)) return;
+    state.polling = true;
+    if (initial) setConnection("connecting", "Connecting");
+    try {
+      const [snapshot, eventResult] = await Promise.all([
+        requestJson("/api/v1/snapshot"),
+        fetchEventPages(state.eventCursor)
+      ]);
+      state.snapshot = snapshot;
+      state.events.push(...eventResult.events);
+      if (state.events.length > 3000) state.events.splice(0, state.events.length - 3000);
+      state.eventCursor = eventResult.cursor;
+      renderAll();
+      dom["load-error"].hidden = true;
+      setConnection("live", snapshot.lifecycle_status === "terminal" ? "Sealed" : "Live");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      dom["load-error-message"].textContent = message;
+      dom["load-error"].hidden = false;
+      setConnection("error", "Read failed");
+    } finally {
+      state.polling = false;
+    }
+  }
+
+  function renderAll() {
+    if (!state.snapshot) return;
+    renderHeader();
+    renderChecks();
+    renderResources();
+    renderFrontier();
+    renderGraph();
+    renderTimeline();
+    renderDossier();
+    renderBlockers();
+    if (state.selected) renderDetails(state.selected);
+    if (!state.hashApplied) applyHashSelection();
+  }
+
+  function activeAttempt() {
+    const attempts = state.snapshot.attempts || [];
+    return attempts.find((attempt) => !attempt.journal_committed) || null;
+  }
+
+  function renderHeader() {
+    const snapshot = state.snapshot;
+    dom["campaign-digest"].textContent = shortDigest(snapshot.campaign_digest, 18);
+    dom["campaign-digest"].dataset.fullDigest = snapshot.campaign_digest;
+    dom["lifecycle-badge"].textContent = titleCase(snapshot.lifecycle_status);
+    dom["lifecycle-badge"].className = `badge ${snapshot.lifecycle_status === "terminal" ? "badge-terminal" : "badge-live"}`;
+    dom["lifecycle-detail"].textContent = snapshot.incomplete_reason
+      ? titleCase(snapshot.incomplete_reason)
+      : `${snapshot.resources.completed_steps} committed steps`;
+    dom["cursor-value"].textContent = String(state.eventCursor);
+
+    const active = activeAttempt();
+    const button = dom["active-node"];
+    if (!active) {
+      button.textContent = "None — journal is settled";
+      button.disabled = true;
+      button.onclick = null;
+      return;
+    }
+    const action = (snapshot.actions || []).find((item) => item.action_digest === active.action_digest);
+    button.textContent = action ? `${titleCase(action.action_kind)} · ${shortDigest(action.action_digest)}` : shortDigest(active.action_digest);
+    button.disabled = false;
+    button.onclick = () => select({ type: "attempt", value: active });
+  }
+
+  function renderChecks() {
+    const counts = { valid_candidate: 0, invalid_candidate: 0, inconclusive: 0 };
+    (state.snapshot.checks || []).forEach((check) => {
+      if (Object.hasOwn(counts, check.verdict)) counts[check.verdict] += 1;
+    });
+    const spans = dom["checker-summary"].querySelectorAll(".check-count");
+    if (spans[0]) spans[0].querySelector("b").textContent = counts.valid_candidate;
+    if (spans[1]) spans[1].querySelector("b").textContent = counts.invalid_candidate;
+    if (spans[2]) spans[2].querySelector("b").textContent = counts.inconclusive;
+  }
+
+  function meter(label, used, maximum, formatter) {
+    const safeMaximum = Math.max(1, Number(maximum || 0));
+    const ratio = Math.min(1, Math.max(0, Number(used || 0) / safeMaximum));
+    const root = element("div", "meter");
+    root.dataset.pressure = ratio >= 0.9 ? "critical" : ratio >= 0.72 ? "high" : "normal";
+    const heading = element("div", "meter-heading");
+    heading.append(element("strong", "", label), element("output", "", `${formatter(used)} / ${formatter(maximum)}`));
+    const track = element("div", "meter-track");
+    const fill = element("div", "meter-fill");
+    fill.style.width = `${(ratio * 100).toFixed(2)}%`;
+    track.append(fill);
+    root.append(heading, track);
+    return root;
+  }
+
+  function renderResources() {
+    const resources = state.snapshot.resources;
+    dom["resource-mini"].textContent = `${resources.completed_steps}/${resources.max_steps} steps · ${humanBytes(resources.total_output_bytes)} · ${humanDuration(resources.total_wall_time_ms)}`;
+    replace(
+      dom["resource-meters"],
+      meter("Steps", resources.completed_steps, resources.max_steps, (value) => String(value)),
+      meter("Failures", resources.failed_steps, resources.max_failures || 1, (value) => String(value)),
+      meter("Output", resources.total_output_bytes, resources.max_total_output_bytes, humanBytes),
+      meter("Wall time", resources.total_wall_time_ms, resources.max_wall_time_ms, humanDuration)
+    );
+  }
+
+  function latestFrontier() {
+    const actions = state.snapshot.actions || [];
+    if (!actions.length) return [];
+    const ordinal = Math.max(...actions.map((action) => action.decision_ordinal));
+    return actions
+      .filter((action) => action.decision_ordinal === ordinal)
+      .sort((left, right) => left.candidate_rank - right.candidate_rank);
+  }
+
+  function renderFrontier() {
+    const showUnselected = dom["show-unselected"].checked;
+    const candidates = latestFrontier().filter((action) => showUnselected || action.selected);
+    dom["frontier-count"].textContent = String(candidates.length);
+    if (!candidates.length) {
+      const empty = element("div", "empty-state compact-empty");
+      empty.append(element("span", "empty-glyph", "◇"), element("p", "", "No decision frontier yet."));
+      replace(dom["frontier-list"], empty);
+      return;
+    }
+    replace(dom["frontier-list"], ...candidates.map((action) => {
+      const button = element("button", `frontier-item${action.selected ? " selected" : ""}`);
+      button.type = "button";
+      button.dataset.actionDigest = action.action_digest;
+      button.dataset.selected = String(action.selected);
+      button.setAttribute("aria-current", state.selected && state.selected.value === action ? "true" : "false");
+      button.append(element("span", "candidate-rank", `#${action.candidate_rank + 1}`));
+      const main = element("span", "frontier-main");
+      main.append(element("strong", "", titleCase(action.action_kind)), element("small", "", shortDigest(action.action_digest, 16)));
+      button.append(main, element("span", "selection-tag", action.selected ? "selected" : "candidate"));
+      button.addEventListener("click", () => select({ type: "action", value: action }));
+      return button;
+    }));
+  }
+
+  function assessmentStatus(kind) {
+    if (["checked_instance", "empirically_supported", "ready_for_certification"].includes(kind)) return "valid";
+    if (["refuted_by_checked_counterexample", "rejected"].includes(kind)) return "invalid";
+    return "inconclusive";
+  }
+
+  function graphModel() {
+    const snapshot = state.snapshot;
+    const nodes = [];
+    const links = [];
+    const ids = new Set();
+    const artifactPayloads = new Map(
+      (snapshot.artifacts || []).map((artifact) => [artifact.artifact_digest, artifact.payload_digest]),
+    );
+    const add = (node) => {
+      if (!node.id || ids.has(node.id)) return;
+      ids.add(node.id);
+      nodes.push(node);
+    };
+
+    add({ id: snapshot.root_question_digest, kind: "question", label: "Root research question", status: activeAttempt() ? "active" : "neutral", value: snapshot });
+    (snapshot.claims || []).forEach((value) => add({ id: value.claim_digest, kind: "claim", label: value.kind, status: "neutral", value, previewDigest: artifactPayloads.get(value.statement_artifact_digest) }));
+    (snapshot.edges || []).forEach((value) => add({ id: value.edge_digest, kind: "evidence", label: value.kind, status: "neutral", value }));
+    (snapshot.artifacts || []).forEach((value) => add({ id: value.artifact_digest, kind: "artifact", label: value.kind, status: "neutral", value, previewDigest: value.payload_digest }));
+    (snapshot.assessments || []).forEach((value) => add({ id: value.assessment_digest, kind: "assessment", label: value.kind, status: assessmentStatus(value.kind), value }));
+
+    (snapshot.claims || []).forEach((claim) => {
+      if (ids.has(claim.statement_artifact_digest)) links.push([claim.statement_artifact_digest, claim.claim_digest]);
+      else links.push([snapshot.root_question_digest, claim.claim_digest]);
+    });
+    (snapshot.edges || []).forEach((edge) => {
+      (edge.child_claim_digests || []).forEach((digest) => links.push([digest, edge.edge_digest]));
+      (edge.evidence_artifact_digests || []).forEach((digest) => links.push([digest, edge.edge_digest]));
+      links.push([edge.edge_digest, edge.parent_claim_digest]);
+    });
+    (snapshot.assessments || []).forEach((assessment) => {
+      links.push([assessment.subject_claim_digest, assessment.assessment_digest]);
+      (assessment.evidence_artifact_digests || []).forEach((digest) => links.push([digest, assessment.assessment_digest]));
+    });
+    return { nodes, links: links.filter(([from, to]) => ids.has(from) && ids.has(to)) };
+  }
+
+  function selectGraphNode(node) {
+    if (!node) return;
+    select({
+      type: node.kind,
+      value: node.value,
+      graphId: node.id,
+      previewDigest: node.previewDigest
+    });
+  }
+
+  function renderGraph() {
+    const model = graphModel();
+    state.graphNodes = model.nodes;
+    state.graphById = new Map(model.nodes.map((node) => [node.id, node]));
+    dom["graph-empty"].hidden = model.nodes.length > 0;
+    if (!model.nodes.length) {
+      replace(dom["graph-nodes"]);
+      replace(dom["graph-edges"]);
+      return;
+    }
+
+    const columns = { question: 0, claim: 1, evidence: 2, artifact: 3, assessment: 4 };
+    const grouped = new Map();
+    model.nodes.forEach((node) => {
+      const key = node.kind;
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(node);
+    });
+    grouped.forEach((values) => values.sort((left, right) => left.id.localeCompare(right.id)));
+    const columnWidth = 225;
+    const rowHeight = 82;
+    let maxRows = 1;
+    Object.entries(columns).forEach(([kind, column]) => {
+      const values = grouped.get(kind) || [];
+      maxRows = Math.max(maxRows, values.length);
+      values.forEach((node, row) => {
+        node.x = 28 + column * columnWidth;
+        node.y = 28 + row * rowHeight;
+      });
+    });
+    const viewBoxHeight = Math.max(620, maxRows * rowHeight + 70);
+    dom["proof-graph"].setAttribute("viewBox", `0 0 1160 ${viewBoxHeight}`);
+
+    const query = dom["filter-search"].value.trim().toLowerCase();
+    const typeFilter = dom["filter-type"].value;
+    const statusFilter = dom["filter-status"].value;
+    const visible = (node) => {
+      const matchesText = !query || `${node.id} ${node.kind} ${node.label}`.toLowerCase().includes(query);
+      const matchesType = typeFilter === "all" || node.kind === typeFilter;
+      const matchesStatus = statusFilter === "all" || node.status === statusFilter;
+      return matchesText && matchesType && matchesStatus;
+    };
+
+    const edgeNodes = model.links.map(([from, to]) => {
+      const source = state.graphById.get(from);
+      const target = state.graphById.get(to);
+      const path = svgElement("path", {
+        class: `graph-edge${visible(source) && visible(target) ? "" : " dimmed"}`,
+        d: `M ${source.x + 160} ${source.y + 30} C ${source.x + 190} ${source.y + 30}, ${target.x - 30} ${target.y + 30}, ${target.x} ${target.y + 30}`
+      });
+      return path;
+    });
+
+    const renderedNodes = model.nodes.map((node, index) => {
+      const group = svgElement("g", {
+        class: `graph-node${visible(node) ? "" : " dimmed"}`,
+        transform: `translate(${node.x} ${node.y})`,
+        tabindex: "0",
+        role: "button",
+        "data-node-kind": node.kind,
+        "data-node-id": node.id,
+        "data-status": node.status,
+        "data-node-index": index,
+        "aria-label": `${titleCase(node.kind)}: ${titleCase(node.label)}`,
+        "aria-current": state.selected && state.selected.graphId === node.id ? "true" : "false"
+      });
+      group.append(
+        svgElement("rect", { class: "node-shape", width: 160, height: 60, rx: 9 }),
+        svgElement("rect", { class: "node-accent", width: 4, height: 34, x: 9, y: 13, rx: 2 })
+      );
+      const typeText = svgElement("text", { class: "node-type", x: 22, y: 16 });
+      typeText.textContent = node.kind;
+      const labelText = svgElement("text", { class: "node-label", x: 22, y: 34 });
+      labelText.textContent = titleCase(node.label).slice(0, 23);
+      const digestText = svgElement("text", { class: "node-digest", x: 22, y: 49 });
+      digestText.textContent = shortDigest(node.id, 15);
+      group.append(typeText, labelText, digestText);
+      group.addEventListener("click", () => selectGraphNode(node));
+      group.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          group.dispatchEvent(new MouseEvent("click"));
+        }
+      });
+      return group;
+    });
+    replace(dom["graph-edges"], ...edgeNodes);
+    replace(dom["graph-nodes"], ...renderedNodes);
+    const extent = `${model.nodes.length}:${maxRows}:${viewBoxHeight}`;
+    if (!state.camera.userAdjusted && state.graphExtent !== extent) {
+      fitGraph({ announce: false });
+    } else {
+      applyCamera();
+    }
+    state.graphExtent = extent;
+  }
+
+  function eventTone(event) {
+    if (event.event_type === "campaign_terminal") return "terminal";
+    if (event.event_type === "step_selected") return "active";
+    if (event.status && String(event.status).includes("invalid")) return "invalid";
+    if (["step_committed", "attempt_check_recorded"].includes(event.event_type)) return "valid";
+    return "neutral";
+  }
+
+  function renderTimeline() {
+    const events = state.events.slice(-MAX_TIMELINE_EVENTS);
+    if (!events.length) {
+      const item = element("li", "timeline-empty");
+      item.append(element("span", "timeline-node"), element("strong", "", "No journal events yet"));
+      replace(dom["execution-lane"], item);
+      return;
+    }
+    replace(dom["execution-lane"], ...events.map((event) => {
+      const item = element("li", "timeline-entry");
+      item.dataset.tone = eventTone(event);
+      item.dataset.eventCursor = String(event.cursor);
+      item.append(element("span", "timeline-node"));
+      const button = element("button", "timeline-button");
+      button.type = "button";
+      button.append(
+        element("time", "", `cursor ${event.cursor}`),
+        element("strong", "", titleCase(event.event_type)),
+        element("p", "", event.action_digests && event.action_digests.length ? shortDigest(event.action_digests[0], 16) : shortDigest(event.record.record_id, 16))
+      );
+      button.addEventListener("click", () => select({ type: "event", value: event }));
+      item.append(button);
+      return item;
+    }));
+  }
+
+  function badge(text, tone = "neutral") {
+    return element("span", `badge badge-${tone}`, text);
+  }
+
+  function keyValueGrid(entries, className = "detail-grid") {
+    const list = element("dl", className);
+    entries.forEach(([key, value]) => {
+      list.append(element("dt", "", titleCase(key)), element("dd", "", value === null || value === undefined ? "—" : String(value)));
+    });
+    return list;
+  }
+
+  function renderDossier() {
+    const dossier = state.snapshot.terminal_dossier;
+    dom["dossier-panel"].dataset.terminal = dossier ? "true" : "false";
+    if (!dossier) {
+      replace(dom["dossier-content"], element("p", "muted-copy", "The terminal dossier appears only after the campaign is sealed."));
+      return;
+    }
+    const statuses = element("div", "dossier-status");
+    statuses.append(badge(titleCase(dossier.certification_status), "neutral"), badge(titleCase(dossier.mathematical_status), "warning"));
+    replace(
+      dom["dossier-content"],
+      statuses,
+      element("p", "dossier-stop", `Stop reason: ${titleCase(dossier.stop_reason)}`),
+      keyValueGrid([
+        ["completed steps", dossier.completed_steps], ["failed steps", dossier.failed_steps],
+        ["valid checks", dossier.valid_candidate_checks], ["inconclusive checks", dossier.inconclusive_checks],
+        ["artifacts", dossier.artifact_count], ["claims", dossier.claim_count],
+        ["edges", dossier.edge_count], ["wall time", humanDuration(dossier.total_wall_time_ms)]
+      ], "dossier-grid")
+    );
+  }
+
+  function renderBlockers() {
+    const snapshot = state.snapshot;
+    const blockers = [];
+    if (snapshot.incomplete_reason) blockers.push(["Campaign in progress", titleCase(snapshot.incomplete_reason)]);
+    (snapshot.attempts || []).forEach((attempt) => {
+      if (["failed", "inconclusive", "executing_uncommitted", "selected_not_started"].includes(attempt.status)) {
+        blockers.push([`Step ${attempt.ordinal}: ${titleCase(attempt.status)}`, attempt.incomplete_reason || shortDigest(attempt.action_digest, 18)]);
+      }
+    });
+    (snapshot.checks || []).forEach((check) => {
+      if (check.verdict !== "valid_candidate") blockers.push([titleCase(check.verdict), (check.reason_codes || []).join(", ")]);
+    });
+    (snapshot.assessments || []).forEach((assessment) => {
+      if (["inconclusive", "rejected", "refuted_by_checked_counterexample"].includes(assessment.kind)) blockers.push([titleCase(assessment.kind), assessment.diagnostic || shortDigest(assessment.assessment_digest)]);
+    });
+    dom["blocker-count"].textContent = String(blockers.length);
+    if (!blockers.length) {
+      const clear = element("li", "all-clear");
+      clear.append(element("span", "", "✓ "), document.createTextNode("No explicit blockers recorded."));
+      replace(dom["blocker-list"], clear);
+      return;
+    }
+    replace(dom["blocker-list"], ...blockers.slice(0, 30).map(([heading, detail]) => {
+      const item = element("li");
+      item.append(element("strong", "", heading), document.createTextNode(detail));
+      return item;
+    }));
+  }
+
+  function previewButton(digest, label = "preview") {
+    const button = element("button", "digest-link");
+    button.type = "button";
+    button.append(element("span", "", shortDigest(digest, 22)), element("b", "", label));
+    button.addEventListener("click", () => loadPreview(digest));
+    return button;
+  }
+
+  function renderDetails(selection) {
+    const value = selection.value || {};
+    dom["inspector-kicker"].textContent = titleCase(selection.type);
+    dom["inspector-heading"].textContent = titleCase(value.kind || value.action_kind || value.event_type || value.status || "Selection details");
+    const header = element("div", "detail-header");
+    header.append(badge(titleCase(selection.type), value.verdict === "invalid_candidate" ? "invalid" : "neutral"));
+    const identity = selection.graphId || value.action_digest || value.check_digest || value.payload_digest || value.record_id || value.assessment_digest || value.artifact_digest || value.claim_digest || value.edge_digest;
+    header.append(element("h3", "", titleCase(value.kind || value.action_kind || value.event_type || value.status || "Observed record")));
+    if (identity) header.append(element("span", "detail-digest", identity));
+
+    const scalarEntries = Object.entries(value)
+      .filter(([, item]) => ["string", "number", "boolean"].includes(typeof item))
+      .slice(0, 14)
+      .map(([key, item]) => [key, digestPattern.test(String(item)) ? shortDigest(String(item), 18) : item]);
+    const children = [header, keyValueGrid(scalarEntries)];
+    const digestValues = [];
+    Object.entries(value).forEach(([key, item]) => {
+      if (key === "payload_digest" && digestPattern.test(item)) digestValues.push([item, key]);
+      if (["output_blob_digests", "observation_payload_digests"].includes(key) && Array.isArray(item)) {
+        item.filter((digest) => digestPattern.test(digest)).forEach((digest) => digestValues.push([digest, key]));
+      }
+    });
+    if (selection.previewDigest && digestPattern.test(selection.previewDigest)) digestValues.unshift([selection.previewDigest, "payload"]);
+    if (digestValues.length) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Referenced payloads"));
+      const list = element("div", "digest-list");
+      digestValues.slice(0, 16).forEach(([digest, label]) => list.append(previewButton(digest, label)));
+      section.append(list);
+      children.push(section);
+    }
+    if (Array.isArray(value.reason_codes) && value.reason_codes.length) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Reason codes"));
+      const list = element("ul", "reason-list");
+      value.reason_codes.forEach((reason) => list.append(element("li", "", reason)));
+      section.append(list);
+      children.push(section);
+    }
+    if (typeof value.diagnostic === "string" && value.diagnostic) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Diagnostic"), element("p", "diagnostic-copy", value.diagnostic));
+      children.push(section);
+    }
+    replace(dom["node-detail"], ...children);
+  }
+
+  function select(selection) {
+    state.selected = selection;
+    const identity = selection.graphId || (selection.value && (
+      selection.value.action_digest || selection.value.check_digest ||
+      selection.value.assessment_digest || selection.value.artifact_digest ||
+      selection.value.claim_digest || selection.value.edge_digest
+    ));
+    if (identity && digestPattern.test(identity)) {
+      history.replaceState(null, "", `#${identity}`);
+    }
+    renderDetails(selection);
+    renderFrontier();
+    renderGraph();
+    if (selection.previewDigest) loadPreview(selection.previewDigest);
+  }
+
+  function clearSelection() {
+    state.selected = null;
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+    dom["inspector-kicker"].textContent = "Inspector";
+    dom["inspector-heading"].textContent = "Selection details";
+    const empty = element("div", "empty-state");
+    empty.append(element("span", "empty-glyph", "⌁"), element("h3", "", "Nothing selected"), element("p", "", "Choose a graph node, frontier candidate, checker event, or output digest to inspect its provenance."));
+    replace(dom["node-detail"], empty);
+    renderFrontier();
+    renderGraph();
+  }
+
+  function applyHashSelection() {
+    state.hashApplied = true;
+    let requested = "";
+    try {
+      requested = decodeURIComponent(location.hash.slice(1));
+    } catch (_error) {
+      return;
+    }
+    if (!digestPattern.test(requested)) return;
+    const node = state.graphById.get(requested);
+    if (node) {
+      select({ type: node.kind, value: node.value, graphId: node.id, previewDigest: node.previewDigest });
+      return;
+    }
+    const action = (state.snapshot.actions || []).find((item) => item.action_digest === requested);
+    if (action) select({ type: "action", value: action });
+  }
+
+  async function loadPreview(digest) {
+    if (!digestPattern.test(digest)) return;
+    const loading = element("div", "preview-loading");
+    loading.append(element("span", "spinner"), element("span", "", "Loading bounded preview…"));
+    replace(dom["artifact-preview"], loading);
+    dom["copy-preview"].disabled = true;
+    try {
+      const preview = await requestJson(`/api/v1/preview/${digest}`);
+      const meta = element("div", "preview-meta");
+      meta.append(element("span", "", `${humanBytes(preview.preview_byte_length)} of ${humanBytes(preview.byte_length)}`), element("span", "", `${preview.encoding}${preview.truncated ? " · truncated" : ""}`));
+      const content = element("pre", "preview-content", preview.content);
+      replace(dom["artifact-preview"], meta, content);
+      state.previewText = preview.content;
+      dom["copy-preview"].disabled = false;
+    } catch (error) {
+      state.previewText = "";
+      dom["copy-preview"].disabled = true;
+      replace(dom["artifact-preview"], element("p", "muted-copy", error instanceof Error ? error.message : String(error)));
+    }
+  }
+
+  function applyCamera() {
+    const { scale, x, y } = state.camera;
+    dom["graph-camera"].setAttribute("transform", `translate(${x} ${y}) scale(${scale})`);
+  }
+
+  function pointInGraph(clientX, clientY) {
+    const svg = dom["proof-graph"];
+    const matrix = svg.getScreenCTM();
+    if (matrix) {
+      const point = svg.createSVGPoint();
+      point.x = clientX;
+      point.y = clientY;
+      return point.matrixTransform(matrix.inverse());
+    }
+
+    // A conservative fallback for browsers temporarily lacking a screen CTM,
+    // such as while the panel is transitioning between responsive layouts.
+    const bounds = svg.getBoundingClientRect();
+    const viewBox = svg.viewBox.baseVal;
+    const ratio = Math.min(bounds.width / viewBox.width, bounds.height / viewBox.height) || 1;
+    const insetX = (bounds.width - viewBox.width * ratio) / 2;
+    const insetY = (bounds.height - viewBox.height * ratio) / 2;
+    return {
+      x: viewBox.x + (clientX - bounds.left - insetX) / ratio,
+      y: viewBox.y + (clientY - bounds.top - insetY) / ratio
+    };
+  }
+
+  function graphCenter() {
+    const bounds = dom["graph-viewport"].getBoundingClientRect();
+    return pointInGraph(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+  }
+
+  function zoom(factor, anchor = graphCenter()) {
+    const previous = state.camera.scale;
+    const next = Math.min(MAX_GRAPH_SCALE, Math.max(MIN_GRAPH_SCALE, previous * factor));
+    if (!Number.isFinite(next) || Math.abs(next - previous) < 1e-9) return;
+    const contentX = (anchor.x - state.camera.x) / previous;
+    const contentY = (anchor.y - state.camera.y) / previous;
+    state.camera.x = anchor.x - contentX * next;
+    state.camera.y = anchor.y - contentY * next;
+    state.camera.scale = next;
+    state.camera.userAdjusted = true;
+    applyCamera();
+  }
+
+  function fitGraph({ announce = true } = {}) {
+    // The SVG viewBox is itself derived from the complete graph extent, so
+    // the identity camera is the exact, stable fit-to-content transform.
+    state.camera = { scale: 1, x: 0, y: 0, userAdjusted: false };
+    applyCamera();
+    if (announce) showToast("Graph fitted to view");
+  }
+
+  function bindInteractions() {
+    dom["refresh-button"].addEventListener("click", () => refresh({ force: true }));
+    dom["retry-button"].addEventListener("click", () => refresh({ force: true }));
+    dom["close-inspector"].addEventListener("click", clearSelection);
+    dom["show-unselected"].addEventListener("change", renderFrontier);
+    [dom["filter-search"], dom["filter-type"], dom["filter-status"]].forEach((control) => control.addEventListener("input", renderGraph));
+    dom["clear-filters"].addEventListener("click", () => {
+      dom["filter-search"].value = "";
+      dom["filter-type"].value = "all";
+      dom["filter-status"].value = "all";
+      dom["show-unselected"].checked = true;
+      renderFrontier();
+      renderGraph();
+    });
+    dom["zoom-in"].addEventListener("click", () => zoom(1.5));
+    dom["zoom-out"].addEventListener("click", () => zoom(1 / 1.5));
+    dom["fit-graph"].addEventListener("click", fitGraph);
+    dom["campaign-digest"].addEventListener("click", async () => {
+      const digest = dom["campaign-digest"].dataset.fullDigest;
+      if (digest) {
+        await navigator.clipboard.writeText(digest);
+        showToast("Campaign digest copied");
+      }
+    });
+    dom["copy-preview"].addEventListener("click", async () => {
+      if (state.previewText) {
+        await navigator.clipboard.writeText(state.previewText);
+        showToast("Preview copied");
+      }
+    });
+
+    dom["graph-viewport"].addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const pageScale = event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+        ? dom["graph-viewport"].clientHeight
+        : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+      const normalizedDelta = Math.max(-1200, Math.min(1200, event.deltaY * pageScale));
+      zoom(Math.exp(-normalizedDelta * 0.0017), pointInGraph(event.clientX, event.clientY));
+    }, { passive: false });
+    dom["graph-viewport"].addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.isPrimary === false) return;
+      const graphNode = event.target.closest(".graph-node");
+      state.drag = {
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        point: pointInGraph(event.clientX, event.clientY),
+        x: state.camera.x,
+        y: state.camera.y,
+        moved: false,
+        nodeId: graphNode ? graphNode.dataset.nodeId : null
+      };
+      try {
+        dom["graph-viewport"].setPointerCapture(event.pointerId);
+      } catch (_error) {
+        // Capture can fail if the pointer ended between dispatch and capture.
+      }
+    });
+    dom["graph-viewport"].addEventListener("pointermove", (event) => {
+      if (!state.drag || state.drag.pointerId !== event.pointerId) return;
+      const clientDistance = Math.hypot(event.clientX - state.drag.clientX, event.clientY - state.drag.clientY);
+      if (!state.drag.moved && clientDistance < PAN_THRESHOLD_PX) return;
+      if (!state.drag.moved) {
+        state.drag.moved = true;
+        dom["graph-viewport"].classList.add("is-panning");
+      }
+      event.preventDefault();
+      const point = pointInGraph(event.clientX, event.clientY);
+      state.camera.x = state.drag.x + point.x - state.drag.point.x;
+      state.camera.y = state.drag.y + point.y - state.drag.point.y;
+      state.camera.userAdjusted = true;
+      applyCamera();
+    });
+    const stopDrag = (event, activateNode = false) => {
+      if (!state.drag || (event.pointerId !== undefined && state.drag.pointerId !== event.pointerId)) return;
+      const nodeId = activateNode && !state.drag.moved ? state.drag.nodeId : null;
+      if (state.drag.moved || nodeId) state.suppressGraphClickUntil = performance.now() + 250;
+      const pointerId = state.drag.pointerId;
+      state.drag = null;
+      dom["graph-viewport"].classList.remove("is-panning");
+      if (dom["graph-viewport"].hasPointerCapture(pointerId)) {
+        dom["graph-viewport"].releasePointerCapture(pointerId);
+      }
+      // Pointer capture deliberately belongs to the viewport so dragging can
+      // continue over any node or outside the panel. Activate the original
+      // node explicitly when the gesture stayed below the pan threshold.
+      if (nodeId) selectGraphNode(state.graphById.get(nodeId));
+    };
+    dom["graph-viewport"].addEventListener("pointerup", (event) => stopDrag(event, true));
+    dom["graph-viewport"].addEventListener("pointercancel", (event) => stopDrag(event));
+    dom["graph-viewport"].addEventListener("lostpointercapture", (event) => stopDrag(event));
+    dom["graph-viewport"].addEventListener("click", (event) => {
+      if (performance.now() < state.suppressGraphClickUntil) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+    dom["graph-viewport"].addEventListener("dblclick", (event) => {
+      if (!event.target.closest(".graph-node")) fitGraph();
+    });
+    dom["proof-graph"].addEventListener("keydown", (event) => {
+      if (["+", "="].includes(event.key)) { event.preventDefault(); zoom(1.5); }
+      if (event.key === "-") { event.preventDefault(); zoom(1 / 1.5); }
+      if (event.key.toLowerCase() === "f" || event.key === "0") { event.preventDefault(); fitGraph(); }
+      if (["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) {
+        event.preventDefault();
+        const groups = Array.from(dom["graph-nodes"].querySelectorAll(".graph-node:not(.dimmed)"));
+        if (!groups.length) return;
+        const current = document.activeElement;
+        const index = Math.max(0, groups.indexOf(current));
+        const direction = ["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : -1;
+        groups[(index + direction + groups.length) % groups.length].focus();
+      }
+    });
+    window.addEventListener("beforeunload", () => { state.stopped = true; });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refresh({ force: true });
+    });
+  }
+
+  async function start() {
+    bindInteractions();
+    await refresh({ initial: true, force: true });
+    window.setInterval(() => refresh(), POLL_MS);
+  }
+
+  start();
+})();

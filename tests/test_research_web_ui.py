@@ -1,0 +1,561 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+from html.parser import HTMLParser
+import http.client
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+
+from proofgraph.canonical import canonical_json_bytes
+from proofgraph.ledger import SQLiteLedger
+from proofgraph.storage import FilesystemContentAddressedStore
+from proofgraph_research.components import (
+    InProcessResearchExecutor,
+    ResearchComponentRegistry,
+)
+from proofgraph_research.journal import ResearchJournal, ResearchStepDecision
+from proofgraph_research.models import ProposedResearchAction
+from proofgraph_research.observer import ResearchObserver
+from proofgraph_research.web_ui import create_server
+from proofgraph_spider_research.experiment import (
+    RUNTIME_LEDGER_NAME,
+    RUNTIME_STORE_NAME,
+    SPIDER_CERTIFICATE_CHECKER_IDENTITY,
+    SPIDER_DFS_WORKER_IDENTITY,
+    SpiderCertificateChecker,
+    SpiderDFSWorker,
+    prepare_exact16_experiment,
+    run_exact16_experiment,
+)
+
+
+class _ElementInventory(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ids: list[str] = []
+        self.scripts: list[str] = []
+        self.stylesheets: list[str] = []
+
+    def handle_starttag(
+        self,
+        tag: str,
+        attrs: list[tuple[str, str | None]],
+    ) -> None:
+        attributes = dict(attrs)
+        if attributes.get("id") is not None:
+            assert attributes["id"] is not None
+            self.ids.append(attributes["id"])
+        if tag == "script" and attributes.get("src") is not None:
+            assert attributes["src"] is not None
+            self.scripts.append(attributes["src"])
+        if (
+            tag == "link"
+            and attributes.get("rel") == "stylesheet"
+            and attributes.get("href") is not None
+        ):
+            assert attributes["href"] is not None
+            self.stylesheets.append(attributes["href"])
+
+
+def _tree_manifest(root: Path) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (path.relative_to(root).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    )
+
+
+class _HTTPServerFixture:
+    server: object
+    thread: threading.Thread
+
+    def start_server(
+        self,
+        *,
+        ledger_path: Path,
+        store_path: Path,
+        campaign_digest: str,
+        observation_index_path: Path,
+    ) -> None:
+        self.server = create_server(
+            ledger_path=ledger_path,
+            store_path=store_path,
+            campaign_digest=campaign_digest,
+            observation_index_path=observation_index_path,
+            host="127.0.0.1",
+            port=0,
+        )
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,  # type: ignore[attr-defined]
+            name="proofgraph-web-ui-test-server",
+            daemon=True,
+        )
+        self.thread.start()
+
+    def stop_server(self) -> None:
+        self.server.shutdown()  # type: ignore[attr-defined]
+        self.thread.join(timeout=5)
+        self.server.server_close()  # type: ignore[attr-defined]
+        if self.thread.is_alive():
+            raise AssertionError("ProofGraph web UI server did not stop")
+
+    def request(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        body: bytes | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        host, port = self.server.server_address[:2]  # type: ignore[attr-defined]
+        connection = http.client.HTTPConnection(host, port, timeout=5)
+        try:
+            headers = {}
+            if body is not None:
+                headers["Content-Type"] = "application/octet-stream"
+                headers["Content-Length"] = str(len(body))
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            payload = response.read()
+            return (
+                response.status,
+                {key.lower(): value for key, value in response.getheaders()},
+                payload,
+            )
+        finally:
+            connection.close()
+
+
+class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temporary.name) / "terminal-runtime"
+        cls.result = run_exact16_experiment(cls.root)
+        cls.ledger_path = cls.root / RUNTIME_LEDGER_NAME
+        cls.store_path = cls.root / RUNTIME_STORE_NAME
+        cls.observation_index_path = cls.root / "web-observation.sqlite3"
+
+        ledger = SQLiteLedger(cls.ledger_path)
+        try:
+            observer = ResearchObserver(
+                ResearchJournal(
+                    ledger,
+                    FilesystemContentAddressedStore(cls.store_path),
+                ),
+                campaign_digest=cls.result.spec.campaign_digest,
+                observation_index_path=cls.observation_index_path,
+            )
+            cls.expected_snapshot = canonical_json_bytes(observer.snapshot().to_dict())
+            cls.expected_first_page = canonical_json_bytes(
+                observer.event_page(after_cursor=0, limit=3).to_dict()
+            )
+        finally:
+            ledger.close()
+
+        cls.start_server(
+            cls,
+            ledger_path=cls.ledger_path,
+            store_path=cls.store_path,
+            campaign_digest=cls.result.spec.campaign_digest,
+            observation_index_path=cls.observation_index_path,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.stop_server(cls)
+        cls.temporary.cleanup()
+
+    def test_snapshot_and_event_pages_are_exact_deterministic_views(self) -> None:
+        first_status, first_headers, first_body = self.request("/api/v1/snapshot")
+        second_status, second_headers, second_body = self.request("/api/v1/snapshot")
+
+        self.assertEqual((first_status, second_status), (200, 200))
+        self.assertEqual(first_body, self.expected_snapshot)
+        self.assertEqual(second_body, first_body)
+        self.assertEqual(first_headers["content-type"], "application/json; charset=utf-8")
+        self.assertEqual(first_headers["cache-control"], "no-store")
+        self.assertEqual(first_headers["content-length"], str(len(first_body)))
+        for stable_header in (
+            "content-type",
+            "content-length",
+            "cache-control",
+            "content-security-policy",
+            "x-content-type-options",
+        ):
+            self.assertEqual(
+                first_headers[stable_header],
+                second_headers[stable_header],
+            )
+        snapshot = json.loads(first_body)
+        self.assertEqual(snapshot["lifecycle_status"], "terminal")
+        self.assertEqual(snapshot["campaign_digest"], self.result.spec.campaign_digest)
+        self.assertEqual(snapshot["authority_effect"], "none")
+        self.assertIsNotNone(snapshot["terminal_dossier"])
+
+        page_status, page_headers, page_body = self.request(
+            "/api/v1/events?after=0&limit=3"
+        )
+        self.assertEqual(page_status, 200)
+        self.assertEqual(page_headers["cache-control"], "no-store")
+        self.assertEqual(page_body, self.expected_first_page)
+        page = json.loads(page_body)
+        self.assertEqual(len(page["events"]), 3)
+        self.assertTrue(page["has_more"])
+        self.assertGreater(page["next_cursor"], 0)
+
+        final_status, _, final_body = self.request(
+            f"/api/v1/events?after={page['next_cursor']}&limit=500"
+        )
+        self.assertEqual(final_status, 200)
+        final_page = json.loads(final_body)
+        self.assertFalse(final_page["has_more"])
+        self.assertEqual(final_page["next_cursor"], final_page["tail_cursor"])
+        self.assertEqual(final_page["events"][-1]["event_type"], "campaign_terminal")
+
+    def test_static_assets_load_and_expose_the_stable_accessible_dom(self) -> None:
+        index_status, index_headers, index_body = self.request("/")
+        script_status, script_headers, script_body = self.request("/app.js")
+        style_status, style_headers, style_body = self.request("/styles.css")
+        self.assertEqual((index_status, script_status, style_status), (200, 200, 200))
+        self.assertEqual(index_headers["content-type"], "text/html; charset=utf-8")
+        self.assertIn("javascript", script_headers["content-type"])
+        self.assertIn("text/css", style_headers["content-type"])
+        self.assertEqual(index_headers["cache-control"], "no-cache")
+        self.assertEqual(script_headers["cache-control"], "no-cache")
+        self.assertEqual(style_headers["cache-control"], "no-cache")
+        self.assertTrue(script_body)
+        self.assertTrue(style_body)
+
+        inventory = _ElementInventory()
+        inventory.feed(index_body.decode("utf-8"))
+        expected_ids = {
+            "proof-graph",
+            "execution-lane",
+            "frontier-list",
+            "node-detail",
+            "artifact-preview",
+            "dossier-panel",
+            "blocker-list",
+            "resource-meters",
+            "connection-status",
+            "filter-type",
+            "filter-status",
+            "filter-search",
+            "show-unselected",
+            "refresh-button",
+            "fit-graph",
+        }
+        self.assertTrue(expected_ids.issubset(inventory.ids))
+        self.assertEqual(len(inventory.ids), len(set(inventory.ids)))
+        self.assertEqual(tuple(inventory.scripts), ("/app.js",))
+        self.assertEqual(tuple(inventory.stylesheets), ("/styles.css",))
+
+        lower_html = index_body.lower()
+        for remote_prefix in (b"http://", b"https://", b"//cdn."):
+            self.assertNotIn(remote_prefix, lower_html)
+        for unsafe_javascript_api in (
+            b".innerhtml",
+            b"insertadjacenthtml",
+            b"document.write",
+            b"eval(",
+            b"new function(",
+        ):
+            self.assertNotIn(unsafe_javascript_api, script_body.lower())
+        for interaction_contract in (
+            b'"data-node-id"',
+            b"dataset.eventCursor",
+            b"dataset.actionDigest",
+            b"dataset.selected",
+            b'addEventListener("visibilitychange"',
+            b"document.hidden",
+        ):
+            self.assertIn(interaction_contract, script_body)
+        for graph_navigation_contract in (
+            b"const MIN_GRAPH_SCALE = 0.04;",
+            b"const MAX_GRAPH_SCALE = 20;",
+            b"const PAN_THRESHOLD_PX = 3;",
+            b"Math.exp(-normalizedDelta * 0.0017)",
+            b"setPointerCapture(event.pointerId)",
+            b'addEventListener("lostpointercapture"',
+            b'addEventListener("dblclick"',
+        ):
+            self.assertIn(graph_navigation_contract, script_body)
+        for graph_navigation_style in (
+            b"cursor: grab;",
+            b"cursor: grabbing;",
+            b"touch-action: none;",
+        ):
+            self.assertIn(graph_navigation_style, style_body)
+        self.assertIn(
+            b"@media (prefers-reduced-motion: reduce)",
+            style_body,
+        )
+
+        node = shutil.which("node")
+        if node is not None:
+            source_path = (
+                Path(__file__).parents[1]
+                / "src"
+                / "proofgraph_research"
+                / "web_ui_static"
+                / "app.js"
+            )
+            checked = subprocess.run(
+                (node, "--check", str(source_path)),
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
+        head_status, head_headers, head_body = self.request("/", method="HEAD")
+        self.assertEqual(head_status, 200)
+        self.assertEqual(head_body, b"")
+        self.assertEqual(head_headers["content-length"], str(len(index_body)))
+        self.assertEqual(head_headers["content-type"], index_headers["content-type"])
+
+    def test_preview_is_campaign_scoped_and_byte_exact(self) -> None:
+        snapshot = json.loads(self.expected_snapshot)
+        artifact = snapshot["artifacts"][0]
+        payload_digest = artifact["payload_digest"]
+        expected_payload = FilesystemContentAddressedStore(self.store_path).get(
+            payload_digest
+        )
+
+        status, headers, body = self.request(f"/api/v1/preview/{payload_digest}")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "application/json; charset=utf-8")
+        self.assertEqual(headers["cache-control"], "no-store")
+        self.assertEqual(headers["content-length"], str(len(body)))
+        preview = json.loads(body)
+        self.assertEqual(preview["payload_digest"], payload_digest)
+        self.assertIn("artifact_payload", preview["roles"])
+        self.assertIn(artifact["media_type"], preview["media_types"])
+        self.assertEqual(preview["authority_effect"], "none")
+        self.assertEqual(preview["byte_length"], len(expected_payload))
+        displayed = (
+            preview["content"].encode("utf-8")
+            if preview["encoding"] == "utf-8"
+            else base64.b64decode(preview["content"], validate=True)
+        )
+        self.assertEqual(displayed, expected_payload[: preview["preview_byte_length"]])
+
+        target_digest = snapshot["actions"][0]["target_digest"]
+        self.assertTrue(FilesystemContentAddressedStore(self.store_path).contains(target_digest))
+        target_status, _, _ = self.request(f"/api/v1/preview/{target_digest}")
+        self.assertEqual(target_status, 404)
+        absent_status, _, _ = self.request(
+            "/api/v1/preview/sha256:" + ("0" * 64)
+        )
+        self.assertEqual(absent_status, 404)
+
+    def test_http_boundary_is_read_only_and_fails_closed(self) -> None:
+        ledger_before = hashlib.sha256(self.ledger_path.read_bytes()).hexdigest()
+        store_before = _tree_manifest(self.store_path)
+
+        for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+            status, _, _ = self.request(
+                "/api/v1/snapshot",
+                method=method,
+                body=b"mutation",
+            )
+            self.assertEqual(status, 405, method)
+
+        bad_paths = (
+            "/api/v1/events?after=-1",
+            "/api/v1/events?after=not-an-integer",
+            "/api/v1/events?after=0&after=1",
+            "/api/v1/events?after=0&limit=0",
+            "/api/v1/events?after=0&limit=501",
+            "/api/v1/events?after=0&unexpected=1",
+        )
+        for path in bad_paths:
+            status, headers, _ = self.request(path)
+            self.assertEqual(status, 400, path)
+            self.assertEqual(headers["cache-control"], "no-store")
+
+        for path in (
+            "/unknown",
+            "/%2e%2e/pyproject.toml",
+        ):
+            status, _, _ = self.request(path)
+            self.assertEqual(status, 404, path)
+        for path in (
+            "/api/v1/preview/not-a-digest",
+            "/api/v1/preview/%2e%2e%2fpyproject.toml",
+        ):
+            invalid_digest_status, _, _ = self.request(path)
+            self.assertEqual(invalid_digest_status, 400, path)
+
+        self.assertEqual(
+            hashlib.sha256(self.ledger_path.read_bytes()).hexdigest(),
+            ledger_before,
+        )
+        self.assertEqual(_tree_manifest(self.store_path), store_before)
+
+    def test_health_is_non_authoritative_and_non_loopback_bind_is_rejected(self) -> None:
+        status, headers, body = self.request("/api/v1/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["cache-control"], "no-store")
+        health = json.loads(body)
+        self.assertTrue(health["ok"])
+        self.assertEqual(health["campaign_digest"], self.result.spec.campaign_digest)
+        self.assertEqual(health["authority_effect"], "none")
+
+        with self.assertRaises(ValueError):
+            create_server(
+                ledger_path=self.ledger_path,
+                store_path=self.store_path,
+                campaign_digest=self.result.spec.campaign_digest,
+                observation_index_path=self.observation_index_path,
+                host="0.0.0.0",
+                port=0,
+            )
+
+
+class ResearchWebUILiveTests(_HTTPServerFixture, unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name) / "open-runtime"
+        self.root.mkdir(parents=True)
+        self.ledger_path = self.root / RUNTIME_LEDGER_NAME
+        self.store_path = self.root / RUNTIME_STORE_NAME
+        self.observation_index_path = self.root / "web-observation.sqlite3"
+        self.ledger = SQLiteLedger(self.ledger_path)
+        self.store = FilesystemContentAddressedStore(self.store_path)
+        self.journal = ResearchJournal(self.ledger, self.store)
+        self.spec, initial, self.adapter = prepare_exact16_experiment(self.store)
+        self.journal.persist_initial_graph(initial)
+        self.journal.append_campaign(self.spec)
+        self.state = self.journal.resume(self.spec.campaign_digest).initial_state
+        proposals = self.adapter.propose_actions(
+            self.state,
+            {self.adapter.seed_digest: self.adapter.seed_payload},
+        )
+        for proposal in proposals:
+            self.journal.persist_proposed_action(
+                ProposedResearchAction(proposal.binding, proposal.envelope)
+            )
+        self.selected = proposals[0]
+        self.journal.persist_proposed_action(self.selected)
+        self.decision = ResearchStepDecision(
+            campaign_digest=self.spec.campaign_digest,
+            ordinal=0,
+            frontier_digest=self.state.frontier_digest,
+            candidate_action_digests=tuple(
+                item.binding.action_digest for item in proposals
+            ),
+            selected_action_digest=self.selected.binding.action_digest,
+            selected_envelope_digest=self.selected.envelope.payload_digest,
+            input_blob_digests=(self.selected.envelope.target_digest,),
+            new_input_blob_digests=(self.selected.envelope.target_digest,),
+        ).with_digest()
+        self.journal.append_decision(self.decision)
+        self.start_server(
+            ledger_path=self.ledger_path,
+            store_path=self.store_path,
+            campaign_digest=self.spec.campaign_digest,
+            observation_index_path=self.observation_index_path,
+        )
+        self.addCleanup(self.stop_server)
+        self.addCleanup(self.ledger.close)
+
+    def test_open_decision_refreshes_as_uncommitted_components_arrive(self) -> None:
+        initial_status, _, initial_body = self.request("/api/v1/snapshot")
+        self.assertEqual(initial_status, 200)
+        initial = json.loads(initial_body)
+        self.assertEqual(initial["lifecycle_status"], "in_progress")
+        self.assertEqual(initial["incomplete_reason"], "open_decision")
+        self.assertEqual(initial["open_decision_digest"], self.decision.decision_digest)
+        self.assertEqual(initial["attempts"][0]["status"], "selected_not_started")
+        self.assertFalse(initial["attempts"][0]["journal_committed"])
+        self.assertIsNone(initial.get("terminal_dossier"))
+
+        first_events_status, _, first_events_body = self.request(
+            "/api/v1/events?after=0&limit=500"
+        )
+        self.assertEqual(first_events_status, 200)
+        first_page = json.loads(first_events_body)
+        first_tail = first_page["tail_cursor"]
+        self.assertEqual(first_page["events"][-1]["event_type"], "step_selected")
+
+        registry = ResearchComponentRegistry(
+            workers={SPIDER_DFS_WORKER_IDENTITY: SpiderDFSWorker(self.store)},
+            checkers={
+                SPIDER_CERTIFICATE_CHECKER_IDENTITY: SpiderCertificateChecker()
+            },
+        )
+        attempt = InProcessResearchExecutor(registry).execute(
+            self.selected,
+            {
+                self.selected.envelope.target_digest: self.store.get(
+                    self.selected.envelope.target_digest
+                )
+            },
+        )
+        derived = self.adapter.derive_delta(
+            self.state,
+            attempt,
+            {
+                self.selected.envelope.target_digest: self.store.get(
+                    self.selected.envelope.target_digest
+                )
+            },
+        )
+        self.journal.persist_attempt(attempt)
+        assert attempt.check_result is not None
+        referenced_payloads = {
+            *(item.payload_digest for item in derived.delta.artifacts),
+            *derived.delta.opaque_observation_digests,
+        }
+        submission_payloads = {
+            item.payload_digest for item in attempt.submission.outputs
+        } if attempt.submission is not None else set()
+        self.journal.persist_derived_delta(
+            derived,
+            promoted_output_digests=attempt.check_result.checked_output_digests,
+            materialized_output_digests=tuple(
+                sorted(referenced_payloads & submission_payloads)
+            ),
+        )
+
+        incremental_status, _, incremental_body = self.request(
+            f"/api/v1/events?after={first_tail}&limit=500"
+        )
+        self.assertEqual(incremental_status, 200)
+        incremental = json.loads(incremental_body)
+        self.assertEqual(
+            tuple(event["event_type"] for event in incremental["events"]),
+            (
+                "attempt_submission_recorded",
+                "attempt_telemetry_recorded",
+                "attempt_check_recorded",
+                "step_delta_recorded",
+            ),
+        )
+        self.assertGreater(incremental["next_cursor"], first_tail)
+        self.assertFalse(incremental["has_more"])
+
+        partial_status, _, partial_body = self.request("/api/v1/snapshot")
+        repeated_status, _, repeated_body = self.request("/api/v1/snapshot")
+        self.assertEqual((partial_status, repeated_status), (200, 200))
+        self.assertEqual(partial_body, repeated_body)
+        partial = json.loads(partial_body)
+        self.assertEqual(partial["lifecycle_status"], "in_progress")
+        self.assertEqual(partial["attempts"][0]["status"], "executing_uncommitted")
+        self.assertFalse(partial["attempts"][0]["journal_committed"])
+        self.assertGreaterEqual(len(partial["uncommitted_components"]), 4)
+        self.assertEqual(partial["resources"]["completed_steps"], 0)
+        self.assertIsNone(partial.get("terminal_dossier"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,9 +33,9 @@ class SpiderProofArchitectureError(ValueError):
     """A pattern synthesis cannot be mapped to the retained route catalog."""
 
 
-ARCHITECTURE_PROFILE: Final[str] = "proofgraph.spiders.research.proof-architecture/1"
-ARCHITECTURE_DOMAIN: Final[str] = "proofgraph.spiders.research.proof-architecture@1"
-ARCHITECTURE_PROBLEM: Final[str] = "proofgraph.spiders.research.proof-architecture/1"
+ARCHITECTURE_PROFILE: Final[str] = "proofgraph.spiders.research.proof-architecture/2"
+ARCHITECTURE_DOMAIN: Final[str] = "proofgraph.spiders.research.proof-architecture@2"
+ARCHITECTURE_PROBLEM: Final[str] = "proofgraph.spiders.research.proof-architecture/2"
 STATEMENT_KIND: Final[str] = "core/FormalStatement@1"
 STATEMENT_MEDIA_TYPE: Final[str] = "text/plain; charset=utf-8"
 
@@ -48,6 +48,7 @@ SAFE_ZONE_TASK_ID: Final[str] = "reuse-safe-zone-assembly"
 FOUR_TWOS_TASK_ID: Final[str] = "formalize-four-twos-hub-zero"
 NEAR_UNIFORM_TASK_ID: Final[str] = "formalize-near-uniform-hub-zero"
 EDGE_SUFFIX_TASK_ID: Final[str] = "explain-empirical-edge-suffix"
+EMPIRICAL_PREFIX_TASK_ID_PREFIX: Final[str] = "explain-empirical-prefix"
 
 SAFE_ZONE_SOURCE: Final[str] = (
     "spider_universal_lean_pack/lean/ProofGraphSpiderUniversal/"
@@ -206,6 +207,26 @@ def _catalog_routes(
             _BY_TASK_ID[task_id]
             for task_id in _ALTERNATE_TASK_IDS_BY_PREFIX.get(prefix, ())
         ),
+    )
+
+
+def _empirical_prefix_entry(
+    prefix: tuple[int, int, int, int, int],
+) -> _CatalogEntry:
+    """Represent a newly synthesized prefix as an explicit open obligation."""
+
+    profile = "-".join(str(value) for value in prefix)
+    rendered = ",".join(str(value) for value in prefix)
+    return _CatalogEntry(
+        f"{EMPIRICAL_PREFIX_TASK_ID_PREFIX}-{profile}",
+        EMPIRICAL_ROUTE,
+        (prefix,),
+        (
+            f"Establish a hub-zero graceful labeling for the five-arm residual "
+            f"S({rendered}), supplying the retained Safe-Zone tail-ray route."
+        ),
+        ("src/proofgraph_spider_research/patterns.py",),
+        (),
     )
 
 
@@ -531,6 +552,17 @@ def _assemble_spider_proof_architecture(
     artifacts.append(root_artifact)
     claims.append(root_claim)
 
+    unknown_prefix_entries = {
+        prefix: _empirical_prefix_entry(prefix)
+        for prefix in sorted(
+            {
+                candidate.pattern.fixed_prefix
+                for candidate in synthesis.candidates
+                if type(candidate.pattern) is FixedFiveArmTailRayPattern
+                and not _catalog_routes(candidate.pattern.fixed_prefix)
+            }
+        )
+    }
     task_entries = [
         _CatalogEntry(
             SAFE_ZONE_TASK_ID,
@@ -541,6 +573,7 @@ def _assemble_spider_proof_architecture(
             (SAFE_ZONE_THEOREM,),
         ),
         *_CATALOG,
+        *unknown_prefix_entries.values(),
         _CatalogEntry(
             EDGE_SUFFIX_TASK_ID,
             EMPIRICAL_ROUTE,
@@ -572,9 +605,7 @@ def _assemble_spider_proof_architecture(
         elif type(candidate.pattern) is FixedFiveArmTailRayPattern:
             entries = _catalog_routes(candidate.pattern.fixed_prefix)
             if not entries:
-                raise SpiderProofArchitectureError(
-                    f"no retained route for prefix {candidate.pattern.fixed_prefix!r}"
-                )
+                entries = (unknown_prefix_entries[candidate.pattern.fixed_prefix],)
             for entry in entries:
                 candidate_ids_by_task[entry.task_id].append(candidate.payload_digest)
         else:

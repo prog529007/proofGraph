@@ -1,0 +1,908 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import tempfile
+import time
+import unittest
+
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
+from proofgraph.research import (
+    ResearchNetworkPolicy,
+    ResearchNodeEnvelope,
+    ResearchResourceBudget,
+    ResearchToolPolicy,
+    ResearchWorker,
+)
+from proofgraph_research.codex_worker import (
+    CODEX_BUBBLEWRAP_AUTH_MOUNT,
+    CODEX_BUBBLEWRAP_FILESYSTEM_POLICY,
+    CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
+    CODEX_BUBBLEWRAP_STATE_MOUNT,
+    CODEX_BUBBLEWRAP_RIPGREP_MOUNT,
+    CODEX_COMMAND_TOOL,
+    CODEX_DISABLED_HOSTED_FEATURES,
+    CODEX_MANIFEST_SCHEMA_VERSION,
+    CODEX_WORKER_PROFILE,
+    CODEX_WEB_SEARCH_TOOL,
+    CodexCliResearchWorker,
+    CodexFilesystemIsolation,
+    CodexOutputRoleSpec,
+    CodexWorkerConfig,
+    CodexWorkerConfigurationError,
+    CodexWorkerExecutionError,
+)
+
+
+FAKE_CODEX = r'''#!/usr/bin/env python3
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+
+argv = sys.argv[1:]
+prompt = sys.stdin.buffer.read()
+match = re.search(rb"SCENARIO=([a-z_]+)", prompt)
+scenario = match.group(1).decode("ascii") if match else "success"
+
+
+def option(name: str) -> str:
+    index = argv.index(name)
+    return argv[index + 1]
+
+
+def emit_success_events(*, web_count: int = 0) -> None:
+    events = [
+        {"type": "thread.started", "thread_id": "fake-thread"},
+        {"type": "turn.started"},
+    ]
+    if web_count:
+        for index in range(web_count):
+            events.append(
+                {
+                    "type": "item.started",
+                    "item": {"id": f"web-{index}", "type": "web_search"},
+                }
+            )
+    else:
+        events.extend(
+            [
+                {
+                    "type": "item.started",
+                    "item": {"id": "command-1", "type": "command_execution"},
+                },
+                {
+                    "type": "item.completed",
+                    "item": {"id": "command-1", "type": "command_execution"},
+                },
+            ]
+        )
+    events.append(
+        {
+            "type": "turn.completed",
+            "usage": {
+                "input_tokens": 17,
+                "cached_input_tokens": 3,
+                "output_tokens": 11,
+                "reasoning_output_tokens": 5,
+            },
+        }
+    )
+    for event in events:
+        print(json.dumps(event, sort_keys=True), flush=True)
+
+
+def request() -> dict[str, object]:
+    return json.loads(Path("control/request.json").read_text(encoding="utf-8"))
+
+
+def write_manifest(
+    *,
+    declared_path: str = "candidate.json",
+    actual_path: str = "candidate.json",
+    digest_override: str | None = None,
+    extra_output: bool = False,
+    role: str = "proof_memo",
+    media_type: str = "application/json",
+    duplicate_path: bool = False,
+    metadata_digest_override: str | None = None,
+) -> None:
+    specification = request()
+    target = specification["target"]
+    contexts = specification["contexts"]
+    target_bytes = Path(target["path"]).read_bytes()
+    context_bytes = [Path(item["path"]).read_bytes() for item in contexts]
+    observed = {
+        "argv_has_ephemeral": "--ephemeral" in argv,
+        "argv_has_json": "--json" in argv,
+        "argv_last_is_stdin": bool(argv) and argv[-1] == "-",
+        "context_digests": [
+            "sha256:" + hashlib.sha256(payload).hexdigest()
+            for payload in context_bytes
+        ],
+        "prompt_on_stdin": b"SCENARIO=" in prompt,
+        "schema_exists": Path(option("--output-schema")).is_file(),
+        "target_digest": "sha256:" + hashlib.sha256(target_bytes).hexdigest(),
+    }
+    payload = json.dumps(observed, sort_keys=True, separators=(",", ":")).encode()
+    output = Path("outputs") / actual_path
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(payload)
+    if extra_output:
+        Path("outputs/undeclared.txt").write_text("extra", encoding="utf-8")
+    digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+    output_entry = {
+        "media_type": media_type,
+        "path": declared_path,
+        "role": role,
+        "sha256": digest_override or digest,
+        "size_bytes": len(payload),
+    }
+    document = {
+        "execution_metadata_digest": (
+            metadata_digest_override
+            or specification["execution_metadata_digest"]
+        ),
+        "outputs": [output_entry, dict(output_entry)] if duplicate_path else [output_entry],
+        "schema_version": specification["schema_version"],
+        "status": "completed",
+        "summary": "fake completed",
+    }
+    Path(option("--output-last-message")).write_text(
+        json.dumps(document, sort_keys=True), encoding="utf-8"
+    )
+
+
+if scenario == "timeout":
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"]
+    )
+    Path("outputs/child.pid").write_text(str(child.pid), encoding="ascii")
+    time.sleep(60)
+elif scenario == "stdout_cap":
+    os.write(sys.stdout.fileno(), b"x" * (1024 * 1024))
+    time.sleep(60)
+elif scenario == "stderr_cap":
+    os.write(sys.stderr.fileno(), b"e" * (1024 * 1024))
+    time.sleep(60)
+elif scenario == "event_cap":
+    for index in range(100):
+        print(json.dumps({"type": "turn.started", "index": index}), flush=True)
+    time.sleep(60)
+elif scenario == "process_failure":
+    print(json.dumps({"type": "turn.failed"}), flush=True)
+    sys.exit(7)
+elif scenario == "malformed_schema":
+    emit_success_events()
+    Path(option("--output-last-message")).write_text("{}", encoding="utf-8")
+elif scenario == "metadata_digest_mismatch":
+    emit_success_events()
+    write_manifest(metadata_digest_override="sha256:" + "0" * 64)
+elif scenario == "path_escape":
+    emit_success_events()
+    write_manifest(declared_path="../escape", actual_path="candidate.json")
+elif scenario == "digest_mismatch":
+    emit_success_events()
+    write_manifest(digest_override="sha256:" + "0" * 64)
+elif scenario == "prefixed_path":
+    emit_success_events()
+    write_manifest(declared_path="outputs/candidate.json")
+elif scenario == "prefixed_digest_mismatch":
+    emit_success_events()
+    write_manifest(
+        declared_path="outputs/candidate.json",
+        digest_override="sha256:" + "0" * 64,
+    )
+elif scenario == "repeated_prefixed_path":
+    emit_success_events()
+    write_manifest(declared_path="outputs/outputs/candidate.json")
+elif scenario == "extra_output":
+    emit_success_events()
+    write_manifest(extra_output=True)
+elif scenario == "invalid_role":
+    emit_success_events()
+    write_manifest(role="Bad Role")
+elif scenario == "unknown_role":
+    emit_success_events()
+    write_manifest(role="counterexample")
+elif scenario == "wrong_role_media":
+    emit_success_events()
+    write_manifest(role="lean_source", media_type="application/json")
+elif scenario == "duplicate_path":
+    emit_success_events()
+    write_manifest(duplicate_path=True)
+elif scenario == "symlink_output":
+    emit_success_events()
+    specification = request()
+    Path("outputs/candidate.json").symlink_to("/etc/passwd")
+    document = {
+        "execution_metadata_digest": specification["execution_metadata_digest"],
+        "outputs": [
+            {
+                "media_type": "application/json",
+                "path": "candidate.json",
+                "role": "proof_memo",
+                "sha256": "sha256:" + "0" * 64,
+                "size_bytes": 0,
+            }
+        ],
+        "schema_version": specification["schema_version"],
+        "status": "completed",
+        "summary": "fake completed",
+    }
+    Path(option("--output-last-message")).write_text(
+        json.dumps(document, sort_keys=True), encoding="utf-8"
+    )
+elif scenario == "input_tamper":
+    target = Path(request()["target"]["path"])
+    target.chmod(0o600)
+    target.write_bytes(b"tampered")
+    emit_success_events()
+    write_manifest()
+elif scenario == "tool_violation":
+    emit_success_events(web_count=1)
+    write_manifest()
+elif scenario == "network_over_budget":
+    emit_success_events(web_count=2)
+    write_manifest()
+else:
+    emit_success_events()
+    write_manifest()
+'''
+
+
+def digest(label: str) -> str:
+    return sha256_digest(label.encode("utf-8"))
+
+
+class CodexWorkerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self._temporary.name).resolve()
+        self.bin_root = self.root / "bin"
+        self.scratch_root = self.root / "scratch"
+        self.bin_root.mkdir()
+        self.scratch_root.mkdir()
+        self.fake_codex = self.bin_root / "codex"
+        self.fake_codex.write_text(FAKE_CODEX, encoding="utf-8")
+        self.fake_codex.chmod(
+            self.fake_codex.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        )
+        self.target = b"exact target bytes"
+        self.context = b"exact context bytes"
+        self.inputs = {
+            sha256_digest(self.target): self.target,
+            sha256_digest(self.context): self.context,
+        }
+
+    def tearDown(self) -> None:
+        self._temporary.cleanup()
+
+    def envelope(
+        self,
+        scenario: str,
+        *,
+        tools: tuple[str, ...] = (CODEX_COMMAND_TOOL,),
+        wall_time_ms: int = 5_000,
+        output_bytes: int = 8_192,
+        internet_access: bool = False,
+        max_network_requests: int = 0,
+    ) -> ResearchNodeEnvelope:
+        return ResearchNodeEnvelope(
+            node_id="codex-test-node",
+            frontier_digest=digest("frontier"),
+            target_digest=sha256_digest(self.target),
+            context_digests=(sha256_digest(self.context),),
+            instruction=f"SCENARIO={scenario}\nPerform the bounded fake task.",
+            budget=ResearchResourceBudget(
+                max_output_blobs=4,
+                max_output_blob_bytes=min(4_096, output_bytes),
+                max_total_output_bytes=output_bytes,
+                max_wall_time_ms=wall_time_ms,
+                max_peak_memory_bytes=1 << 30,
+                max_tool_calls=2 if tools else 0,
+                max_network_requests=max_network_requests,
+            ),
+            tool_policy=ResearchToolPolicy(
+                sandbox_policy_digest=digest("codex-sandbox-policy"),
+                allowed_tool_ids=tools,
+            ),
+            network_policy=ResearchNetworkPolicy(
+                mode="unrestricted" if internet_access else "disabled"
+            ),
+        )
+
+    def config(self, **changes: object) -> CodexWorkerConfig:
+        values: dict[str, object] = {
+            "codex_executable": self.fake_codex,
+            "model": "fake-codex-model",
+            "scratch_root": self.scratch_root,
+            "output_role_specs": (
+                CodexOutputRoleSpec(
+                    role="critique",
+                    min_count=0,
+                    max_count=2,
+                    media_types=("application/json",),
+                ),
+                CodexOutputRoleSpec(
+                    role="lean_source",
+                    min_count=0,
+                    max_count=4,
+                    media_types=("text/plain",),
+                ),
+                CodexOutputRoleSpec(
+                    role="proof_memo",
+                    min_count=1,
+                    max_count=2,
+                    media_types=("application/json",),
+                ),
+            ),
+            "max_wall_time_ms": 5_000,
+            "max_total_input_bytes": 64 * 1024,
+            "max_prompt_bytes": 256 * 1024,
+            "max_stdout_bytes": 64 * 1024,
+            "max_stderr_bytes": 64 * 1024,
+            "max_event_count": 128,
+            "max_event_bytes": 16 * 1024,
+            "max_last_message_bytes": 64 * 1024,
+            "max_output_file_bytes": 4_096,
+            "max_total_output_bytes": 8_192,
+            "max_output_entries": 16,
+        }
+        values.update(changes)
+        return CodexWorkerConfig(**values)  # type: ignore[arg-type]
+
+    def run_scenario(self, scenario: str, **config: object):
+        worker = CodexCliResearchWorker(self.config(**config), environment={})
+        return worker.run(self.envelope(scenario), self.inputs)
+
+    def test_success_uses_stdin_exact_materialization_and_retains_raw_channels(self) -> None:
+        result = self.run_scenario("success")
+
+        self.assertTrue(result.succeeded, result.telemetry)
+        self.assertEqual(len(result.outputs), 1)
+        media_type, payload = result.outputs[0]
+        self.assertEqual(media_type, "application/json")
+        observed = json.loads(payload)
+        self.assertTrue(observed["prompt_on_stdin"])
+        self.assertTrue(observed["argv_last_is_stdin"])
+        self.assertTrue(observed["argv_has_ephemeral"])
+        self.assertTrue(observed["argv_has_json"])
+        self.assertTrue(observed["schema_exists"])
+        self.assertEqual(observed["target_digest"], sha256_digest(self.target))
+        self.assertEqual(
+            observed["context_digests"], [sha256_digest(self.context)]
+        )
+
+        argv = result.invocation_argv
+        self.assertEqual(argv[1], "exec")
+        for flag in (
+            "--ephemeral",
+            "--json",
+            "--output-schema",
+            "--output-last-message",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--strict-config",
+        ):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
+        self.assertNotIn("danger-full-access", argv)
+        self.assertFalse(any("SCENARIO=success" in item for item in argv))
+        self.assertIn(
+            "sandbox_workspace_write.network_access=false", argv
+        )
+        for runner_owned_setting in (
+            "agents.enabled=false",
+            "features.apps=false",
+            "features.skill_mcp_dependency_install=false",
+            'shell_environment_policy.set.PATH="/usr/local/bin:/usr/bin:/bin"',
+            'web_search="disabled"',
+        ):
+            self.assertEqual(argv.count(runner_owned_setting), 1)
+        self.assertEqual(argv[-1], "-")
+
+        retained = {item.path: item for item in result.retained_artifacts}
+        self.assertEqual(tuple(retained), tuple(sorted(retained)))
+        self.assertIn("request/envelope.json", retained)
+        self.assertIn("request/request.json", retained)
+        self.assertIn("request/output-schema.json", retained)
+        self.assertIn("request/prompt.txt", retained)
+        self.assertIn("raw/events.jsonl", retained)
+        self.assertIn("raw/stderr.bin", retained)
+        self.assertIn("raw/last-message.json", retained)
+        self.assertIn("raw/telemetry.json", retained)
+        self.assertIn("outputs/candidate.json", retained)
+        self.assertEqual(retained["outputs/candidate.json"].role, "proof_memo")
+        self.assertEqual(
+            retained["raw/telemetry.json"].payload,
+            canonical_json_bytes(result.telemetry.to_dict()),
+        )
+        self.assertEqual(result.telemetry.tool_calls, 1)
+        self.assertEqual(result.telemetry.network_requests, 0)
+        self.assertEqual(result.telemetry.input_tokens, 17)
+        self.assertIsNone(result.scratch_directory)
+
+    def test_manifest_path_contract_is_explicitly_output_root_relative(self) -> None:
+        result = self.run_scenario("success")
+
+        self.assertTrue(result.succeeded, result.telemetry)
+        retained = {item.path: item.payload for item in result.retained_artifacts}
+        schema = json.loads(retained["request/output-schema.json"])
+        path_schema = schema["properties"]["outputs"]["items"]["properties"][
+            "path"
+        ]
+        self.assertEqual(
+            path_schema["description"],
+            "Canonical POSIX path relative to the outputs/ directory; the value "
+            "MUST omit the literal outputs/ prefix (for example, constructor.md).",
+        )
+        prompt = retained["request/prompt.txt"].decode("utf-8")
+        self.assertIn(
+            "path is relative to the outputs/ directory: you must write only the\n"
+            "suffix after outputs/",
+            prompt,
+        )
+        request = json.loads(retained["request/request.json"])
+        self.assertEqual(request["profile"], CODEX_WORKER_PROFILE)
+        self.assertEqual(
+            CODEX_WORKER_PROFILE,
+            "proofgraph.research.codex-cli-worker/4",
+        )
+        self.assertEqual(CODEX_MANIFEST_SCHEMA_VERSION, 2)
+
+    def test_final_manifest_uses_compact_exact_execution_metadata_binding(self) -> None:
+        result = self.run_scenario("success")
+
+        self.assertTrue(result.succeeded, result.telemetry)
+        retained = {item.path: item.payload for item in result.retained_artifacts}
+        request = json.loads(retained["request/request.json"])
+        self.assertEqual(
+            request["execution_metadata"]["model_command_proc"],
+            "denied",
+        )
+        self.assertNotIn(
+            "isolated_proc_self_executable_readable",
+            request["execution_metadata"],
+        )
+        expected_digest = sha256_digest(
+            canonical_json_bytes(request["execution_metadata"])
+        )
+        self.assertEqual(request["execution_metadata_digest"], expected_digest)
+        schema = json.loads(retained["request/output-schema.json"])
+        self.assertNotIn("execution_metadata", schema["properties"])
+        self.assertEqual(
+            schema["properties"]["execution_metadata_digest"]["pattern"],
+            "^sha256:[0-9a-f]{64}$",
+        )
+        self.assertEqual(
+            schema["properties"]["schema_version"],
+            {"type": "integer", "const": CODEX_MANIFEST_SCHEMA_VERSION},
+        )
+        prompt = retained["request/prompt.txt"].decode("utf-8")
+        self.assertIn(
+            f"execution_metadata_digest: {expected_digest}",
+            prompt,
+        )
+        self.assertNotIn(
+            canonical_json_bytes(request["execution_metadata"]).decode("utf-8"),
+            prompt,
+        )
+        manifest = json.loads(retained["raw/last-message.json"])
+        self.assertEqual(manifest["execution_metadata_digest"], expected_digest)
+        self.assertNotIn("execution_metadata", manifest)
+        self.assertEqual(
+            manifest["schema_version"], CODEX_MANIFEST_SCHEMA_VERSION
+        )
+
+        mismatched = self.run_scenario("metadata_digest_mismatch")
+        self.assertEqual(mismatched.telemetry.status, "invalid_schema")
+        self.assertEqual(
+            mismatched.telemetry.diagnostic,
+            "invalid-final-message:ValueError",
+        )
+        self.assertEqual(mismatched.outputs, ())
+
+    def test_one_redundant_outputs_prefix_is_canonicalized_before_exact_checks(self) -> None:
+        accepted = self.run_scenario("prefixed_path")
+
+        self.assertTrue(accepted.succeeded, accepted.telemetry)
+        retained = {item.path: item for item in accepted.retained_artifacts}
+        self.assertIn("outputs/candidate.json", retained)
+        self.assertNotIn("outputs/outputs/candidate.json", retained)
+        raw_manifest = json.loads(retained["raw/last-message.json"].payload)
+        self.assertEqual(
+            raw_manifest["outputs"][0]["path"],
+            "outputs/candidate.json",
+        )
+
+        mismatched = self.run_scenario("prefixed_digest_mismatch")
+        self.assertEqual(mismatched.telemetry.status, "invalid_manifest")
+        self.assertEqual(mismatched.outputs, ())
+
+        repeated = self.run_scenario("repeated_prefixed_path")
+        self.assertEqual(repeated.telemetry.status, "invalid_output")
+        self.assertEqual(repeated.outputs, ())
+
+    def test_exact_input_binding_implements_vendor_neutral_worker_protocol(self) -> None:
+        runner = CodexCliResearchWorker(self.config(), environment={})
+        envelope = self.envelope("success")
+        captured = []
+        worker = runner.bind(envelope, self.inputs, captured.append)
+
+        self.assertIsInstance(worker, ResearchWorker)
+        outputs = worker(envelope)
+
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(len(captured), 1)
+        self.assertTrue(captured[0].succeeded)
+        with self.assertRaisesRegex(CodexWorkerExecutionError, "another envelope"):
+            worker(self.envelope("malformed_schema"))
+
+    def test_internet_access_is_explicit_and_preserves_offline_default(self) -> None:
+        offline = CodexCliResearchWorker(self.config(), environment={})
+        online = CodexCliResearchWorker(
+            self.config(internet_access=True),
+            environment={},
+        )
+        scratch = self.scratch_root / "internet-config-run"
+        scratch.mkdir()
+
+        offline_argv = offline.build_argv(scratch)
+        online_argv = online.build_argv(scratch)
+
+        self.assertIn("sandbox_workspace_write.network_access=false", offline_argv)
+        self.assertIn('web_search="disabled"', offline_argv)
+        self.assertIn("sandbox_workspace_write.network_access=true", online_argv)
+        self.assertIn('web_search="live"', online_argv)
+        for feature in CODEX_DISABLED_HOSTED_FEATURES:
+            self.assertIn(f"features.{feature}=false", online_argv)
+
+    def test_online_worker_accepts_bounded_web_search_and_command_events(self) -> None:
+        worker = CodexCliResearchWorker(
+            self.config(internet_access=True),
+            environment={},
+        )
+        web = worker.run(
+            self.envelope(
+                "tool_violation",
+                tools=(CODEX_WEB_SEARCH_TOOL,),
+                internet_access=True,
+                max_network_requests=1,
+            ),
+            self.inputs,
+        )
+        self.assertTrue(web.succeeded, web.telemetry)
+        self.assertEqual(web.telemetry.network_requests, 1)
+
+        command = worker.run(
+            self.envelope(
+                "success",
+                internet_access=True,
+                max_network_requests=1,
+            ),
+            self.inputs,
+        )
+        self.assertTrue(command.succeeded, command.telemetry)
+        self.assertEqual(command.telemetry.tool_calls, 1)
+        self.assertEqual(command.telemetry.network_requests, 0)
+
+        over_budget = worker.run(
+            self.envelope(
+                "network_over_budget",
+                tools=(CODEX_WEB_SEARCH_TOOL,),
+                internet_access=True,
+                max_network_requests=1,
+            ),
+            self.inputs,
+        )
+        self.assertEqual(over_budget.telemetry.status, "tool_policy_violated")
+        self.assertEqual(over_budget.telemetry.network_requests, 2)
+
+    def test_bubblewrap_command_exposes_only_explicit_roots_and_scratch(self) -> None:
+        bwrap = Path(shutil.which("bwrap") or "").resolve(strict=True)
+        auth_home = self.root / "auth-home"
+        auth_home.mkdir()
+        auth = auth_home / "auth.json"
+        auth.write_bytes(b'{"token":"synthetic-test-secret"}\n')
+        auth.chmod(0o600)
+        isolation = CodexFilesystemIsolation(
+            mode="bubblewrap",
+            bubblewrap_executable=bwrap,
+            read_only_paths=(self.fake_codex,),
+            codex_home=auth_home,
+            ripgrep_executable=self.fake_codex,
+        )
+        worker = CodexCliResearchWorker(
+            self.config(filesystem_isolation=isolation), environment={}
+        )
+        scratch = self.scratch_root / "fixed-run"
+        scratch.mkdir()
+
+        argv = worker.build_argv(scratch)
+
+        self.assertEqual(argv[0], str(bwrap))
+        self.assertIn("--unshare-all", argv)
+        self.assertIn("--share-net", argv)
+        self.assertIn("--die-with-parent", argv)
+        self.assertIn("--new-session", argv)
+        self.assertIn(("--ro-bind", str(self.fake_codex), str(self.fake_codex)), tuple(zip(argv, argv[1:], argv[2:])))
+        triples = tuple(zip(argv, argv[1:], argv[2:]))
+        self.assertIn(
+            ("--ro-bind", str(self.fake_codex), CODEX_BUBBLEWRAP_RIPGREP_MOUNT),
+            triples,
+        )
+        pairs = tuple(zip(argv, argv[1:]))
+        self.assertIn(
+            ("--tmpfs", CODEX_BUBBLEWRAP_STATE_MOUNT),
+            pairs,
+        )
+        self.assertIn(
+            ("--ro-bind", str(auth), CODEX_BUBBLEWRAP_AUTH_MOUNT),
+            triples,
+        )
+        self.assertNotIn(("--ro-bind", str(auth_home)), pairs)
+        self.assertIn(("--bind", str(scratch), "/workspace"), tuple(zip(argv, argv[1:], argv[2:])))
+        self.assertIn(
+            ("--setenv", "CODEX_HOME", CODEX_BUBBLEWRAP_STATE_MOUNT),
+            triples,
+        )
+        self.assertIn(
+            (
+                "--setenv",
+                "HOME",
+                f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/home",
+            ),
+            triples,
+        )
+        self.assertNotIn("/root/proofgraph", argv)
+        self.assertNotIn("/tmp/proofgraph-research-integrated", argv)
+        self.assertNotIn("danger-full-access", argv)
+        separator = argv.index("--")
+        codex_argv = argv[separator + 1 :]
+        self.assertEqual(codex_argv[0], str(self.fake_codex))
+        self.assertEqual(
+            codex_argv[1:4],
+            (
+                "exec",
+                "--ephemeral",
+                "--json",
+            ),
+        )
+        self.assertNotIn("--sandbox", codex_argv)
+        self.assertIn(
+            "default_permissions="
+            f'"{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}"',
+            codex_argv,
+        )
+        self.assertIn(
+            "permissions."
+            f"{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem="
+            f"{CODEX_BUBBLEWRAP_FILESYSTEM_POLICY}",
+            codex_argv,
+        )
+        self.assertIn(
+            "permissions."
+            f"{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.network.enabled=false",
+            codex_argv,
+        )
+        for runner_owned_setting in (
+            "agents.enabled=false",
+            "features.apps=false",
+            "features.skill_mcp_dependency_install=false",
+            'shell_environment_policy.set.HOME="/workspace/home"',
+            'shell_environment_policy.set.PATH="/usr/local/bin:/usr/bin:/bin"',
+            'shell_environment_policy.set.TMPDIR="/workspace/tmp"',
+            'web_search="disabled"',
+        ):
+            self.assertEqual(codex_argv.count(runner_owned_setting), 1)
+        for feature in CODEX_DISABLED_HOSTED_FEATURES:
+            self.assertEqual(
+                codex_argv.count(f"features.{feature}=false"),
+                1,
+            )
+        for runner_owned_setting in (
+            "orchestrator.mcp.enabled=false",
+            "orchestrator.skills.enabled=false",
+            "skills.bundled.enabled=false",
+            "skills.include_instructions=false",
+        ):
+            self.assertEqual(codex_argv.count(runner_owned_setting), 1)
+        self.assertEqual(codex_argv[codex_argv.index("--cd") + 1], "/workspace")
+
+    def test_custom_runtime_path_is_exact_and_proc_and_loader_env_stay_closed(
+        self,
+    ) -> None:
+        bwrap = Path(shutil.which("bwrap") or "").resolve(strict=True)
+        auth_home = self.root / "custom-auth-home"
+        auth_home.mkdir()
+        auth = auth_home / "auth.json"
+        auth.write_bytes(b'{"token":"synthetic-test-secret"}\n')
+        auth.chmod(0o600)
+        runtime = self.root / "role-runtime"
+        runtime_bin = runtime / "bin"
+        runtime_bin.mkdir(parents=True)
+        isolation = CodexFilesystemIsolation(
+            mode="bubblewrap",
+            bubblewrap_executable=bwrap,
+            read_only_paths=tuple(
+                sorted((self.fake_codex, runtime), key=lambda item: item.as_posix())
+            ),
+            codex_home=auth_home,
+            ripgrep_executable=self.fake_codex,
+        )
+        config = self.config(
+            filesystem_isolation=isolation,
+            command_search_paths=(runtime_bin, Path("/usr/bin"), Path("/bin")),
+            model_read_only_paths=(runtime,),
+        )
+        effective = dict(config.effective_config)
+        filesystem_key = (
+            f"permissions.{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
+        )
+        self.assertEqual(
+            effective[filesystem_key],
+            '{":minimal"="read","/proc"="deny",'
+            f'"{CODEX_BUBBLEWRAP_STATE_MOUNT}"="deny",'
+            f'"/workspace"="write","{runtime}"="read"}}',
+        )
+        self.assertEqual(
+            json.loads(effective["shell_environment_policy.set.PATH"]),
+            f"{runtime_bin}:/usr/bin:/bin",
+        )
+        self.assertFalse(
+            any(
+                key.endswith("LD_LIBRARY_PATH") or key.endswith("LD_PRELOAD")
+                for key in effective
+            )
+        )
+        worker = CodexCliResearchWorker(config, environment={})
+        environment = worker._process_environment(self.scratch_root)
+        self.assertNotIn("LD_LIBRARY_PATH", environment)
+        self.assertNotIn("LD_PRELOAD", environment)
+        metadata = worker._execution_metadata(self.envelope("success"))
+        self.assertEqual(metadata["model_command_proc"], "denied")
+
+        for proc_path in (
+            Path("/proc"),
+            Path("/proc/self/exe"),
+            Path("/proc/123/exe"),
+        ):
+            with self.subTest(proc_path=proc_path):
+                with self.assertRaises(CodexWorkerConfigurationError):
+                    self.config(model_read_only_paths=(proc_path,))
+        with self.assertRaises(TypeError):
+            self.config(library_search_paths=(runtime / "lib",))
+        with self.assertRaises(TypeError):
+            self.config(isolated_proc_readable=True)
+
+    def test_timeout_kills_the_complete_process_group(self) -> None:
+        result = self.run_scenario(
+            "timeout", retain_scratch=True, max_wall_time_ms=150
+        )
+
+        self.assertEqual(result.telemetry.status, "timed_out")
+        self.assertTrue(result.telemetry.timed_out)
+        self.assertLessEqual(result.telemetry.wall_time_ms, 150)
+        self.assertIsNotNone(result.scratch_directory)
+        assert result.scratch_directory is not None
+        child_pid = int(
+            (result.scratch_directory / "outputs" / "child.pid").read_text(
+                encoding="ascii"
+            )
+        )
+        running = True
+        for _ in range(50):
+            proc_stat = Path(f"/proc/{child_pid}/stat")
+            if not proc_stat.exists():
+                running = False
+                break
+            fields = proc_stat.read_text(encoding="ascii").split()
+            if len(fields) >= 3 and fields[2] == "Z":
+                running = False
+                break
+            time.sleep(0.01)
+        self.assertFalse(running, "grandchild survived process-group timeout")
+
+    def test_stdout_stderr_and_event_caps_fail_gracefully(self) -> None:
+        cases = (
+            ("stdout_cap", {"max_stdout_bytes": 128}, "stdout"),
+            ("stderr_cap", {"max_stderr_bytes": 128}, "stderr"),
+            ("event_cap", {"max_event_count": 2}, "event_count"),
+        )
+        for scenario, config, expected_limit in cases:
+            with self.subTest(scenario=scenario):
+                result = self.run_scenario(scenario, **config)
+                self.assertEqual(result.telemetry.status, "channel_limit_exceeded")
+                self.assertIn(expected_limit, result.telemetry.limit_exceeded or "")
+                self.assertEqual(result.outputs, ())
+
+    def test_schema_manifest_and_path_failures_are_nonthrowing(self) -> None:
+        for scenario, statuses in (
+            ("malformed_schema", {"invalid_schema"}),
+            ("path_escape", {"invalid_output"}),
+            ("digest_mismatch", {"invalid_manifest"}),
+            ("extra_output", {"invalid_manifest"}),
+            ("symlink_output", {"invalid_output"}),
+        ):
+            with self.subTest(scenario=scenario):
+                result = self.run_scenario(scenario)
+                self.assertIn(result.telemetry.status, statuses)
+                self.assertFalse(result.succeeded)
+                self.assertEqual(result.outputs, ())
+                self.assertIn(
+                    "raw/telemetry.json",
+                    {item.path for item in result.retained_artifacts},
+                )
+
+        inventory = self.run_scenario("extra_output")
+        self.assertEqual(
+            inventory.telemetry.diagnostic,
+            "invalid-output-manifest:"
+            "output-root-relative-inventory-mismatch",
+        )
+
+    def test_semantic_roles_reject_invalid_unknown_media_and_duplicate_paths(self) -> None:
+        for scenario in (
+            "invalid_role",
+            "unknown_role",
+            "wrong_role_media",
+            "duplicate_path",
+        ):
+            with self.subTest(scenario=scenario):
+                result = self.run_scenario(scenario)
+                self.assertEqual(result.telemetry.status, "invalid_schema")
+                self.assertEqual(result.outputs, ())
+
+    def test_launch_process_policy_and_input_failures_are_nonthrowing(self) -> None:
+        process = self.run_scenario("process_failure")
+        self.assertEqual(process.telemetry.status, "process_failed")
+        self.assertEqual(process.telemetry.exit_code, 7)
+
+        tampered = self.run_scenario("input_tamper")
+        self.assertEqual(tampered.telemetry.status, "input_tampered")
+
+        violated = self.run_scenario("tool_violation")
+        self.assertEqual(violated.telemetry.status, "tool_policy_violated")
+        self.assertEqual(violated.telemetry.network_requests, 1)
+
+        worker = CodexCliResearchWorker(self.config(), environment={})
+        self.fake_codex.unlink()
+        launch = worker.run(self.envelope("success"), self.inputs)
+        self.assertEqual(launch.telemetry.status, "launch_failed")
+
+        missing = dict(self.inputs)
+        missing.pop(sha256_digest(self.context))
+        rejected = worker.run(self.envelope("success"), missing)
+        self.assertEqual(rejected.telemetry.status, "policy_rejected")
+
+    def test_configuration_cannot_select_dangerous_or_broad_boundaries(self) -> None:
+        with self.assertRaises(CodexWorkerConfigurationError):
+            self.config(config_overrides=(("sandbox", '"danger-full-access"'),))
+        with self.assertRaises(CodexWorkerConfigurationError):
+            self.config(config_overrides=(("features.apps", "true"),))
+        with self.assertRaises(CodexWorkerConfigurationError):
+            self.config(inherited_environment_names=("LD_PRELOAD",))
+        with self.assertRaises(CodexWorkerConfigurationError):
+            CodexFilesystemIsolation(
+                mode="bubblewrap",
+                bubblewrap_executable=Path(shutil.which("bwrap") or "").resolve(
+                    strict=True
+                ),
+                read_only_paths=(Path("/"),),
+                codex_home=self.scratch_root,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

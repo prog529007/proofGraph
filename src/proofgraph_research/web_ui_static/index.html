@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#101719">
+    <meta
+      name="description"
+      content="A live, read-only view of ProofGraph research discovery and exploration."
+    >
+    <title>ProofGraph · Research explorer</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#workspace">Skip to exploration workspace</a>
+
+    <header class="topbar" aria-label="Campaign header">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">
+          <i></i><i></i><i></i><i></i>
+        </span>
+        <div>
+          <p class="eyebrow">Research explorer</p>
+          <h1>ProofGraph</h1>
+        </div>
+      </div>
+
+      <div class="campaign-identity">
+        <span class="campaign-label">Campaign</span>
+        <button
+          id="campaign-digest"
+          class="digest-button"
+          type="button"
+          title="Copy full campaign digest"
+          aria-label="Copy campaign digest"
+        >waiting for snapshot…</button>
+      </div>
+
+      <div class="connection-cluster">
+        <div id="connection-status" class="connection-status" role="status" aria-live="polite">
+          <span class="connection-dot" aria-hidden="true"></span>
+          <span class="connection-label">Connecting</span>
+        </div>
+        <button id="refresh-button" class="icon-button" type="button" aria-label="Refresh now" title="Refresh now">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="workspace" class="workspace" tabindex="-1">
+      <section class="status-strip" aria-label="Campaign summary">
+        <article class="status-cell lifecycle-cell">
+          <span class="status-label">Lifecycle</span>
+          <div class="status-value-row">
+            <span id="lifecycle-badge" class="badge badge-neutral">Loading</span>
+            <span id="lifecycle-detail" class="status-subvalue">—</span>
+          </div>
+        </article>
+        <article class="status-cell">
+          <span class="status-label">Active node</span>
+          <button id="active-node" class="status-link" type="button" disabled>None yet</button>
+        </article>
+        <article class="status-cell">
+          <span class="status-label">Checks</span>
+          <div id="checker-summary" class="checker-summary" aria-label="Checker outcome totals">
+            <span class="check-count valid"><b>0</b> valid</span>
+            <span class="check-count invalid"><b>0</b> invalid</span>
+            <span class="check-count inconclusive"><b>0</b> open</span>
+          </div>
+        </article>
+        <article class="status-cell resource-cell">
+          <span class="status-label">Campaign reserves</span>
+          <div id="resource-mini" class="resource-mini">Awaiting budget data</div>
+        </article>
+      </section>
+
+      <div id="load-error" class="load-error" role="alert" hidden>
+        <div>
+          <strong>Explorer could not read the campaign.</strong>
+          <span id="load-error-message"></span>
+        </div>
+        <button id="retry-button" class="text-button" type="button">Try again</button>
+      </div>
+
+      <div class="dashboard-grid">
+        <aside class="left-rail" aria-label="Explorer controls and frontier">
+          <section class="panel filter-panel" aria-labelledby="filter-heading">
+            <div class="panel-heading compact-heading">
+              <div>
+                <p class="eyebrow">Display</p>
+                <h2 id="filter-heading">Graph filters</h2>
+              </div>
+              <button id="clear-filters" class="quiet-button" type="button">Reset</button>
+            </div>
+
+            <label class="search-field" for="filter-search">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <circle cx="11" cy="11" r="7"></circle>
+                <path d="m20 20-4-4"></path>
+              </svg>
+              <input id="filter-search" type="search" placeholder="Find digest, kind, strategy…" autocomplete="off">
+            </label>
+
+            <div class="filter-row">
+              <label for="filter-type">Entity</label>
+              <select id="filter-type">
+                <option value="all">All entities</option>
+                <option value="claim">Claims</option>
+                <option value="evidence">Evidence</option>
+                <option value="artifact">Artifacts</option>
+                <option value="assessment">Assessments</option>
+                <option value="question">Root question</option>
+              </select>
+            </div>
+
+            <div class="filter-row">
+              <label for="filter-status">State</label>
+              <select id="filter-status">
+                <option value="all">All states</option>
+                <option value="active">Active</option>
+                <option value="valid">Valid candidate</option>
+                <option value="invalid">Invalid candidate</option>
+                <option value="inconclusive">Inconclusive</option>
+                <option value="uncommitted">Uncommitted</option>
+              </select>
+            </div>
+
+            <label class="switch-row" for="show-unselected">
+              <span>
+                <b>Show unselected candidates</b>
+                <small>Retain the full decision frontier</small>
+              </span>
+              <input id="show-unselected" type="checkbox" checked>
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+          </section>
+
+          <section class="panel frontier-panel" aria-labelledby="frontier-heading">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Latest decision</p>
+                <h2 id="frontier-heading">Candidate frontier</h2>
+              </div>
+              <span id="frontier-count" class="count-pill">0</span>
+            </div>
+            <div id="frontier-list" class="frontier-list" aria-live="polite">
+              <div class="empty-state compact-empty">
+                <span class="empty-glyph" aria-hidden="true">◇</span>
+                <p>No decision frontier yet.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel resources-panel" aria-labelledby="resources-heading">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Budget ledger</p>
+                <h2 id="resources-heading">Resources</h2>
+              </div>
+            </div>
+            <div id="resource-meters" class="resource-meters">
+              <p class="muted-copy">Resource totals appear when the campaign snapshot arrives.</p>
+            </div>
+          </section>
+        </aside>
+
+        <div class="center-stage">
+          <section class="panel graph-panel" aria-labelledby="graph-heading">
+            <div class="panel-heading graph-heading-row">
+              <div>
+                <p class="eyebrow">Mathematical state</p>
+                <h2 id="graph-heading">Discovery graph</h2>
+              </div>
+              <div class="graph-toolbar" aria-label="Graph controls">
+                <div class="legend" aria-label="Node legend">
+                  <span><i class="legend-dot claim"></i>Claim</span>
+                  <span><i class="legend-dot evidence"></i>Evidence</span>
+                  <span><i class="legend-dot artifact"></i>Artifact</span>
+                  <span><i class="legend-dot assessment"></i>Assessment</span>
+                </div>
+                <span class="toolbar-divider" aria-hidden="true"></span>
+                <button id="zoom-out" class="graph-button" type="button" aria-label="Zoom out">−</button>
+                <button id="zoom-in" class="graph-button" type="button" aria-label="Zoom in">+</button>
+                <button id="fit-graph" class="graph-button fit-button" type="button">Fit</button>
+              </div>
+            </div>
+
+            <div id="graph-viewport" class="graph-viewport">
+              <svg
+                id="proof-graph"
+                viewBox="0 0 1200 620"
+                role="group"
+                aria-labelledby="graph-heading graph-description"
+                tabindex="0"
+              >
+                <desc id="graph-description">
+                  Interactive graph of mathematical claims, artifacts, evidence, and research assessments. Use arrow keys to move between nodes, Enter to inspect, plus and minus to zoom, and F to fit.
+                </desc>
+                <defs>
+                  <marker id="arrow-neutral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z"></path>
+                  </marker>
+                  <filter id="node-shadow" x="-30%" y="-30%" width="160%" height="160%">
+                    <feDropShadow dx="0" dy="8" stdDeviation="9" flood-opacity=".22"></feDropShadow>
+                  </filter>
+                </defs>
+                <g id="graph-camera">
+                  <g id="graph-edges"></g>
+                  <g id="graph-nodes"></g>
+                </g>
+              </svg>
+              <div id="graph-empty" class="graph-empty">
+                <span class="empty-glyph large" aria-hidden="true">◇</span>
+                <strong>Waiting for mathematical nodes</strong>
+                <p>The graph will assemble itself as claims and evidence enter the journal.</p>
+              </div>
+              <div class="graph-hint" aria-hidden="true">Drag to pan · Scroll to zoom · Select a node to inspect</div>
+            </div>
+          </section>
+
+          <section class="panel timeline-panel" aria-labelledby="timeline-heading">
+            <div class="panel-heading timeline-heading-row">
+              <div>
+                <p class="eyebrow">Append-only journal</p>
+                <h2 id="timeline-heading">Execution lane</h2>
+              </div>
+              <div class="cursor-readout">
+                <span>Cursor</span>
+                <output id="cursor-value">0</output>
+              </div>
+            </div>
+            <ol id="execution-lane" class="execution-lane" aria-live="polite" aria-relevant="additions">
+              <li class="timeline-empty">
+                <span class="timeline-node"></span>
+                <div><strong>No journal events yet</strong><p>Live changes will arrive here in canonical cursor order.</p></div>
+              </li>
+            </ol>
+          </section>
+        </div>
+
+        <aside class="right-rail" aria-label="Selection inspector">
+          <section class="panel inspector-panel" aria-labelledby="inspector-heading">
+            <div class="panel-heading inspector-heading-row">
+              <div>
+                <p id="inspector-kicker" class="eyebrow">Inspector</p>
+                <h2 id="inspector-heading">Selection details</h2>
+              </div>
+              <button id="close-inspector" class="icon-button quiet-icon" type="button" aria-label="Clear selection" title="Clear selection">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"></path></svg>
+              </button>
+            </div>
+            <div id="node-detail" class="node-detail" aria-live="polite">
+              <div class="empty-state">
+                <span class="empty-glyph" aria-hidden="true">⌁</span>
+                <h3>Nothing selected</h3>
+                <p>Choose a graph node, frontier candidate, checker event, or output digest to inspect its provenance.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel preview-panel" aria-labelledby="preview-heading">
+            <div class="panel-heading preview-heading-row">
+              <div>
+                <p class="eyebrow">Bounded content</p>
+                <h2 id="preview-heading">Artifact preview</h2>
+              </div>
+              <button id="copy-preview" class="quiet-button" type="button" disabled>Copy</button>
+            </div>
+            <div id="artifact-preview" class="artifact-preview" aria-live="polite">
+              <div class="empty-state compact-empty">
+                <span class="empty-glyph" aria-hidden="true">▱</span>
+                <p>Select an artifact or output digest to load its read-only preview.</p>
+              </div>
+            </div>
+          </section>
+
+          <section id="dossier-panel" class="panel dossier-panel" aria-labelledby="dossier-heading">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Terminal record</p>
+                <h2 id="dossier-heading">Research dossier</h2>
+              </div>
+            </div>
+            <div id="dossier-content" class="dossier-content">
+              <p class="muted-copy">The terminal dossier appears only after the campaign is sealed.</p>
+            </div>
+          </section>
+
+          <section class="panel blockers-panel" aria-labelledby="blockers-heading">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Explicit state</p>
+                <h2 id="blockers-heading">Blockers &amp; diagnostics</h2>
+              </div>
+              <span id="blocker-count" class="count-pill count-warning">0</span>
+            </div>
+            <ul id="blocker-list" class="blocker-list">
+              <li class="all-clear"><span aria-hidden="true">✓</span> No explicit blockers recorded.</li>
+            </ul>
+          </section>
+        </aside>
+      </div>
+    </main>
+
+    <footer class="footer-note">
+      <span>Read-only observer</span>
+      <span aria-hidden="true">·</span>
+      <span>No proof, trust, or certification authority is inferred by this interface.</span>
+    </footer>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  </body>
+</html>

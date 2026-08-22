@@ -17,6 +17,7 @@ from proofgraph_spider_research.patterns import (
 )
 from proofgraph_spider_research.proof_architecture import (
     EDGE_SUFFIX_TASK_ID,
+    EMPIRICAL_PREFIX_TASK_ID_PREFIX,
     EMPIRICAL_ROUTE,
     FOUR_TWOS_TASK_ID,
     LEAN_ROUTE,
@@ -250,6 +251,39 @@ class SpiderProofArchitectureTests(unittest.TestCase):
         )
         self.assertEqual(lean_only.ranked_open_task_ids, ())
         self.assertIsNone(lean_only.selected_task_id)
+
+    def test_new_prefix_becomes_an_honest_empirical_obligation(self) -> None:
+        retained = next(
+            candidate
+            for candidate in self.synthesis.candidates
+            if type(candidate.pattern) is FixedFiveArmTailRayPattern
+        )
+        prefix = (2, 2, 2, 3, 5)
+        candidate = replace(
+            retained,
+            pattern=FixedFiveArmTailRayPattern(prefix, 5),
+        )
+        synthesis = SpiderPatternSynthesis(
+            self.synthesis.corpus_payload_digest,
+            (candidate,),
+            CHALLENGE_ENUMERATION_LIMIT,
+            (),
+        )
+        architecture = build_spider_proof_architecture(synthesis)
+        task_id = f"{EMPIRICAL_PREFIX_TASK_ID_PREFIX}-2-2-2-3-5"
+        self.assertEqual(architecture.ranked_open_task_ids, (task_id,))
+        self.assertEqual(architecture.selected_task_id, task_id)
+        route = architecture.routes[0]
+        self.assertEqual(route.task_id, task_id)
+        self.assertEqual(route.catalog_status, EMPIRICAL_ROUTE)
+        self.assertEqual(route.fixed_prefix, prefix)
+        self.assertIsNotNone(route.safe_zone_claim_digest)
+        task = next(item for item in architecture.tasks if item.task_id == task_id)
+        self.assertEqual(
+            task.covered_candidate_payload_digests,
+            (candidate.payload_digest,),
+        )
+        self.assertTrue(task.selection_eligible)
 
     def test_architecture_is_exactly_rebuilt_from_its_synthesis_blob(self) -> None:
         with self.assertRaises(SpiderProofArchitectureError):

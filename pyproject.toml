@@ -20,3 +20,5 @@ package-dir = { "" = "src" }
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+proofgraph_research = ["web_ui_static/*.html", "web_ui_static/*.css", "web_ui_static/*.js"]

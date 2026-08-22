@@ -1,0 +1,591 @@
+"""Local, read-only web UI for observing one ProofGraph research campaign.
+
+The HTTP surface is deliberately small.  It serves a packaged single-page UI
+and delegates every campaign read to :class:`ResearchObserver`; it never
+queries the canonical ledger database itself and exposes no mutation method.
+The observer's disposable cursor sidecar remains the only writable state.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+from pathlib import Path
+import re
+import sys
+import threading
+from typing import Any, Mapping, Sequence
+from urllib.parse import parse_qs, urlsplit
+
+from proofgraph.canonical import (
+    DigestValidationError,
+    SCHEMA_VERSION,
+    canonical_json_bytes,
+    validate_digest,
+)
+from proofgraph.errors import ProofGraphError
+from proofgraph.ledger import SQLiteLedger
+from proofgraph.storage import BlobNotFound, FilesystemContentAddressedStore
+
+from .journal import ResearchJournal
+from .observer import (
+    MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES,
+    RESEARCH_OBSERVATION_AUTHORITY,
+    ResearchObservationError,
+    ResearchObserver,
+)
+
+
+WEB_UI_SERVICE = "proofgraph-research-web-ui"
+WEB_UI_VERSION = "1"
+DEFAULT_WEB_UI_HOST = "127.0.0.1"
+DEFAULT_WEB_UI_PORT = 8765
+MAX_EVENT_PAGE_SIZE = 500
+DEFAULT_EVENT_PAGE_SIZE = 100
+MAX_EVENT_CURSOR = (1 << 63) - 1
+MAX_REQUEST_TARGET_BYTES = 4096
+MAX_STATIC_ASSET_BYTES = 4 * 1024 * 1024
+
+_DECIMAL_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\Z")
+_PREVIEW_PATH_RE = re.compile(r"\A/api/v1/preview/(sha256:[0-9a-f]{64})\Z")
+_STATIC_ROUTES: Mapping[str, tuple[str, str]] = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+}
+_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    (
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+        "base-uri 'none'; frame-ancestors 'none'",
+    ),
+)
+
+
+class ResearchWebUIError(ValueError):
+    """The web UI configuration or request is invalid."""
+
+
+class _HTTPError(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+class ResearchWebUIApplication:
+    """Observer-backed request application with no campaign authority."""
+
+    def __init__(
+        self,
+        observer: ResearchObserver,
+        *,
+        static_root: str | Path | None = None,
+    ) -> None:
+        if type(observer) is not ResearchObserver:
+            raise TypeError("observer must be an exact ResearchObserver")
+        configured_static = (
+            Path(__file__).with_name("web_ui_static")
+            if static_root is None
+            else Path(static_root)
+        )
+        if configured_static.is_symlink():
+            raise ResearchWebUIError("static asset root must not be a symlink")
+        if configured_static.exists() and not configured_static.is_dir():
+            raise ResearchWebUIError("static asset root must be a directory")
+        self.observer = observer
+        self.static_root = configured_static.resolve(strict=False)
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "campaign_digest": self.observer.campaign_digest,
+            "ok": True,
+            "schema_version": SCHEMA_VERSION,
+            "service": WEB_UI_SERVICE,
+            "version": WEB_UI_VERSION,
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        return self.observer.snapshot().to_dict()
+
+    def events(self, query: str) -> dict[str, Any]:
+        after_cursor, limit = _event_query(query)
+        return self.observer.event_page(
+            after_cursor=after_cursor,
+            limit=limit,
+        ).to_dict()
+
+    def preview(self, payload_digest: str) -> dict[str, Any]:
+        return self.observer.preview_payload(
+            payload_digest,
+            max_bytes=MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES,
+        ).to_dict()
+
+    def static_asset(self, path: str) -> tuple[bytes, str, str]:
+        route = _STATIC_ROUTES.get(path)
+        if route is None:
+            raise _HTTPError(404, "not_found", "resource not found")
+        filename, media_type = route
+        candidate = self.static_root / filename
+        if candidate.is_symlink() or not candidate.is_file():
+            raise _HTTPError(404, "not_found", "resource not found")
+        try:
+            resolved = candidate.resolve(strict=True)
+        except (FileNotFoundError, OSError) as exc:
+            raise _HTTPError(404, "not_found", "resource not found") from exc
+        if resolved.parent != self.static_root:
+            raise _HTTPError(404, "not_found", "resource not found")
+        metadata = resolved.stat()
+        if metadata.st_size > MAX_STATIC_ASSET_BYTES:
+            raise _HTTPError(413, "asset_too_large", "static asset exceeds size cap")
+        payload = resolved.read_bytes()
+        if len(payload) != metadata.st_size or len(payload) > MAX_STATIC_ASSET_BYTES:
+            raise _HTTPError(409, "asset_changed", "static asset changed while reading")
+        etag = f'"sha256-{hashlib.sha256(payload).hexdigest()}"'
+        return payload, media_type, etag
+
+
+class ResearchWebUIServer(ThreadingHTTPServer):
+    """Threaded local HTTP server owning one observer ledger connection."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        application: ResearchWebUIApplication,
+        ledger: SQLiteLedger,
+    ) -> None:
+        self.application = application
+        self._owned_ledger = ledger
+        self._close_lock = threading.Lock()
+        self._resources_closed = False
+        try:
+            super().__init__(server_address, ResearchWebUIRequestHandler)
+        except BaseException:
+            ledger.close()
+            raise
+
+    @property
+    def local_url(self) -> str:
+        host, port = self.server_address[:2]
+        return f"http://{host}:{port}/"
+
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            with self._close_lock:
+                if not self._resources_closed:
+                    self._owned_ledger.close()
+                    self._resources_closed = True
+
+
+class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
+    """GET/HEAD-only handler for the bounded research observation API."""
+
+    server: ResearchWebUIServer
+    server_version = "ProofGraphResearchUI/1"
+    sys_version = ""
+
+    def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
+        self._dispatch(head_only=False)
+
+    def do_HEAD(self) -> None:  # noqa: N802 - stdlib handler API
+        self._dispatch(head_only=True)
+
+    def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
+        self._method_not_allowed()
+
+    def do_PUT(self) -> None:  # noqa: N802 - stdlib handler API
+        self._method_not_allowed()
+
+    def do_PATCH(self) -> None:  # noqa: N802 - stdlib handler API
+        self._method_not_allowed()
+
+    def do_DELETE(self) -> None:  # noqa: N802 - stdlib handler API
+        self._method_not_allowed()
+
+    def do_OPTIONS(self) -> None:  # noqa: N802 - stdlib handler API
+        self._method_not_allowed()
+
+    def do_TRACE(self) -> None:  # noqa: N802 - stdlib handler API
+        self._method_not_allowed()
+
+    def do_CONNECT(self) -> None:  # noqa: N802 - stdlib handler API
+        self._method_not_allowed()
+
+    def _method_not_allowed(self) -> None:
+        self._json_error(
+            _HTTPError(405, "method_not_allowed", "only GET and HEAD are allowed"),
+            head_only=self.command == "HEAD",
+            extra_headers=(("Allow", "GET, HEAD"),),
+        )
+
+    def _dispatch(self, *, head_only: bool) -> None:
+        try:
+            target_bytes = self.path.encode("utf-8")
+        except UnicodeEncodeError:
+            self._json_error(
+                _HTTPError(400, "bad_request", "request target must be UTF-8"),
+                head_only=head_only,
+            )
+            return
+        if len(target_bytes) > MAX_REQUEST_TARGET_BYTES:
+            self._json_error(
+                _HTTPError(414, "uri_too_long", "request target exceeds size cap"),
+                head_only=head_only,
+            )
+            return
+
+        try:
+            target = urlsplit(self.path)
+            if target.scheme or target.netloc or target.fragment:
+                raise _HTTPError(400, "bad_request", "request target form is unsupported")
+            path = target.path
+            if path == "/api/v1/health":
+                _require_no_query(target.query)
+                self._send_json(200, self.server.application.health(), head_only=head_only)
+                return
+            if path == "/api/v1/snapshot":
+                _require_no_query(target.query)
+                self._send_json(200, self.server.application.snapshot(), head_only=head_only)
+                return
+            if path == "/api/v1/events":
+                self._send_json(
+                    200,
+                    self.server.application.events(target.query),
+                    head_only=head_only,
+                )
+                return
+            preview_match = _PREVIEW_PATH_RE.fullmatch(path)
+            if preview_match is not None:
+                _require_no_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.preview(preview_match.group(1)),
+                    head_only=head_only,
+                )
+                return
+            if path.startswith("/api/v1/preview/"):
+                raise _HTTPError(
+                    400,
+                    "invalid_digest",
+                    "preview digest must be canonical sha256 text",
+                )
+            if path.startswith("/api/"):
+                raise _HTTPError(404, "not_found", "API route not found")
+            _require_no_query(target.query)
+            payload, media_type, etag = self.server.application.static_asset(path)
+            self._send_bytes(
+                200,
+                payload,
+                content_type=media_type,
+                # The observer commonly stays up while its local UI is being
+                # refined. Revalidate every asset so a normal refresh cannot
+                # retain stale graph controls; the content ETag keeps this cheap.
+                cache_control="no-cache",
+                head_only=head_only,
+                extra_headers=(("ETag", etag),),
+            )
+        except _HTTPError as exc:
+            self._json_error(exc, head_only=head_only)
+        except KeyError:
+            self._json_error(
+                _HTTPError(
+                    404,
+                    "payload_not_referenced",
+                    "payload is not referenced by the selected campaign",
+                ),
+                head_only=head_only,
+            )
+        except BlobNotFound:
+            self._json_error(
+                _HTTPError(
+                    409,
+                    "referenced_payload_unavailable",
+                    "campaign-referenced payload is unavailable",
+                ),
+                head_only=head_only,
+            )
+        except (DigestValidationError, TypeError, ValueError) as exc:
+            self._json_error(
+                _HTTPError(400, "bad_request", str(exc)),
+                head_only=head_only,
+            )
+        except ResearchObservationError:
+            self._json_error(
+                _HTTPError(
+                    409,
+                    "observation_integrity_error",
+                    "campaign observation could not be projected",
+                ),
+                head_only=head_only,
+            )
+        except Exception:
+            self.log_error("unhandled web UI request failure")
+            self._json_error(
+                _HTTPError(500, "internal_error", "request failed"),
+                head_only=head_only,
+            )
+
+    def _send_json(
+        self,
+        status: int,
+        value: Mapping[str, Any],
+        *,
+        head_only: bool,
+        extra_headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        payload = canonical_json_bytes(value)
+        self._send_bytes(
+            status,
+            payload,
+            content_type="application/json; charset=utf-8",
+            cache_control="no-store",
+            head_only=head_only,
+            extra_headers=(("Pragma", "no-cache"), *extra_headers),
+        )
+
+    def _json_error(
+        self,
+        error: _HTTPError,
+        *,
+        head_only: bool,
+        extra_headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        self._send_json(
+            error.status,
+            {"error": {"code": error.code, "message": error.message}},
+            head_only=head_only,
+            extra_headers=extra_headers,
+        )
+
+    def _send_bytes(
+        self,
+        status: int,
+        payload: bytes,
+        *,
+        content_type: str,
+        cache_control: str,
+        head_only: bool,
+        extra_headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", cache_control)
+        for name, value in _SECURITY_HEADERS:
+            self.send_header(name, value)
+        for name, value in extra_headers:
+            self.send_header(name, value)
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def log_message(self, format: str, *args: object) -> None:
+        # Keep the CLI useful without recording request paths (which can hold
+        # immutable campaign identities) into an uncontrolled access log.
+        return
+
+
+def _require_no_query(query: str) -> None:
+    if query:
+        raise _HTTPError(400, "bad_request", "this route accepts no query parameters")
+
+
+def _parse_decimal(value: str, label: str, maximum: int) -> int:
+    if _DECIMAL_RE.fullmatch(value) is None:
+        raise _HTTPError(400, "bad_request", f"{label} must be a canonical decimal")
+    parsed = int(value)
+    if parsed > maximum:
+        raise _HTTPError(400, "bad_request", f"{label} exceeds its bound")
+    return parsed
+
+
+def _event_query(query: str) -> tuple[int, int]:
+    if len(query.encode("utf-8")) > 256:
+        raise _HTTPError(400, "bad_request", "event query exceeds size cap")
+    try:
+        parsed = parse_qs(
+            query,
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=2,
+        )
+    except ValueError as exc:
+        raise _HTTPError(400, "bad_request", "event query is invalid") from exc
+    unknown = set(parsed) - {"after", "limit"}
+    if unknown or any(len(values) != 1 for values in parsed.values()):
+        raise _HTTPError(400, "bad_request", "event query keys must be unique and known")
+    after = _parse_decimal(parsed.get("after", ["0"])[0], "after", MAX_EVENT_CURSOR)
+    limit = _parse_decimal(
+        parsed.get("limit", [str(DEFAULT_EVENT_PAGE_SIZE)])[0],
+        "limit",
+        MAX_EVENT_PAGE_SIZE,
+    )
+    if limit == 0:
+        raise _HTTPError(400, "bad_request", "limit must be positive")
+    return after, limit
+
+
+def _validate_loopback_host(host: str) -> str:
+    if not isinstance(host, str) or not host:
+        raise ResearchWebUIError("host must be a numeric IPv4 loopback address")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise ResearchWebUIError(
+            "host must be a numeric IPv4 loopback address"
+        ) from exc
+    if address.version != 4 or not address.is_loopback:
+        raise ResearchWebUIError("web UI host must be an IPv4 loopback address")
+    return str(address)
+
+
+def _validate_port(port: int) -> int:
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ResearchWebUIError("port must be an integer between 0 and 65535")
+    return port
+
+
+def _existing_ledger_path(path: str | Path) -> Path:
+    configured = Path(path)
+    if configured.is_symlink() or not configured.is_file():
+        raise ResearchWebUIError("ledger must be an existing regular file, not a symlink")
+    return configured.resolve(strict=True)
+
+
+def _existing_store_path(path: str | Path) -> Path:
+    configured = Path(path)
+    if configured.is_symlink() or not configured.is_dir():
+        raise ResearchWebUIError("store must be an existing directory, not a symlink")
+    return configured.resolve(strict=True)
+
+
+def create_server(
+    *,
+    ledger_path: str | Path,
+    store_path: str | Path,
+    campaign_digest: str,
+    observation_index_path: str | Path | None = None,
+    static_root: str | Path | None = None,
+    host: str = DEFAULT_WEB_UI_HOST,
+    port: int = 0,
+) -> ResearchWebUIServer:
+    """Construct a localhost server for one exact persisted campaign."""
+
+    validated_host = _validate_loopback_host(host)
+    validated_port = _validate_port(port)
+    validated_campaign = validate_digest(campaign_digest)
+    ledger = SQLiteLedger(_existing_ledger_path(ledger_path))
+    try:
+        store = FilesystemContentAddressedStore(_existing_store_path(store_path))
+        journal = ResearchJournal(ledger, store)
+        observer = ResearchObserver(
+            journal,
+            campaign_digest=validated_campaign,
+            observation_index_path=observation_index_path,
+        )
+        application = ResearchWebUIApplication(observer, static_root=static_root)
+        return ResearchWebUIServer(
+            (validated_host, validated_port),
+            application,
+            ledger,
+        )
+    except BaseException:
+        ledger.close()
+        raise
+
+
+def serve(
+    *,
+    ledger_path: str | Path,
+    store_path: str | Path,
+    campaign_digest: str,
+    observation_index_path: str | Path | None = None,
+    host: str = DEFAULT_WEB_UI_HOST,
+    port: int = DEFAULT_WEB_UI_PORT,
+) -> None:
+    """Serve until interrupted, printing the exact local URL once bound."""
+
+    server = create_server(
+        ledger_path=ledger_path,
+        store_path=store_path,
+        campaign_digest=campaign_digest,
+        observation_index_path=observation_index_path,
+        host=host,
+        port=port,
+    )
+    try:
+        print(server.local_url, flush=True)
+        server.serve_forever(poll_interval=0.25)
+    finally:
+        server.server_close()
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Serve the read-only local ProofGraph research UI."
+    )
+    parser.add_argument("--ledger", required=True, type=Path)
+    parser.add_argument("--store", required=True, type=Path)
+    parser.add_argument("--campaign", required=True)
+    parser.add_argument("--observation-index", type=Path)
+    parser.add_argument("--host", default=DEFAULT_WEB_UI_HOST)
+    parser.add_argument("--port", default=DEFAULT_WEB_UI_PORT, type=int)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        serve(
+            ledger_path=args.ledger,
+            store_path=args.store,
+            campaign_digest=args.campaign,
+            observation_index_path=args.observation_index,
+            host=args.host,
+            port=args.port,
+        )
+    except KeyboardInterrupt:
+        return 0
+    except (DigestValidationError, ResearchWebUIError, ProofGraphError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "DEFAULT_EVENT_PAGE_SIZE",
+    "DEFAULT_WEB_UI_HOST",
+    "DEFAULT_WEB_UI_PORT",
+    "MAX_EVENT_PAGE_SIZE",
+    "ResearchWebUIApplication",
+    "ResearchWebUIError",
+    "ResearchWebUIServer",
+    "create_server",
+    "main",
+    "serve",
+]

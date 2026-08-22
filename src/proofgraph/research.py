@@ -317,8 +317,14 @@ class ResearchNetworkPolicy:
     _FIELDS: ClassVar[frozenset[str]] = frozenset({"allowed_hosts", "mode"})
 
     def __post_init__(self) -> None:
-        if type(self.mode) is not str or self.mode not in {"disabled", "allowlist"}:
-            _fail("network_policy.mode must be disabled or allowlist")
+        if type(self.mode) is not str or self.mode not in {
+            "disabled",
+            "allowlist",
+            "unrestricted",
+        }:
+            _fail(
+                "network_policy.mode must be disabled, allowlist, or unrestricted"
+            )
         if type(self.allowed_hosts) is not tuple or len(self.allowed_hosts) > 256:
             _fail("network_policy.allowed_hosts must be a bounded tuple")
         for index, host in enumerate(self.allowed_hosts):
@@ -327,8 +333,11 @@ class ResearchNetworkPolicy:
                 _fail("network allowlist entries must be canonical lowercase DNS host names")
         if self.allowed_hosts != tuple(sorted(set(self.allowed_hosts))):
             _fail("network hosts must be sorted and unique")
-        if (self.mode == "disabled") != (not self.allowed_hosts):
-            _fail("disabled network requires no hosts; allowlist requires hosts")
+        if self.mode == "allowlist":
+            if not self.allowed_hosts:
+                _fail("allowlist network requires hosts")
+        elif self.allowed_hosts:
+            _fail("only allowlist network may name hosts")
 
     @classmethod
     def from_dict(cls, value: object) -> "ResearchNetworkPolicy":

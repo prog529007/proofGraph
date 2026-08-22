@@ -134,6 +134,43 @@ class ResearchHandoffTests(unittest.TestCase):
                 with self.assertRaises(ResearchSchemaError):
                     ResearchNetworkPolicy(mode="allowlist", allowed_hosts=(host,))
 
+    def test_network_policy_modes_are_exact_and_round_trip(self) -> None:
+        policies = (
+            ResearchNetworkPolicy(),
+            ResearchNetworkPolicy(
+                mode="allowlist",
+                allowed_hosts=("example.com", "sub.example.com"),
+            ),
+            ResearchNetworkPolicy(mode="unrestricted"),
+        )
+        for policy in policies:
+            with self.subTest(mode=policy.mode):
+                self.assertEqual(
+                    ResearchNetworkPolicy.from_dict(policy.to_dict()),
+                    policy,
+                )
+
+        invalid = (
+            {"mode": "open", "allowed_hosts": ()},
+            {"mode": "allowlist", "allowed_hosts": ()},
+            {"mode": "disabled", "allowed_hosts": ("example.com",)},
+            {"mode": "unrestricted", "allowed_hosts": ("example.com",)},
+        )
+        for values in invalid:
+            with self.subTest(values=values):
+                with self.assertRaises(ResearchSchemaError):
+                    ResearchNetworkPolicy(**values)  # type: ignore[arg-type]
+
+        unrestricted = replace(
+            envelope(),
+            budget=replace(envelope().budget, max_network_requests=7),
+            network_policy=ResearchNetworkPolicy(mode="unrestricted"),
+        )
+        self.assertEqual(
+            ResearchNodeEnvelope.from_bytes(unrestricted.to_bytes()),
+            unrestricted,
+        )
+
     def test_hard_and_per_node_caps_reject_cap_plus_one(self) -> None:
         base = envelope(max_blobs=1, max_blob_bytes=8, max_total_bytes=8)
         with self.assertRaises(ResearchSchemaError):
