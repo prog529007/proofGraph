@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 import resource
+import sys
 import time
 
 from proofgraph.canonical import sha256_digest, validate_digest
@@ -237,12 +238,14 @@ class InProcessResearchExecutor:
 
 
 def _process_peak_memory_bytes() -> int:
-    """Return the process high-water mark on the supported Linux POC host."""
+    """Return the process high-water mark in bytes on Linux and Darwin."""
 
     usage = resource.getrusage(resource.RUSAGE_SELF)
-    # Linux reports ru_maxrss in KiB.  The POC executor is Linux-only, as is
-    # the sandbox implementation used by the later withheld worker adapter.
-    return max(0, int(usage.ru_maxrss)) * 1024
+    peak = max(0, int(usage.ru_maxrss))
+    # Linux reports KiB while Darwin reports bytes.  Keep this conversion at
+    # the resource boundary so telemetry and persisted budgets use bytes on
+    # both hosts.
+    return peak if sys.platform == "darwin" else peak * 1024
 
 
 __all__ = [

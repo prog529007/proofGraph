@@ -27,6 +27,7 @@ from .journal import (
     ResearchStepOutcome,
     ResearchStepTerminal,
     ResearchStopReason,
+    reduce_research_journal,
     research_frontier_digest,
 )
 from .models import (
@@ -114,9 +115,13 @@ class ResearchCampaignRunner:
         self.journal.persist_initial_graph(initial_graph)
         self.journal.append_campaign(spec)
 
+        # Establish one authoritative cold projection when the runner opens.
+        # Journal append methods continue to verify every durable transition;
+        # the immutable projections below only avoid rereading and semantically
+        # replaying the complete prefix again at the top of every local step.
+        journal_state = self.journal.resume(spec.campaign_digest)
+        state = self._replay_state(journal_state)
         while True:
-            journal_state = self.journal.resume(spec.campaign_digest)
-            state = self._replay_state(journal_state)
             if journal_state.campaign_terminal is not None:
                 return ResearchCampaignResult(
                     spec,
@@ -143,10 +148,23 @@ class ResearchCampaignRunner:
                 if type(decision_or_stop) is ResearchStopReason:
                     return self._seal(journal_state, state, decision_or_stop)
                 decision = decision_or_stop
+                journal_state = reduce_research_journal(
+                    journal_state.spec,
+                    journal_state.initial_graph,
+                    (*journal_state.decisions, decision),
+                    journal_state.step_terminals,
+                )
             else:
                 decision = journal_state.open_decision
 
-            self._execute_open_decision(state, decision, adapter)
+            terminal, state = self._execute_open_decision(state, decision, adapter)
+            journal_state = reduce_research_journal(
+                journal_state.spec,
+                journal_state.initial_graph,
+                journal_state.decisions,
+                (*journal_state.step_terminals, terminal),
+            )
+            self._require_projection_match(journal_state, state)
 
     def _require_configuration(
         self,
@@ -321,7 +339,7 @@ class ResearchCampaignRunner:
         state: ResearchStateView,
         decision: ResearchStepDecision,
         adapter: ResearchDomainAdapter,
-    ) -> None:
+    ) -> tuple[ResearchStepTerminal, ResearchStateView]:
         action = self.journal.load_proposed_action(decision.selected_action_digest)
         resolved_inputs = self._resolved_inputs(action)
         action.require_for_state(
@@ -436,6 +454,34 @@ class ResearchCampaignRunner:
             charged_wall_time_ms=charged_wall_time_ms,
         ).with_digest()
         self.journal.append_step_terminal(terminal)
+        self._require_replay_payloads(
+            state,
+            decision,
+            terminal,
+            attempt,
+            derived.delta,
+        )
+        return terminal, _apply_delta(
+            state,
+            attempt,
+            derived.delta,
+            outcome=outcome,
+            resulting_frontier_digest=terminal.resulting_frontier_digest,
+        )
+
+    @staticmethod
+    def _require_projection_match(
+        journal_state: ResearchJournalState,
+        state: ResearchStateView,
+    ) -> None:
+        if (
+            state.frontier_digest != journal_state.frontier_digest
+            or state.completed_steps != journal_state.completed_steps
+            or state.failed_steps != journal_state.failed_steps
+        ):
+            raise ResearchCampaignError(
+                "incremental state differs from the verified journal projection"
+            )
 
     def _resolved_inputs(
         self,

@@ -406,6 +406,51 @@ class CodexWorkerTests(unittest.TestCase):
         worker = CodexCliResearchWorker(self.config(**config), environment={})
         return worker.run(self.envelope(scenario), self.inputs)
 
+    def test_streamed_event_parser_preserves_line_and_error_precedence(self) -> None:
+        worker = CodexCliResearchWorker(self.config(), environment={})
+        events = (
+            b'{"type":"item.started","item":{"id":"b","type":"web_search"}}\r\n'
+            b'{"type":"item.completed","item":{"id":"a","type":"command_execution"}}\n'
+            b'{"type":"turn.completed","usage":{"input_tokens":1}}\r'
+            b'{"type":"turn.completed","usage":{"input_tokens":2,"output_tokens":3}}'
+        )
+        facts = worker._parse_events(events)
+        self.assertEqual(facts.count, 4)
+        self.assertEqual(
+            facts.tool_ids,
+            (CODEX_COMMAND_TOOL, CODEX_WEB_SEARCH_TOOL),
+        )
+        self.assertEqual(facts.network_requests, 1)
+        self.assertEqual(facts.input_tokens, 2)
+        self.assertEqual(facts.output_tokens, 3)
+
+        malformed_item = (
+            b'{"type":"item.started","item":{}}\n'
+            b'{"type":"turn.completed"}'
+        )
+        with self.assertRaisesRegex(ValueError, "item event is malformed"):
+            worker._parse_events(malformed_item)
+        with self.assertRaisesRegex(ValueError, "reports failure"):
+            worker._parse_events(malformed_item + b'\n{"type":"turn.failed"}')
+        with self.assertRaisesRegex(ValueError, "no completed turn"):
+            worker._parse_events(b'{"type":"item.started","item":{}}')
+        with self.assertRaisesRegex(ValueError, "item event is malformed"):
+            worker._parse_events(
+                b'{"type":"item.started","item":{}}\n'
+                b'{"type":"turn.completed","usage":[]}'
+            )
+        with self.assertRaisesRegex(ValueError, "event type is missing"):
+            worker._parse_events(b'{}\n{"type":"turn.failed"}')
+
+        count_limited = CodexCliResearchWorker(
+            self.config(max_event_count=1),
+            environment={},
+        )
+        with self.assertRaisesRegex(ValueError, "event count exceeds"):
+            count_limited._parse_events(
+                b'{"type":"turn.started"}\n{"type":"turn.failed"}'
+            )
+
     def test_success_uses_stdin_exact_materialization_and_retains_raw_channels(self) -> None:
         result = self.run_scenario("success")
 

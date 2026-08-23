@@ -232,6 +232,15 @@
     return digest ? actions.get(digest) || null : null;
   }
 
+  function terminalPollingComplete(snapshot, eventCursor) {
+    const snapshotCursor = snapshot?.cursor;
+    return snapshot?.lifecycle_status === "terminal"
+      && Number.isSafeInteger(snapshotCursor)
+      && snapshotCursor >= 0
+      && Number.isSafeInteger(eventCursor)
+      && eventCursor >= snapshotCursor;
+  }
+
   function replace(node, ...children) {
     node.replaceChildren(...children.filter(Boolean));
   }
@@ -1065,7 +1074,13 @@
   async function start() {
     bindInteractions();
     await refresh({ initial: true, force: true });
-    window.setInterval(() => refresh(), POLL_MS);
+    window.setInterval(() => {
+      // A campaign terminal is immutable only after the event stream has
+      // caught up to the exact snapshot prefix. Snapshot and event requests
+      // run concurrently, so the terminal snapshot can legitimately arrive
+      // with an older event page during the same refresh.
+      if (!terminalPollingComplete(state.snapshot, state.eventCursor)) refresh();
+    }, POLL_MS);
   }
 
   start();

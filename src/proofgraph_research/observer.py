@@ -15,9 +15,12 @@ captured journal records and CAS bytes.
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import threading
+from types import MappingProxyType
 from typing import ClassVar, TypeVar
 
 from proofgraph.canonical import (
@@ -747,19 +750,21 @@ ModelT = TypeVar("ModelT", bound=StrictModel)
 @dataclass(frozen=True, slots=True)
 class _Projection:
     entries: tuple[ObservationAppendEntry, ...]
-    records: dict[str, CanonicalRecord]
+    records: Mapping[str, CanonicalRecord]
     journal_state: ResearchJournalState
     state: ResearchStateView
-    actions: dict[str, ProposedResearchAction]
-    envelopes: dict[str, ResearchNodeEnvelope]
-    submissions: dict[str, ResearchSubmission]
-    telemetries: dict[str, ResearchNodeTelemetry]
-    checks: dict[str, ResearchCheckResult]
-    deltas: dict[str, ResearchGraphDelta]
+    actions: Mapping[str, ProposedResearchAction]
+    envelopes: Mapping[str, ResearchNodeEnvelope]
+    submissions: Mapping[str, ResearchSubmission]
+    telemetries: Mapping[str, ResearchNodeTelemetry]
+    checks: Mapping[str, ResearchCheckResult]
+    deltas: Mapping[str, ResearchGraphDelta]
     relevant_record_ids: frozenset[str]
-    record_ordinals: dict[str, tuple[int, ...]]
-    record_action_digests: dict[str, tuple[str, ...]]
+    record_ordinals: Mapping[str, tuple[int, ...]]
+    record_action_digests: Mapping[str, tuple[str, ...]]
     committed_component_ids: frozenset[str]
+    ordinary_blob_digests: tuple[str, ...]
+    quarantined_blob_payloads: Mapping[str, bytes]
     snapshot: ResearchObservationSnapshot
 
 
@@ -801,6 +806,11 @@ class ResearchObserver:
                 "requested research campaign is absent from the captured ledger"
             )
         self._campaign_digest = requested
+        self._cache_lock = threading.RLock()
+        self._cached_projection: _Projection | None = None
+        self._cached_events: tuple[
+            _Projection, tuple[ResearchObservationEvent, ...]
+        ] | None = None
 
     @property
     def campaign_digest(self) -> str:
@@ -817,7 +827,7 @@ class ResearchObserver:
     def snapshot(self) -> ResearchObservationSnapshot:
         """Return a deterministic view of one exact captured ledger prefix."""
 
-        return self._project(self._index.entries()).snapshot
+        return self._projection_for(self._index.entries()).snapshot
 
     def terminal_dossier(self) -> ResearchTerminalDossier | None:
         """Return the final research-only dossier, or ``None`` while incomplete."""
@@ -849,7 +859,7 @@ class ResearchObserver:
                 f"{MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES}"
             )
 
-        projection = self._project(self._index.entries())
+        projection = self._projection_for(self._index.entries())
         snapshot = projection.snapshot
         roles: set[str] = set()
         media_types: set[str] = set()
@@ -910,7 +920,7 @@ class ResearchObserver:
         """Return a stable cursor only when the record belongs to this campaign."""
 
         requested = validate_digest(record_id)
-        projection = self._project(self._index.entries())
+        projection = self._projection_for(self._index.entries())
         if requested not in projection.relevant_record_ids:
             raise KeyError(requested)
         return self._index.cursor_for(requested)
@@ -951,9 +961,24 @@ class ResearchObserver:
         tail = 0 if not entries else entries[-1].cursor
         if after_cursor > tail:
             raise ValueError(f"after_cursor {after_cursor} is beyond observation tail {tail}")
-        projection = self._project(entries)
+        if after_cursor == tail:
+            # Project a new prefix once even when the requested page is empty.
+            # Later empty-tail polls reuse the immutable semantic projection
+            # while still revalidating every referenced CAS payload.
+            self._projection_for(entries)
+            return ResearchEventPage(
+                campaign_digest=self.campaign_digest,
+                after_cursor=after_cursor,
+                next_cursor=tail,
+                tail_cursor=tail,
+                has_more=False,
+                events=(),
+            )
+        projection = self._projection_for(entries)
         available = tuple(
-            event for event in self._events(projection) if event.cursor > after_cursor
+            event
+            for event in self._events_for(projection)
+            if event.cursor > after_cursor
         )
         has_more = limit is not None and len(available) > limit
         selected = available if limit is None else available[:limit]
@@ -966,6 +991,53 @@ class ResearchObserver:
             has_more=has_more,
             events=selected,
         )
+
+    def _projection_for(
+        self,
+        entries: tuple[ObservationAppendEntry, ...],
+    ) -> _Projection:
+        """Return the immutable projection for one already-validated prefix."""
+
+        with self._cache_lock:
+            cached = self._cached_projection
+            if cached is not None and cached.entries == entries:
+                self._revalidate_cached_payloads(cached)
+                return cached
+            projected = self._project(entries)
+            self._cached_projection = projected
+            self._cached_events = None
+            return projected
+
+    def _revalidate_cached_payloads(self, projection: _Projection) -> None:
+        """Recheck every CAS fact omitted by immutable projection reuse."""
+
+        for digest_value in projection.ordinary_blob_digests:
+            _ordinary_blob(self.journal, digest_value)
+        for digest_value, expected in projection.quarantined_blob_payloads.items():
+            try:
+                payload = self.journal.store.get_quarantined(digest_value)
+            except (KeyError, OSError, ValueError) as exc:
+                raise ResearchObservationIntegrityError(
+                    f"missing quarantined research blob {digest_value}"
+                ) from exc
+            if payload != expected:
+                raise ResearchObservationIntegrityError(
+                    "quarantined research bytes differ from the submission"
+                )
+
+    def _events_for(
+        self,
+        projection: _Projection,
+    ) -> tuple[ResearchObservationEvent, ...]:
+        """Return immutable events derived from one exact cached projection."""
+
+        with self._cache_lock:
+            cached = self._cached_events
+            if cached is not None and cached[0] is projection:
+                return cached[1]
+            events = self._events(projection)
+            self._cached_events = (projection, events)
+            return events
 
     @staticmethod
     def _campaign_specs(
@@ -1248,25 +1320,65 @@ class ResearchObserver:
             relevant=frozenset(relevant),
             committed_component_ids=frozenset(committed_component_ids),
         )
+        ordinary_blob_digests = tuple(
+            sorted(
+                {
+                    *(artifact.payload_digest for artifact in state.artifacts),
+                    *state.opaque_observation_digests,
+                    *(
+                        digest_value
+                        for decision in journal_state.decisions
+                        for digest_value in decision.input_blob_digests
+                    ),
+                    *(
+                        digest_value
+                        for terminal in journal_state.step_terminals
+                        for digest_value in terminal.ordinary_blob_digests
+                    ),
+                }
+            )
+        )
+        quarantined_blob_payloads: dict[str, bytes] = {}
+        for terminal in journal_state.step_terminals:
+            if terminal.submission_digest is None:
+                continue
+            submission = submissions[terminal.submission_digest]
+            for output in submission.outputs:
+                prior = quarantined_blob_payloads.get(output.payload_digest)
+                if prior is not None and prior != output.payload:
+                    raise ResearchObservationIntegrityError(
+                        "captured submissions conflict at one output digest"
+                    )
+                quarantined_blob_payloads[output.payload_digest] = output.payload
         return _Projection(
             entries=entries,
-            records=records,
+            records=MappingProxyType(records),
             journal_state=journal_state,
             state=state,
-            actions=actions,
-            envelopes=envelopes,
-            submissions=submissions,
-            telemetries=telemetries,
-            checks=checks,
-            deltas=deltas,
+            actions=MappingProxyType(actions),
+            envelopes=MappingProxyType(envelopes),
+            submissions=MappingProxyType(submissions),
+            telemetries=MappingProxyType(telemetries),
+            checks=MappingProxyType(checks),
+            deltas=MappingProxyType(deltas),
             relevant_record_ids=frozenset(relevant),
-            record_ordinals={
-                key: tuple(sorted(value)) for key, value in record_ordinals.items()
-            },
-            record_action_digests={
-                key: tuple(sorted(value)) for key, value in record_actions.items()
-            },
+            record_ordinals=MappingProxyType(
+                {
+                    key: tuple(sorted(value))
+                    for key, value in record_ordinals.items()
+                }
+            ),
+            record_action_digests=MappingProxyType(
+                {
+                    key: tuple(sorted(value))
+                    for key, value in record_actions.items()
+                }
+            ),
             committed_component_ids=frozenset(committed_component_ids),
+            ordinary_blob_digests=ordinary_blob_digests,
+            quarantined_blob_payloads=MappingProxyType(
+                quarantined_blob_payloads
+            ),
             snapshot=snapshot,
         )
 

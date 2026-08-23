@@ -34,6 +34,7 @@ from proofgraph_research.codex_executor import (
     CodexRetainedArtifactBinding,
     CodexRunObservation,
 )
+import proofgraph_research.codex_worker as codex_worker_module
 from proofgraph_research.codex_worker import (
     CODEX_COMMAND_TOOL,
     CODEX_FILE_CHANGE_TOOL,
@@ -824,6 +825,9 @@ def _require_envelope(
 
 
 _COMPONENT_SOURCE_DIGEST: Final[str] = sha256_digest(Path(__file__).read_bytes())
+_CODEX_WORKER_SOURCE_DIGEST: Final[str] = sha256_digest(
+    Path(codex_worker_module.__file__).read_bytes()
+)
 
 
 def four_twos_v5_codex_worker_identity(
@@ -836,6 +840,7 @@ def four_twos_v5_codex_worker_identity(
     return sha256_digest(
         canonical_json_bytes(
             {
+                "codex_worker_source_digest": _CODEX_WORKER_SOURCE_DIGEST,
                 "component_source_digest": _COMPONENT_SOURCE_DIGEST,
                 "context_payload_digests": list(task.context_payload_digests),
                 "model": task.model,

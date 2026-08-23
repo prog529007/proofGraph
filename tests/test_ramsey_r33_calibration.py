@@ -4,6 +4,7 @@ import ast
 from itertools import permutations
 from pathlib import Path
 import os
+import random
 import subprocess
 import sys
 import unittest
@@ -49,15 +50,48 @@ from proofgraph_ramsey.semantics import (
     build_k6_coverage_certificate,
     coloring_from_assignment_code,
     coloring_from_red_bits,
+    complete_edges,
     has_monochromatic_triangle,
     least_monochromatic_witness_code,
     make_least_triangle_witness,
+    red_bits,
     verify_k6_coverage,
     verify_triangle_witness,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _reference_canonicalize_coloring(
+    coloring: CompleteTwoColoring,
+) -> tuple[CompleteTwoColoring, ColorCanonicalizationCertificate]:
+    """Straightforward object-and-string reference for differential tests."""
+
+    best_bits, best_permutation = min(
+        (
+            red_bits(relabel_coloring(coloring, permutation)),
+            permutation,
+        )
+        for permutation in permutations(range(coloring.vertex_count))
+    )
+    canonical = coloring_from_red_bits(coloring.vertex_count, best_bits)
+    return canonical, ColorCanonicalizationCertificate(
+        source_payload_digest=coloring.payload_digest,
+        canonical_payload_digest=canonical.payload_digest,
+        old_to_new=best_permutation,
+        canonical_red_bits=best_bits,
+    )
+
+
+def _coloring_from_edge_mask(vertex_count: int, mask: int) -> CompleteTwoColoring:
+    edges = complete_edges(vertex_count)
+    return CompleteTwoColoring(
+        vertex_count=vertex_count,
+        red_edges=tuple(
+            edge for index, edge in enumerate(edges) if mask & (1 << index)
+        ),
+    )
 
 
 class RamseyWireModelTests(unittest.TestCase):
@@ -298,6 +332,61 @@ class RamseySemanticsAndCNFTests(unittest.TestCase):
         _, first = canonicalize_coloring(coloring)
         _, second = canonicalize_coloring(complement)
         self.assertNotEqual(first.canonical_red_bits, second.canonical_red_bits)
+
+
+class RamseyCanonicalizationDifferentialTests(unittest.TestCase):
+    def assert_matches_reference(self, coloring: CompleteTwoColoring) -> None:
+        expected = _reference_canonicalize_coloring(coloring)
+        actual = canonicalize_coloring(coloring)
+        self.assertEqual(actual, expected)
+
+    def test_exhaustive_colorings_through_five_vertices(self) -> None:
+        for vertex_count in range(6):
+            edge_total = len(complete_edges(vertex_count))
+            for mask in range(1 << edge_total):
+                coloring = _coloring_from_edge_mask(vertex_count, mask)
+                self.assert_matches_reference(coloring)
+
+    def test_deterministic_random_colorings_at_six_through_eight_vertices(
+        self,
+    ) -> None:
+        generator = random.Random(0xC0110A)
+        for vertex_count, sample_count in ((6, 4), (7, 3), (8, 2)):
+            edge_total = len(complete_edges(vertex_count))
+            for _ in range(sample_count):
+                coloring = _coloring_from_edge_mask(
+                    vertex_count,
+                    generator.getrandbits(edge_total),
+                )
+                self.assert_matches_reference(coloring)
+
+    def test_ties_empty_widths_and_leading_zero_bits(self) -> None:
+        identity_by_order = {
+            vertex_count: tuple(range(vertex_count)) for vertex_count in range(6)
+        }
+        for vertex_count in range(6):
+            edge_total = len(complete_edges(vertex_count))
+            for mask in (0, (1 << edge_total) - 1):
+                coloring = _coloring_from_edge_mask(vertex_count, mask)
+                self.assert_matches_reference(coloring)
+                _, certificate = canonicalize_coloring(coloring)
+                self.assertEqual(
+                    certificate.old_to_new,
+                    identity_by_order[vertex_count],
+                )
+
+        cycle_six = CompleteTwoColoring(
+            vertex_count=6,
+            red_edges=((0, 1), (0, 5), (1, 2), (2, 3), (3, 4), (4, 5)),
+        )
+        self.assert_matches_reference(cycle_six)
+
+        one_edge = CompleteTwoColoring(vertex_count=8, red_edges=((0, 1),))
+        self.assert_matches_reference(one_edge)
+        _, certificate = canonicalize_coloring(one_edge)
+        self.assertEqual(len(certificate.canonical_red_bits), 28)
+        self.assertTrue(certificate.canonical_red_bits.startswith("0"))
+        self.assertEqual(certificate.canonical_red_bits.count("1"), 1)
 
 
 class RamseyCoverageTests(unittest.TestCase):

@@ -13,13 +13,19 @@ only after its live exploration explicitly falls back without a candidate.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+import sys
+from threading import local
+from types import FunctionType, MappingProxyType
 from typing import Any, Final
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.models import Artifact, Claim, EvidenceEdge
 from proofgraph.research import ResearchOutputBlob
 from proofgraph.storage import ContentAddressedStore
+import proofgraph_graphs.models as graph_models_module
+from proofgraph_graphs.models import SimpleGraph
 from proofgraph_research.codex_executor import CODEX_RUN_OBSERVATION_MEDIA_TYPE
 from proofgraph_research.models import (
     CheckedResearchAttempt,
@@ -37,7 +43,6 @@ from proofgraph_cubic3dc.instances import FROZEN_MANIFEST
 import proofgraph_cubic3dc.models as cubic_models_module
 from proofgraph_cubic3dc.models import EXACT_HOG_IDS, ThreeDecompositionCertificate
 import proofgraph_cubic3dc.predicates as predicates_module
-import proofgraph_cubic3dc.search as search_module
 
 from .codex import (
     build_cubic3dc_codex_stage_action,
@@ -150,7 +155,7 @@ _FALLBACK_PROFILE: Final[str] = (
     "proofgraph.cubic3dc.research/deterministic-stage-fallback@2"
 )
 _FINDER_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/scipy-milp-finder-source-closure@1"
+    "proofgraph.cubic3dc.research/scipy-milp-finder-source-closure@2"
 )
 
 
@@ -174,14 +179,77 @@ def _source_digest(module: object) -> str:
     return sha256_digest(Path(source).read_bytes())
 
 
+def _sibling_source_digest(module: object, filename: str) -> str:
+    source = getattr(module, "__file__", None)
+    if type(source) is not str:
+        _fail("cubic 3DC finder closure contains a non-file module")
+    sibling = Path(source).with_name(filename)
+    if not sibling.is_file():
+        _fail("cubic 3DC finder closure contains a missing source file")
+    return sha256_digest(sibling.read_bytes())
+
+
+_FINDER_SEARCH_MODULE: Final[str] = "proofgraph_cubic3dc.search"
+_FINDER_SEARCH_SOURCE_PATH: Final[Path] = Path(
+    cubic_models_module.__file__
+).with_name("search.py").resolve(strict=True)
+_FINDER_SEARCH_SOURCE_DIGEST: Final[str] = _sibling_source_digest(
+    cubic_models_module, "search.py"
+)
+_FINDER_CLOSURE_MODULES: Final[tuple[tuple[str, object, str], ...]] = (
+    (
+        "proofgraph_cubic3dc.independent",
+        independent_module,
+        _source_digest(independent_module),
+    ),
+    (
+        "proofgraph_cubic3dc.models",
+        cubic_models_module,
+        _source_digest(cubic_models_module),
+    ),
+    (
+        "proofgraph_cubic3dc.predicates",
+        predicates_module,
+        _source_digest(predicates_module),
+    ),
+    (
+        "proofgraph_graphs.models",
+        graph_models_module,
+        _source_digest(graph_models_module),
+    ),
+)
+_FINDER_CLOSURE_SYMBOLS: Final[tuple[tuple[str, object, object], ...]] = (
+    (
+        "verify_three_decomposition_independent",
+        independent_module,
+        independent_module.verify_three_decomposition_independent,
+    ),
+    (
+        "ThreeDecompositionCertificate",
+        cubic_models_module,
+        ThreeDecompositionCertificate,
+    ),
+    (
+        "verify_three_decomposition",
+        predicates_module,
+        predicates_module.verify_three_decomposition,
+    ),
+    (
+        "SimpleGraph",
+        graph_models_module,
+        SimpleGraph,
+    ),
+)
 _FINDER_IMPLEMENTATION_IDENTITY: Final[str] = sha256_digest(
     canonical_json_bytes(
         {
-            "independent_checker_source": _source_digest(independent_module),
-            "models_source": _source_digest(cubic_models_module),
-            "primary_checker_source": _source_digest(predicates_module),
+            "adapter_loader_source": sha256_digest(Path(__file__).read_bytes()),
+            "graph_models_source": _FINDER_CLOSURE_MODULES[3][2],
+            "independent_checker_source": _FINDER_CLOSURE_MODULES[0][2],
+            "models_source": _FINDER_CLOSURE_MODULES[1][2],
+            "primary_checker_source": _FINDER_CLOSURE_MODULES[2][2],
             "profile": _FINDER_PROFILE,
-            "search_source": _source_digest(search_module),
+            "search_source": _FINDER_SEARCH_SOURCE_DIGEST,
         }
     )
 )
@@ -191,6 +259,87 @@ def cubic3dc_finder_implementation_identity() -> str:
     """Return the exact runtime witness-finder source-closure identity."""
 
     return _FINDER_IMPLEMENTATION_IDENTITY
+
+
+class VerifiedLazyCubic3DCFinder:
+    """Load the optional solver only when its exact fallback route executes."""
+
+    def __init__(self, implementation_identity_digest: str) -> None:
+        if (
+            _digest(
+                implementation_identity_digest,
+                label="cubic 3DC lazy finder implementation",
+            )
+            != _FINDER_IMPLEMENTATION_IDENTITY
+        ):
+            _fail("cubic 3DC lazy finder identity differs from its source closure")
+
+    def __call__(
+        self,
+        graph: SimpleGraph,
+    ) -> ThreeDecompositionCertificate | None:
+        # Never execute a same-named object supplied through sys.modules. Read,
+        # hash, compile, and execute the exact search bytes bound into the plan.
+        # Relative imports still resolve the four already-bound local closure
+        # modules, so require those module objects and their source bytes too.
+        for module_name, module, expected_digest in _FINDER_CLOSURE_MODULES:
+            source = getattr(module, "__file__", None)
+            if type(source) is not str or sys.modules.get(module_name) is not module:
+                _fail("cubic 3DC lazy finder closure module was substituted")
+            try:
+                payload = Path(source).resolve(strict=True).read_bytes()
+            except OSError as exc:
+                raise Cubic3DCCampaignAdapterError(
+                    "cubic 3DC lazy finder closure source is unavailable"
+                ) from exc
+            if sha256_digest(payload) != expected_digest:
+                _fail("cubic 3DC lazy finder closure source changed")
+        for symbol_name, module, expected in _FINDER_CLOSURE_SYMBOLS:
+            if getattr(module, symbol_name, None) is not expected:
+                _fail("cubic 3DC lazy finder closure symbol was substituted")
+        try:
+            search_payload = _FINDER_SEARCH_SOURCE_PATH.read_bytes()
+        except OSError as exc:
+            raise Cubic3DCCampaignAdapterError(
+                "cubic 3DC lazy finder source is unavailable"
+            ) from exc
+        if sha256_digest(search_payload) != _FINDER_SEARCH_SOURCE_DIGEST:
+            _fail("cubic 3DC lazy finder source differs from its bound identity")
+        namespace: dict[str, Any] = {
+            "__file__": str(_FINDER_SEARCH_SOURCE_PATH),
+            "__name__": _FINDER_SEARCH_MODULE,
+            "__package__": "proofgraph_cubic3dc",
+        }
+        exec(  # noqa: S102 - exact internal source is digest-bound above.
+            compile(
+                search_payload,
+                str(_FINDER_SEARCH_SOURCE_PATH),
+                "exec",
+                dont_inherit=True,
+            ),
+            namespace,
+        )
+        for symbol_name, _module, expected in _FINDER_CLOSURE_SYMBOLS:
+            if namespace.get(symbol_name) is not expected:
+                _fail("cubic 3DC lazy finder imported a substituted symbol")
+
+        finder = namespace.get("find_three_decomposition")
+        code = getattr(finder, "__code__", None)
+        if (
+            type(finder) is not FunctionType
+            or getattr(finder, "__module__", None) != _FINDER_SEARCH_MODULE
+            or code is None
+        ):
+            _fail("cubic 3DC lazy finder callable differs from its bound module")
+        try:
+            callable_source = Path(code.co_filename).resolve(strict=True)
+        except (AttributeError, OSError) as exc:
+            raise Cubic3DCCampaignAdapterError(
+                "cubic 3DC lazy finder callable source is unavailable"
+            ) from exc
+        if callable_source != _FINDER_SEARCH_SOURCE_PATH:
+            _fail("cubic 3DC lazy finder callable comes from another source")
+        return finder(graph)
 
 
 def cubic3dc_fallback_implementation_identity(stage: str) -> str:
@@ -252,6 +401,17 @@ def _same_route(
     actual: ProposedResearchAction, expected: ProposedResearchAction
 ) -> bool:
     return actual.binding == expected.binding and actual.envelope == expected.envelope
+
+
+@dataclass(frozen=True, slots=True)
+class _StateLookup:
+    """Disposable indexes over one already-validated immutable state view."""
+
+    state: ResearchStateView
+    artifacts: Mapping[tuple[Any, Any, Any], tuple[Artifact, ...]]
+    artifact_ids: frozenset[str]
+    claim_ids: frozenset[str]
+    failed_diagnostics: frozenset[str]
 
 
 class Cubic3DCResearchCampaignAdapter:
@@ -330,6 +490,48 @@ class Cubic3DCResearchCampaignAdapter:
         self.max_codex_wall_time_ms = max_codex_wall_time_ms
         self.max_codex_tool_calls = max_codex_tool_calls
         self.max_codex_network_requests = max_codex_network_requests
+        self._lookup_context = local()
+
+    def _build_state_lookup(self, state: ResearchStateView) -> _StateLookup:
+        artifacts: dict[tuple[Any, Any, Any], list[Artifact]] = {}
+        for artifact in state.artifacts:
+            provenance = artifact.provenance
+            if provenance.get("plan_payload_digest") != self.plan.payload_digest:
+                continue
+            stage = provenance.get("stage")
+            role = provenance.get("role")
+            house_of_graphs_id = provenance.get("house_of_graphs_id")
+            key = (stage, role, house_of_graphs_id)
+            # Canonical scalar equality is deliberately retained here.  In
+            # particular, JSON numbers such as 25159.0 compare equal to the
+            # integer selector just as they did in the former linear scan.
+            # Containers cannot equal any supported selector and are skipped.
+            try:
+                hash(key)
+            except TypeError:
+                continue
+            artifacts.setdefault(key, []).append(artifact)
+        return _StateLookup(
+            state=state,
+            artifacts=MappingProxyType(
+                {key: tuple(value) for key, value in artifacts.items()}
+            ),
+            artifact_ids=frozenset(
+                item.artifact_digest for item in state.artifacts
+            ),
+            claim_ids=frozenset(item.claim_digest for item in state.claims),
+            failed_diagnostics=frozenset(
+                item.diagnostic for item in state.assessments
+            ),
+        )
+
+    def _state_lookup(self, state: ResearchStateView) -> _StateLookup:
+        cached = getattr(self._lookup_context, "value", None)
+        if type(cached) is _StateLookup and cached.state is state:
+            return cached
+        lookup = self._build_state_lookup(state)
+        self._lookup_context.value = lookup
+        return lookup
 
     def _require_state(
         self,
@@ -344,16 +546,16 @@ class Cubic3DCResearchCampaignAdapter:
             or state.root_question_digest != self.seed.root_claim.claim_digest
         ):
             _fail("cubic 3DC adapter received another campaign state")
-        artifact_ids = {item.artifact_digest for item in state.artifacts}
-        claim_ids = {item.claim_digest for item in state.claims}
+        lookup = self._build_state_lookup(state)
         required_artifacts = {
             item.artifact_digest for item in self.seed.initial_graph.artifacts
         }
         required_claims = {
             item.claim_digest for item in self.seed.initial_graph.claims
         }
-        if not required_artifacts.issubset(artifact_ids) or not required_claims.issubset(
-            claim_ids
+        if (
+            not required_artifacts.issubset(lookup.artifact_ids)
+            or not required_claims.issubset(lookup.claim_ids)
         ):
             _fail("cubic 3DC campaign lost its result-free seed graph")
         if resolved_observations is not None:
@@ -364,6 +566,10 @@ class Cubic3DCResearchCampaignAdapter:
             for digest_value, payload in resolved_observations.items():
                 if type(payload) is not bytes or sha256_digest(payload) != digest_value:
                     _fail("cubic 3DC resolved observation bytes changed")
+        # Rebuild once per public adapter call.  The cache is thread-local and
+        # disposable; it never becomes campaign evidence or survives a state
+        # validation boundary.
+        self._lookup_context.value = lookup
 
     def _artifact(
         self,
@@ -373,17 +579,9 @@ class Cubic3DCResearchCampaignAdapter:
         role: str,
         house_of_graphs_id: int | None = None,
     ) -> Artifact | None:
-        matches = []
-        for artifact in state.artifacts:
-            provenance = artifact.provenance
-            if (
-                provenance.get("plan_payload_digest") == self.plan.payload_digest
-                and provenance.get("stage") == stage
-                and provenance.get("role") == role
-                and provenance.get("house_of_graphs_id")
-                == house_of_graphs_id
-            ):
-                matches.append(artifact)
+        matches = self._state_lookup(state).artifacts.get(
+            (stage, role, house_of_graphs_id), ()
+        )
         if len(matches) > 1:
             _fail("cubic 3DC state contains duplicate stage artifacts")
         return None if not matches else matches[0]
@@ -401,7 +599,7 @@ class Cubic3DCResearchCampaignAdapter:
         route: str,
     ) -> bool:
         diagnostic = self._failure_diagnostic(stage, scope, route)
-        return any(item.diagnostic == diagnostic for item in state.assessments)
+        return diagnostic in self._state_lookup(state).failed_diagnostics
 
     def _live_action(
         self,
@@ -589,8 +787,18 @@ class Cubic3DCResearchCampaignAdapter:
         state: ResearchStateView,
         resolved_observations: Mapping[str, bytes],
     ) -> tuple[ProposedResearchAction, ...]:
+        self._lookup_context.value = None
         self._require_state(state, resolved_observations)
+        try:
+            return self._propose_actions(state)
+        finally:
+            # Indexes are call-scoped accelerators, never durable adapter state.
+            self._lookup_context.value = None
 
+    def _propose_actions(
+        self,
+        state: ResearchStateView,
+    ) -> tuple[ProposedResearchAction, ...]:
         pending: list[ProposedResearchAction] = []
         for house_of_graphs_id in EXACT_HOG_IDS:
             if self._artifact(
@@ -922,7 +1130,20 @@ class Cubic3DCResearchCampaignAdapter:
         attempt: CheckedResearchAttempt,
         resolved_inputs: Mapping[str, bytes],
     ) -> DerivedResearchDelta:
+        self._lookup_context.value = None
         self._require_state(state, None)
+        try:
+            return self._derive_delta(state, attempt, resolved_inputs)
+        finally:
+            # Release artifact references even on malformed attempt failures.
+            self._lookup_context.value = None
+
+    def _derive_delta(
+        self,
+        state: ResearchStateView,
+        attempt: CheckedResearchAttempt,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> DerivedResearchDelta:
         if type(attempt) is not CheckedResearchAttempt:
             _fail("cubic 3DC checked attempt has wrong type")
         attempt.__post_init__()
@@ -1836,6 +2057,7 @@ __all__ = [
     "STAGE_LEAN_LEAF",
     "Cubic3DCCampaignAdapterError",
     "Cubic3DCResearchCampaignAdapter",
+    "VerifiedLazyCubic3DCFinder",
     "cubic3dc_fallback_implementation_identity",
     "cubic3dc_fallback_stage_body",
     "cubic3dc_finder_implementation_identity",

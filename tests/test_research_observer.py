@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes
 from proofgraph.ledger import SQLiteLedger
@@ -15,6 +17,7 @@ from proofgraph_research.journal import ResearchJournal, ResearchStepDecision
 from proofgraph_research.models import ProposedResearchAction
 from proofgraph_research.observer import (
     RESEARCH_OBSERVATION_AUTHORITY,
+    ResearchObservationIntegrityError,
     ResearchObserver,
 )
 from proofgraph_spider_research.experiment import (
@@ -96,7 +99,17 @@ class ResearchObserverTests(unittest.TestCase):
         self.addCleanup(ledger.close)
         observer = ResearchObserver(journal, campaign_digest=result.spec.campaign_digest)
 
-        all_events = observer.events()
+        with (
+            mock.patch.object(
+                observer, "_project", wraps=observer._project
+            ) as project,
+            mock.patch.object(observer, "_events", wraps=observer._events) as events,
+        ):
+            all_events = observer.events()
+            repeated = observer.events()
+        self.assertEqual(repeated, all_events)
+        self.assertEqual(project.call_count, 1)
+        self.assertEqual(events.call_count, 1)
         event_types = tuple(item.event_type for item in all_events)
         self.assertEqual(event_types.count("campaign_seeded"), 1)
         self.assertEqual(event_types.count("campaign_started"), 1)
@@ -130,7 +143,95 @@ class ResearchObserverTests(unittest.TestCase):
                 self.assertEqual(cursor, page.tail_cursor)
                 break
         self.assertEqual(tuple(paged), all_events)
-        self.assertEqual(observer.event_page(after_cursor=cursor).events, ())
+        with (
+            mock.patch.object(
+                observer,
+                "_project",
+                side_effect=AssertionError("empty tail rebuilt its projection"),
+            ),
+            mock.patch.object(
+                observer,
+                "_events",
+                side_effect=AssertionError("empty tail rebuilt its events"),
+            ),
+        ):
+            empty = observer.event_page(after_cursor=cursor)
+        self.assertEqual(empty.events, ())
+        self.assertEqual(empty.next_cursor, empty.tail_cursor)
+
+    def test_projection_and_event_caches_are_thread_safe_and_immutable(self) -> None:
+        result = run_exact16_experiment(self.root)
+        ledger, _, journal = self.open_runtime()
+        self.addCleanup(ledger.close)
+        observer = ResearchObserver(journal, campaign_digest=result.spec.campaign_digest)
+
+        def read_observer(index: int) -> bytes:
+            if index % 2:
+                value = observer.snapshot().to_dict()
+            else:
+                value = {
+                    "schema_version": 1,
+                    "events": [item.to_dict() for item in observer.events()],
+                }
+            return canonical_json_bytes(value)
+
+        with (
+            mock.patch.object(
+                observer, "_project", wraps=observer._project
+            ) as project,
+            mock.patch.object(observer, "_events", wraps=observer._events) as events,
+            ThreadPoolExecutor(max_workers=8) as pool,
+        ):
+            results = tuple(pool.map(read_observer, range(16)))
+        self.assertEqual(len(set(results[::2])), 1)
+        self.assertEqual(len(set(results[1::2])), 1)
+        self.assertEqual(project.call_count, 1)
+        self.assertEqual(events.call_count, 1)
+
+        projection = observer._projection_for(observer._index.entries())
+        action_digest = next(iter(projection.actions))
+        actions = projection.actions
+        with self.assertRaises(TypeError):
+            actions[action_digest] = actions[action_digest]  # type: ignore[index]
+
+    def test_cached_projection_revalidates_ordinary_and_quarantined_cas(self) -> None:
+        result = run_exact16_experiment(self.root)
+        ledger, store, journal = self.open_runtime()
+        self.addCleanup(ledger.close)
+        observer = ResearchObserver(journal, campaign_digest=result.spec.campaign_digest)
+        observer.snapshot()
+        projection = observer._cached_projection
+        assert projection is not None
+
+        def blob_path(digest_value: str, *, quarantined: bool) -> Path:
+            hexadecimal = digest_value.removeprefix("sha256:")
+            namespace = (
+                store.layout.quarantine if quarantined else store.layout.objects
+            )
+            return namespace / hexadecimal[:2] / hexadecimal[2:]
+
+        quarantine_digest, quarantine_payload = next(
+            iter(projection.quarantined_blob_payloads.items())
+        )
+        blob_path(quarantine_digest, quarantined=True).unlink()
+        with self.assertRaisesRegex(
+            ResearchObservationIntegrityError,
+            "missing quarantined research blob",
+        ):
+            observer.snapshot()
+        store.put_quarantined(
+            quarantine_payload,
+            expected_id=quarantine_digest,
+        )
+        observer.snapshot()
+
+        ordinary_digest = projection.ordinary_blob_digests[0]
+        blob_path(ordinary_digest, quarantined=False).unlink()
+        with self.assertRaisesRegex(
+            ResearchObservationIntegrityError,
+            "missing ordinary research blob",
+        ):
+            observer.snapshot()
 
     def test_open_decision_and_partial_components_are_never_reported_as_committed(self) -> None:
         self.root.mkdir(parents=True)
@@ -173,6 +274,23 @@ class ResearchObserverTests(unittest.TestCase):
         self.assertEqual(selected_snapshot.attempts[0].status, "selected_not_started")
         self.assertFalse(selected_snapshot.attempts[0].journal_committed)
         self.assertEqual(selected_snapshot.uncommitted_components, ())
+
+        open_input_digest = decision.input_blob_digests[0]
+        open_input_payload = store.get(open_input_digest)
+        open_input_hexadecimal = open_input_digest.removeprefix("sha256:")
+        open_input_path = (
+            store.layout.objects
+            / open_input_hexadecimal[:2]
+            / open_input_hexadecimal[2:]
+        )
+        open_input_path.unlink()
+        with self.assertRaisesRegex(
+            ResearchObservationIntegrityError,
+            "missing ordinary research blob",
+        ):
+            observer.snapshot()
+        self.assertEqual(store.put(open_input_payload), open_input_digest)
+        observer.snapshot()
 
         registry = ResearchComponentRegistry(
             workers={SPIDER_DFS_WORKER_IDENTITY: SpiderDFSWorker(store)},
