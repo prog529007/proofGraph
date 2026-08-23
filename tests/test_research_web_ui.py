@@ -15,6 +15,7 @@ import unittest
 from proofgraph.canonical import canonical_json_bytes
 from proofgraph.ledger import SQLiteLedger
 from proofgraph.storage import FilesystemContentAddressedStore
+from proofgraph_research.codex_worker import CodexWorkerProgress
 from proofgraph_research.components import (
     InProcessResearchExecutor,
     ResearchComponentRegistry,
@@ -22,6 +23,8 @@ from proofgraph_research.components import (
 from proofgraph_research.journal import ResearchJournal, ResearchStepDecision
 from proofgraph_research.models import ProposedResearchAction
 from proofgraph_research.observer import ResearchObserver
+from proofgraph_research.protocols import coordinator_derivation_identity_digest
+from proofgraph_research.runtime_activity import ResearchRuntimeActivitySink
 from proofgraph_research.web_ui import create_server
 from proofgraph_spider_research.experiment import (
     RUNTIME_LEDGER_NAME,
@@ -82,12 +85,14 @@ class _HTTPServerFixture:
         store_path: Path,
         campaign_digest: str,
         observation_index_path: Path,
+        runtime_activity_path: Path | None = None,
     ) -> None:
         self.server = create_server(
             ledger_path=ledger_path,
             store_path=store_path,
             campaign_digest=campaign_digest,
             observation_index_path=observation_index_path,
+            runtime_activity_path=runtime_activity_path,
             host="127.0.0.1",
             port=0,
         )
@@ -276,8 +281,12 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"dataset.selected",
             b'addEventListener("visibilitychange"',
             b"document.hidden",
+            b'requestJson("/api/v1/live-view")',
+            b'activity.state === "stale"',
+            b'"live \xc2\xb7 non-authoritative"',
         ):
             self.assertIn(interaction_contract, script_body)
+        self.assertNotIn(b'requestJson("/api/v1/activity")', script_body)
         for graph_navigation_contract in (
             b"const MIN_GRAPH_SCALE = 0.04;",
             b"const MAX_GRAPH_SCALE = 20;",
@@ -538,6 +547,7 @@ class ResearchWebUILiveTests(_HTTPServerFixture, unittest.TestCase):
         self.ledger_path = self.root / RUNTIME_LEDGER_NAME
         self.store_path = self.root / RUNTIME_STORE_NAME
         self.observation_index_path = self.root / "web-observation.sqlite3"
+        self.runtime_activity_path = self.root / "runtime-activity.json"
         self.ledger = SQLiteLedger(self.ledger_path)
         self.store = FilesystemContentAddressedStore(self.store_path)
         self.journal = ResearchJournal(self.ledger, self.store)
@@ -559,6 +569,9 @@ class ResearchWebUILiveTests(_HTTPServerFixture, unittest.TestCase):
             campaign_digest=self.spec.campaign_digest,
             ordinal=0,
             frontier_digest=self.state.frontier_digest,
+            coordinator_derivation_identity_digest=(
+                coordinator_derivation_identity_digest(self.adapter)
+            ),
             candidate_action_digests=tuple(
                 item.binding.action_digest for item in proposals
             ),
@@ -573,6 +586,7 @@ class ResearchWebUILiveTests(_HTTPServerFixture, unittest.TestCase):
             store_path=self.store_path,
             campaign_digest=self.spec.campaign_digest,
             observation_index_path=self.observation_index_path,
+            runtime_activity_path=self.runtime_activity_path,
         )
         self.addCleanup(self.stop_server)
         self.addCleanup(self.ledger.close)
@@ -587,6 +601,76 @@ class ResearchWebUILiveTests(_HTTPServerFixture, unittest.TestCase):
         self.assertEqual(initial["attempts"][0]["status"], "selected_not_started")
         self.assertFalse(initial["attempts"][0]["journal_committed"])
         self.assertIsNone(initial.get("terminal_dossier"))
+
+        protected_digest = self.selected.envelope.payload_digest
+        locked_status, locked_headers, locked_body = self.request(
+            f"/api/v1/preview/{protected_digest}"
+        )
+        self.assertEqual(locked_status, 423)
+        self.assertEqual(locked_headers["cache-control"], "no-store")
+        locked = json.loads(locked_body)
+        self.assertEqual(
+            locked["error"]["code"],
+            "payload_preview_locked_during_execution",
+        )
+
+        unavailable_status, _, unavailable_body = self.request("/api/v1/activity")
+        self.assertEqual(unavailable_status, 200)
+        unavailable = json.loads(unavailable_body)
+        self.assertEqual(unavailable["state"], "unavailable")
+        self.assertEqual(unavailable["reason"], "activity_record_not_yet_written")
+        self.assertEqual(unavailable["authority_effect"], "none")
+
+        progress = CodexWorkerProgress(
+            node_envelope_digest=self.selected.envelope.payload_digest,
+            phase="model_running",
+            sequence=1,
+            elapsed_ms=12_000,
+            event_count=9,
+            tool_calls=3,
+            network_requests=1,
+            stdout_bytes=1_024,
+            stderr_bytes=0,
+            active_tool_types=("web_search",),
+            last_event_type="item.started",
+            last_item_type="web_search",
+        )
+        ResearchRuntimeActivitySink(
+            self.runtime_activity_path,
+            campaign_digest=self.spec.campaign_digest,
+            action_digest=self.selected.binding.action_digest,
+        )(progress)
+        activity_status, _, activity_body = self.request("/api/v1/activity")
+        self.assertEqual(activity_status, 200)
+        activity = json.loads(activity_body)
+        self.assertEqual(activity["state"], "active")
+        self.assertEqual(activity["phase"], "model_running")
+        self.assertEqual(activity["event_count"], 9)
+        self.assertEqual(activity["tool_calls"], 3)
+        self.assertFalse(activity["authoritative_status_created"])
+
+        view_status, _, view_body = self.request("/api/v1/live-view")
+        self.assertEqual(view_status, 200)
+        live_view = json.loads(view_body)
+        self.assertEqual(live_view["campaign_digest"], self.spec.campaign_digest)
+        self.assertEqual(
+            live_view["snapshot"]["open_decision_digest"],
+            self.decision.decision_digest,
+        )
+        self.assertEqual(live_view["activity"]["state"], "active")
+        self.assertEqual(live_view["authority_effect"], "none")
+
+        ResearchRuntimeActivitySink(
+            self.runtime_activity_path,
+            campaign_digest=self.spec.campaign_digest,
+            action_digest=self.selected.binding.action_digest,
+            clock_ns=lambda: 1_000_000,
+        )(progress)
+        stale_status, _, stale_body = self.request("/api/v1/activity")
+        self.assertEqual(stale_status, 200)
+        stale = json.loads(stale_body)
+        self.assertEqual(stale["state"], "stale")
+        self.assertEqual(stale["reason"], "activity_heartbeat_expired")
 
         first_events_status, _, first_events_body = self.request(
             "/api/v1/events?after=0&limit=500"

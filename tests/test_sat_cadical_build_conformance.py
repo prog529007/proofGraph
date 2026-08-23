@@ -108,10 +108,28 @@ class CadicalSourceBuildConformanceTests(unittest.TestCase):
             lock["toolchain"]["headers_lock_sha256"],
             _sha256(HEADER_LOCK.read_bytes()),
         )
-        self.assertTrue(lock["toolchain"]["runtime_closure_complete"])
-        self.assertFalse(lock["toolchain"]["host_kernel_abi_bound"])
+        toolchain = lock["toolchain"]
+        self.assertEqual(toolchain["component_count"], 39)
+        self.assertEqual(len(toolchain["components"]), 39)
+        self.assertTrue(toolchain["runtime_closure_complete"])
+        self.assertFalse(toolchain["host_kernel_abi_bound"])
 
+        headers = json.loads(HEADER_LOCK.read_text(encoding="utf-8"))
+        self.assertEqual(headers["input_count"], 428)
+        self.assertEqual(len(headers["inputs"]), 428)
+        self.assertEqual(headers["total_bytes"], 5_843_283)
+
+    @unittest.skipUnless(
+        os.environ.get("PROOFGRAPH_RUN_CADICAL_TOOLCHAIN") == "1",
+        "set PROOFGRAPH_RUN_CADICAL_TOOLCHAIN=1 for the exact host probe",
+    )
+    def test_opt_in_exact_host_toolchain_snapshot(self) -> None:
+        # The lock deliberately includes host-global inputs such as
+        # /etc/ld.so.cache.  Keep that exact reproduction probe fail-closed,
+        # but do not make the normal repository gate depend on mutable host
+        # package state.
         facts = BUILD_CONFORMANCE.verify_toolchain()
+
         self.assertEqual(facts["component_count"], 39)
         self.assertEqual(facts["header_input_count"], 428)
         self.assertEqual(facts["header_input_bytes"], 5_843_283)

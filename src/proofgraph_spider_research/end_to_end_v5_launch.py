@@ -146,7 +146,16 @@ class SpiderV5LaunchLocator:
             "store_path": self.store_root,
             "campaign_digest": self.campaign_digest,
             "observation_index_path": self.observation_index_path,
+            "runtime_activity_path": self.runtime_activity_path,
         }
+
+    @property
+    def runtime_activity_path(self) -> Path:
+        """Disposable worker heartbeat paired with, but outside, the ledger."""
+
+        return self.ledger_path.with_name(
+            f"{self.ledger_path.name}.runtime-activity.json"
+        )
 
     def web_ui_argv(self) -> tuple[str, ...]:
         """A ready-to-run localhost UI command for this exact campaign."""
@@ -163,6 +172,8 @@ class SpiderV5LaunchLocator:
             self.campaign_digest,
             "--observation-index",
             self.observation_index_path.as_posix(),
+            "--runtime-activity",
+            self.runtime_activity_path.as_posix(),
         )
 
 
@@ -202,6 +213,7 @@ def _execution_stack(
     experiment: PreparedSpiderV5Experiment,
     live_codex_config: SpiderLiveCodexBoundaryConfig,
     expected_manifest: SpiderLiveCodexBoundaryManifest,
+    runtime_activity_path: Path,
 ) -> tuple[
     FourTwosV5LiveCodexExecutorFactory,
     InProcessResearchExecutor,
@@ -211,6 +223,8 @@ def _execution_stack(
     factory = FourTwosV5LiveCodexExecutorFactory(
         live_codex_config,
         expected_boundary_profile=expected_manifest.boundary_profile,
+        campaign_digest=experiment.spec.campaign_digest,
+        runtime_activity_path=runtime_activity_path,
     )
     if factory.manifest != expected_manifest:
         _fail("current live Codex boundary differs from preparation")
@@ -342,6 +356,9 @@ def prepare_spider_v5_launch(
         experiment=experiment,
         live_codex_config=live_codex_config,
         expected_manifest=boundary_manifest,
+        runtime_activity_path=durable_ledger_path.with_name(
+            f"{durable_ledger_path.name}.runtime-activity.json"
+        ),
     )
 
     with SQLiteLedger(durable_ledger_path) as ledger:
@@ -520,6 +537,7 @@ def open_spider_v5_execution(
         experiment=experiment,
         live_codex_config=launch.live_codex_config,
         expected_manifest=current_manifest,
+        runtime_activity_path=launch.locator.runtime_activity_path,
     )
     observation = open_spider_v5_observation(launch.locator)
     try:

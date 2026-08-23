@@ -13,6 +13,7 @@ from proofgraph_research.components import (
 )
 from proofgraph_research.journal import ResearchJournal, ResearchStepDecision
 from proofgraph_research.models import ProposedResearchAction
+from proofgraph_research.protocols import coordinator_derivation_identity_digest
 from proofgraph_research.observer import (
     RESEARCH_OBSERVATION_AUTHORITY,
     ResearchObserver,
@@ -154,6 +155,9 @@ class ResearchObserverTests(unittest.TestCase):
             campaign_digest=spec.campaign_digest,
             ordinal=0,
             frontier_digest=state.frontier_digest,
+            coordinator_derivation_identity_digest=(
+                coordinator_derivation_identity_digest(adapter)
+            ),
             candidate_action_digests=tuple(
                 item.binding.action_digest for item in proposals
             ),

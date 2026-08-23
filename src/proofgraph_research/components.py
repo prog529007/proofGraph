@@ -142,7 +142,14 @@ class InProcessResearchExecutor:
             raise ResearchComponentError("registry has wrong type")
         self._registry = registry
         self._monotonic_ns = monotonic_ns
-        self._peak_memory_bytes = peak_memory_bytes or _process_peak_memory_bytes
+        if peak_memory_bytes is None:
+            self._peak_memory_bytes = _process_peak_memory_bytes
+            self._measure_process_hwm_increase = True
+        else:
+            # Injected measurements retain the original single-sample,
+            # absolute-value contract used by deterministic tests and callers.
+            self._peak_memory_bytes = peak_memory_bytes
+            self._measure_process_hwm_increase = False
 
     def execute(
         self,
@@ -176,6 +183,11 @@ class InProcessResearchExecutor:
             )
         worker = self._registry.worker_for(action)
         checker = self._registry.checker_for(action)
+        peak_memory_started = (
+            self._peak_memory_bytes()
+            if self._measure_process_hwm_increase
+            else None
+        )
         started = self._monotonic_ns()
         try:
             raw_outputs = worker(envelope)
@@ -191,6 +203,7 @@ class InProcessResearchExecutor:
                 outcome="failed",
                 submission_digest=None,
                 diagnostic=f"worker-failed:{type(exc).__name__}",
+                peak_memory_started=peak_memory_started,
             )
             return CheckedResearchAttempt(action, None, telemetry, None)
 
@@ -207,6 +220,7 @@ class InProcessResearchExecutor:
             outcome="submitted",
             submission_digest=submission.payload_digest,
             diagnostic=diagnostic,
+            peak_memory_started=peak_memory_started,
         )
         return CheckedResearchAttempt(action, submission, telemetry, check_result)
 
@@ -218,10 +232,17 @@ class InProcessResearchExecutor:
         outcome: str,
         submission_digest: str | None,
         diagnostic: str,
+        peak_memory_started: int | None,
     ) -> ResearchNodeTelemetry:
         ended = self._monotonic_ns()
         elapsed_ns = max(0, ended - started)
         wall_time_ms = (elapsed_ns + 999_999) // 1_000_000
+        peak_memory_ended = self._peak_memory_bytes()
+        peak_memory = (
+            peak_memory_ended
+            if peak_memory_started is None
+            else max(0, peak_memory_ended - peak_memory_started)
+        )
         return ResearchNodeTelemetry(
             action.envelope.payload_digest,
             action.binding.worker_identity_digest,
@@ -230,14 +251,21 @@ class InProcessResearchExecutor:
             diagnostic,
             "measured",
             wall_time_ms,
-            self._peak_memory_bytes(),
+            peak_memory,
             0,
             0,
         )
 
 
 def _process_peak_memory_bytes() -> int:
-    """Return the process high-water mark on the supported Linux POC host."""
+    """Return the process high-water mark on the supported Linux POC host.
+
+    The in-process executor reports an action's increase in this value.  That
+    prevents a high-water mark established by an earlier action from being
+    charged repeatedly, but it is only a POC approximation: allocations that
+    fit below the pre-existing process high-water mark are not observable.
+    Process isolation is required for a true per-attempt peak measurement.
+    """
 
     usage = resource.getrusage(resource.RUSAGE_SELF)
     # Linux reports ru_maxrss in KiB.  The POC executor is Linux-only, as is

@@ -19,15 +19,9 @@ from proofgraph_graphs.wire import decode_canonical_object, require_exact_keys
 from proofgraph_research.journal import ResearchCampaignSpec, ResearchInitialGraph
 from proofgraph_research.models import ResearchCampaignLimits
 
-from proofgraph_cubic3dc.instances import (
-    FROZEN_INSTANCES,
-    FROZEN_MANIFEST,
-    graph_for_house_of_graphs_id,
-)
-from proofgraph_cubic3dc.models import (
-    EXACT_HOG_IDS,
-    EXACT_PROBLEM_ID,
-    EXACT_VERTEX_COUNT,
+from .problem import (
+    Cubic3DCProblemPackage,
+    default_cubic3dc_problem_package,
 )
 
 
@@ -72,6 +66,8 @@ _PLAN_FIELDS: Final[frozenset[str]] = frozenset(
         "finder_implementation_digest",
         "lean_implementation_digest",
         "model",
+        "manifest_payload_digest",
+        "problem_package_identity_digest",
         "repository_snapshot_digest",
         "schema_version",
         "skeptic_implementation_digest",
@@ -82,6 +78,9 @@ _PLAN_FIELDS: Final[frozenset[str]] = frozenset(
 _TOKEN = re.compile(r"\A[a-z][a-z0-9_.:/@+-]{0,127}\Z")
 _MODEL = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}\Z")
 _SEED_PRODUCER_PREFIX: Final[bytes] = b"proofgraph.cubic3dc.research.seed/1;"
+_DEFAULT_PROBLEM_PACKAGE: Final[Cubic3DCProblemPackage] = (
+    default_cubic3dc_problem_package()
+)
 
 
 def _fail(message: str) -> None:
@@ -109,6 +108,10 @@ class Cubic3DCCampaignPlan:
     finder_implementation_digest: str
     lean_implementation_digest: str
     skeptic_implementation_digest: str
+    manifest_payload_digest: str = _DEFAULT_PROBLEM_PACKAGE.manifest_payload_digest
+    problem_package_identity_digest: str = (
+        _DEFAULT_PROBLEM_PACKAGE.package_identity_digest
+    )
     experiment_id: str = CUBIC3DC_EXPERIMENT_ID
     schema_version: int = 1
 
@@ -123,6 +126,8 @@ class Cubic3DCCampaignPlan:
             _fail("campaign plan model is malformed")
         for value, label in (
             (self.repository_snapshot_digest, "repository snapshot"),
+            (self.manifest_payload_digest, "problem manifest"),
+            (self.problem_package_identity_digest, "problem package identity"),
             (self.codex_boundary_manifest_digest, "Codex boundary manifest"),
             (self.exploration_implementation_digest, "exploration implementation"),
             (self.finder_implementation_digest, "finder implementation"),
@@ -149,6 +154,10 @@ class Cubic3DCCampaignPlan:
             "finder_implementation_digest": self.finder_implementation_digest,
             "lean_implementation_digest": self.lean_implementation_digest,
             "model": self.model,
+            "manifest_payload_digest": self.manifest_payload_digest,
+            "problem_package_identity_digest": (
+                self.problem_package_identity_digest
+            ),
             "repository_snapshot_digest": self.repository_snapshot_digest,
             "schema_version": self.schema_version,
             "skeptic_implementation_digest": self.skeptic_implementation_digest,
@@ -187,6 +196,10 @@ class Cubic3DCCampaignPlan:
             result = cls(
                 classification=value["classification"],
                 model=value["model"],
+                manifest_payload_digest=value["manifest_payload_digest"],
+                problem_package_identity_digest=value[
+                    "problem_package_identity_digest"
+                ],
                 repository_snapshot_digest=value["repository_snapshot_digest"],
                 codex_boundary_manifest_digest=value[
                     "codex_boundary_manifest_digest"
@@ -226,6 +239,7 @@ class Cubic3DCSeed:
     instance_statements: Mapping[int, Artifact]
     instance_claims: Mapping[int, Claim]
     plan_payload: bytes
+    problem_package: Cubic3DCProblemPackage = _DEFAULT_PROBLEM_PACKAGE
 
     def __post_init__(self) -> None:
         if type(self.initial_graph) is not ResearchInitialGraph:
@@ -236,55 +250,69 @@ class Cubic3DCSeed:
             _fail("cubic 3DC seed root records have wrong type")
         if type(self.manifest_artifact) is not Artifact:
             _fail("cubic 3DC seed manifest artifact has wrong type")
-        if set(self.graph_artifacts) != set(EXACT_HOG_IDS):
+        if type(self.problem_package) is not Cubic3DCProblemPackage:
+            _fail("cubic 3DC seed problem package has wrong type")
+        self.problem_package.__post_init__()
+        expected_ids = set(self.problem_package.house_of_graphs_ids)
+        if set(self.graph_artifacts) != expected_ids:
             _fail("cubic 3DC seed graph artifact inventory changed")
-        if set(self.instance_statements) != set(EXACT_HOG_IDS):
+        if set(self.instance_statements) != expected_ids:
             _fail("cubic 3DC seed statement inventory changed")
-        if set(self.instance_claims) != set(EXACT_HOG_IDS):
+        if set(self.instance_claims) != expected_ids:
             _fail("cubic 3DC seed claim inventory changed")
         if type(self.plan_payload) is not bytes:
             _fail("cubic 3DC seed plan payload has wrong type")
 
 
-def _campaign_scope() -> ScopeRef:
+def _campaign_scope(problem_package: Cubic3DCProblemPackage) -> ScopeRef:
     return ScopeRef(
         domain_pack_and_version=CUBIC3DC_DOMAIN_PACK,
-        normalized_scope_digest=FROZEN_MANIFEST.payload_digest,
+        normalized_scope_digest=problem_package.manifest_payload_digest,
         scope_payload={
-            "house_of_graphs_ids": list(EXACT_HOG_IDS),
-            "problem_id": EXACT_PROBLEM_ID,
+            "house_of_graphs_ids": list(problem_package.house_of_graphs_ids),
+            "problem_id": problem_package.problem_id,
             "scope": "exact-frozen-campaign",
         },
     )
 
 
-def _instance_scope(house_of_graphs_id: int) -> ScopeRef:
-    graph = graph_for_house_of_graphs_id(house_of_graphs_id)
+def _instance_scope(
+    problem_package: Cubic3DCProblemPackage,
+    house_of_graphs_id: int,
+) -> ScopeRef:
+    graph = problem_package.graph_for_house_of_graphs_id(house_of_graphs_id)
     return ScopeRef(
         domain_pack_and_version=CUBIC3DC_DOMAIN_PACK,
         normalized_scope_digest=graph.payload_digest,
         scope_payload={
             "graph_payload_digest": graph.payload_digest,
             "house_of_graphs_id": house_of_graphs_id,
-            "problem_id": EXACT_PROBLEM_ID,
+            "problem_id": problem_package.problem_id,
             "scope": "exact-labeled-graph",
         },
     )
 
 
-def _root_statement_bytes() -> bytes:
-    first, second, third = EXACT_HOG_IDS
+def _root_statement_bytes(problem_package: Cubic3DCProblemPackage) -> bytes:
+    first, second, third = problem_package.house_of_graphs_ids
+    vertex_count = problem_package.graphs[0].vertex_count
     return (
-        f"For each frozen labeled order-{EXACT_VERTEX_COUNT} cubic graph "
+        f"For each frozen labeled order-{vertex_count} cubic graph "
         f"House of Graphs {first}, {second}, and {third}, there is an edge "
         "partition into a spanning tree, a "
         "2-regular subgraph, and a matching.\n"
     ).encode("utf-8")
 
 
-def _instance_statement_bytes(house_of_graphs_id: int) -> bytes:
+def _instance_statement_bytes(
+    problem_package: Cubic3DCProblemPackage,
+    house_of_graphs_id: int,
+) -> bytes:
+    vertex_count = problem_package.graph_for_house_of_graphs_id(
+        house_of_graphs_id
+    ).vertex_count
     return (
-        f"The exact frozen labeled order-{EXACT_VERTEX_COUNT} cubic graph "
+        f"The exact frozen labeled order-{vertex_count} cubic graph "
         f"House of Graphs {house_of_graphs_id} has a 3-decomposition: green "
         "spanning tree, red cycle union, and blue matching.\n"
     ).encode("utf-8")
@@ -327,6 +355,7 @@ def prepare_cubic3dc_seed(
     plan: Cubic3DCCampaignPlan,
     store: ContentAddressedStore,
     *,
+    problem_package: Cubic3DCProblemPackage | None = None,
     max_steps: int = 32,
     max_failures: int = 8,
     max_wall_time_ms: int = 24 * 60 * 60 * 1000,
@@ -339,19 +368,34 @@ def prepare_cubic3dc_seed(
     if not isinstance(store, ContentAddressedStore):
         _fail("cubic 3DC preparation requires a content-addressed store")
     plan.__post_init__()
+    package = (
+        _DEFAULT_PROBLEM_PACKAGE
+        if problem_package is None
+        else problem_package
+    )
+    if type(package) is not Cubic3DCProblemPackage:
+        _fail("cubic 3DC preparation requires an exact problem package")
+    package.__post_init__()
+    if (
+        plan.manifest_payload_digest != package.manifest_payload_digest
+        or plan.problem_package_identity_digest
+        != package.package_identity_digest
+    ):
+        _fail("cubic 3DC campaign plan names another problem package")
     plan_payload = plan.to_bytes()
-    manifest_payload = FROZEN_MANIFEST.to_bytes()
+    manifest_payload = package.manifest_payload
     payloads: dict[str, bytes] = {
         plan.payload_digest: plan_payload,
-        FROZEN_MANIFEST.payload_digest: manifest_payload,
+        package.manifest_payload_digest: manifest_payload,
     }
-    for house_of_graphs_id in EXACT_HOG_IDS:
-        graph = graph_for_house_of_graphs_id(house_of_graphs_id)
+    for house_of_graphs_id, graph in zip(
+        package.house_of_graphs_ids, package.graphs, strict=True
+    ):
         payloads[graph.payload_digest] = graph.to_bytes()
-    root_statement_payload = _root_statement_bytes()
+    root_statement_payload = _root_statement_bytes(package)
     payloads[sha256_digest(root_statement_payload)] = root_statement_payload
-    for house_of_graphs_id in EXACT_HOG_IDS:
-        payload = _instance_statement_bytes(house_of_graphs_id)
+    for house_of_graphs_id in package.house_of_graphs_ids:
+        payload = _instance_statement_bytes(package, house_of_graphs_id)
         payloads[sha256_digest(payload)] = payload
     for digest_value, payload in payloads.items():
         observed = store.put(payload)
@@ -361,9 +405,9 @@ def prepare_cubic3dc_seed(
     producer = sha256_digest(
         _SEED_PRODUCER_PREFIX + plan.payload_digest.encode("ascii")
     )
-    campaign_scope = _campaign_scope()
+    campaign_scope = _campaign_scope(package)
     manifest_artifact = _artifact(
-        payload_digest=FROZEN_MANIFEST.payload_digest,
+        payload_digest=package.manifest_payload_digest,
         kind=MANIFEST_ARTIFACT_KIND,
         plan=plan,
         scope=campaign_scope,
@@ -392,10 +436,11 @@ def prepare_cubic3dc_seed(
     graph_artifacts: dict[int, Artifact] = {}
     instance_statements: dict[int, Artifact] = {}
     instance_claims: dict[int, Claim] = {}
-    for instance in FROZEN_INSTANCES:
+    for instance, graph in zip(
+        package.manifest.instances, package.graphs, strict=True
+    ):
         house_of_graphs_id = instance.house_of_graphs_id
-        graph = graph_for_house_of_graphs_id(house_of_graphs_id)
-        scope = _instance_scope(house_of_graphs_id)
+        scope = _instance_scope(package, house_of_graphs_id)
         graph_artifact = _artifact(
             payload_digest=graph.payload_digest,
             kind=GRAPH_ARTIFACT_KIND,
@@ -407,7 +452,9 @@ def prepare_cubic3dc_seed(
             source="frozen-graph6-decoding",
             provenance={"house_of_graphs_id": house_of_graphs_id},
         )
-        statement_payload = _instance_statement_bytes(house_of_graphs_id)
+        statement_payload = _instance_statement_bytes(
+            package, house_of_graphs_id
+        )
         statement = _artifact(
             payload_digest=sha256_digest(statement_payload),
             kind=INSTANCE_STATEMENT_ARTIFACT_KIND,
@@ -487,6 +534,7 @@ def prepare_cubic3dc_seed(
         instance_statements=instance_statements,
         instance_claims=instance_claims,
         plan_payload=plan_payload,
+        problem_package=package,
     )
 
 

@@ -6,8 +6,10 @@ from pathlib import Path
 import shutil
 import stat
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.research import (
@@ -17,6 +19,7 @@ from proofgraph.research import (
     ResearchToolPolicy,
     ResearchWorker,
 )
+import proofgraph_research.codex_worker as codex_worker_module
 from proofgraph_research.codex_worker import (
     CODEX_BUBBLEWRAP_AUTH_MOUNT,
     CODEX_BUBBLEWRAP_FILESYSTEM_POLICY,
@@ -169,6 +172,30 @@ if scenario == "timeout":
     )
     Path("outputs/child.pid").write_text(str(child.pid), encoding="ascii")
     time.sleep(60)
+elif scenario == "live_progress":
+    print(json.dumps({"type": "thread.started", "thread_id": "fake-thread"}), flush=True)
+    print(json.dumps({"type": "turn.started"}), flush=True)
+    print(
+        json.dumps(
+            {
+                "type": "item.started",
+                "item": {"id": "command-1", "type": "command_execution"},
+            }
+        ),
+        flush=True,
+    )
+    time.sleep(1.2)
+    print(
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {"id": "command-1", "type": "command_execution"},
+            }
+        ),
+        flush=True,
+    )
+    print(json.dumps({"type": "turn.completed"}), flush=True)
+    write_manifest()
 elif scenario == "stdout_cap":
     os.write(sys.stdout.fileno(), b"x" * (1024 * 1024))
     time.sleep(60)
@@ -472,6 +499,149 @@ class CodexWorkerTests(unittest.TestCase):
         self.assertEqual(result.telemetry.network_requests, 0)
         self.assertEqual(result.telemetry.input_tokens, 17)
         self.assertIsNone(result.scratch_directory)
+
+    def test_progress_callback_reports_live_events_without_affecting_result(self) -> None:
+        progress = []
+        worker = CodexCliResearchWorker(
+            self.config(max_wall_time_ms=3_000),
+            environment={},
+            progress_sink=progress.append,
+        )
+
+        result = worker.run(self.envelope("live_progress"), self.inputs)
+
+        deadline = time.monotonic() + 2
+        while (not progress or progress[-1].phase != "finished") and (
+            time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+
+        self.assertTrue(result.succeeded, result.telemetry)
+        self.assertEqual(progress[0].phase, "preparing")
+        self.assertEqual(progress[-1].phase, "finished")
+        self.assertEqual(
+            tuple(item.sequence for item in progress),
+            tuple(range(1, len(progress) + 1)),
+        )
+        live = [item for item in progress if item.phase == "model_running"]
+        self.assertTrue(live)
+        self.assertTrue(any(item.event_count >= 3 for item in live))
+        self.assertTrue(any(item.tool_calls == 1 for item in live))
+        self.assertTrue(
+            any(item.active_tool_types == ("command_execution",) for item in live)
+        )
+        self.assertEqual(progress[-1].event_count, result.telemetry.event_count)
+        self.assertEqual(progress[-1].tool_calls, result.telemetry.tool_calls)
+        self.assertFalse(any(item.authority for item in progress))
+
+        def broken_sink(_item):  # type: ignore[no-untyped-def]
+            raise RuntimeError("observer unavailable")
+
+        unaffected = CodexCliResearchWorker(
+            self.config(), environment={}, progress_sink=broken_sink
+        ).run(self.envelope("success"), self.inputs)
+        self.assertTrue(unaffected.succeeded, unaffected.telemetry)
+
+    def test_blocking_progress_sink_cannot_block_worker_execution(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        result_box = []
+        failure_box = []
+
+        def blocking_sink(_item):  # type: ignore[no-untyped-def]
+            entered.set()
+            release.wait(10)
+
+        worker = CodexCliResearchWorker(
+            self.config(),
+            environment={},
+            progress_sink=blocking_sink,
+        )
+
+        def execute() -> None:
+            try:
+                result_box.append(worker.run(self.envelope("success"), self.inputs))
+            except BaseException as exc:
+                failure_box.append(exc)
+            finally:
+                finished.set()
+
+        run_thread = threading.Thread(target=execute, daemon=True)
+        run_thread.start()
+        self.assertTrue(entered.wait(2), "progress daemon did not invoke the sink")
+        completed_while_sink_blocked = finished.wait(2)
+        release.set()
+        run_thread.join(timeout=10)
+
+        self.assertTrue(
+            completed_while_sink_blocked,
+            "observational progress callback blocked worker execution",
+        )
+        self.assertFalse(run_thread.is_alive())
+        self.assertEqual(failure_box, [])
+        self.assertEqual(len(result_box), 1)
+        self.assertTrue(result_box[0].succeeded, result_box[0].telemetry)
+
+    def test_no_progress_sink_does_no_live_event_observation_work(self) -> None:
+        worker = CodexCliResearchWorker(self.config(), environment={})
+
+        with mock.patch.object(
+            codex_worker_module,
+            "_LiveEventProgress",
+            side_effect=AssertionError("disabled progress constructed its live parser"),
+        ):
+            result = worker.run(self.envelope("success"), self.inputs)
+
+        self.assertTrue(result.succeeded, result.telemetry)
+
+    def test_blocking_live_event_parser_cannot_block_worker_execution(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        result_box = []
+        failure_box = []
+        original_feed = codex_worker_module._LiveEventProgress.feed
+
+        def blocking_feed(parser, chunk):  # type: ignore[no-untyped-def]
+            entered.set()
+            release.wait(10)
+            return original_feed(parser, chunk)
+
+        worker = CodexCliResearchWorker(
+            self.config(),
+            environment={},
+            progress_sink=lambda _item: None,
+        )
+
+        def execute() -> None:
+            try:
+                result_box.append(worker.run(self.envelope("success"), self.inputs))
+            except BaseException as exc:
+                failure_box.append(exc)
+            finally:
+                finished.set()
+
+        with mock.patch.object(
+            codex_worker_module._LiveEventProgress,
+            "feed",
+            blocking_feed,
+        ):
+            run_thread = threading.Thread(target=execute, daemon=True)
+            run_thread.start()
+            self.assertTrue(entered.wait(2), "live parser daemon saw no stdout")
+            completed_while_parser_blocked = finished.wait(2)
+            release.set()
+            run_thread.join(timeout=10)
+
+        self.assertTrue(
+            completed_while_parser_blocked,
+            "observational live JSON parsing blocked worker execution",
+        )
+        self.assertFalse(run_thread.is_alive())
+        self.assertEqual(failure_box, [])
+        self.assertEqual(len(result_box), 1)
+        self.assertTrue(result_box[0].succeeded, result_box[0].telemetry)
 
     def test_manifest_path_contract_is_explicitly_output_root_relative(self) -> None:
         result = self.run_scenario("success")

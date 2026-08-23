@@ -329,6 +329,18 @@ select:focus-visible,
   text-align: left;
 }
 
+.status-link[data-activity-state="active"] {
+  color: var(--mint-bright);
+}
+
+.status-link[data-activity-state="finishing"] {
+  color: var(--blue);
+}
+
+.status-link[data-activity-state="stale"] {
+  color: #f4ca84;
+}
+
 .badge,
 .count-pill {
   display: inline-flex;

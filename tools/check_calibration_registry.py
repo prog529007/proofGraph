@@ -825,7 +825,14 @@ def check_calibration_registry(
             context = locker_context.get(adapter.locker_module)
             if context is None:
                 locker = importlib.import_module(adapter.locker_module)
-                locker = importlib.reload(locker)
+                # The CLI enters through a fresh ``-B`` process, while API
+                # callers may already hold public classes and helpers from a
+                # locker module.  Reloading in place replaces those classes
+                # but leaves existing function objects bound to the mutated
+                # module globals, splitting exception/type identity across
+                # the process.  The source digest was checked above before
+                # this import; an in-process reload is not an isolation
+                # boundary and must not mutate unrelated callers.
                 context = (locker, _locker_result(locker, repository))
                 locker_context[adapter.locker_module] = context
             locker, locker_failures = context

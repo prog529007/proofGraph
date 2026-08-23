@@ -1,7 +1,8 @@
-"""Narrow Lean proof boundary for the exact order-44 batch-2 cubic 3DC POC.
+"""Narrow Lean proof boundary for an ordered three-instance cubic 3DC package.
 
-The module deliberately serves only the three frozen batch-2 House of Graphs
-instances named by ``EXACT_HOG_IDS``.
+The public defaults preserve the frozen batch-2 surface, while every execution
+is bound to an explicit package and generated directly from its canonical graph
+bytes.
 It turns an already doubly checked edge-colour certificate into a deterministic
 Lean module, executes that module in the existing sealed Lean sandbox, and
 chains the three checked leaf receipts into one aggregate assembly build.
@@ -31,11 +32,7 @@ from proofgraph_graphs.wire import decode_canonical_object, require_exact_keys
 from proofgraph_cubic3dc.independent import (
     verify_three_decomposition_independent,
 )
-from proofgraph_cubic3dc.instances import graph_for_house_of_graphs_id
-from proofgraph_cubic3dc.models import (
-    EXACT_HOG_IDS,
-    ThreeDecompositionCertificate,
-)
+from proofgraph_cubic3dc.models import ThreeDecompositionCertificate
 from proofgraph_cubic3dc.predicates import verify_three_decomposition
 from proofgraph_spider_research import end_to_end_lean as _sealed
 from proofgraph_spider_research.end_to_end_wire import (
@@ -43,10 +40,19 @@ from proofgraph_spider_research.end_to_end_wire import (
     LeanGoal,
     lean_command_digest,
 )
+from .problem import (
+    Cubic3DCProblemPackage,
+    default_cubic3dc_problem_package,
+)
 
 
 class Cubic3DCLeanBoundaryError(ValueError):
     """An exact cubic 3DC Lean source, goal, receipt, or replay is invalid."""
+
+
+_DEFAULT_PROBLEM_PACKAGE: Final[Cubic3DCProblemPackage] = (
+    default_cubic3dc_problem_package()
+)
 
 
 CUBIC3DC_LEAN_PROFILE: Final[str] = (
@@ -87,14 +93,14 @@ CUBIC3DC_CERTIFICATE_MAX_REC_DEPTH: Final[int] = 10_000
 
 CUBIC3DC_LEAF_MODULES: Final[tuple[str, ...]] = tuple(
     f"ProofGraphSpiderUniversal.Hog{house_of_graphs_id}"
-    for house_of_graphs_id in EXACT_HOG_IDS
+    for house_of_graphs_id in _DEFAULT_PROBLEM_PACKAGE.house_of_graphs_ids
 )
 CUBIC3DC_LEAF_PATHS: Final[tuple[str, ...]] = tuple(
     module.replace(".", "/") + ".lean" for module in CUBIC3DC_LEAF_MODULES
 )
 CUBIC3DC_LEAF_THEOREMS: Final[tuple[str, ...]] = tuple(
     f"ProofGraphCubic3DC.Experiment.hog{house_of_graphs_id}_hasThreeDecomposition"
-    for house_of_graphs_id in EXACT_HOG_IDS
+    for house_of_graphs_id in _DEFAULT_PROBLEM_PACKAGE.house_of_graphs_ids
 )
 CUBIC3DC_ASSEMBLY_MODULE: Final[str] = (
     "ProofGraphSpiderUniversal.ExactHog44Batch2Assembly"
@@ -133,7 +139,7 @@ _BASE_MANIFEST: Final[bytes] = canonical_json_bytes(
         "version": "1.2.0",
     }
 )
-_BASE_ROOT: Final[bytes] = b"import ProofGraphCubic3DC.ExactInstances\n"
+_BASE_ROOT: Final[bytes] = b"import ProofGraphCubic3DC.Checker\n"
 
 
 def _fail(message: str) -> None:
@@ -155,6 +161,16 @@ def _optional_digest(value: object, *, label: str) -> str | None:
     if value is None:
         return None
     return _digest(value, label=label)
+
+
+def _problem_package(
+    value: Cubic3DCProblemPackage | None = None,
+) -> Cubic3DCProblemPackage:
+    selected = _DEFAULT_PROBLEM_PACKAGE if value is None else value
+    if type(selected) is not Cubic3DCProblemPackage:
+        _fail("cubic Lean boundary requires an exact problem package")
+    selected.__post_init__()
+    return selected
 
 
 def _digest_tuple(
@@ -218,41 +234,116 @@ def _wire_constants(record_type: str) -> dict[str, object]:
     }
 
 
-def _leaf_index(house_of_graphs_id: int) -> int:
+def _leaf_index(
+    house_of_graphs_id: int,
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> int:
     if type(house_of_graphs_id) is not int:
         _fail("House of Graphs id must be an exact integer")
     try:
-        return EXACT_HOG_IDS.index(house_of_graphs_id)
+        return _problem_package(problem_package).house_of_graphs_ids.index(
+            house_of_graphs_id
+        )
     except ValueError as exc:
         raise Cubic3DCLeanBoundaryError(
             "House of Graphs id is outside the exact Lean campaign"
         ) from exc
 
 
-def leaf_module_name(house_of_graphs_id: int) -> str:
-    return CUBIC3DC_LEAF_MODULES[_leaf_index(house_of_graphs_id)]
+def _package_token(problem_package: Cubic3DCProblemPackage) -> str:
+    return problem_package.manifest_payload_digest.removeprefix("sha256:")[:16]
 
 
-def leaf_source_path(house_of_graphs_id: int) -> str:
-    return CUBIC3DC_LEAF_PATHS[_leaf_index(house_of_graphs_id)]
+def _is_default_package(problem_package: Cubic3DCProblemPackage) -> bool:
+    return (
+        problem_package.package_identity_digest
+        == _DEFAULT_PROBLEM_PACKAGE.package_identity_digest
+    )
 
 
-def leaf_theorem_name(house_of_graphs_id: int) -> str:
-    return CUBIC3DC_LEAF_THEOREMS[_leaf_index(house_of_graphs_id)]
+def _graph_definition_name(
+    house_of_graphs_id: int,
+    problem_package: Cubic3DCProblemPackage,
+) -> str:
+    _leaf_index(house_of_graphs_id, problem_package)
+    if _is_default_package(problem_package):
+        return f"hog{house_of_graphs_id}"
+    return f"package{_package_token(problem_package)}Hog{house_of_graphs_id}"
 
 
-def _leaf_expected_type(house_of_graphs_id: int) -> str:
-    _leaf_index(house_of_graphs_id)
+def leaf_module_name(
+    house_of_graphs_id: int,
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> str:
+    package = _problem_package(problem_package)
+    _leaf_index(house_of_graphs_id, package)
+    if _is_default_package(package):
+        return f"ProofGraphSpiderUniversal.Hog{house_of_graphs_id}"
+    return (
+        "ProofGraphSpiderUniversal.Package"
+        f"{_package_token(package)}.Hog{house_of_graphs_id}"
+    )
+
+
+def leaf_source_path(
+    house_of_graphs_id: int,
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> str:
+    return leaf_module_name(house_of_graphs_id, problem_package).replace(
+        ".", "/"
+    ) + ".lean"
+
+
+def leaf_theorem_name(
+    house_of_graphs_id: int,
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> str:
+    package = _problem_package(problem_package)
+    short = _graph_definition_name(house_of_graphs_id, package)
+    return f"ProofGraphCubic3DC.Experiment.{short}_hasThreeDecomposition"
+
+
+def _leaf_expected_type(
+    house_of_graphs_id: int,
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> str:
+    package = _problem_package(problem_package)
+    short = _graph_definition_name(house_of_graphs_id, package)
     return (
         "ProofGraphCubic3DC.HasThreeDecomposition "
-        f"ProofGraphCubic3DC.hog{house_of_graphs_id}"
+        f"ProofGraphCubic3DC.Experiment.{short}"
     )
 
 
 CUBIC3DC_ASSEMBLY_EXPECTED_TYPE: Final[str] = " ∧ ".join(
     _leaf_expected_type(house_of_graphs_id)
-    for house_of_graphs_id in EXACT_HOG_IDS
+    for house_of_graphs_id in _DEFAULT_PROBLEM_PACKAGE.house_of_graphs_ids
 )
+
+
+def _assembly_module_name(problem_package: Cubic3DCProblemPackage) -> str:
+    if _is_default_package(problem_package):
+        return CUBIC3DC_ASSEMBLY_MODULE
+    return (
+        "ProofGraphSpiderUniversal.Package"
+        f"{_package_token(problem_package)}.Assembly"
+    )
+
+
+def _assembly_theorem_name(problem_package: Cubic3DCProblemPackage) -> str:
+    if _is_default_package(problem_package):
+        return CUBIC3DC_ASSEMBLY_THEOREM
+    return (
+        "ProofGraphCubic3DC.Experiment.package"
+        f"{_package_token(problem_package)}_hasThreeDecompositions"
+    )
+
+
+def _assembly_expected_type(problem_package: Cubic3DCProblemPackage) -> str:
+    return " ∧ ".join(
+        _leaf_expected_type(item, problem_package)
+        for item in problem_package.house_of_graphs_ids
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,13 +410,16 @@ def _lean_list(items: tuple[str, ...], *, per_line: int = 6) -> str:
 def render_leaf_source(
     house_of_graphs_id: int,
     certificate: ThreeDecompositionCertificate,
+    *,
+    problem_package: Cubic3DCProblemPackage | None = None,
 ) -> bytes:
-    """Render the sole accepted exact Lean leaf source for one frozen graph."""
+    """Render one exact Lean leaf from package-owned canonical graph bytes."""
 
-    _leaf_index(house_of_graphs_id)
+    package = _problem_package(problem_package)
+    _leaf_index(house_of_graphs_id, package)
     if type(certificate) is not ThreeDecompositionCertificate:
         _fail("leaf rendering requires an exact certificate")
-    graph = graph_for_house_of_graphs_id(house_of_graphs_id)
+    graph = package.graph_for_house_of_graphs_id(house_of_graphs_id)
     witness = derive_ranked_green_witness(graph, certificate)
     colors = {
         "G": "EdgeColor.green",
@@ -341,10 +435,18 @@ def render_leaf_source(
     rendered_ranks = _lean_list(
         tuple(str(value) for value in witness.ranks), per_line=10
     )
-    short = f"hog{house_of_graphs_id}"
-    return f"""import ProofGraphCubic3DC.ExactInstances
+    rendered_edges = _lean_list(
+        tuple(f"⟨{left}, {right}⟩" for left, right in graph.edges),
+        per_line=5,
+    )
+    short = _graph_definition_name(house_of_graphs_id, package)
+    return f"""import ProofGraphCubic3DC.Checker
 
 namespace ProofGraphCubic3DC.Experiment
+
+def {short} : ExactGraph where
+  vertexCount := {graph.vertex_count}
+  edges := {rendered_edges}
 
 def {short}Certificate : ThreeDecompositionCertificate where
   colors := {rendered_colors}
@@ -364,21 +466,29 @@ end ProofGraphCubic3DC.Experiment
 """.encode("utf-8")
 
 
-def render_assembly_source() -> bytes:
+def render_assembly_source(
+    *, problem_package: Cubic3DCProblemPackage | None = None
+) -> bytes:
     """Render the aggregate theorem importing exactly the three leaf modules."""
 
-    if len(EXACT_HOG_IDS) != 3:
+    package = _problem_package(problem_package)
+    if len(package.house_of_graphs_ids) != 3:
         _fail("assembly rendering requires the exact three-leaf campaign")
-    imports = "\n".join(f"import {module}" for module in CUBIC3DC_LEAF_MODULES)
+    imports = "\n".join(
+        f"import {leaf_module_name(item, package)}"
+        for item in package.house_of_graphs_ids
+    )
     claims = " ∧\n    ".join(
-        f"HasThreeDecomposition hog{house_of_graphs_id}"
-        for house_of_graphs_id in EXACT_HOG_IDS
+        "HasThreeDecomposition "
+        f"{_graph_definition_name(house_of_graphs_id, package)}"
+        for house_of_graphs_id in package.house_of_graphs_ids
     )
     theorem_refs = ",\n    ".join(
-        f"hog{house_of_graphs_id}_hasThreeDecomposition"
-        for house_of_graphs_id in EXACT_HOG_IDS
+        _graph_definition_name(house_of_graphs_id, package)
+        + "_hasThreeDecomposition"
+        for house_of_graphs_id in package.house_of_graphs_ids
     )
-    theorem_name = CUBIC3DC_ASSEMBLY_THEOREM.rsplit(".", maxsplit=1)[1]
+    theorem_name = _assembly_theorem_name(package).rsplit(".", maxsplit=1)[1]
     return f"""{imports}
 
 namespace ProofGraphCubic3DC.Experiment
@@ -451,6 +561,7 @@ class Cubic3DCLeanGoal:
             "house_of_graphs_id",
             "module_name",
             "profile",
+            "problem_package_identity_digest",
             "schema_version",
             "source_archive_payload_digest",
             "source_path",
@@ -479,6 +590,9 @@ class Cubic3DCLeanGoal:
     source_archive_payload_digest: str
     base_project_payload_digest: str
     toolchain_digest: str
+    problem_package_identity_digest: str = (
+        _DEFAULT_PROBLEM_PACKAGE.package_identity_digest
+    )
     support_source_paths: tuple[str, ...] = ()
     support_source_payload_digests: tuple[str, ...] = ()
     support_goal_payload_digests: tuple[str, ...] = ()
@@ -494,6 +608,7 @@ class Cubic3DCLeanGoal:
             "source_archive_payload_digest",
             "base_project_payload_digest",
             "toolchain_digest",
+            "problem_package_identity_digest",
         ):
             _digest(getattr(self, field_name), label=f"Cubic3DCLeanGoal.{field_name}")
         _optional_digest(
@@ -504,25 +619,25 @@ class Cubic3DCLeanGoal:
             CUBIC3DC_LEAN_COMMAND
         ):
             _fail("cubic Lean goal names another installed toolchain")
+        if any(
+            type(item) is not str or not item
+            for item in (
+                self.module_name,
+                self.theorem_name,
+                self.expected_rendered_type,
+                self.source_path,
+            )
+        ):
+            _fail("cubic Lean goal surface must be nonempty text")
+        if self.source_path != self.module_name.replace(".", "/") + ".lean":
+            _fail("cubic Lean goal source path differs from its module")
 
         if self.goal_kind == CUBIC3DC_LEAF_GOAL_KIND:
             if self.house_of_graphs_id is None:
                 _fail("leaf Lean goal requires a House of Graphs id")
             house_of_graphs_id = self.house_of_graphs_id
-            _leaf_index(house_of_graphs_id)
-            expected = (
-                leaf_module_name(house_of_graphs_id),
-                leaf_theorem_name(house_of_graphs_id),
-                _leaf_expected_type(house_of_graphs_id),
-                leaf_source_path(house_of_graphs_id),
-            )
-            if (
-                self.module_name,
-                self.theorem_name,
-                self.expected_rendered_type,
-                self.source_path,
-            ) != expected:
-                _fail("leaf Lean goal surface differs from its exact graph")
+            if type(house_of_graphs_id) is not int or house_of_graphs_id <= 0:
+                _fail("leaf Lean goal House of Graphs id is invalid")
             if self.certificate_payload_digest is None:
                 _fail("leaf Lean goal requires its certificate digest")
             if any(
@@ -541,19 +656,11 @@ class Cubic3DCLeanGoal:
             if self.certificate_payload_digest is not None:
                 _fail("assembly Lean goal has no certificate payload")
             if (
-                self.module_name,
-                self.theorem_name,
-                self.expected_rendered_type,
-                self.source_path,
-            ) != (
-                CUBIC3DC_ASSEMBLY_MODULE,
-                CUBIC3DC_ASSEMBLY_THEOREM,
-                CUBIC3DC_ASSEMBLY_EXPECTED_TYPE,
-                CUBIC3DC_ASSEMBLY_PATH,
+                type(self.support_source_paths) is not tuple
+                or len(self.support_source_paths) != 3
+                or any(type(item) is not str or not item for item in self.support_source_paths)
             ):
-                _fail("assembly Lean goal surface changed")
-            if self.support_source_paths != CUBIC3DC_LEAF_PATHS:
-                _fail("assembly Lean supports are not the exact ordered leaves")
+                _fail("assembly Lean supports must be three source paths")
             for field_name in (
                 "support_source_payload_digests",
                 "support_goal_payload_digests",
@@ -585,6 +692,9 @@ class Cubic3DCLeanGoal:
             "goal_kind": self.goal_kind,
             "house_of_graphs_id": self.house_of_graphs_id,
             "module_name": self.module_name,
+            "problem_package_identity_digest": (
+                self.problem_package_identity_digest
+            ),
             "source_archive_payload_digest": self.source_archive_payload_digest,
             "source_path": self.source_path,
             "support_goal_payload_digests": list(self.support_goal_payload_digests),
@@ -628,6 +738,9 @@ class Cubic3DCLeanGoal:
             house_of_graphs_id=value["house_of_graphs_id"],
             task_claim_digest=value["task_claim_digest"],
             module_name=value["module_name"],
+            problem_package_identity_digest=value[
+                "problem_package_identity_digest"
+            ],
             theorem_name=value["theorem_name"],
             expected_rendered_type=value["expected_rendered_type"],
             source_path=value["source_path"],
@@ -888,6 +1001,7 @@ class Cubic3DCCheckedLeafReceipt:
             "house_of_graphs_id",
             "observation_payload_digest",
             "profile",
+            "problem_package_identity_digest",
             "schema_version",
             "source_path",
             "source_payload_digest",
@@ -904,17 +1018,22 @@ class Cubic3DCCheckedLeafReceipt:
     observation_payload_digest: str
     base_project_payload_digest: str
     toolchain_digest: str
+    problem_package_identity_digest: str = (
+        _DEFAULT_PROBLEM_PACKAGE.package_identity_digest
+    )
 
     def __post_init__(self) -> None:
-        _leaf_index(self.house_of_graphs_id)
-        if self.source_path != leaf_source_path(self.house_of_graphs_id):
-            _fail("checked leaf receipt source path changed")
+        if type(self.house_of_graphs_id) is not int or self.house_of_graphs_id <= 0:
+            _fail("checked leaf receipt graph id is invalid")
+        if type(self.source_path) is not str or not self.source_path:
+            _fail("checked leaf receipt source path is invalid")
         for field_name in (
             "source_payload_digest",
             "goal_payload_digest",
             "observation_payload_digest",
             "base_project_payload_digest",
             "toolchain_digest",
+            "problem_package_identity_digest",
         ):
             _digest(
                 getattr(self, field_name),
@@ -944,6 +1063,8 @@ class Cubic3DCCheckedLeafReceipt:
             or goal.base_project_payload_digest
             != self.base_project_payload_digest
             or goal.toolchain_digest != self.toolchain_digest
+            or goal.problem_package_identity_digest
+            != self.problem_package_identity_digest
             or observation.result != "pass"
             or observation.raw_exit_status != "succeeded"
             or observation.raw_exit_code != 0
@@ -970,6 +1091,9 @@ class Cubic3DCCheckedLeafReceipt:
             observation_payload_digest=observation.payload_digest,
             base_project_payload_digest=goal.base_project_payload_digest,
             toolchain_digest=goal.toolchain_digest,
+            problem_package_identity_digest=(
+                goal.problem_package_identity_digest
+            ),
         )
         result.require_for(goal, observation)
         return result
@@ -982,6 +1106,9 @@ class Cubic3DCCheckedLeafReceipt:
             "goal_payload_digest": self.goal_payload_digest,
             "house_of_graphs_id": self.house_of_graphs_id,
             "observation_payload_digest": self.observation_payload_digest,
+            "problem_package_identity_digest": (
+                self.problem_package_identity_digest
+            ),
             "source_path": self.source_path,
             "source_payload_digest": self.source_payload_digest,
             "toolchain_digest": self.toolchain_digest,
@@ -1010,6 +1137,9 @@ class Cubic3DCCheckedLeafReceipt:
             source_payload_digest=value["source_payload_digest"],
             goal_payload_digest=value["goal_payload_digest"],
             observation_payload_digest=value["observation_payload_digest"],
+            problem_package_identity_digest=value[
+                "problem_package_identity_digest"
+            ],
             base_project_payload_digest=value["base_project_payload_digest"],
             toolchain_digest=value["toolchain_digest"],
         )
@@ -1056,6 +1186,53 @@ def _source_mapping(
     }
 
 
+def _require_goal_for_package(
+    goal: Cubic3DCLeanGoal,
+    problem_package: Cubic3DCProblemPackage,
+) -> None:
+    goal.__post_init__()
+    if (
+        goal.problem_package_identity_digest
+        != problem_package.package_identity_digest
+    ):
+        _fail("cubic Lean goal is bound to another problem package")
+    if goal.goal_kind == CUBIC3DC_LEAF_GOAL_KIND:
+        assert goal.house_of_graphs_id is not None
+        item = goal.house_of_graphs_id
+        expected = (
+            leaf_module_name(item, problem_package),
+            leaf_theorem_name(item, problem_package),
+            _leaf_expected_type(item, problem_package),
+            leaf_source_path(item, problem_package),
+        )
+        if (
+            goal.module_name,
+            goal.theorem_name,
+            goal.expected_rendered_type,
+            goal.source_path,
+        ) != expected:
+            _fail("leaf Lean goal surface differs from its package graph")
+        return
+    expected_paths = tuple(
+        leaf_source_path(item, problem_package)
+        for item in problem_package.house_of_graphs_ids
+    )
+    if (
+        goal.module_name,
+        goal.theorem_name,
+        goal.expected_rendered_type,
+        goal.source_path,
+        goal.support_source_paths,
+    ) != (
+        _assembly_module_name(problem_package),
+        _assembly_theorem_name(problem_package),
+        _assembly_expected_type(problem_package),
+        _assembly_module_name(problem_package).replace(".", "/") + ".lean",
+        expected_paths,
+    ):
+        _fail("assembly Lean goal surface differs from its problem package")
+
+
 def prepare_leaf_lean_goal(
     store: ContentAddressedStore,
     *,
@@ -1063,26 +1240,34 @@ def prepare_leaf_lean_goal(
     task_claim_digest: str,
     house_of_graphs_id: int,
     certificate: ThreeDecompositionCertificate,
+    problem_package: Cubic3DCProblemPackage | None = None,
 ) -> Cubic3DCLeanGoal:
     """Retain one deterministic certificate/source/archive/goal bundle in CAS."""
 
     if not isinstance(store, ContentAddressedStore):
         _fail("leaf Lean preparation requires a content-addressed store")
+    package = _problem_package(problem_package)
     base = store.get(_digest(base_project_payload_digest, label="Lean base project"))
     _sealed._read_lean_project_archive(base)
     _digest(task_claim_digest, label="leaf task claim")
-    source = render_leaf_source(house_of_graphs_id, certificate)
+    source = render_leaf_source(
+        house_of_graphs_id,
+        certificate,
+        problem_package=package,
+    )
     certificate_digest = store.put(certificate.to_bytes())
     source_digest = store.put(source)
-    module = leaf_module_name(house_of_graphs_id)
+    module = leaf_module_name(house_of_graphs_id, package)
     provisional = Cubic3DCLeanGoal(
         goal_kind=CUBIC3DC_LEAF_GOAL_KIND,
         house_of_graphs_id=house_of_graphs_id,
         task_claim_digest=task_claim_digest,
         module_name=module,
-        theorem_name=leaf_theorem_name(house_of_graphs_id),
-        expected_rendered_type=_leaf_expected_type(house_of_graphs_id),
-        source_path=leaf_source_path(house_of_graphs_id),
+        theorem_name=leaf_theorem_name(house_of_graphs_id, package),
+        expected_rendered_type=_leaf_expected_type(
+            house_of_graphs_id, package
+        ),
+        source_path=leaf_source_path(house_of_graphs_id, package),
         candidate_source_payload_digest=source_digest,
         certificate_payload_digest=certificate_digest,
         source_archive_payload_digest=sha256_digest(b"provisional"),
@@ -1090,6 +1275,7 @@ def prepare_leaf_lean_goal(
         toolchain_digest=_sealed.resolved_lean_toolchain_digest(
             CUBIC3DC_LEAN_COMMAND
         ),
+        problem_package_identity_digest=package.package_identity_digest,
     )
     archive = _sealed.build_lean_source_archive(
         _source_mapping(provisional, source, ())
@@ -1108,6 +1294,9 @@ def prepare_leaf_lean_goal(
         source_archive_payload_digest=archive_digest,
         base_project_payload_digest=provisional.base_project_payload_digest,
         toolchain_digest=provisional.toolchain_digest,
+        problem_package_identity_digest=(
+            provisional.problem_package_identity_digest
+        ),
     )
     store.put(goal.to_bytes())
     return goal
@@ -1116,6 +1305,7 @@ def prepare_leaf_lean_goal(
 def _load_checked_leaf_chain(
     store: ContentAddressedStore,
     receipt_digests: tuple[str, ...],
+    problem_package: Cubic3DCProblemPackage,
 ) -> tuple[
     tuple[Cubic3DCCheckedLeafReceipt, ...],
     tuple[Cubic3DCLeanGoal, ...],
@@ -1130,7 +1320,7 @@ def _load_checked_leaf_chain(
     goals: list[Cubic3DCLeanGoal] = []
     observations: list[Cubic3DCLeanObservation] = []
     for expected_id, receipt_digest in zip(
-        EXACT_HOG_IDS, receipt_digests, strict=True
+        problem_package.house_of_graphs_ids, receipt_digests, strict=True
     ):
         receipt = Cubic3DCCheckedLeafReceipt.from_bytes(store.get(receipt_digest))
         if receipt.payload_digest != receipt_digest:
@@ -1140,7 +1330,11 @@ def _load_checked_leaf_chain(
             store.get(receipt.observation_payload_digest)
         )
         receipt.require_for(goal, observation)
-        if receipt.house_of_graphs_id != expected_id:
+        if (
+            receipt.house_of_graphs_id != expected_id
+            or goal.problem_package_identity_digest
+            != problem_package.package_identity_digest
+        ):
             _fail("assembly receipt order differs from the exact HoG order")
         receipts.append(receipt)
         goals.append(goal)
@@ -1157,34 +1351,40 @@ def prepare_assembly_lean_goal(
     *,
     task_claim_digest: str,
     checked_leaf_receipt_payload_digests: tuple[str, ...],
+    problem_package: Cubic3DCProblemPackage | None = None,
 ) -> Cubic3DCLeanGoal:
     """Build the aggregate goal from the exact ordered checked leaf receipts."""
 
     if not isinstance(store, ContentAddressedStore):
         _fail("assembly Lean preparation requires a content-addressed store")
+    package = _problem_package(problem_package)
     _digest(task_claim_digest, label="assembly task claim")
     receipts, goals, observations = _load_checked_leaf_chain(
-        store, checked_leaf_receipt_payload_digests
+        store, checked_leaf_receipt_payload_digests, package
     )
     base_digest = receipts[0].base_project_payload_digest
     source_digests = tuple(item.source_payload_digest for item in receipts)
     supports = tuple(store.get(digest) for digest in source_digests)
-    source = render_assembly_source()
+    source = render_assembly_source(problem_package=package)
     source_digest = store.put(source)
     provisional = Cubic3DCLeanGoal(
         goal_kind=CUBIC3DC_ASSEMBLY_GOAL_KIND,
         house_of_graphs_id=None,
         task_claim_digest=task_claim_digest,
-        module_name=CUBIC3DC_ASSEMBLY_MODULE,
-        theorem_name=CUBIC3DC_ASSEMBLY_THEOREM,
-        expected_rendered_type=CUBIC3DC_ASSEMBLY_EXPECTED_TYPE,
-        source_path=CUBIC3DC_ASSEMBLY_PATH,
+        module_name=_assembly_module_name(package),
+        theorem_name=_assembly_theorem_name(package),
+        expected_rendered_type=_assembly_expected_type(package),
+        source_path=_assembly_module_name(package).replace(".", "/") + ".lean",
         candidate_source_payload_digest=source_digest,
         certificate_payload_digest=None,
         source_archive_payload_digest=sha256_digest(b"provisional"),
         base_project_payload_digest=base_digest,
         toolchain_digest=receipts[0].toolchain_digest,
-        support_source_paths=CUBIC3DC_LEAF_PATHS,
+        problem_package_identity_digest=package.package_identity_digest,
+        support_source_paths=tuple(
+            leaf_source_path(item, package)
+            for item in package.house_of_graphs_ids
+        ),
         support_source_payload_digests=source_digests,
         support_goal_payload_digests=tuple(item.payload_digest for item in goals),
         support_observation_payload_digests=tuple(
@@ -1209,6 +1409,9 @@ def prepare_assembly_lean_goal(
         source_archive_payload_digest=archive_digest,
         base_project_payload_digest=provisional.base_project_payload_digest,
         toolchain_digest=provisional.toolchain_digest,
+        problem_package_identity_digest=(
+            provisional.problem_package_identity_digest
+        ),
         support_source_paths=provisional.support_source_paths,
         support_source_payload_digests=provisional.support_source_payload_digests,
         support_goal_payload_digests=provisional.support_goal_payload_digests,
@@ -1224,8 +1427,9 @@ def prepare_assembly_lean_goal(
 def _resolve_exact_sources(
     store: ContentAddressedStore,
     goal: Cubic3DCLeanGoal,
+    problem_package: Cubic3DCProblemPackage,
 ) -> tuple[bytes, tuple[_sealed._ArchiveEntry, ...]]:
-    goal.__post_init__()
+    _require_goal_for_package(goal, problem_package)
     base = store.get(goal.base_project_payload_digest)
     _sealed._read_lean_project_archive(base)
     candidate = store.get(goal.candidate_source_payload_digest)
@@ -1236,12 +1440,16 @@ def _resolve_exact_sources(
         certificate = ThreeDecompositionCertificate.from_bytes(
             store.get(goal.certificate_payload_digest)
         )
-        if render_leaf_source(goal.house_of_graphs_id, certificate) != candidate:
+        if render_leaf_source(
+            goal.house_of_graphs_id,
+            certificate,
+            problem_package=problem_package,
+        ) != candidate:
             _fail("leaf candidate source differs from its exact certificate")
         supports: tuple[bytes, ...] = ()
     else:
         receipts, leaf_goals, observations = _load_checked_leaf_chain(
-            store, goal.support_receipt_payload_digests
+            store, goal.support_receipt_payload_digests, problem_package
         )
         if (
             tuple(item.payload_digest for item in leaf_goals)
@@ -1261,7 +1469,9 @@ def _resolve_exact_sources(
         supports = tuple(
             store.get(digest) for digest in goal.support_source_payload_digests
         )
-        if candidate != render_assembly_source():
+        if candidate != render_assembly_source(
+            problem_package=problem_package
+        ):
             _fail("assembly candidate source changed")
 
     expected_archive = _sealed.build_lean_source_archive(
@@ -1280,6 +1490,7 @@ def _execute_exact_goal(
     *,
     timeout_seconds: int,
     memory_bytes: int,
+    problem_package: Cubic3DCProblemPackage,
 ) -> Cubic3DCLeanObservation:
     if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 600:
         _fail("cubic Lean timeout must be an integer from 1 through 600 seconds")
@@ -1287,7 +1498,7 @@ def _execute_exact_goal(
         16 * 1024 * 1024 * 1024
     ):
         _fail("cubic Lean memory limit is outside its POC bound")
-    base, entries = _resolve_exact_sources(store, goal)
+    base, entries = _resolve_exact_sources(store, goal, problem_package)
     inner = _inner_goal(goal)
     with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-lean-") as temporary:
         workspace = Path(temporary) / "workspace"
@@ -1350,7 +1561,12 @@ def _execute_exact_goal(
 class Cubic3DCLeanExecutor:
     """Execute one exact goal; no command, environment, or executor is injectable."""
 
-    __slots__ = ("store", "timeout_seconds", "memory_bytes")
+    __slots__ = (
+        "store",
+        "timeout_seconds",
+        "memory_bytes",
+        "problem_package",
+    )
 
     def __init__(
         self,
@@ -1358,6 +1574,7 @@ class Cubic3DCLeanExecutor:
         *,
         timeout_seconds: int = CUBIC3DC_DEFAULT_TIMEOUT_SECONDS,
         memory_bytes: int = CUBIC3DC_DEFAULT_MEMORY_BYTES,
+        problem_package: Cubic3DCProblemPackage | None = None,
     ) -> None:
         if not isinstance(store, ContentAddressedStore):
             _fail("cubic Lean executor requires a content-addressed store")
@@ -1368,6 +1585,7 @@ class Cubic3DCLeanExecutor:
         ):
             _fail("cubic Lean executor memory limit is invalid")
         self.store = store
+        self.problem_package = _problem_package(problem_package)
         self.timeout_seconds = timeout_seconds
         self.memory_bytes = memory_bytes
 
@@ -1379,6 +1597,7 @@ class Cubic3DCLeanExecutor:
             goal,
             timeout_seconds=self.timeout_seconds,
             memory_bytes=self.memory_bytes,
+            problem_package=self.problem_package,
         )
 
 
@@ -1443,15 +1662,22 @@ def checked_leaf_receipt(
 _SOURCE_DIGEST: Final[str] = sha256_digest(Path(__file__).read_bytes())
 
 
-def cubic3dc_lean_executor_identity() -> str:
+def cubic3dc_lean_executor_identity(
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> str:
+    package = _problem_package(problem_package)
     return sha256_digest(
         canonical_json_bytes(
             {
                 "command": CUBIC3DC_LEAN_COMMAND,
                 "dependency_source_digest": _sealed._SOURCE_DIGEST,
                 "lean_num_threads": _sealed.PINNED_LEAN_NUM_THREADS,
+                "manifest_payload_digest": package.manifest_payload_digest,
                 "profile": CUBIC3DC_LEAN_PROFILE + "/executor",
                 "source_digest": _SOURCE_DIGEST,
+                "problem_package_identity_digest": (
+                    package.package_identity_digest
+                ),
                 "toolchain_digest": _sealed.resolved_lean_toolchain_digest(
                     CUBIC3DC_LEAN_COMMAND
                 ),
@@ -1460,13 +1686,20 @@ def cubic3dc_lean_executor_identity() -> str:
     )
 
 
-def cubic3dc_lean_checker_identity() -> str:
+def cubic3dc_lean_checker_identity(
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> str:
+    package = _problem_package(problem_package)
     return sha256_digest(
         canonical_json_bytes(
             {
-                "executor_identity": cubic3dc_lean_executor_identity(),
+                "executor_identity": cubic3dc_lean_executor_identity(package),
+                "manifest_payload_digest": package.manifest_payload_digest,
                 "profile": CUBIC3DC_LEAN_PROFILE + "/independent-replay-checker",
                 "source_digest": _SOURCE_DIGEST,
+                "problem_package_identity_digest": (
+                    package.package_identity_digest
+                ),
             }
         )
     )

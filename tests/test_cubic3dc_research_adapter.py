@@ -21,6 +21,12 @@ from proofgraph_research.models import (
     ResearchCheckVerdict,
     bind_check_outcome,
 )
+from proofgraph_research.strategy import (
+    CUBIC3DC_RECIPE_INCIDENT_PATTERN_PROPAGATION,
+    RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE,
+    ResearchStrategySelection,
+    closed_strategy_capsule_payloads,
+)
 from proofgraph_spider_research.end_to_end_live import (
     SPIDER_LIVE_CODEX_BOUNDARY_MANIFEST_PROFILE,
 )
@@ -34,6 +40,7 @@ from proofgraph_cubic3dc_research.adapter import (
     CUBIC3DC_EXPLORATION_ARTIFACT_KIND,
     CUBIC3DC_FINAL_AUDIT_ARTIFACT_KIND,
     CUBIC3DC_LEAN_RECEIPT_ARTIFACT_KIND,
+    CUBIC3DC_REUSABLE_STRATEGY_ARTIFACT_KIND,
     CUBIC3DC_SKEPTIC_REPORT_ARTIFACT_KIND,
     STAGE_CHECKED_CERTIFICATE,
     Cubic3DCCampaignAdapterError,
@@ -96,6 +103,12 @@ BOUNDARY_PROFILE = (
 FIXTURE_TOOLCHAIN_DIGEST = sha256_digest(b"cubic3dc-adapter-fixture-toolchain")
 
 
+def _strategy_selection() -> ResearchStrategySelection:
+    return ResearchStrategySelection(
+        recipe_id=CUBIC3DC_RECIPE_INCIDENT_PATTERN_PROPAGATION
+    )
+
+
 class _DeterministicAttemptExecutor:
     def __init__(
         self,
@@ -118,6 +131,7 @@ class _DeterministicAttemptExecutor:
         self.failed_live_skeptic = False
         self.live_skeptic_disposition = live_skeptic_disposition
         self.fallback_skeptic_disposition = fallback_skeptic_disposition
+        self.exploration_strategy_inputs: list[tuple[str, ...]] = []
 
     def _observation(self, goal: Cubic3DCLeanGoal) -> Cubic3DCLeanObservation:
         empty = self.store.put(b"")
@@ -150,6 +164,10 @@ class _DeterministicAttemptExecutor:
             request = Cubic3DCStageRequest.from_bytes(
                 resolved_inputs[action.envelope.target_digest]
             )
+            if request.stage == STAGE_EXPLORATION:
+                self.exploration_strategy_inputs.append(
+                    request.ordered_input_digests[2:]
+                )
             live = action.envelope.network_policy.mode == "unrestricted"
             if (
                 self.fail_first_live_exploration
@@ -228,6 +246,10 @@ class _DeterministicAttemptExecutor:
                     outputs = (
                         *outputs,
                         (CERTIFICATE_MEDIA_TYPE, candidate.to_bytes()),
+                        (
+                            RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE,
+                            _strategy_selection().to_bytes(),
+                        ),
                     )
                 if live:
                     outputs = (
@@ -397,31 +419,33 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
             root, store, seed, adapter = self._prepare(temporary)
             with SQLiteLedger(root / "ledger.sqlite3") as ledger:
                 journal = ResearchJournal(ledger, store)
-                result = ResearchCampaignRunner(
-                    journal,
-                    _DeterministicAttemptExecutor(
-                        store,
-                        self.certificates,
-                        fail_first_live_exploration=fail_first,
-                        fail_first_promotion=fail_first_promotion,
-                        fail_live_skeptic=fail_live_skeptic,
-                        live_skeptic_disposition=live_skeptic_disposition,
-                        fallback_skeptic_disposition=(
-                            fallback_skeptic_disposition
-                        ),
+                executor = _DeterministicAttemptExecutor(
+                    store,
+                    self.certificates,
+                    fail_first_live_exploration=fail_first,
+                    fail_first_promotion=fail_first_promotion,
+                    fail_live_skeptic=fail_live_skeptic,
+                    live_skeptic_disposition=live_skeptic_disposition,
+                    fallback_skeptic_disposition=(
+                        fallback_skeptic_disposition
                     ),
-                ).run(seed.spec, seed.initial_graph, adapter)
+                )
+                result = ResearchCampaignRunner(journal, executor).run(
+                    seed.spec, seed.initial_graph, adapter
+                )
                 action_kinds = tuple(
                     journal.load_proposed_action(
                         item.action_digest
                     ).binding.action_kind
                     for item in result.journal_state.step_terminals
                 )
-        return result, action_kinds
+        return result, action_kinds, tuple(executor.exploration_strategy_inputs)
 
     def test_exact_twelve_stage_campaign_reaches_formal_chain_audit(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-adapter-") as tmp:
-            result, action_kinds = self._run(tmp, fail_first=False)
+            result, action_kinds, strategy_inputs = self._run(
+                tmp, fail_first=False
+            )
 
         self.assertEqual(result.terminal.stop_reason.value, "no_actions")
         self.assertEqual(result.state.completed_steps, 12)
@@ -456,6 +480,41 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
         )
         self.assertEqual(len(candidates), 3)
         self.assertEqual(len(certificates), 3)
+        strategies = tuple(
+            item
+            for item in result.state.artifacts
+            if item.kind == CUBIC3DC_REUSABLE_STRATEGY_ARTIFACT_KIND
+        )
+        self.assertEqual(len(strategies), 3)
+        self.assertTrue(
+            all(
+                item.provenance["source"]
+                == "coordinator-closed-recipe-capsule"
+                and len(item.parent_artifact_digests) == 2
+                for item in strategies
+            )
+        )
+        expected_capsule_digests = {
+            sha256_digest(payload) for payload in closed_strategy_capsule_payloads()
+        }
+        self.assertTrue(
+            all(
+                item.payload_digest in expected_capsule_digests
+                for item in strategies
+            )
+        )
+        # All fake workers choose the same recipe. Provenance artifacts remain
+        # distinct, while the globally constant payload is reused by digest.
+        self.assertEqual(len({item.payload_digest for item in strategies}), 1)
+        selected_strategy_digest = strategies[0].payload_digest
+        self.assertEqual(
+            strategy_inputs,
+            (
+                (),
+                (selected_strategy_digest,),
+                (selected_strategy_digest,),
+            ),
+        )
         self.assertEqual(
             {item.payload_digest for item in candidates},
             {item.payload_digest for item in certificates},
@@ -558,7 +617,9 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
 
     def test_one_live_transport_failure_uses_one_static_fallback(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-fallback-") as tmp:
-            result, action_kinds = self._run(tmp, fail_first=True)
+            result, action_kinds, _strategy_inputs = self._run(
+                tmp, fail_first=True
+            )
 
         self.assertEqual(result.terminal.stop_reason.value, "no_actions")
         self.assertEqual(result.state.completed_steps, 13)
@@ -583,7 +644,7 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
 
     def test_rejected_bound_promotion_fails_closed_without_finder(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-promotion-") as tmp:
-            result, action_kinds = self._run(
+            result, action_kinds, _strategy_inputs = self._run(
                 tmp,
                 fail_first=False,
                 fail_first_promotion=True,
@@ -602,7 +663,7 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
 
     def test_valid_blocked_live_skeptic_does_not_fallback_or_certify(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-blocked-") as tmp:
-            result, action_kinds = self._run(
+            result, action_kinds, _strategy_inputs = self._run(
                 tmp,
                 fail_first=False,
                 live_skeptic_disposition=SKEPTIC_DISPOSITION_BLOCKED,
@@ -629,7 +690,7 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
 
     def test_failed_live_skeptic_falls_back_blocked_and_still_audits(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic3dc-skeptic-fallback-") as tmp:
-            result, action_kinds = self._run(
+            result, action_kinds, _strategy_inputs = self._run(
                 tmp,
                 fail_first=False,
                 fail_live_skeptic=True,

@@ -29,6 +29,7 @@ unreadable.  ``/proc`` remains unreadable to every model-launched command.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import json
@@ -892,6 +893,160 @@ class CodexWorkerTelemetry:
         return canonical_json_bytes(self.to_dict())
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CodexWorkerProgress:
+    """Bounded host-measured progress with no campaign or proof authority.
+
+    These values are suitable for a disposable observer sidecar only.  They
+    are never submission, checker, telemetry, or journal facts; terminal
+    ``CodexWorkerTelemetry`` remains the exact retained process record.
+    """
+
+    node_envelope_digest: str
+    phase: str
+    sequence: int
+    elapsed_ms: int
+    event_count: int
+    tool_calls: int
+    network_requests: int
+    stdout_bytes: int
+    stderr_bytes: int
+    active_tool_types: tuple[str, ...] = ()
+    last_event_type: str | None = None
+    last_item_type: str | None = None
+    authority: bool = False
+
+    PHASES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "preparing",
+            "launching",
+            "process_started",
+            "model_running",
+            "validating_outputs",
+            "finished",
+        }
+    )
+    ITEM_TYPES: ClassVar[frozenset[str]] = frozenset(_TOOL_ITEM_TYPES)
+
+    def __post_init__(self) -> None:
+        validate_digest(self.node_envelope_digest)
+        if self.phase not in self.PHASES:
+            raise CodexWorkerConfigurationError("Codex progress phase is unsupported")
+        for name in (
+            "sequence",
+            "elapsed_ms",
+            "event_count",
+            "tool_calls",
+            "network_requests",
+            "stdout_bytes",
+            "stderr_bytes",
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise CodexWorkerConfigurationError(
+                    f"Codex progress {name} must be nonnegative"
+                )
+        if self.active_tool_types != tuple(sorted(set(self.active_tool_types))):
+            raise CodexWorkerConfigurationError(
+                "Codex active tool types must be sorted and duplicate-free"
+            )
+        if not set(self.active_tool_types).issubset(self.ITEM_TYPES):
+            raise CodexWorkerConfigurationError("Codex active tool type is unsupported")
+        for value, label in (
+            (self.last_event_type, "last event type"),
+            (self.last_item_type, "last item type"),
+        ):
+            if value is not None and (
+                type(value) is not str
+                or not value
+                or len(value.encode("utf-8")) > 128
+                or any(character.isspace() for character in value)
+            ):
+                raise CodexWorkerConfigurationError(f"Codex progress {label} is invalid")
+        if type(self.authority) is not bool or self.authority:
+            raise CodexWorkerConfigurationError("Codex progress cannot create authority")
+
+
+CodexProgressSink = Callable[[CodexWorkerProgress], None]
+
+
+class _ProgressDispatchQueue:
+    """Best-effort bounded dispatch completely outside worker execution.
+
+    Progress callbacks may perform filesystem I/O (the local UI sidecar does),
+    block, or fail.  The worker's process-control thread must never call them:
+    doing so would let an observational feature delay a deadline or change a
+    journalable outcome.  One process-wide daemon drains a bounded queue.  On
+    overload the oldest observation is discarded, preserving recent activity
+    while keeping memory and thread counts fixed.
+
+    There is deliberately no flush or join operation.  Losing the final queued
+    observation during interpreter shutdown affects only the disposable UI.
+    """
+
+    _MAX_PENDING = 64
+
+    def __init__(self) -> None:
+        self._pending: deque[tuple[CodexProgressSink, CodexWorkerProgress]] = deque(
+            maxlen=self._MAX_PENDING
+        )
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._disabled = False
+
+    def ensure_started(self) -> None:
+        """Start the sole daemon before a worker run; failure disables progress."""
+
+        with self._lock:
+            if self._disabled or self._thread is not None:
+                return
+            thread = threading.Thread(
+                target=self._drain,
+                name="proofgraph-codex-progress",
+                daemon=True,
+            )
+            try:
+                thread.start()
+            except (OSError, RuntimeError):
+                self._disabled = True
+                self._pending.clear()
+                return
+            self._thread = thread
+
+    def publish(
+        self,
+        sink: CodexProgressSink,
+        progress: CodexWorkerProgress,
+    ) -> None:
+        """Enqueue without calling, waiting for, or inspecting the sink."""
+
+        with self._lock:
+            if self._disabled or self._thread is None:
+                return
+            self._pending.append((sink, progress))
+        self._wake.set()
+
+    def _drain(self) -> None:
+        while True:
+            self._wake.wait()
+            while True:
+                with self._lock:
+                    if not self._pending:
+                        self._wake.clear()
+                        break
+                    sink, progress = self._pending.popleft()
+                try:
+                    sink(progress)
+                except Exception:
+                    # Observation is explicitly best-effort.  In particular,
+                    # sink failure never reaches a worker/checker/journal path.
+                    pass
+
+
+_PROGRESS_DISPATCH = _ProgressDispatchQueue()
+
+
 @dataclass(frozen=True, slots=True)
 class CodexWorkerResult:
     """Exact run capture plus declared model outputs, successful or not."""
@@ -1068,6 +1223,268 @@ class _JsonlStreamCap:
                 self.exceeded = "event_count"
 
 
+class _LiveEventProgress:
+    """Best-effort interpretation performed only on an observer daemon.
+
+    The process stdout reader only publishes immutable byte chunks.  This
+    object is mutated by the single live-event daemon and exposes one cached,
+    immutable snapshot, so neither JSON parsing nor a parser-held lock can
+    delay process control.
+    """
+
+    def __init__(
+        self,
+        parser: Callable[[bytes], dict[str, Any]],
+        *,
+        max_event_bytes: int,
+    ) -> None:
+        self._parser = parser
+        self._max_event_bytes = max_event_bytes
+        self._pending = bytearray()
+        self._event_count = 0
+        self._tools: dict[str, str] = {}
+        self._active: set[str] = set()
+        self._anonymous = 0
+        self._last_event_type: str | None = None
+        self._last_item_type: str | None = None
+        self._snapshot: tuple[
+            int,
+            int,
+            int,
+            tuple[str, ...],
+            str | None,
+            str | None,
+        ] = (0, 0, 0, (), None, None)
+
+    @staticmethod
+    def _safe_type(value: object) -> str | None:
+        if (
+            type(value) is str
+            and value
+            and len(value.encode("utf-8")) <= 128
+            and not any(character.isspace() for character in value)
+        ):
+            return value
+        return None
+
+    def feed(self, chunk: bytes) -> None:
+        self._pending.extend(chunk)
+        while True:
+            newline = self._pending.find(b"\n")
+            if newline < 0:
+                if len(self._pending) > self._max_event_bytes:
+                    self._pending.clear()
+                    self._last_event_type = "invalid_event"
+                self._publish_snapshot()
+                return
+            raw = bytes(self._pending[:newline])
+            del self._pending[: newline + 1]
+            if not raw:
+                continue
+            self._event_count += 1
+            try:
+                event = self._parser(raw)
+            except (TypeError, ValueError, UnicodeError, RecursionError):
+                self._last_event_type = "invalid_event"
+                continue
+            event_type = self._safe_type(event.get("type"))
+            self._last_event_type = event_type or "invalid_event"
+            if event_type not in {"item.started", "item.completed"}:
+                continue
+            item = event.get("item")
+            if type(item) is not dict:
+                continue
+            item_type = self._safe_type(item.get("type"))
+            self._last_item_type = item_type
+            if item_type not in _TOOL_ITEM_TYPES:
+                continue
+            identity = item.get("id")
+            if type(identity) is not str or not identity:
+                self._anonymous += 1
+                identity = f"anonymous:{self._anonymous}:{event_type}"
+            self._tools.setdefault(identity, item_type)
+            if event_type == "item.started":
+                self._active.add(identity)
+            else:
+                self._active.discard(identity)
+
+    def _publish_snapshot(self) -> None:
+        active = tuple(
+            sorted({self._tools[item] for item in self._active if item in self._tools})
+        )
+        tool_types = tuple(self._tools.values())
+        self._snapshot = (
+            self._event_count,
+            len(self._tools),
+            sum(item == "web_search" for item in tool_types),
+            active,
+            self._last_event_type,
+            self._last_item_type,
+        )
+
+    def snapshot(
+        self,
+    ) -> tuple[int, int, int, tuple[str, ...], str | None, str | None]:
+        # Assignment and retrieval of this immutable tuple are atomic on the
+        # supported CPython runtime.  In particular, the process-control thread
+        # never waits for the observer daemon's potentially slow JSON parser.
+        return self._snapshot
+
+
+class _LiveEventProgressDispatchQueue:
+    """Bounded, nonblocking stdout-to-observer handoff.
+
+    The stdout reader never parses JSON and never waits for this queue's lock.
+    On contention or overload a disposable observation is dropped.  Exact raw
+    stdout remains independently captured and validated after process exit.
+    """
+
+    _MAX_PENDING_CHUNKS = 64
+
+    def __init__(self) -> None:
+        self._pending: deque[tuple[_LiveEventProgress, bytes]] = deque(
+            maxlen=self._MAX_PENDING_CHUNKS
+        )
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._disabled = False
+
+    def ensure_started(self) -> None:
+        with self._lock:
+            if self._disabled or self._thread is not None:
+                return
+            thread = threading.Thread(
+                target=self._drain,
+                name="proofgraph-codex-live-event-progress",
+                daemon=True,
+            )
+            try:
+                thread.start()
+            except (OSError, RuntimeError):
+                self._disabled = True
+                self._pending.clear()
+                return
+            self._thread = thread
+
+    def publish(self, progress: _LiveEventProgress, chunk: bytes) -> None:
+        if not chunk or not self._lock.acquire(blocking=False):
+            return
+        try:
+            if self._disabled or self._thread is None:
+                return
+            self._pending.append((progress, chunk))
+        finally:
+            self._lock.release()
+        self._wake.set()
+
+    def _drain(self) -> None:
+        while True:
+            self._wake.wait()
+            while True:
+                with self._lock:
+                    if not self._pending:
+                        self._wake.clear()
+                        break
+                    progress, chunk = self._pending.popleft()
+                try:
+                    progress.feed(chunk)
+                except Exception:
+                    # Live interpretation is disposable and has no authority.
+                    # Raw stdout and terminal validation remain unaffected.
+                    pass
+
+
+_LIVE_EVENT_PROGRESS_DISPATCH = _LiveEventProgressDispatchQueue()
+
+
+class _ProgressEmitter:
+    """Publish bounded observations without invoking callbacks on this thread."""
+
+    def __init__(
+        self,
+        sink: CodexProgressSink | None,
+        envelope: ResearchNodeEnvelope,
+        started: float,
+    ) -> None:
+        self._sink = sink
+        self._envelope_digest = envelope.payload_digest
+        self._started = started
+        self._sequence = 0
+        self._event_count = 0
+        self._tool_calls = 0
+        self._network_requests = 0
+        self._stdout_bytes = 0
+        self._stderr_bytes = 0
+        self._active_tool_types: tuple[str, ...] = ()
+        self._last_event_type: str | None = None
+        self._last_item_type: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._sink is not None
+
+    def emit(
+        self,
+        phase: str,
+        *,
+        elapsed_ms: int | None = None,
+        event_count: int | None = None,
+        tool_calls: int | None = None,
+        network_requests: int | None = None,
+        stdout_bytes: int | None = None,
+        stderr_bytes: int | None = None,
+        active_tool_types: tuple[str, ...] | None = None,
+        last_event_type: str | None = None,
+        last_item_type: str | None = None,
+    ) -> None:
+        if self._sink is None:
+            return
+        self._sequence += 1
+        if event_count is not None:
+            self._event_count = event_count
+        if tool_calls is not None:
+            self._tool_calls = tool_calls
+        if network_requests is not None:
+            self._network_requests = network_requests
+        if stdout_bytes is not None:
+            self._stdout_bytes = stdout_bytes
+        if stderr_bytes is not None:
+            self._stderr_bytes = stderr_bytes
+        if active_tool_types is not None:
+            self._active_tool_types = active_tool_types
+        if last_event_type is not None:
+            self._last_event_type = last_event_type
+        if last_item_type is not None:
+            self._last_item_type = last_item_type
+        measured_elapsed = (
+            max(0, math.ceil((time.monotonic() - self._started) * 1000))
+            if elapsed_ms is None
+            else elapsed_ms
+        )
+        try:
+            progress = CodexWorkerProgress(
+                node_envelope_digest=self._envelope_digest,
+                phase=phase,
+                sequence=self._sequence,
+                elapsed_ms=measured_elapsed,
+                event_count=self._event_count,
+                tool_calls=self._tool_calls,
+                network_requests=self._network_requests,
+                stdout_bytes=self._stdout_bytes,
+                stderr_bytes=self._stderr_bytes,
+                active_tool_types=self._active_tool_types,
+                last_event_type=self._last_event_type,
+                last_item_type=self._last_item_type,
+            )
+            _PROGRESS_DISPATCH.publish(self._sink, progress)
+        except Exception:
+            # Constructing or enqueuing an observation must never affect process
+            # control, validation, or the journalable result.  Missing progress
+            # becomes explicitly stale at the reader instead.
+            return
+
+
 class CodexCliResearchWorker:
     """Run one exact research envelope through a bounded Codex CLI process."""
 
@@ -1078,6 +1495,7 @@ class CodexCliResearchWorker:
         config: CodexWorkerConfig,
         *,
         environment: Mapping[str, str] | None = None,
+        progress_sink: CodexProgressSink | None = None,
     ) -> None:
         if type(config) is not CodexWorkerConfig:
             raise CodexWorkerConfigurationError("config has the wrong type")
@@ -1095,6 +1513,14 @@ class CodexCliResearchWorker:
                 )
             inherited[name] = value
         self._inherited_environment = inherited
+        if progress_sink is not None and not callable(progress_sink):
+            raise CodexWorkerConfigurationError("progress_sink must be callable")
+        self._progress_sink = progress_sink
+        if progress_sink is not None:
+            # Thread creation happens before ``run`` starts measuring or
+            # launching a child.  Failure merely disables disposable progress.
+            _PROGRESS_DISPATCH.ensure_started()
+            _LIVE_EVENT_PROGRESS_DISPATCH.ensure_started()
 
     def bind(
         self,
@@ -1223,6 +1649,8 @@ class CodexCliResearchWorker:
                 diagnostic=validation_error,
                 started=started,
             )
+        progress = _ProgressEmitter(self._progress_sink, envelope, started)
+        progress.emit("preparing")
 
         scratch: Path | None = None
         layout: _ScratchLayout | None = None
@@ -1237,16 +1665,19 @@ class CodexCliResearchWorker:
                 scratch, envelope, resolved_inputs
             )
             invocation = self.build_argv(scratch)
+            progress.emit("launching")
         except (OSError, RuntimeError, ValueError, TypeError) as exc:
             if scratch is not None and not self.config.retain_scratch:
                 shutil.rmtree(scratch, ignore_errors=True)
-            return self._early_failure(
+            result = self._early_failure(
                 envelope,
                 status="launch_failed",
                 diagnostic=f"scratch-materialization-failed:{type(exc).__name__}",
                 started=started,
                 invocation=invocation,
             )
+            progress.emit("finished", elapsed_ms=result.telemetry.wall_time_ms)
+            return result
 
         assert layout is not None
         timeout_ms = min(envelope.budget.max_wall_time_ms, self.config.max_wall_time_ms)
@@ -1255,6 +1686,13 @@ class CodexCliResearchWorker:
             scratch=scratch,
             prompt=layout.prompt.read_bytes(),
             timeout_ms=timeout_ms,
+            progress=progress,
+        )
+        progress.emit(
+            "validating_outputs",
+            elapsed_ms=process.wall_time_ms,
+            stdout_bytes=len(process.stdout),
+            stderr_bytes=len(process.stderr),
         )
         events = _EventFacts()
         status = "succeeded"
@@ -1414,13 +1852,24 @@ class CodexCliResearchWorker:
         retained_scratch = scratch if self.config.retain_scratch else None
         if not self.config.retain_scratch:
             shutil.rmtree(scratch, ignore_errors=True)
-        return CodexWorkerResult(
+        result = CodexWorkerResult(
             outputs=outputs,
             retained_artifacts=retained,
             telemetry=telemetry,
             invocation_argv=invocation,
             scratch_directory=retained_scratch,
         )
+        progress.emit(
+            "finished",
+            elapsed_ms=telemetry.wall_time_ms,
+            event_count=telemetry.event_count,
+            tool_calls=telemetry.tool_calls,
+            network_requests=telemetry.network_requests,
+            stdout_bytes=telemetry.stdout_bytes,
+            stderr_bytes=telemetry.stderr_bytes,
+            active_tool_types=(),
+        )
+        return result
 
     def _codex_argv(self, workspace: Path) -> tuple[str, ...]:
         schema = workspace / "control" / "output-schema.json"
@@ -1845,6 +2294,7 @@ object required by the schema.
         scratch: Path,
         prompt: bytes,
         timeout_ms: int,
+        progress: _ProgressEmitter,
     ) -> _ProcessCapture:
         started = time.monotonic()
         try:
@@ -1881,6 +2331,8 @@ object required by the schema.
                 "codex-launch-failed:missing-pipes",
             )
 
+        progress.emit("process_started")
+
         limits: set[str] = set()
         lock = threading.Lock()
         termination_requested = threading.Event()
@@ -1889,6 +2341,14 @@ object required by the schema.
         event_cap = _JsonlStreamCap(
             max_events=self.config.max_event_count,
             max_event_bytes=self.config.max_event_bytes,
+        )
+        live_events = (
+            _LiveEventProgress(
+                self._strict_event_object,
+                max_event_bytes=self.config.max_event_bytes,
+            )
+            if progress.enabled
+            else None
         )
 
         def kill_for_limit(name: str) -> None:
@@ -1916,6 +2376,8 @@ object required by the schema.
                         break
                     if jsonl_cap is not None:
                         jsonl_cap.feed(chunk)
+                        if live_events is not None:
+                            _LIVE_EVENT_PROGRESS_DISPATCH.publish(live_events, chunk)
                         if jsonl_cap.exceeded is not None:
                             kill_for_limit(jsonl_cap.exceeded)
                     available = max(0, maximum - len(buffer))
@@ -1976,6 +2438,7 @@ object required by the schema.
 
         timed_out = False
         deadline = started + timeout_ms / 1000
+        next_progress = started
         while process.poll() is None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1985,6 +2448,29 @@ object required by the schema.
                     timed_out = True
                 self._kill_process_group(process)
                 break
+            now = time.monotonic()
+            if progress.enabled and now >= next_progress:
+                assert live_events is not None
+                (
+                    event_count,
+                    tool_calls,
+                    network_requests,
+                    active_tool_types,
+                    last_event_type,
+                    last_item_type,
+                ) = live_events.snapshot()
+                progress.emit(
+                    "model_running" if event_count else "process_started",
+                    event_count=event_count,
+                    tool_calls=tool_calls,
+                    network_requests=network_requests,
+                    stdout_bytes=len(stdout_buffer),
+                    stderr_bytes=len(stderr_buffer),
+                    active_tool_types=active_tool_types,
+                    last_event_type=last_event_type,
+                    last_item_type=last_item_type,
+                )
+                next_progress = now + 1.0
             # A bounded reader can request termination without waiting for the
             # main thread's wall-time wait to expire.  Polling Popen from one
             # thread also avoids relying on concurrent waitpid bookkeeping.
@@ -2518,6 +3004,7 @@ __all__ = [
     "CodexWorkerConfig",
     "CodexWorkerConfigurationError",
     "CodexWorkerExecutionError",
+    "CodexWorkerProgress",
     "CodexWorkerResult",
     "CodexWorkerTelemetry",
     "SUPPORTED_CODEX_TOOL_IDS",

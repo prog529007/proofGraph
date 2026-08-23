@@ -23,6 +23,11 @@ from proofgraph_research.codex_worker import (
     CodexWorkerTelemetry,
 )
 from proofgraph_research.models import ProposedResearchAction, ResearchCheckVerdict
+from proofgraph_research.strategy import (
+    CUBIC3DC_RECIPE_INCIDENT_PATTERN_PROPAGATION,
+    RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE,
+    ResearchStrategySelection,
+)
 from proofgraph_spider_research.end_to_end_live import (
     SPIDER_LIVE_CODEX_BOUNDARY_MANIFEST_PROFILE,
 )
@@ -52,6 +57,8 @@ from proofgraph_cubic3dc_research.codex import (
     CUBIC3DC_CODEX_SKEPTIC_OUTPUT_PATH,
     CUBIC3DC_CODEX_SKEPTIC_OUTPUT_ROLE,
     CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE,
+    CUBIC3DC_CODEX_STRATEGY_OUTPUT_PATH,
+    CUBIC3DC_CODEX_STRATEGY_OUTPUT_ROLE,
     Cubic3DCCodexStageChecker,
     Cubic3DCLiveCodexExecutorFactory,
     build_cubic3dc_codex_stage_action,
@@ -311,6 +318,12 @@ def _memo(
     )
 
 
+def _strategy_selection() -> ResearchStrategySelection:
+    return ResearchStrategySelection(
+        recipe_id=CUBIC3DC_RECIPE_INCIDENT_PATTERN_PROPAGATION
+    )
+
+
 def _skeptic_report(
     action: ProposedResearchAction,
     *,
@@ -363,6 +376,7 @@ def _result(
     *,
     candidate_payload: bytes | None = None,
     memo_payload: bytes | None = None,
+    strategy_payload: bytes | None = None,
     skeptic_report_payload: bytes | None = None,
     skeptic_disposition: str = SKEPTIC_DISPOSITION_CLEAR,
     skeptic_blocking_issues: tuple[str, ...] = (),
@@ -384,6 +398,11 @@ def _result(
             if memo_payload is None
             else memo_payload
         )
+        strategy = (
+            _strategy_selection().to_bytes()
+            if strategy_payload is None
+            else strategy_payload
+        )
         output_records = (
             (
                 CUBIC3DC_CODEX_CERTIFICATE_OUTPUT_PATH,
@@ -398,6 +417,13 @@ def _result(
                 STAGE_MEMO_MEDIA_TYPE,
                 memo,
                 "memo",
+            ),
+            (
+                CUBIC3DC_CODEX_STRATEGY_OUTPUT_PATH,
+                CUBIC3DC_CODEX_STRATEGY_OUTPUT_ROLE,
+                RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE,
+                strategy,
+                "strategy",
             ),
         )
     else:
@@ -495,15 +521,15 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
         skeptic, _skeptic_resolved = _skeptic()
         self.assertEqual(
             CUBIC3DC_CODEX_PROMPT_PROFILE,
-            "proofgraph.cubic3dc.research/live-causal-stage-prompt@5",
+            "proofgraph.cubic3dc.research/live-causal-stage-prompt@7",
         )
         self.assertEqual(
             CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE,
-            "proofgraph.cubic3dc.research/live-codex-stage-implementation@5",
+            "proofgraph.cubic3dc.research/live-codex-stage-implementation@7",
         )
         self.assertEqual(
             CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE,
-            "proofgraph.cubic3dc.research/live-codex-source-closure@5",
+            "proofgraph.cubic3dc.research/live-codex-source-closure@7",
         )
         expected_tools = tuple(
             sorted(
@@ -512,7 +538,7 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
         )
 
         for action, action_kind, stage, output_blobs in (
-            (exploration, EXPLORE_ACTION_KIND, STAGE_EXPLORATION, 3),
+            (exploration, EXPLORE_ACTION_KIND, STAGE_EXPLORATION, 4),
             (skeptic, SKEPTIC_ACTION_KIND, STAGE_SKEPTIC, 2),
         ):
             with self.subTest(stage=stage):
@@ -593,6 +619,26 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
                         "isinstance(parsed_memo['body'], str)",
                         action.envelope.instruction,
                     )
+                    self.assertIn(
+                        CUBIC3DC_CODEX_STRATEGY_OUTPUT_PATH,
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "witness_material_included to false",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "select exactly one recipe_id and no parameters",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "only in the quarantined stage memo",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        CUBIC3DC_RECIPE_INCIDENT_PATTERN_PROPAGATION,
+                        action.envelope.instruction,
+                    )
                 else:
                     self.assertIn(
                         CUBIC3DC_CODEX_SKEPTIC_OUTPUT_PATH,
@@ -626,6 +672,7 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
             (
                 CUBIC3DC_CODEX_CERTIFICATE_OUTPUT_ROLE,
                 CUBIC3DC_CODEX_OUTPUT_ROLE,
+                CUBIC3DC_CODEX_STRATEGY_OUTPUT_ROLE,
             ),
         )
         self.assertEqual(
@@ -683,7 +730,7 @@ class Cubic3DCCodexFakeBoundaryTests(unittest.TestCase):
                 assert attempt.submission is not None
                 assert attempt.check_result is not None
                 expected_outputs = (
-                    3
+                    4
                     if action.binding.action_kind == EXPLORE_ACTION_KIND
                     else 2
                 )
@@ -712,6 +759,9 @@ class Cubic3DCCodexFakeBoundaryTests(unittest.TestCase):
                     self.assertEqual(
                         memo.candidate_certificate_payload_digest,
                         by_media[CERTIFICATE_MEDIA_TYPE].payload_digest,
+                    )
+                    ResearchStrategySelection.from_bytes(
+                        by_media[RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE].payload
                     )
                 else:
                     report = Cubic3DCSkepticReport.from_bytes(
@@ -1001,6 +1051,24 @@ class Cubic3DCCodexFakeBoundaryTests(unittest.TestCase):
                 action,
                 candidate_payload=candidate_payload,
                 memo_payload=canonical_json_bytes(memo),
+            ),
+        )
+        assert attempt.check_result is not None
+        self.assertIs(
+            attempt.check_result.verdict,
+            ResearchCheckVerdict.INVALID_CANDIDATE,
+        )
+
+    def test_exploration_rejects_witness_bearing_strategy_selection(self) -> None:
+        action, resolved = _exploration()
+        attacked = _strategy_selection().to_dict()
+        attacked["edge_colors"] = ["G", "R", "B"]
+        _checker, attempt = _execute(
+            action,
+            resolved,
+            _result(
+                action,
+                strategy_payload=canonical_json_bytes(attacked),
             ),
         )
         assert attempt.check_result is not None

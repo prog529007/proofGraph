@@ -35,6 +35,10 @@ from .lean import (
     cubic3dc_lean_checker_identity,
     cubic3dc_lean_executor_identity,
 )
+from .problem import (
+    Cubic3DCProblemPackage,
+    default_cubic3dc_problem_package,
+)
 
 
 class Cubic3DCLeanComponentError(ValueError):
@@ -79,6 +83,16 @@ def _fail(message: str) -> None:
     raise Cubic3DCLeanComponentError(message)
 
 
+def _problem_package(
+    value: Cubic3DCProblemPackage | None = None,
+) -> Cubic3DCProblemPackage:
+    selected = default_cubic3dc_problem_package() if value is None else value
+    if type(selected) is not Cubic3DCProblemPackage:
+        _fail("cubic Lean component requires an exact problem package")
+    selected.__post_init__()
+    return selected
+
+
 def _action_kind_for_goal(goal: Cubic3DCLeanGoal) -> str:
     if type(goal) is not Cubic3DCLeanGoal:
         _fail("cubic Lean action requires an exact goal")
@@ -90,14 +104,24 @@ def _action_kind_for_goal(goal: Cubic3DCLeanGoal) -> str:
     _fail("cubic Lean goal has no research action kind")
 
 
-def cubic3dc_lean_worker_identity(action_kind: str) -> str:
+def cubic3dc_lean_worker_identity(
+    action_kind: str,
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> str:
     if action_kind not in LEAN_ACTION_KINDS:
         _fail("cubic Lean worker action kind is unsupported")
+    package = _problem_package(problem_package)
     return sha256_digest(
         canonical_json_bytes(
             {
                 "action_kind": action_kind,
-                "boundary_executor_identity": cubic3dc_lean_executor_identity(),
+                "boundary_executor_identity": cubic3dc_lean_executor_identity(
+                    package
+                ),
+                "manifest_payload_digest": package.manifest_payload_digest,
+                "problem_package_identity_digest": (
+                    package.package_identity_digest
+                ),
                 "component_source_digest": _SOURCE_DIGEST,
                 "profile": "proofgraph.cubic3dc.research/lean-worker@1",
             }
@@ -105,19 +129,28 @@ def cubic3dc_lean_worker_identity(action_kind: str) -> str:
     )
 
 
-def cubic3dc_lean_research_checker_identity(action_kind: str) -> str:
+def cubic3dc_lean_research_checker_identity(
+    action_kind: str,
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> str:
     if action_kind not in LEAN_ACTION_KINDS:
         _fail("cubic Lean checker action kind is unsupported")
+    package = _problem_package(problem_package)
     return sha256_digest(
         canonical_json_bytes(
             {
                 "action_kind": action_kind,
-                "boundary_checker_identity": cubic3dc_lean_checker_identity(),
+                "boundary_checker_identity": cubic3dc_lean_checker_identity(
+                    package
+                ),
                 "capability": _CAPABILITIES[action_kind],
                 "component_source_digest": _SOURCE_DIGEST,
                 "profile": "proofgraph.cubic3dc.research/lean-checker@1",
+                "problem_package_identity_digest": (
+                    package.package_identity_digest
+                ),
                 "worker_identity_digest": cubic3dc_lean_worker_identity(
-                    action_kind
+                    action_kind, package
                 ),
             }
         )
@@ -147,10 +180,14 @@ def build_cubic3dc_lean_action(
     adapter_id: str,
     frontier_digest: str,
     goal: Cubic3DCLeanGoal,
+    problem_package: Cubic3DCProblemPackage | None = None,
 ) -> ProposedResearchAction:
     """Build one network-free action over an already retained exact goal."""
 
+    package = _problem_package(problem_package)
     action_kind = _action_kind_for_goal(goal)
+    if goal.problem_package_identity_digest != package.package_identity_digest:
+        _fail("cubic Lean action goal is bound to another problem package")
     contexts = goal_context_digests(goal)
     envelope = ResearchNodeEnvelope(
         node_id=(
@@ -181,10 +218,12 @@ def build_cubic3dc_lean_action(
         adapter_id=adapter_id,
         action_kind=action_kind,
         strategy_id=f"sealed-exact-cubic3dc-{goal.goal_kind}-v1",
-        worker_identity_digest=cubic3dc_lean_worker_identity(action_kind),
+        worker_identity_digest=cubic3dc_lean_worker_identity(
+            action_kind, package
+        ),
         checker_capability=_CAPABILITIES[action_kind],
         checker_identity_digest=cubic3dc_lean_research_checker_identity(
-            action_kind
+            action_kind, package
         ),
     ).with_digest()
     return ProposedResearchAction(
@@ -197,7 +236,9 @@ def build_cubic3dc_lean_action(
 def _resolved_goal(
     envelope: ResearchNodeEnvelope,
     resolved_inputs: Mapping[str, bytes],
+    problem_package: Cubic3DCProblemPackage | None = None,
 ) -> Cubic3DCLeanGoal:
+    package = _problem_package(problem_package)
     if type(envelope) is not ResearchNodeEnvelope:
         _fail("cubic Lean envelope has wrong type")
     envelope.__post_init__()
@@ -210,6 +251,8 @@ def _resolved_goal(
     goal = Cubic3DCLeanGoal.from_bytes(resolved_inputs[envelope.target_digest])
     if goal.payload_digest != envelope.target_digest:
         _fail("cubic Lean target goal identity changed")
+    if goal.problem_package_identity_digest != package.package_identity_digest:
+        _fail("cubic Lean target goal belongs to another problem package")
     if envelope.context_digests != goal_context_digests(goal):
         _fail("cubic Lean action contexts differ from its goal dependencies")
     return goal
@@ -220,15 +263,25 @@ class Cubic3DCLeanResearchWorker:
 
     interface_version = "research.worker/1"
 
-    def __init__(self, action_kind: str, store: ContentAddressedStore) -> None:
+    def __init__(
+        self,
+        action_kind: str,
+        store: ContentAddressedStore,
+        problem_package: Cubic3DCProblemPackage | None = None,
+    ) -> None:
         if action_kind not in LEAN_ACTION_KINDS:
             _fail("cubic Lean worker action kind is unsupported")
         if not isinstance(store, ContentAddressedStore):
             _fail("cubic Lean worker requires a content-addressed store")
         self.action_kind = action_kind
+        self.problem_package = _problem_package(problem_package)
         self.store = store
-        self.worker_identity_digest = cubic3dc_lean_worker_identity(action_kind)
-        self.executor = Cubic3DCLeanExecutor(store)
+        self.worker_identity_digest = cubic3dc_lean_worker_identity(
+            action_kind, self.problem_package
+        )
+        self.executor = Cubic3DCLeanExecutor(
+            store, problem_package=self.problem_package
+        )
 
     def __call__(
         self, envelope: ResearchNodeEnvelope
@@ -240,7 +293,9 @@ class Cubic3DCLeanResearchWorker:
                 *envelope.context_digests,
             }
         }
-        goal = _resolved_goal(envelope, resolved)
+        goal = _resolved_goal(
+            envelope, resolved, self.problem_package
+        )
         if _action_kind_for_goal(goal) != self.action_kind:
             _fail("cubic Lean worker was routed another goal kind")
         observation = self.executor.execute(goal)
@@ -260,21 +315,29 @@ class Cubic3DCLeanResearchChecker:
 
     interface_version = "research.checker/1"
 
-    def __init__(self, action_kind: str, store: ContentAddressedStore) -> None:
+    def __init__(
+        self,
+        action_kind: str,
+        store: ContentAddressedStore,
+        problem_package: Cubic3DCProblemPackage | None = None,
+    ) -> None:
         if action_kind not in LEAN_ACTION_KINDS:
             _fail("cubic Lean checker action kind is unsupported")
         if not isinstance(store, ContentAddressedStore):
             _fail("cubic Lean checker requires a content-addressed store")
         self.action_kind = action_kind
+        self.problem_package = _problem_package(problem_package)
         self.store = store
         self.capability = _CAPABILITIES[action_kind]
         self.expected_worker_identity_digest = cubic3dc_lean_worker_identity(
-            action_kind
+            action_kind, self.problem_package
         )
         self.checker_identity_digest = cubic3dc_lean_research_checker_identity(
-            action_kind
+            action_kind, self.problem_package
         )
-        self.checker = Cubic3DCLeanChecker(store)
+        self.checker = Cubic3DCLeanChecker(
+            store, problem_package=self.problem_package
+        )
 
     def check(
         self,
@@ -284,7 +347,9 @@ class Cubic3DCLeanResearchChecker:
     ) -> RawResearchCheckOutcome:
         try:
             submission.require_for(envelope)
-            goal = _resolved_goal(envelope, resolved_inputs)
+            goal = _resolved_goal(
+                envelope, resolved_inputs, self.problem_package
+            )
             if (
                 _action_kind_for_goal(goal) != self.action_kind
                 or submission.worker_identity_digest

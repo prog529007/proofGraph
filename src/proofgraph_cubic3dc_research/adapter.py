@@ -31,11 +31,16 @@ from proofgraph_research.models import (
     ResearchGraphDelta,
     ResearchStateView,
 )
+from proofgraph_research.strategy import (
+    RESEARCH_STRATEGY_CAPSULE_MEDIA_TYPE,
+    RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE,
+    ResearchStrategyCapsule,
+    ResearchStrategySelection,
+)
 
 import proofgraph_cubic3dc.independent as independent_module
-from proofgraph_cubic3dc.instances import FROZEN_MANIFEST
 import proofgraph_cubic3dc.models as cubic_models_module
-from proofgraph_cubic3dc.models import EXACT_HOG_IDS, ThreeDecompositionCertificate
+from proofgraph_cubic3dc.models import ThreeDecompositionCertificate
 import proofgraph_cubic3dc.predicates as predicates_module
 import proofgraph_cubic3dc.search as search_module
 
@@ -109,6 +114,9 @@ CUBIC3DC_EXPLORATION_ARTIFACT_KIND: Final[str] = (
 CUBIC3DC_EXPLORATION_CANDIDATE_ARTIFACT_KIND: Final[str] = (
     "proofgraph.research/Cubic3DCExplorationCandidate@1"
 )
+CUBIC3DC_REUSABLE_STRATEGY_ARTIFACT_KIND: Final[str] = (
+    "proofgraph.research/ReusableStrategyRecipe@1"
+)
 CUBIC3DC_CERTIFICATE_ARTIFACT_KIND: Final[str] = (
     "proofgraph.research/Cubic3DCCertificate@1"
 )
@@ -144,6 +152,7 @@ ROLE_GOAL: Final[str] = "goal"
 ROLE_OBSERVATION: Final[str] = "observation"
 ROLE_RECEIPT: Final[str] = "receipt"
 ROLE_REPORT: Final[str] = "report"
+ROLE_STRATEGY: Final[str] = "strategy"
 
 _LEAN_SOURCE_MEDIA_TYPE: Final[str] = "text/x-lean; charset=utf-8"
 _FALLBACK_PROFILE: Final[str] = (
@@ -187,10 +196,33 @@ _FINDER_IMPLEMENTATION_IDENTITY: Final[str] = sha256_digest(
 )
 
 
-def cubic3dc_finder_implementation_identity() -> str:
+def cubic3dc_finder_implementation_identity(
+    problem_package: object | None = None,
+) -> str:
     """Return the exact runtime witness-finder source-closure identity."""
 
-    return _FINDER_IMPLEMENTATION_IDENTITY
+    if problem_package is None:
+        from .problem import default_cubic3dc_problem_package
+
+        problem_package = default_cubic3dc_problem_package()
+    from .problem import Cubic3DCProblemPackage
+
+    if type(problem_package) is not Cubic3DCProblemPackage:
+        _fail("cubic 3DC finder identity requires an exact problem package")
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "finder_source_closure_digest": _FINDER_IMPLEMENTATION_IDENTITY,
+                "manifest_payload_digest": (
+                    problem_package.manifest_payload_digest
+                ),
+                "problem_package_identity_digest": (
+                    problem_package.package_identity_digest
+                ),
+                "profile": "proofgraph.cubic3dc.research/package-finder@1",
+            }
+        )
+    )
 
 
 def cubic3dc_fallback_implementation_identity(stage: str) -> str:
@@ -277,6 +309,14 @@ class Cubic3DCResearchCampaignAdapter:
             _fail("cubic 3DC adapter requires a content-addressed store")
         seed.__post_init__()
         plan = Cubic3DCCampaignPlan.from_bytes(seed.plan_payload)
+        problem_package = seed.problem_package
+        if (
+            plan.manifest_payload_digest
+            != problem_package.manifest_payload_digest
+            or plan.problem_package_identity_digest
+            != problem_package.package_identity_digest
+        ):
+            _fail("cubic 3DC plan is bound to another problem package")
         if seed.spec.adapter_id != self.adapter_id:
             _fail("cubic 3DC seed is routed to another adapter")
         if store.get(plan.payload_digest) != seed.plan_payload:
@@ -294,12 +334,14 @@ class Cubic3DCResearchCampaignAdapter:
             model=plan.model,
             boundary_manifest_digest=plan.codex_boundary_manifest_digest,
             boundary_profile=boundary_profile,
+            problem_package=problem_package,
         )
         expected_skeptic = cubic3dc_codex_implementation_identity(
             stage=STAGE_SKEPTIC,
             model=plan.model,
             boundary_manifest_digest=plan.codex_boundary_manifest_digest,
             boundary_profile=boundary_profile,
+            problem_package=problem_package,
         )
         if plan.exploration_implementation_digest != expected_exploration:
             _fail("cubic 3DC plan exploration implementation changed")
@@ -307,10 +349,12 @@ class Cubic3DCResearchCampaignAdapter:
             _fail("cubic 3DC plan skeptic implementation changed")
         if (
             plan.finder_implementation_digest
-            != cubic3dc_finder_implementation_identity()
+            != cubic3dc_finder_implementation_identity(problem_package)
         ):
             _fail("cubic 3DC plan finder implementation changed")
-        if plan.lean_implementation_digest != cubic3dc_lean_executor_identity():
+        if plan.lean_implementation_digest != cubic3dc_lean_executor_identity(
+            problem_package
+        ):
             _fail("cubic 3DC plan Lean implementation changed")
 
         # The live action constructor owns the detailed upper-bound checks.
@@ -323,6 +367,8 @@ class Cubic3DCResearchCampaignAdapter:
                 _fail(f"cubic 3DC Codex {label} must be positive")
 
         self.seed = seed
+        self.problem_package = problem_package
+        self.house_of_graphs_ids = problem_package.house_of_graphs_ids
         self.store = store
         self.plan = plan
         self.base_project_payload_digest = base_digest
@@ -330,6 +376,35 @@ class Cubic3DCResearchCampaignAdapter:
         self.max_codex_wall_time_ms = max_codex_wall_time_ms
         self.max_codex_tool_calls = max_codex_tool_calls
         self.max_codex_network_requests = max_codex_network_requests
+
+    @property
+    def coordinator_derivation_identity_digest(self) -> str:
+        """Bind coordinator-side interpretation to code and campaign semantics."""
+
+        return sha256_digest(
+            canonical_json_bytes(
+                {
+                    "adapter_id": self.adapter_id,
+                    "adapter_source_digest": sha256_digest(
+                        Path(__file__).read_bytes()
+                    ),
+                    "base_project_payload_digest": (
+                        self.base_project_payload_digest
+                    ),
+                    "boundary_profile": self.boundary_profile,
+                    "campaign_plan_digest": self.plan.payload_digest,
+                    "manifest_payload_digest": (
+                        self.problem_package.manifest_payload_digest
+                    ),
+                    "problem_package_identity_digest": (
+                        self.problem_package.package_identity_digest
+                    ),
+                    "profile": (
+                        "proofgraph.research.coordinator-derivation-source-closure/1"
+                    ),
+                }
+            )
+        )
 
     def _require_state(
         self,
@@ -418,6 +493,7 @@ class Cubic3DCResearchCampaignAdapter:
             max_wall_time_ms=self.max_codex_wall_time_ms,
             max_tool_calls=self.max_codex_tool_calls,
             max_network_requests=self.max_codex_network_requests,
+            problem_package=self.problem_package,
         )
 
     def _fallback_action(
@@ -441,9 +517,45 @@ class Cubic3DCResearchCampaignAdapter:
                 "Record the deterministic authority-inert fallback "
                 f"{result_label} after the live research boundary failed."
             ),
+            problem_package=self.problem_package,
         )
 
-    def _exploration_request(self, house_of_graphs_id: int) -> Cubic3DCStageRequest:
+    def _strategy_artifacts(self, state: ResearchStateView) -> tuple[Artifact, ...]:
+        """Return one artifact for each coordinator-owned reusable recipe."""
+
+        found = tuple(
+            artifact
+            for artifact in state.artifacts
+            if artifact.kind == CUBIC3DC_REUSABLE_STRATEGY_ARTIFACT_KIND
+            and artifact.provenance.get("plan_payload_digest")
+            == self.plan.payload_digest
+            and artifact.provenance.get("stage") == STAGE_EXPLORATION
+            and artifact.provenance.get("role") == ROLE_STRATEGY
+        )
+        unique_by_payload: dict[str, Artifact] = {}
+        for artifact in sorted(
+            found, key=lambda item: (item.payload_digest, item.artifact_digest)
+        ):
+            ResearchStrategyCapsule.from_bytes(
+                self.store.get(artifact.payload_digest)
+            )
+            if (
+                artifact.media_type != RESEARCH_STRATEGY_CAPSULE_MEDIA_TYPE
+                or len(artifact.parent_artifact_digests) != 2
+                or artifact.provenance.get("action_digest")
+                != artifact.producer_attempt
+                or artifact.provenance.get("source")
+                != "coordinator-closed-recipe-capsule"
+            ):
+                _fail("cubic 3DC strategy artifact lost its causal provenance")
+            unique_by_payload.setdefault(artifact.payload_digest, artifact)
+        return tuple(unique_by_payload[item] for item in sorted(unique_by_payload))
+
+    def _exploration_request(
+        self,
+        house_of_graphs_id: int,
+        strategy_payload_digests: tuple[str, ...] = (),
+    ) -> Cubic3DCStageRequest:
         return Cubic3DCStageRequest(
             stage=STAGE_EXPLORATION,
             scope=scope_for_hog_id(house_of_graphs_id),
@@ -451,8 +563,9 @@ class Cubic3DCResearchCampaignAdapter:
                 self.seed.instance_claims[house_of_graphs_id].claim_digest
             ),
             ordered_input_digests=(
-                FROZEN_MANIFEST.payload_digest,
+                self.problem_package.manifest_payload_digest,
                 self.seed.graph_artifacts[house_of_graphs_id].payload_digest,
+                *strategy_payload_digests,
             ),
         )
 
@@ -472,7 +585,24 @@ class Cubic3DCResearchCampaignAdapter:
         memo = Cubic3DCStageMemo.from_bytes(
             self.store.get(memo_artifact.payload_digest)
         )
-        memo.require_for(self._exploration_request(house_of_graphs_id))
+        request = Cubic3DCStageRequest(
+            stage=memo.stage,
+            scope=memo.scope,
+            subject_claim_digest=memo.subject_claim_digest,
+            ordered_input_digests=memo.ordered_input_digests,
+        )
+        memo.require_for(request)
+        expected = self._exploration_request(
+            house_of_graphs_id,
+            memo.ordered_input_digests[2:],
+        )
+        if request != expected:
+            _fail("cubic 3DC exploration memo has another base graph or strategy order")
+        available_strategies = {
+            item.payload_digest for item in self._strategy_artifacts(state)
+        }
+        if not set(memo.ordered_input_digests[2:]).issubset(available_strategies):
+            _fail("cubic 3DC exploration memo names an unavailable strategy capsule")
         candidate_artifact = self._artifact(
             state,
             stage=STAGE_EXPLORATION,
@@ -505,10 +635,11 @@ class Cubic3DCResearchCampaignAdapter:
                 role=ROLE_MEMO,
                 house_of_graphs_id=item,
             ).payload_digest
-            for item in EXACT_HOG_IDS
+            for item in self.house_of_graphs_ids
         )
         graphs = tuple(
-            self.seed.graph_artifacts[item].payload_digest for item in EXACT_HOG_IDS
+            self.seed.graph_artifacts[item].payload_digest
+            for item in self.house_of_graphs_ids
         )
         certificates = tuple(
             self._required_artifact(
@@ -517,7 +648,7 @@ class Cubic3DCResearchCampaignAdapter:
                 role=ROLE_CERTIFICATE,
                 house_of_graphs_id=item,
             ).payload_digest
-            for item in EXACT_HOG_IDS
+            for item in self.house_of_graphs_ids
         )
         leaf_sources = tuple(
             self._required_artifact(
@@ -526,7 +657,7 @@ class Cubic3DCResearchCampaignAdapter:
                 role=ROLE_SOURCE,
                 house_of_graphs_id=item,
             ).payload_digest
-            for item in EXACT_HOG_IDS
+            for item in self.house_of_graphs_ids
         )
         leaf_goals = tuple(
             self._required_artifact(
@@ -535,7 +666,7 @@ class Cubic3DCResearchCampaignAdapter:
                 role=ROLE_GOAL,
                 house_of_graphs_id=item,
             ).payload_digest
-            for item in EXACT_HOG_IDS
+            for item in self.house_of_graphs_ids
         )
         leaf_observations = tuple(
             self._required_artifact(
@@ -544,7 +675,7 @@ class Cubic3DCResearchCampaignAdapter:
                 role=ROLE_OBSERVATION,
                 house_of_graphs_id=item,
             ).payload_digest
-            for item in EXACT_HOG_IDS
+            for item in self.house_of_graphs_ids
         )
         leaf_receipts = tuple(
             self._required_artifact(
@@ -553,7 +684,7 @@ class Cubic3DCResearchCampaignAdapter:
                 role=ROLE_RECEIPT,
                 house_of_graphs_id=item,
             ).payload_digest
-            for item in EXACT_HOG_IDS
+            for item in self.house_of_graphs_ids
         )
         assembly_source = self._required_artifact(
             state, stage=STAGE_LEAN_ASSEMBLY, role=ROLE_SOURCE
@@ -569,7 +700,7 @@ class Cubic3DCResearchCampaignAdapter:
             scope=CAMPAIGN_SCOPE,
             subject_claim_digest=self.seed.root_claim.claim_digest,
             ordered_input_digests=(
-                FROZEN_MANIFEST.payload_digest,
+                self.problem_package.manifest_payload_digest,
                 *exploration,
                 *graphs,
                 *certificates,
@@ -592,7 +723,10 @@ class Cubic3DCResearchCampaignAdapter:
         self._require_state(state, resolved_observations)
 
         pending: list[ProposedResearchAction] = []
-        for house_of_graphs_id in EXACT_HOG_IDS:
+        strategy_digests = tuple(
+            item.payload_digest for item in self._strategy_artifacts(state)
+        )
+        for house_of_graphs_id in self.house_of_graphs_ids:
             if self._artifact(
                 state,
                 stage=STAGE_EXPLORATION,
@@ -600,7 +734,10 @@ class Cubic3DCResearchCampaignAdapter:
                 house_of_graphs_id=house_of_graphs_id,
             ) is not None:
                 continue
-            request = self._exploration_request(house_of_graphs_id)
+            request = self._exploration_request(
+                house_of_graphs_id,
+                strategy_digests,
+            )
             if self._failed(
                 state,
                 stage=STAGE_EXPLORATION,
@@ -627,12 +764,12 @@ class Cubic3DCResearchCampaignAdapter:
                 house_of_graphs_id=house_of_graphs_id,
             )
             is None
-            for house_of_graphs_id in EXACT_HOG_IDS
+            for house_of_graphs_id in self.house_of_graphs_ids
         ):
             return ()
 
         pending = []
-        for house_of_graphs_id in EXACT_HOG_IDS:
+        for house_of_graphs_id in self.house_of_graphs_ids:
             if self._artifact(
                 state,
                 stage=STAGE_CHECKED_CERTIFICATE,
@@ -669,6 +806,7 @@ class Cubic3DCResearchCampaignAdapter:
                         candidate_certificate_payload_digest=(
                             candidate.payload_digest
                         ),
+                        problem_package=self.problem_package,
                     )
                 )
                 continue
@@ -689,6 +827,7 @@ class Cubic3DCResearchCampaignAdapter:
                     ),
                     exploration_memo_digest=memo.payload_digest,
                     finder_identity_digest=self.plan.finder_implementation_digest,
+                    problem_package=self.problem_package,
                 )
             )
         if pending:
@@ -701,12 +840,12 @@ class Cubic3DCResearchCampaignAdapter:
                 house_of_graphs_id=item,
             )
             is None
-            for item in EXACT_HOG_IDS
+            for item in self.house_of_graphs_ids
         ):
             return ()
 
         pending = []
-        for house_of_graphs_id in EXACT_HOG_IDS:
+        for house_of_graphs_id in self.house_of_graphs_ids:
             if self._artifact(
                 state,
                 stage=STAGE_LEAN_LEAF,
@@ -739,12 +878,14 @@ class Cubic3DCResearchCampaignAdapter:
                 ),
                 house_of_graphs_id=house_of_graphs_id,
                 certificate=certificate,
+                problem_package=self.problem_package,
             )
             pending.append(
                 build_cubic3dc_lean_action(
                     adapter_id=self.adapter_id,
                     frontier_digest=state.frontier_digest,
                     goal=goal,
+                    problem_package=self.problem_package,
                 )
             )
         if pending:
@@ -757,7 +898,7 @@ class Cubic3DCResearchCampaignAdapter:
                 house_of_graphs_id=item,
             )
             is None
-            for item in EXACT_HOG_IDS
+            for item in self.house_of_graphs_ids
         ):
             return ()
 
@@ -779,18 +920,20 @@ class Cubic3DCResearchCampaignAdapter:
                     role=ROLE_RECEIPT,
                     house_of_graphs_id=item,
                 ).payload_digest
-                for item in EXACT_HOG_IDS
+                for item in self.house_of_graphs_ids
             )
             goal = prepare_assembly_lean_goal(
                 self.store,
                 task_claim_digest=self.seed.root_claim.claim_digest,
                 checked_leaf_receipt_payload_digests=receipts,
+                problem_package=self.problem_package,
             )
             return (
                 build_cubic3dc_lean_action(
                     adapter_id=self.adapter_id,
                     frontier_digest=state.frontier_digest,
                     goal=goal,
+                    problem_package=self.problem_package,
                 ),
             )
 
@@ -832,6 +975,7 @@ class Cubic3DCResearchCampaignAdapter:
                 adapter_id=self.adapter_id,
                 frontier_digest=state.frontier_digest,
                 request=request,
+                problem_package=self.problem_package,
             ),
         )
 
@@ -858,7 +1002,7 @@ class Cubic3DCResearchCampaignAdapter:
     ) -> Cubic3DCFinalAuditRequest:
         return Cubic3DCFinalAuditRequest(
             subject_claim_digest=self.seed.root_claim.claim_digest,
-            manifest_payload_digest=FROZEN_MANIFEST.payload_digest,
+            manifest_payload_digest=self.problem_package.manifest_payload_digest,
             exploration_memo_digests=tuple(
                 self._required_artifact(
                     state,
@@ -866,7 +1010,7 @@ class Cubic3DCResearchCampaignAdapter:
                     role=ROLE_MEMO,
                     house_of_graphs_id=item,
                 ).payload_digest
-                for item in EXACT_HOG_IDS
+                for item in self.house_of_graphs_ids
             ),
             certificate_payload_digests=tuple(
                 self._required_artifact(
@@ -875,7 +1019,7 @@ class Cubic3DCResearchCampaignAdapter:
                     role=ROLE_CERTIFICATE,
                     house_of_graphs_id=item,
                 ).payload_digest
-                for item in EXACT_HOG_IDS
+                for item in self.house_of_graphs_ids
             ),
             leaf_goal_payload_digests=tuple(
                 self._required_artifact(
@@ -884,7 +1028,7 @@ class Cubic3DCResearchCampaignAdapter:
                     role=ROLE_GOAL,
                     house_of_graphs_id=item,
                 ).payload_digest
-                for item in EXACT_HOG_IDS
+                for item in self.house_of_graphs_ids
             ),
             leaf_observation_payload_digests=tuple(
                 self._required_artifact(
@@ -893,7 +1037,7 @@ class Cubic3DCResearchCampaignAdapter:
                     role=ROLE_OBSERVATION,
                     house_of_graphs_id=item,
                 ).payload_digest
-                for item in EXACT_HOG_IDS
+                for item in self.house_of_graphs_ids
             ),
             leaf_receipt_payload_digests=tuple(
                 self._required_artifact(
@@ -902,7 +1046,7 @@ class Cubic3DCResearchCampaignAdapter:
                     role=ROLE_RECEIPT,
                     house_of_graphs_id=item,
                 ).payload_digest
-                for item in EXACT_HOG_IDS
+                for item in self.house_of_graphs_ids
             ),
             assembly_goal_payload_digest=self._required_artifact(
                 state, stage=STAGE_LEAN_ASSEMBLY, role=ROLE_GOAL
@@ -1043,8 +1187,12 @@ class Cubic3DCResearchCampaignAdapter:
             resolved_inputs[attempt.action.envelope.target_digest]
         )
         if request.stage == STAGE_EXPLORATION:
+            strategy_digests = tuple(
+                item.payload_digest for item in self._strategy_artifacts(state)
+            )
             canonical_request = self._exploration_request(
-                hog_id_for_scope(request.scope)
+                hog_id_for_scope(request.scope),
+                strategy_digests,
             )
         elif request.stage == STAGE_SKEPTIC:
             canonical_request = self._skeptic_request(state)
@@ -1115,8 +1263,13 @@ class Cubic3DCResearchCampaignAdapter:
             for item in attempt.submission.outputs
             if item.media_type == CERTIFICATE_MEDIA_TYPE
         )
+        strategy_outputs = tuple(
+            item
+            for item in attempt.submission.outputs
+            if item.media_type == RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE
+        )
         live_exploration = route == "live"
-        expected_count = 3 if live_exploration else 1
+        expected_count = 4 if live_exploration else 1
         if len(attempt.submission.outputs) != expected_count or len(memo_outputs) != 1:
             _fail("cubic 3DC checked memo output inventory changed")
         if route == "live" and attempt.submission.outputs[-1].media_type != (
@@ -1130,20 +1283,33 @@ class Cubic3DCResearchCampaignAdapter:
             _fail("cubic 3DC memo was not among checker-approved outputs")
 
         candidate_output = None
+        strategy_selection = None
         if live_exploration:
-            if len(candidate_outputs) != 1:
-                _fail("cubic 3DC live exploration lacks its exact candidate")
+            if len(candidate_outputs) != 1 or len(strategy_outputs) != 1:
+                _fail(
+                    "cubic 3DC live exploration lacks its candidate or recipe selection"
+                )
             candidate_output = candidate_outputs[0]
+            strategy_output = strategy_outputs[0]
             ThreeDecompositionCertificate.from_bytes(candidate_output.payload)
+            strategy_selection = ResearchStrategySelection.from_bytes(
+                strategy_output.payload
+            )
             if (
                 memo.candidate_certificate_payload_digest
                 != candidate_output.payload_digest
                 or candidate_output.payload_digest
                 not in attempt.check_result.checked_output_digests  # type: ignore[union-attr]
+                or strategy_output.payload_digest
+                not in attempt.check_result.checked_output_digests  # type: ignore[union-attr]
             ):
-                _fail("cubic 3DC exploration memo does not bind its candidate")
-        elif candidate_outputs or memo.candidate_certificate_payload_digest is not None:
-            _fail("cubic 3DC fallback exploration memo names a candidate")
+                _fail("cubic 3DC exploration handoff outputs were not all checked")
+        elif (
+            candidate_outputs
+            or strategy_outputs
+            or memo.candidate_certificate_payload_digest is not None
+        ):
+            _fail("cubic 3DC fallback exploration names a candidate or strategy")
 
         house_of_graphs_id = hog_id_for_scope(request.scope)
         claim = self._claim(request.subject_claim_digest)
@@ -1162,6 +1328,8 @@ class Cubic3DCResearchCampaignAdapter:
             source=f"{route}-stage-memo",
         )
         candidate_artifact = None
+        strategy_artifact = None
+        strategy_blob = None
         if candidate_output is not None:
             # This parent edge records attestation/retention lineage, not
             # filesystem write order: the memo digest-binds the already-final
@@ -1177,6 +1345,26 @@ class Cubic3DCResearchCampaignAdapter:
                 role=ROLE_CANDIDATE,
                 house_of_graphs_id=house_of_graphs_id,
                 source="live-exploration-dual-checked-candidate",
+            )
+            assert strategy_selection is not None
+            strategy_capsule = ResearchStrategyCapsule.from_selection(
+                strategy_selection
+            )
+            strategy_blob = ResearchOutputBlob.capture(
+                RESEARCH_STRATEGY_CAPSULE_MEDIA_TYPE,
+                strategy_capsule.to_bytes(),
+            )
+            strategy_artifact = self._make_artifact(
+                payload_digest=strategy_blob.payload_digest,
+                media_type=RESEARCH_STRATEGY_CAPSULE_MEDIA_TYPE,
+                kind=CUBIC3DC_REUSABLE_STRATEGY_ARTIFACT_KIND,
+                claim=claim,
+                attempt=attempt,
+                parents=(artifact.artifact_digest, candidate_artifact.artifact_digest),
+                stage=STAGE_EXPLORATION,
+                role=ROLE_STRATEGY,
+                house_of_graphs_id=house_of_graphs_id,
+                source="coordinator-closed-recipe-capsule",
             )
         observations = _sorted_digests(
             tuple(item.payload_digest for item in attempt.submission.outputs)
@@ -1197,10 +1385,11 @@ class Cubic3DCResearchCampaignAdapter:
             artifacts=(
                 (artifact,)
                 if candidate_artifact is None
-                else (artifact, candidate_artifact)
+                else (artifact, candidate_artifact, strategy_artifact)
             ),
             assessments=(assessment,),
             observations=observations,
+            new_blobs=(() if strategy_blob is None else (strategy_blob,)),
         )
 
     def _derive_skeptic_report(
@@ -1249,7 +1438,7 @@ class Cubic3DCResearchCampaignAdapter:
                     role=ROLE_RECEIPT,
                     house_of_graphs_id=item,
                 ).artifact_digest
-                for item in EXACT_HOG_IDS
+                for item in self.house_of_graphs_ids
             ),
         )
         artifact = self._make_artifact(
@@ -1317,6 +1506,7 @@ class Cubic3DCResearchCampaignAdapter:
                 ),
                 exploration_memo_digest=memo.payload_digest,
                 candidate_certificate_payload_digest=candidate.payload_digest,
+                problem_package=self.problem_package,
             )
             failure_stage = STAGE_CERTIFICATE_PROMOTION
             route = "promotion"
@@ -1332,6 +1522,7 @@ class Cubic3DCResearchCampaignAdapter:
                 ),
                 exploration_memo_digest=memo.payload_digest,
                 finder_identity_digest=self.plan.finder_implementation_digest,
+                problem_package=self.problem_package,
             )
             failure_stage = STAGE_CERTIFICATE_FALLBACK
             route = "finder-fallback"
@@ -1450,6 +1641,7 @@ class Cubic3DCResearchCampaignAdapter:
                 certificate=ThreeDecompositionCertificate.from_bytes(
                     self.store.get(certificate_artifact.payload_digest)
                 ),
+                problem_package=self.problem_package,
             )
         elif goal.goal_kind == CUBIC3DC_ASSEMBLY_GOAL_KIND:
             canonical_goal = prepare_assembly_lean_goal(
@@ -1462,8 +1654,9 @@ class Cubic3DCResearchCampaignAdapter:
                         role=ROLE_RECEIPT,
                         house_of_graphs_id=item,
                     ).payload_digest
-                    for item in EXACT_HOG_IDS
+                    for item in self.house_of_graphs_ids
                 ),
+                problem_package=self.problem_package,
             )
         else:
             _fail("cubic 3DC Lean goal kind is unsupported")
@@ -1473,6 +1666,7 @@ class Cubic3DCResearchCampaignAdapter:
             adapter_id=self.adapter_id,
             frontier_digest=state.frontier_digest,
             goal=goal,
+            problem_package=self.problem_package,
         )
         if not _same_route(attempt.action, expected):
             _fail("cubic 3DC Lean attempt differs from its proposal")
@@ -1530,7 +1724,7 @@ class Cubic3DCResearchCampaignAdapter:
                     role=ROLE_RECEIPT,
                     house_of_graphs_id=item,
                 ).artifact_digest
-                for item in EXACT_HOG_IDS
+                for item in self.house_of_graphs_ids
             )
         source_artifact = self._make_artifact(
             payload_digest=goal.candidate_source_payload_digest,
@@ -1651,6 +1845,7 @@ class Cubic3DCResearchCampaignAdapter:
             adapter_id=self.adapter_id,
             frontier_digest=state.frontier_digest,
             request=request,
+            problem_package=self.problem_package,
         )
         if not _same_route(attempt.action, expected):
             _fail("cubic 3DC final audit attempt differs from its proposal")
@@ -1801,6 +1996,7 @@ class Cubic3DCResearchCampaignAdapter:
         edges: tuple[EvidenceEdge, ...] = (),
         assessments: tuple[ResearchAssessment, ...] = (),
         observations: tuple[str, ...] = (),
+        new_blobs: tuple[ResearchOutputBlob, ...] = (),
     ) -> DerivedResearchDelta:
         check_digest = (
             None
@@ -1816,13 +2012,17 @@ class Cubic3DCResearchCampaignAdapter:
             assessments=_sorted_records(assessments, "assessment_digest"),
             opaque_observation_digests=_sorted_digests(observations),
         ).with_digest()
-        return DerivedResearchDelta(delta, ())
+        return DerivedResearchDelta(
+            delta,
+            tuple(sorted(new_blobs, key=lambda item: item.payload_digest)),
+        )
 
 
 __all__ = [
     "CUBIC3DC_CERTIFICATE_ARTIFACT_KIND",
     "CUBIC3DC_EXPLORATION_CANDIDATE_ARTIFACT_KIND",
     "CUBIC3DC_EXPLORATION_ARTIFACT_KIND",
+    "CUBIC3DC_REUSABLE_STRATEGY_ARTIFACT_KIND",
     "CUBIC3DC_FINAL_AUDIT_ARTIFACT_KIND",
     "CUBIC3DC_LEAN_GOAL_ARTIFACT_KIND",
     "CUBIC3DC_LEAN_OBSERVATION_ARTIFACT_KIND",
@@ -1830,6 +2030,7 @@ __all__ = [
     "CUBIC3DC_LEAN_SOURCE_ARTIFACT_KIND",
     "CUBIC3DC_SKEPTIC_REPORT_ARTIFACT_KIND",
     "ROLE_CANDIDATE",
+    "ROLE_STRATEGY",
     "STAGE_CHECKED_CERTIFICATE",
     "STAGE_FINAL_AUDIT",
     "STAGE_LEAN_ASSEMBLY",

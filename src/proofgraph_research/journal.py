@@ -71,7 +71,8 @@ DELTA_RECORD_KIND = "ResearchGraphDelta"
 
 CAMPAIGN_SPEC_PROFILE = "proofgraph.research.campaign-spec/1"
 INITIAL_GRAPH_PROFILE = "proofgraph.research.initial-graph/1"
-STEP_DECISION_PROFILE = "proofgraph.research.step-decision/1"
+LEGACY_STEP_DECISION_PROFILE = "proofgraph.research.step-decision/1"
+STEP_DECISION_PROFILE = "proofgraph.research.step-decision/2"
 STEP_TERMINAL_PROFILE = "proofgraph.research.step-terminal/1"
 CAMPAIGN_TERMINAL_PROFILE = "proofgraph.research.campaign-terminal/1"
 ORDERED_FIRST_SELECTOR = "proofgraph.research.selector.ordered-first/1"
@@ -325,6 +326,7 @@ class ResearchStepDecision(StrictModel):
     ordinal: int
     previous_terminal_digest: str | None = None
     frontier_digest: str
+    coordinator_derivation_identity_digest: str | None = None
     candidate_action_digests: tuple[str, ...]
     selected_action_digest: str
     selected_envelope_digest: str
@@ -340,6 +342,24 @@ class ResearchStepDecision(StrictModel):
         _digest(self.decision_digest, "ResearchStepDecision.decision_digest", draft=True)
         _digest(self.campaign_digest, "ResearchStepDecision.campaign_digest")
         _digest(self.frontier_digest, "ResearchStepDecision.frontier_digest")
+        if self.profile == LEGACY_STEP_DECISION_PROFILE:
+            if self.coordinator_derivation_identity_digest is not None:
+                _fail(
+                    "legacy ResearchStepDecision cannot carry a coordinator "
+                    "derivation identity"
+                )
+        elif self.profile == STEP_DECISION_PROFILE:
+            if self.coordinator_derivation_identity_digest is None:
+                _fail(
+                    "current ResearchStepDecision requires a coordinator "
+                    "derivation identity"
+                )
+            _digest(
+                self.coordinator_derivation_identity_digest,
+                "ResearchStepDecision.coordinator_derivation_identity_digest",
+            )
+        else:
+            _fail("ResearchStepDecision profile is unsupported")
         _digest(self.selected_action_digest, "ResearchStepDecision.selected_action_digest")
         _digest(self.selected_envelope_digest, "ResearchStepDecision.selected_envelope_digest")
         _optional_digest(
@@ -371,7 +391,10 @@ class ResearchStepDecision(StrictModel):
             _fail("ResearchStepDecision new input bytes are not selected inputs")
         _authority_constants(
             profile=self.profile,
-            expected_profile=STEP_DECISION_PROFILE,
+            # The profile/optional-identity pair was constrained above.  Using
+            # the selected supported profile here preserves the common
+            # authority checks without reinterpreting legacy canonical bytes.
+            expected_profile=self.profile,
             authority_effect=self.authority_effect,
             closure_created=self.closure_created,
             authoritative_status_created=self.authoritative_status_created,
@@ -941,6 +964,13 @@ class ResearchJournal:
         state = self.resume(decision.campaign_digest)
         if self._is_exact_record(STEP_DECISION_RECORD_KIND, decision):
             return decision
+        if (
+            decision.profile != STEP_DECISION_PROFILE
+            or decision.coordinator_derivation_identity_digest is None
+        ):
+            raise ResearchJournalIntegrityError(
+                "cannot append a new legacy research decision"
+            )
         if state.campaign_terminal is not None:
             raise ResearchJournalIntegrityError("research campaign is already terminal")
         if state.open_decision is not None:
@@ -1378,6 +1408,7 @@ __all__ = [
     "ENVELOPE_RECORD_KIND",
     "FRONTIER_TRANSITION_PROFILE",
     "INITIAL_GRAPH_RECORD_KIND",
+    "LEGACY_STEP_DECISION_PROFILE",
     "MAX_CANDIDATE_ACTIONS",
     "ORDERED_FIRST_SELECTOR",
     "ResearchCampaignSpec",
@@ -1390,6 +1421,7 @@ __all__ = [
     "ResearchStepOutcome",
     "ResearchStepTerminal",
     "ResearchStopReason",
+    "STEP_DECISION_PROFILE",
     "STEP_DECISION_RECORD_KIND",
     "STEP_TERMINAL_RECORD_KIND",
     "SUBMISSION_RECORD_KIND",

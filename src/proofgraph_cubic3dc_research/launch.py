@@ -77,6 +77,10 @@ from .lean_components import (
     Cubic3DCLeanResearchChecker,
     Cubic3DCLeanResearchWorker,
 )
+from .problem import (
+    Cubic3DCProblemPackage,
+    default_cubic3dc_problem_package,
+)
 from .wire import STAGE_EXPLORATION, STAGE_SKEPTIC
 
 
@@ -86,7 +90,6 @@ class Cubic3DCLaunchError(ValueError):
 
 _SNAPSHOT_ROOTS = (
     "cubic3dc_lean_pack",
-    "problems/hoffmann_ostenhof_3dc_exact44_batch2",
     "src/proofgraph_cubic3dc",
     "src/proofgraph_cubic3dc_research",
 )
@@ -133,14 +136,26 @@ def _retain(
         _fail(f"retained {label} differs from its immutable bytes")
 
 
-def build_cubic3dc_repository_snapshot(repository_root: Path) -> bytes:
+def build_cubic3dc_repository_snapshot(
+    repository_root: Path,
+    *,
+    problem_package: Cubic3DCProblemPackage | None = None,
+) -> bytes:
     """Capture the exact problem, domain, research, and Lean source inputs."""
 
     repository = _absolute_directory(
         repository_root, create=False, label="repository"
     )
+    package = (
+        default_cubic3dc_problem_package()
+        if problem_package is None
+        else problem_package
+    )
+    if type(package) is not Cubic3DCProblemPackage:
+        _fail("repository snapshot requires an exact problem package")
+    package.__post_init__()
     sources: dict[str, bytes] = {}
-    for relative_root in _SNAPSHOT_ROOTS:
+    for relative_root in (*_SNAPSHOT_ROOTS, package.repository_relative_root):
         root = repository / relative_root
         if root.is_symlink() or not root.is_dir():
             _fail(f"repository snapshot root is absent: {relative_root}")
@@ -155,6 +170,12 @@ def build_cubic3dc_repository_snapshot(repository_root: Path) -> bytes:
             if not path.is_file():
                 _fail("repository snapshot contains a special entry")
             sources[relative.as_posix()] = path.read_bytes()
+    manifest_path = f"{package.repository_relative_root}/instances.json"
+    if sources.get(manifest_path) not in {
+        package.manifest_payload,
+        package.manifest_payload + b"\n",
+    }:
+        _fail("repository snapshot problem manifest differs from selected package")
     if not sources:
         _fail("repository snapshot is empty")
     return build_lean_source_archive(dict(sorted(sources.items())))
@@ -270,7 +291,14 @@ class Cubic3DCLaunchLocator:
             "store_path": self.store_root,
             "campaign_digest": self.campaign_digest,
             "observation_index_path": self.observation_index_path,
+            "runtime_activity_path": self.runtime_activity_path,
         }
+
+    @property
+    def runtime_activity_path(self) -> Path:
+        return self.ledger_path.with_name(
+            f"{self.ledger_path.name}.runtime-activity.json"
+        )
 
     def web_ui_argv(self) -> tuple[str, ...]:
         return (
@@ -285,6 +313,8 @@ class Cubic3DCLaunchLocator:
             self.campaign_digest,
             "--observation-index",
             self.observation_index_path.as_posix(),
+            "--runtime-activity",
+            self.runtime_activity_path.as_posix(),
         )
 
 
@@ -299,6 +329,7 @@ class PreparedCubic3DCLaunch:
     live_codex_config: SpiderLiveCodexBoundaryConfig
     codex_boundary_manifest: SpiderLiveCodexBoundaryManifest
     plan: Cubic3DCCampaignPlan
+    problem_package: Cubic3DCProblemPackage
     seed: Cubic3DCSeed
     adapter: Cubic3DCResearchCampaignAdapter
     store: FilesystemContentAddressedStore
@@ -330,6 +361,7 @@ def _execution_stack(
     base_project_payload_digest: str,
     live_codex_config: SpiderLiveCodexBoundaryConfig,
     expected_manifest: SpiderLiveCodexBoundaryManifest,
+    runtime_activity_path: Path,
     max_codex_wall_time_ms: int,
     max_codex_tool_calls: int,
     max_codex_network_requests: int,
@@ -341,9 +373,13 @@ def _execution_stack(
     Cubic3DCHeterogeneousAttemptExecutor,
 ]:
     plan = Cubic3DCCampaignPlan.from_bytes(seed.plan_payload)
+    package = seed.problem_package
     factory = Cubic3DCLiveCodexExecutorFactory(
         live_codex_config,
         expected_boundary_profile=expected_manifest.boundary_profile,
+        campaign_digest=seed.spec.campaign_digest,
+        runtime_activity_path=runtime_activity_path,
+        problem_package=package,
     )
     if factory.manifest != expected_manifest:
         _fail("current live Codex boundary differs from preparation")
@@ -362,17 +398,21 @@ def _execution_stack(
         if static:
             routes[worker_identity] = checker_identity
 
-    promotion_worker = Cubic3DCCertificatePromotionWorker(store)
-    promotion_checker = Cubic3DCCertificatePromotionChecker()
+    promotion_worker = Cubic3DCCertificatePromotionWorker(
+        store, problem_package=package
+    )
+    promotion_checker = Cubic3DCCertificatePromotionChecker(package)
     register(promotion_worker, promotion_checker, static=True)
 
     fallback_worker = Cubic3DCCertificateFallbackWorker(
         store,
         find_three_decomposition,
         plan.finder_implementation_digest,
+        package,
     )
     fallback_checker = Cubic3DCCertificateFallbackChecker(
-        plan.finder_implementation_digest
+        plan.finder_implementation_digest,
+        package,
     )
     register(fallback_worker, fallback_checker, static=True)
 
@@ -385,9 +425,12 @@ def _execution_stack(
             store,
             cubic3dc_fallback_stage_body,
             exploration_fallback_identity,
+            package,
         ),
         Cubic3DCStageChecker(
-            EXPLORE_ACTION_KIND, exploration_fallback_identity
+            EXPLORE_ACTION_KIND,
+            exploration_fallback_identity,
+            package,
         ),
         static=True,
     )
@@ -400,21 +443,24 @@ def _execution_stack(
             store,
             cubic3dc_fallback_stage_body,
             skeptic_fallback_identity,
+            package,
         ),
-        Cubic3DCSkepticFallbackChecker(skeptic_fallback_identity),
+        Cubic3DCSkepticFallbackChecker(
+            skeptic_fallback_identity, package
+        ),
         static=True,
     )
 
     for action_kind in (LEAN_LEAF_ACTION_KIND, LEAN_ASSEMBLY_ACTION_KIND):
         register(
-            Cubic3DCLeanResearchWorker(action_kind, store),
-            Cubic3DCLeanResearchChecker(action_kind, store),
+            Cubic3DCLeanResearchWorker(action_kind, store, package),
+            Cubic3DCLeanResearchChecker(action_kind, store, package),
             static=False,
         )
 
     register(
-        Cubic3DCFinalAuditWorker(store),
-        Cubic3DCFinalAuditChecker(),
+        Cubic3DCFinalAuditWorker(store, package),
+        Cubic3DCFinalAuditChecker(package),
         static=True,
     )
     registry = ResearchComponentRegistry(workers=workers, checkers=checkers)  # type: ignore[arg-type]
@@ -453,10 +499,19 @@ def prepare_cubic3dc_launch(
     max_codex_wall_time_ms: int = 60 * 60 * 1000,
     max_codex_tool_calls: int = 256,
     max_codex_network_requests: int = 256,
+    problem_package: Cubic3DCProblemPackage | None = None,
 ) -> PreparedCubic3DCLaunch:
     """Prepare and seed one full campaign without invoking a live Codex node."""
 
     repository = _absolute_directory(repository_root, create=False, label="repository")
+    package = (
+        default_cubic3dc_problem_package()
+        if problem_package is None
+        else problem_package
+    )
+    if type(package) is not Cubic3DCProblemPackage:
+        _fail("cubic3dc launch requires an exact problem package")
+    package.__post_init__()
     durable_store_root = _absolute_directory(store_root, create=True, label="CAS root")
     durable_ledger_path = _absolute_file(ledger_path, label="research ledger")
     selected_observation = (
@@ -476,7 +531,9 @@ def prepare_cubic3dc_launch(
     live_codex_config.__post_init__()
 
     store = FilesystemContentAddressedStore(durable_store_root)
-    repository_snapshot = build_cubic3dc_repository_snapshot(repository)
+    repository_snapshot = build_cubic3dc_repository_snapshot(
+        repository, problem_package=package
+    )
     repository_snapshot_digest = sha256_digest(repository_snapshot)
     _retain(
         store,
@@ -507,21 +564,27 @@ def prepare_cubic3dc_launch(
         model=manifest.model,
         boundary_manifest_digest=manifest.payload_digest,
         boundary_profile=manifest.boundary_profile,
+        problem_package=package,
     )
     skeptic_identity = cubic3dc_codex_implementation_identity(
         stage=STAGE_SKEPTIC,
         model=manifest.model,
         boundary_manifest_digest=manifest.payload_digest,
         boundary_profile=manifest.boundary_profile,
+        problem_package=package,
     )
     plan = Cubic3DCCampaignPlan(
         classification=classification,
         model=manifest.model,
         repository_snapshot_digest=repository_snapshot_digest,
+        manifest_payload_digest=package.manifest_payload_digest,
+        problem_package_identity_digest=package.package_identity_digest,
         codex_boundary_manifest_digest=manifest.payload_digest,
         exploration_implementation_digest=exploration_identity,
-        finder_implementation_digest=cubic3dc_finder_implementation_identity(),
-        lean_implementation_digest=cubic3dc_lean_executor_identity(),
+        finder_implementation_digest=cubic3dc_finder_implementation_identity(
+            package
+        ),
+        lean_implementation_digest=cubic3dc_lean_executor_identity(package),
         skeptic_implementation_digest=skeptic_identity,
     )
     seed = prepare_cubic3dc_seed(
@@ -531,6 +594,7 @@ def prepare_cubic3dc_launch(
         max_failures=max_failures,
         max_wall_time_ms=max_wall_time_ms,
         max_total_output_bytes=max_total_output_bytes,
+        problem_package=package,
     )
     adapter, registry, in_process, factory, attempt = _execution_stack(
         store=store,
@@ -538,6 +602,9 @@ def prepare_cubic3dc_launch(
         base_project_payload_digest=base_digest,
         live_codex_config=live_codex_config,
         expected_manifest=manifest,
+        runtime_activity_path=durable_ledger_path.with_name(
+            f"{durable_ledger_path.name}.runtime-activity.json"
+        ),
         max_codex_wall_time_ms=max_codex_wall_time_ms,
         max_codex_tool_calls=max_codex_tool_calls,
         max_codex_network_requests=max_codex_network_requests,
@@ -567,6 +634,7 @@ def prepare_cubic3dc_launch(
         live_codex_config=live_codex_config,
         codex_boundary_manifest=manifest,
         plan=plan,
+        problem_package=package,
         seed=seed,
         adapter=adapter,
         store=store,
@@ -701,6 +769,7 @@ def open_cubic3dc_execution(
         max_failures=launch.seed.spec.limits.max_failures,
         max_wall_time_ms=launch.seed.spec.limits.max_wall_time_ms,
         max_total_output_bytes=launch.seed.spec.limits.max_total_output_bytes,
+        problem_package=launch.problem_package,
     )
     if seed.spec != launch.seed.spec or seed.initial_graph != launch.seed.initial_graph:
         _fail("cubic3dc seed reconstruction changed at execution reopen")
@@ -710,6 +779,7 @@ def open_cubic3dc_execution(
         base_project_payload_digest=launch.locator.lean_base_project_payload_digest,
         live_codex_config=launch.live_codex_config,
         expected_manifest=current_manifest,
+        runtime_activity_path=launch.locator.runtime_activity_path,
         max_codex_wall_time_ms=launch.max_codex_wall_time_ms,
         max_codex_tool_calls=launch.max_codex_tool_calls,
         max_codex_network_requests=launch.max_codex_network_requests,

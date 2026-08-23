@@ -18,6 +18,8 @@ from proofgraph.research import (
 )
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.journal import (
+    LEGACY_STEP_DECISION_PROFILE,
+    STEP_DECISION_PROFILE,
     STEP_DECISION_RECORD_KIND,
     ResearchCampaignSpec,
     ResearchCampaignTerminal,
@@ -118,6 +120,7 @@ class ResearchJournalTests(unittest.TestCase):
         self,
         *,
         append_terminal: bool = True,
+        legacy_decision: bool = False,
     ) -> tuple[ResearchStepDecision, ResearchStepTerminal]:
         action = action_for(self.spec.initial_frontier_digest)
         self.journal.persist_proposed_action(action)
@@ -126,13 +129,38 @@ class ResearchJournalTests(unittest.TestCase):
             campaign_digest=self.spec.campaign_digest,
             ordinal=0,
             frontier_digest=self.spec.initial_frontier_digest,
+            coordinator_derivation_identity_digest=(
+                None
+                if legacy_decision
+                else digest("journal-coordinator-derivation")
+            ),
             candidate_action_digests=(action.binding.action_digest,),
             selected_action_digest=action.binding.action_digest,
             selected_envelope_digest=action.envelope.payload_digest,
             input_blob_digests=(target_digest,),
             new_input_blob_digests=(target_digest,),
+            profile=(
+                LEGACY_STEP_DECISION_PROFILE
+                if legacy_decision
+                else STEP_DECISION_PROFILE
+            ),
         ).with_digest()
-        self.journal.append_decision(decision)
+        if legacy_decision:
+            with self.assertRaisesRegex(
+                ResearchJournalIntegrityError,
+                "cannot append a new legacy research decision",
+            ):
+                self.journal.append_decision(decision)
+            # Rehearse bytes written by the prior /1 implementation.  New code
+            # may replay them but cannot create them through ResearchJournal.
+            self.ledger.append_record(
+                STEP_DECISION_RECORD_KIND,
+                canonical_json_bytes(decision.to_dict()),
+                identity_field="decision_digest",
+                expected_id=decision.decision_digest,
+            )
+        else:
+            self.journal.append_decision(decision)
 
         submission = wrap_worker_outputs(
             action.envelope,
@@ -232,6 +260,53 @@ class ResearchJournalTests(unittest.TestCase):
         self.assertEqual(resumed.decisions, (decision,))
         self.assertEqual(resumed.campaign_terminal, campaign_terminal)
 
+    def test_legacy_closed_decision_preserves_bytes_and_replays_read_only(self) -> None:
+        decision, terminal = self.commit_valid_step(legacy_decision=True)
+        record = self.ledger.get_record(decision.decision_digest)
+        self.assertEqual(record.canonical_bytes, canonical_json_bytes(decision.to_dict()))
+        self.assertNotIn(
+            b'"coordinator_derivation_identity_digest"',
+            record.canonical_bytes,
+        )
+        self.assertIsNone(decision.coordinator_derivation_identity_digest)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "current ResearchStepDecision requires",
+        ):
+            replace(
+                decision,
+                decision_digest="",
+                profile=STEP_DECISION_PROFILE,
+            )
+        with self.assertRaisesRegex(
+            ValueError,
+            "legacy ResearchStepDecision cannot carry",
+        ):
+            replace(
+                decision,
+                decision_digest="",
+                coordinator_derivation_identity_digest=digest("forged-identity"),
+            )
+
+        campaign_terminal = ResearchCampaignTerminal(
+            campaign_digest=self.spec.campaign_digest,
+            head_step_terminal_digest=terminal.terminal_digest,
+            completed_steps=1,
+            failed_steps=0,
+            total_output_bytes=terminal.charged_output_bytes,
+            total_wall_time_ms=terminal.charged_wall_time_ms,
+            stop_reason=ResearchStopReason.REQUESTED_STOP,
+        ).with_digest()
+        self.journal.append_campaign_terminal(campaign_terminal)
+        self.ledger.close()
+        self.ledger = SQLiteLedger(self.ledger_path)
+        self.journal = ResearchJournal(self.ledger, self.store)
+        resumed = self.journal.resume(self.spec.campaign_digest)
+        self.assertEqual(resumed.decisions, (decision,))
+        self.assertEqual(resumed.step_terminals, (terminal,))
+        self.assertEqual(resumed.campaign_terminal, campaign_terminal)
+
     def test_next_decision_links_terminal_but_uses_semantic_frontier(self) -> None:
         _, terminal = self.commit_valid_step()
         action = action_for(terminal.resulting_frontier_digest)
@@ -241,6 +316,9 @@ class ResearchJournalTests(unittest.TestCase):
             ordinal=1,
             previous_terminal_digest=terminal.terminal_digest,
             frontier_digest=terminal.resulting_frontier_digest,
+            coordinator_derivation_identity_digest=digest(
+                "journal-coordinator-derivation"
+            ),
             candidate_action_digests=(action.binding.action_digest,),
             selected_action_digest=action.binding.action_digest,
             selected_envelope_digest=action.envelope.payload_digest,
@@ -262,6 +340,9 @@ class ResearchJournalTests(unittest.TestCase):
             campaign_digest=self.spec.campaign_digest,
             ordinal=0,
             frontier_digest=self.spec.initial_frontier_digest,
+            coordinator_derivation_identity_digest=digest(
+                "journal-coordinator-derivation"
+            ),
             candidate_action_digests=(action.binding.action_digest,),
             selected_action_digest=action.binding.action_digest,
             selected_envelope_digest=action.envelope.payload_digest,
@@ -346,6 +427,9 @@ class ResearchJournalTests(unittest.TestCase):
             campaign_digest=tiny_spec.campaign_digest,
             ordinal=0,
             frontier_digest=tiny_spec.initial_frontier_digest,
+            coordinator_derivation_identity_digest=digest(
+                "journal-coordinator-derivation"
+            ),
             candidate_action_digests=(action.binding.action_digest,),
             selected_action_digest=action.binding.action_digest,
             selected_envelope_digest=action.envelope.payload_digest,

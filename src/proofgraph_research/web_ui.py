@@ -36,6 +36,11 @@ from .observer import (
     ResearchObservationError,
     ResearchObserver,
 )
+from .runtime_activity import (
+    DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
+    ResearchRuntimeActivityError,
+    ResearchRuntimeActivityReader,
+)
 
 
 WEB_UI_SERVICE = "proofgraph-research-web-ui"
@@ -91,6 +96,8 @@ class ResearchWebUIApplication:
         observer: ResearchObserver,
         *,
         static_root: str | Path | None = None,
+        runtime_activity_path: str | Path | None = None,
+        runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
     ) -> None:
         if type(observer) is not ResearchObserver:
             raise TypeError("observer must be an exact ResearchObserver")
@@ -105,6 +112,11 @@ class ResearchWebUIApplication:
             raise ResearchWebUIError("static asset root must be a directory")
         self.observer = observer
         self.static_root = configured_static.resolve(strict=False)
+        self.runtime_activity = ResearchRuntimeActivityReader(
+            runtime_activity_path,
+            campaign_digest=observer.campaign_digest,
+            stale_after_ms=runtime_activity_stale_after_ms,
+        )
 
     def health(self) -> dict[str, Any]:
         return {
@@ -112,6 +124,7 @@ class ResearchWebUIApplication:
             "authority_effect": "none",
             "campaign_digest": self.observer.campaign_digest,
             "ok": True,
+            "runtime_activity_configured": self.runtime_activity.path is not None,
             "schema_version": SCHEMA_VERSION,
             "service": WEB_UI_SERVICE,
             "version": WEB_UI_VERSION,
@@ -120,6 +133,21 @@ class ResearchWebUIApplication:
     def snapshot(self) -> dict[str, Any]:
         return self.observer.snapshot().to_dict()
 
+    def live_view(self) -> dict[str, Any]:
+        """Return one exact ledger projection plus its disposable activity view."""
+
+        snapshot = self.observer.snapshot()
+        return {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "campaign_digest": self.observer.campaign_digest,
+            "closure_created": False,
+            "schema_version": SCHEMA_VERSION,
+            "snapshot": snapshot.to_dict(),
+            "activity": self.runtime_activity.view(snapshot).to_dict(),
+        }
+
     def events(self, query: str) -> dict[str, Any]:
         after_cursor, limit = _event_query(query)
         return self.observer.event_page(
@@ -127,7 +155,23 @@ class ResearchWebUIApplication:
             limit=limit,
         ).to_dict()
 
+    def activity(self) -> dict[str, Any]:
+        """Return disposable progress correlated to the current open action."""
+
+        return self.runtime_activity.view(self.observer.snapshot()).to_dict()
+
     def preview(self, payload_digest: str) -> dict[str, Any]:
+        # Internet-enabled workers intentionally share the host network
+        # namespace.  The loopback UI must therefore not become an out-of-band
+        # CAS oracle while any selected worker may be running.  Graph structure,
+        # events, and bounded runtime activity remain available throughout.
+        snapshot = self.observer.snapshot()
+        if snapshot.open_decision_digest is not None:
+            raise _HTTPError(
+                423,
+                "payload_preview_locked_during_execution",
+                "payload previews are locked while a research decision is open",
+            )
         return self.observer.preview_payload(
             payload_digest,
             max_bytes=MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES,
@@ -264,10 +308,26 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                 _require_no_query(target.query)
                 self._send_json(200, self.server.application.snapshot(), head_only=head_only)
                 return
+            if path == "/api/v1/live-view":
+                _require_no_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.live_view(),
+                    head_only=head_only,
+                )
+                return
             if path == "/api/v1/events":
                 self._send_json(
                     200,
                     self.server.application.events(target.query),
+                    head_only=head_only,
+                )
+                return
+            if path == "/api/v1/activity":
+                _require_no_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.activity(),
                     head_only=head_only,
                 )
                 return
@@ -485,6 +545,8 @@ def create_server(
     store_path: str | Path,
     campaign_digest: str,
     observation_index_path: str | Path | None = None,
+    runtime_activity_path: str | Path | None = None,
+    runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
     static_root: str | Path | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = 0,
@@ -503,7 +565,12 @@ def create_server(
             campaign_digest=validated_campaign,
             observation_index_path=observation_index_path,
         )
-        application = ResearchWebUIApplication(observer, static_root=static_root)
+        application = ResearchWebUIApplication(
+            observer,
+            static_root=static_root,
+            runtime_activity_path=runtime_activity_path,
+            runtime_activity_stale_after_ms=runtime_activity_stale_after_ms,
+        )
         return ResearchWebUIServer(
             (validated_host, validated_port),
             application,
@@ -520,6 +587,8 @@ def serve(
     store_path: str | Path,
     campaign_digest: str,
     observation_index_path: str | Path | None = None,
+    runtime_activity_path: str | Path | None = None,
+    runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = DEFAULT_WEB_UI_PORT,
 ) -> None:
@@ -530,6 +599,8 @@ def serve(
         store_path=store_path,
         campaign_digest=campaign_digest,
         observation_index_path=observation_index_path,
+        runtime_activity_path=runtime_activity_path,
+        runtime_activity_stale_after_ms=runtime_activity_stale_after_ms,
         host=host,
         port=port,
     )
@@ -548,6 +619,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--store", required=True, type=Path)
     parser.add_argument("--campaign", required=True)
     parser.add_argument("--observation-index", type=Path)
+    parser.add_argument("--runtime-activity", type=Path)
+    parser.add_argument(
+        "--runtime-activity-stale-after-ms",
+        default=DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
+        type=int,
+    )
     parser.add_argument("--host", default=DEFAULT_WEB_UI_HOST)
     parser.add_argument("--port", default=DEFAULT_WEB_UI_PORT, type=int)
     return parser
@@ -562,12 +639,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             store_path=args.store,
             campaign_digest=args.campaign,
             observation_index_path=args.observation_index,
+            runtime_activity_path=args.runtime_activity,
+            runtime_activity_stale_after_ms=args.runtime_activity_stale_after_ms,
             host=args.host,
             port=args.port,
         )
     except KeyboardInterrupt:
         return 0
-    except (DigestValidationError, ResearchWebUIError, ProofGraphError, OSError) as exc:
+    except (
+        DigestValidationError,
+        ResearchRuntimeActivityError,
+        ResearchWebUIError,
+        ProofGraphError,
+        OSError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0

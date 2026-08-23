@@ -851,6 +851,9 @@ class ResearchPocContractTests(unittest.TestCase):
         class FakeAdapter:
             interface_version = "research.domain-adapter/1"
             adapter_id = "fake"
+            coordinator_derivation_identity_digest = digest(
+                "fake-coordinator-derivation"
+            )
 
             def propose_actions(self, current, resolved_observations):  # type: ignore[no-untyped-def]
                 return () if resolved_observations else (proposal,)

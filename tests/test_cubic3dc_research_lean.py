@@ -10,13 +10,16 @@ from unittest.mock import patch
 from proofgraph.canonical import sha256_digest
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_cubic3dc.instances import (
+    FROZEN_INSTANCES,
     FROZEN_MANIFEST,
     graph_for_house_of_graphs_id,
 )
 from proofgraph_cubic3dc.models import (
     EXACT_HOG_IDS,
+    ExactInstanceManifest,
     ThreeDecompositionCertificate,
 )
+from proofgraph_cubic3dc_research.problem import package_from_manifest
 from proofgraph_cubic3dc.search import find_three_decomposition
 import proofgraph_cubic3dc_research.lean as cubic3dc_lean
 from proofgraph_cubic3dc_research.lean import (
@@ -179,8 +182,12 @@ class Cubic3DCResearchLeanTests(unittest.TestCase):
             )
             self.assertTrue(
                 source.startswith(
-                    b"import ProofGraphCubic3DC.ExactInstances\n"
+                    b"import ProofGraphCubic3DC.Checker\n"
                 )
+            )
+            self.assertIn(
+                f"def hog{house_of_graphs_id} : ExactGraph".encode(),
+                source,
             )
             self.assertIn(
                 f"hog{house_of_graphs_id}_hasThreeDecomposition".encode(),
@@ -207,6 +214,91 @@ class Cubic3DCResearchLeanTests(unittest.TestCase):
         )
         with self.assertRaises(Cubic3DCLeanBoundaryError):
             render_leaf_source(EXACT_HOG_IDS[0], corrupt)
+
+    @unittest.skipUnless(shutil.which("lake"), "Lake is not installed")
+    def test_synthetic_three_record_package_generates_and_compiles_exact_graph(self) -> None:
+        synthetic_ids = (40001, 40003, 40005)
+        manifest = ExactInstanceManifest(
+            instances=tuple(
+                replace(
+                    instance,
+                    house_of_graphs_id=house_of_graphs_id,
+                    source_url=(
+                        "https://houseofgraphs.org/api/graphs/"
+                        f"{house_of_graphs_id}"
+                    ),
+                )
+                for instance, house_of_graphs_id in zip(
+                    FROZEN_INSTANCES, synthetic_ids, strict=True
+                )
+            ),
+            problem_id="synthetic-cubic3dc-lean-package-v1",
+            retrieved_on="2026-08-23",
+        )
+        package = package_from_manifest(
+            manifest,
+            repository_relative_root="problems/synthetic-cubic3dc-lean-package",
+        )
+        sources = tuple(
+            render_leaf_source(
+                house_of_graphs_id,
+                certificate,
+                problem_package=package,
+            )
+            for house_of_graphs_id, certificate in zip(
+                synthetic_ids, self.certificates, strict=True
+            )
+        )
+        self.assertTrue(
+            all(
+                source.startswith(b"import ProofGraphCubic3DC.Checker\n")
+                and b" : ExactGraph where\n" in source
+                for source in sources
+            )
+        )
+        assembly = render_assembly_source(problem_package=package).decode()
+        for house_of_graphs_id in synthetic_ids:
+            self.assertIn(f"Hog{house_of_graphs_id}", assembly)
+
+        with tempfile.TemporaryDirectory(
+            prefix="proofgraph-cubic3dc-synthetic-lean-"
+        ) as temporary:
+            store = FilesystemContentAddressedStore(Path(temporary) / "cas")
+            base_digest = store.put(build_cubic3dc_lean_base_archive(PACK))
+            executor = Cubic3DCLeanExecutor(
+                store, problem_package=package
+            )
+            receipts = []
+            for house_of_graphs_id, certificate in zip(
+                synthetic_ids, self.certificates, strict=True
+            ):
+                goal = prepare_leaf_lean_goal(
+                    store,
+                    base_project_payload_digest=base_digest,
+                    task_claim_digest=manifest.payload_digest,
+                    house_of_graphs_id=house_of_graphs_id,
+                    certificate=certificate,
+                    problem_package=package,
+                )
+                observation = executor.execute(goal)
+                self.assertEqual(observation.result, "pass")
+                receipts.append(
+                    checked_leaf_receipt(store, goal, observation)
+                )
+            with self.assertRaisesRegex(
+                Cubic3DCLeanBoundaryError, "another problem package"
+            ):
+                Cubic3DCLeanExecutor(store).execute(goal)
+            assembly_goal = prepare_assembly_lean_goal(
+                store,
+                task_claim_digest=manifest.payload_digest,
+                checked_leaf_receipt_payload_digests=tuple(
+                    item.payload_digest for item in receipts
+                ),
+                problem_package=package,
+            )
+            assembly_observation = executor.execute(assembly_goal)
+        self.assertEqual(assembly_observation.result, "pass")
 
     @staticmethod
     def _synthetic_passing_observation(

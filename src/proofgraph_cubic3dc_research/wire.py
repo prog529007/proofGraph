@@ -4,15 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import re
 from typing import Any, ClassVar, Final
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph_graphs.errors import GraphSchemaError
 from proofgraph_graphs.wire import decode_canonical_object, require_exact_keys
-
-from proofgraph_cubic3dc.instances import FROZEN_INSTANCES, FROZEN_MANIFEST
-from proofgraph_cubic3dc.models import EXACT_HOG_IDS
-
 
 class Cubic3DCResearchWireError(ValueError):
     """A cubic 3-decomposition research record is malformed."""
@@ -64,6 +61,7 @@ MAX_WIRE_BYTES: Final[int] = 512 * 1024
 MAX_MEMO_BODY_BYTES: Final[int] = 256 * 1024
 MAX_SKEPTIC_BLOCKING_ISSUES: Final[int] = 32
 MAX_SKEPTIC_BLOCKING_ISSUE_BYTES: Final[int] = 4096
+MAX_EXPLORATION_STRATEGIES: Final[int] = 8
 
 SKEPTIC_DISPOSITION_CLEAR: Final[str] = "clear"
 SKEPTIC_DISPOSITION_BLOCKED: Final[str] = "blocked"
@@ -72,6 +70,8 @@ SKEPTIC_DISPOSITIONS: Final[frozenset[str]] = frozenset(
 )
 
 _STAGE_INPUT_COUNTS: Final[Mapping[str, int]] = {
+    # Exploration always receives manifest + graph and may additionally
+    # consume bounded reusable method capsules from causally earlier nodes.
     STAGE_EXPLORATION: 2,
     # Promotion consumes the exact candidate bytes named by the exploration
     # memo.  The separate fallback stage is the only route that runs a finder.
@@ -95,10 +95,7 @@ _STAGE_RESULT_KINDS: Final[Mapping[str, str]] = {
 }
 MEMO_STAGES: Final[frozenset[str]] = frozenset(_STAGE_RESULT_KINDS)
 
-_GRAPH_DIGEST_BY_HOG: Final[Mapping[int, str]] = {
-    item.house_of_graphs_id: item.graph_payload_digest
-    for item in FROZEN_INSTANCES
-}
+_INSTANCE_SCOPE = re.compile(r"\Ahog-([1-9][0-9]*)\Z")
 
 _INERT_FIELDS: Final[frozenset[str]] = frozenset(
     {
@@ -208,10 +205,9 @@ def _text(value: object, *, label: str, maximum_bytes: int) -> str:
 
 
 def _scope(value: object) -> str:
-    if type(value) is not str or value not in {
-        CAMPAIGN_SCOPE,
-        *(scope_for_hog_id(item) for item in EXACT_HOG_IDS),
-    }:
+    if type(value) is not str or (
+        value != CAMPAIGN_SCOPE and _INSTANCE_SCOPE.fullmatch(value) is None
+    ):
         _fail("cubic 3DC scope is unsupported")
     return value
 
@@ -236,6 +232,42 @@ def _wire_digest_tuple(
     if type(value) is not list:
         _fail(f"{label} must be an array")
     return _digest_tuple(tuple(value), label=label, expected_count=expected_count)
+
+
+def _stage_input_digests(value: object, *, stage: str, label: str) -> tuple[str, ...]:
+    """Validate the fixed stage inventory or bounded exploration extension."""
+
+    if stage != STAGE_EXPLORATION:
+        return _digest_tuple(
+            value,
+            label=label,
+            expected_count=_STAGE_INPUT_COUNTS[stage],
+        )
+    if (
+        type(value) is not tuple
+        or not 2 <= len(value) <= 2 + MAX_EXPLORATION_STRATEGIES
+    ):
+        _fail(
+            "exploration inputs must contain manifest, graph, and at most "
+            f"{MAX_EXPLORATION_STRATEGIES} strategy capsules"
+        )
+    result = tuple(
+        _digest(item, label=f"{label}[{index}]")
+        for index, item in enumerate(value)
+    )
+    if len(result) != len(set(result)):
+        _fail(f"{label} must be duplicate-free")
+    if result[2:] != tuple(sorted(result[2:])):
+        _fail("exploration strategy capsule digests must be sorted")
+    return result
+
+
+def _wire_stage_input_digests(
+    value: object, *, stage: str, label: str
+) -> tuple[str, ...]:
+    if type(value) is not list:
+        _fail(f"{label} must be an array")
+    return _stage_input_digests(tuple(value), stage=stage, label=label)
 
 
 def _decode(
@@ -276,8 +308,8 @@ def _inert_dict() -> dict[str, object]:
 
 
 def scope_for_hog_id(house_of_graphs_id: int) -> str:
-    if type(house_of_graphs_id) is not int or house_of_graphs_id not in EXACT_HOG_IDS:
-        _fail("House of Graphs id is outside the exact campaign")
+    if type(house_of_graphs_id) is not int or house_of_graphs_id <= 0:
+        _fail("House of Graphs id must be a positive exact integer")
     return f"hog-{house_of_graphs_id}"
 
 
@@ -286,13 +318,22 @@ def hog_id_for_scope(scope: str) -> int:
     if selected == CAMPAIGN_SCOPE:
         _fail("campaign scope has no House of Graphs id")
     result = int(selected.removeprefix("hog-"))
-    if result not in EXACT_HOG_IDS:
-        _fail("instance scope is outside the exact campaign")
     return result
 
 
 def expected_graph_digest(scope: str) -> str:
-    return _GRAPH_DIGEST_BY_HOG[hog_id_for_scope(scope)]
+    """Return the batch-2 digest for compatibility-only callers.
+
+    Package-bound research components use their selected problem package
+    directly; the generic wire format deliberately does not call this helper.
+    """
+
+    from .problem import default_cubic3dc_problem_package
+
+    package = default_cubic3dc_problem_package()
+    return package.graph_for_house_of_graphs_id(
+        hog_id_for_scope(scope)
+    ).payload_digest
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -311,23 +352,14 @@ class Cubic3DCStageRequest:
         if (self.stage in INSTANCE_STAGES) != (selected_scope != CAMPAIGN_SCOPE):
             _fail("cubic 3DC request stage and scope disagree")
         _digest(self.subject_claim_digest, label="stage request subject claim")
-        inputs = _digest_tuple(
+        inputs = _stage_input_digests(
             self.ordered_input_digests,
+            stage=self.stage,
             label="stage request inputs",
-            expected_count=_STAGE_INPUT_COUNTS[self.stage],
         )
-        if self.stage in {
-            STAGE_EXPLORATION,
-            STAGE_CERTIFICATE_PROMOTION,
-            STAGE_CERTIFICATE_FALLBACK,
-        }:
-            if inputs[0] != FROZEN_MANIFEST.payload_digest:
-                _fail("instance request names another frozen manifest")
-            if inputs[1] != expected_graph_digest(selected_scope):
-                _fail("instance request names another frozen graph")
-        elif self.stage == STAGE_LEAF_FORMALIZATION:
-            if inputs[0] != expected_graph_digest(selected_scope):
-                _fail("leaf formalization names another frozen graph")
+        # Manifest and graph membership are package-specific semantic checks.
+        # They intentionally live in the explicitly package-bound components,
+        # not in this syntactic wire record.
 
     def to_dict(self) -> dict[str, Any]:
         self.__post_init__()
@@ -369,10 +401,10 @@ class Cubic3DCStageRequest:
             stage=stage,
             scope=value["scope"],
             subject_claim_digest=value["subject_claim_digest"],
-            ordered_input_digests=_wire_digest_tuple(
+            ordered_input_digests=_wire_stage_input_digests(
                 value["ordered_input_digests"],
+                stage=stage,
                 label="stage request inputs",
-                expected_count=_STAGE_INPUT_COUNTS[stage],
             ),
         )
         if result.to_bytes() != payload:
@@ -504,10 +536,10 @@ class Cubic3DCStageMemo:
             stage=stage,
             scope=value["scope"],
             subject_claim_digest=value["subject_claim_digest"],
-            ordered_input_digests=_wire_digest_tuple(
+            ordered_input_digests=_wire_stage_input_digests(
                 value["ordered_input_digests"],
+                stage=stage,
                 label="stage memo inputs",
-                expected_count=_STAGE_INPUT_COUNTS[stage],
             ),
             body=value["body"],
             result_kind=value["result_kind"],
@@ -694,8 +726,6 @@ class Cubic3DCFinalAuditRequest:
 
     def __post_init__(self) -> None:
         _digest(self.subject_claim_digest, label="audit subject claim")
-        if self.manifest_payload_digest != FROZEN_MANIFEST.payload_digest:
-            _fail("final audit names another frozen manifest")
         _digest(self.manifest_payload_digest, label="audit manifest")
         exploration = _digest_tuple(
             self.exploration_memo_digests,

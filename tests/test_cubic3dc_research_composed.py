@@ -20,6 +20,11 @@ from proofgraph_research.components import (
     ResearchComponentRegistry,
 )
 from proofgraph_research.journal import ResearchJournal
+from proofgraph_research.strategy import (
+    CUBIC3DC_RECIPE_CYCLE_FIRST_RESIDUAL_SEARCH,
+    RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE,
+    ResearchStrategySelection,
+)
 from proofgraph_spider_research.end_to_end_live import (
     SPIDER_LIVE_CODEX_BOUNDARY_MANIFEST_PROFILE,
 )
@@ -42,6 +47,8 @@ from proofgraph_cubic3dc_research.codex import (
     CUBIC3DC_CODEX_OUTPUT_ROLE,
     CUBIC3DC_CODEX_SKEPTIC_OUTPUT_PATH,
     CUBIC3DC_CODEX_SKEPTIC_OUTPUT_ROLE,
+    CUBIC3DC_CODEX_STRATEGY_OUTPUT_PATH,
+    CUBIC3DC_CODEX_STRATEGY_OUTPUT_ROLE,
     Cubic3DCCodexStageChecker,
     cubic3dc_codex_implementation_identity,
 )
@@ -101,6 +108,12 @@ BOUNDARY_PROFILE = (
 FIXTURE_TOOLCHAIN_DIGEST = sha256_digest(
     b"cubic3dc-composed-fixture-toolchain"
 )
+
+
+def _strategy_selection() -> ResearchStrategySelection:
+    return ResearchStrategySelection(
+        recipe_id=CUBIC3DC_RECIPE_CYCLE_FIRST_RESIDUAL_SEARCH
+    )
 
 
 def _telemetry(payloads: tuple[bytes, ...]) -> CodexWorkerTelemetry:
@@ -183,6 +196,12 @@ class _CheckedFakeCodexFactory:
                     CUBIC3DC_CODEX_OUTPUT_ROLE,
                     STAGE_MEMO_MEDIA_TYPE,
                     memo_payload,
+                ),
+                (
+                    CUBIC3DC_CODEX_STRATEGY_OUTPUT_PATH,
+                    CUBIC3DC_CODEX_STRATEGY_OUTPUT_ROLE,
+                    RESEARCH_STRATEGY_SELECTION_MEDIA_TYPE,
+                    _strategy_selection().to_bytes(),
                 ),
             )
             previous = self.live_candidate_payloads.setdefault(
