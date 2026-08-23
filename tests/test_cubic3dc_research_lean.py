@@ -5,7 +5,9 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from proofgraph.canonical import sha256_digest
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_cubic3dc.instances import (
     FROZEN_MANIFEST,
@@ -16,10 +18,12 @@ from proofgraph_cubic3dc.models import (
     ThreeDecompositionCertificate,
 )
 from proofgraph_cubic3dc.search import find_three_decomposition
+import proofgraph_cubic3dc_research.lean as cubic3dc_lean
 from proofgraph_cubic3dc_research.lean import (
     CUBIC3DC_ASSEMBLY_GOAL_KIND,
     CUBIC3DC_ASSEMBLY_MODULE,
     CUBIC3DC_ASSEMBLY_THEOREM,
+    CUBIC3DC_CERTIFICATE_MAX_REC_DEPTH,
     CUBIC3DC_DEFAULT_MEMORY_BYTES,
     CUBIC3DC_LEAF_MODULES,
     CUBIC3DC_LEAF_PATHS,
@@ -30,6 +34,7 @@ from proofgraph_cubic3dc_research.lean import (
     Cubic3DCLeanExecutor,
     Cubic3DCLeanGoal,
     Cubic3DCLeanObservation,
+    RankedGreenWitness,
     build_cubic3dc_lean_base_archive,
     checked_leaf_receipt,
     derive_ranked_green_witness,
@@ -50,7 +55,7 @@ class Cubic3DCResearchLeanIdentityTests(unittest.TestCase):
         self.assertEqual(EXACT_HOG_IDS, (25159, 31145, 31147))
         self.assertEqual(
             CUBIC3DC_LEAN_PROFILE,
-            "proofgraph.cubic3dc.research/exact-hog-44-batch2-lean-poc@1",
+            "proofgraph.cubic3dc.research/exact-hog-44-batch2-lean-poc@2",
         )
         self.assertEqual(
             CUBIC3DC_LEAF_MODULES,
@@ -79,6 +84,56 @@ class Cubic3DCResearchLeanIdentityTests(unittest.TestCase):
                 f"hog{house_of_graphs_id}_hasThreeDecomposition", assembly
             )
         self.assertEqual(assembly.count("HasThreeDecomposition hog"), 3)
+
+    def test_leaf_renderer_has_a_bounded_decide_only_recursion_option(self) -> None:
+        self.assertEqual(CUBIC3DC_CERTIFICATE_MAX_REC_DEPTH, 10_000)
+        synthetic = ThreeDecompositionCertificate(
+            graph_payload_digest=sha256_digest(b"synthetic graph identity"),
+            edge_colors=("G",),
+        )
+        witness = RankedGreenWitness(parents=(0,), ranks=(0,))
+        with patch.object(
+            cubic3dc_lean,
+            "derive_ranked_green_witness",
+            return_value=witness,
+        ):
+            source = render_leaf_source(EXACT_HOG_IDS[0], synthetic).decode(
+                "utf-8"
+            )
+
+        expected = f"""theorem hog25159_certificateAccepted :
+    checkThreeDecomposition hog25159 hog25159Certificate = true := by
+  set_option maxRecDepth {CUBIC3DC_CERTIFICATE_MAX_REC_DEPTH} in
+    decide
+"""
+        self.assertIn(expected, source)
+        self.assertEqual(source.count("set_option maxRecDepth"), 1)
+        self.assertNotIn(
+            "set_option maxRecDepth", render_assembly_source().decode()
+        )
+
+    def test_executor_and_checker_identities_bind_the_revised_source(self) -> None:
+        toolchain_digest = sha256_digest(b"synthetic pinned toolchain")
+        first_source_digest = sha256_digest(b"renderer source revision one")
+        second_source_digest = sha256_digest(b"renderer source revision two")
+        with patch.object(
+            cubic3dc_lean._sealed,
+            "resolved_lean_toolchain_digest",
+            return_value=toolchain_digest,
+        ):
+            with patch.object(
+                cubic3dc_lean, "_SOURCE_DIGEST", first_source_digest
+            ):
+                first_executor = cubic3dc_lean.cubic3dc_lean_executor_identity()
+                first_checker = cubic3dc_lean.cubic3dc_lean_checker_identity()
+            with patch.object(
+                cubic3dc_lean, "_SOURCE_DIGEST", second_source_digest
+            ):
+                second_executor = cubic3dc_lean.cubic3dc_lean_executor_identity()
+                second_checker = cubic3dc_lean.cubic3dc_lean_checker_identity()
+
+        self.assertNotEqual(first_executor, second_executor)
+        self.assertNotEqual(first_checker, second_checker)
 
 
 class Cubic3DCResearchLeanTests(unittest.TestCase):

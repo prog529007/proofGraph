@@ -50,7 +50,7 @@ class Cubic3DCLeanBoundaryError(ValueError):
 
 
 CUBIC3DC_LEAN_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/exact-hog-44-batch2-lean-poc@1"
+    "proofgraph.cubic3dc.research/exact-hog-44-batch2-lean-poc@2"
 )
 CUBIC3DC_LEAN_GOAL_TYPE: Final[str] = (
     "proofgraph.cubic3dc.research/Cubic3DCLeanGoal@1"
@@ -79,6 +79,11 @@ CUBIC3DC_LEAN_COMMAND_DIGEST: Final[str] = lean_command_digest(
 CUBIC3DC_ALLOWED_AXIOMS: Final[tuple[str, ...]] = ("propext",)
 CUBIC3DC_DEFAULT_TIMEOUT_SECONDS: Final[int] = 120
 CUBIC3DC_DEFAULT_MEMORY_BYTES: Final[int] = 12 * 1024 * 1024 * 1024
+# The exact order-44 leaves need more than Lean's default recursion-depth
+# allowance while reducing the finite `decide` proof.  Keep the relaxation
+# theorem-local and finite: 10,000 is sufficient for every frozen leaf while
+# leaving a clear failure bound for unexpectedly larger generated terms.
+CUBIC3DC_CERTIFICATE_MAX_REC_DEPTH: Final[int] = 10_000
 
 CUBIC3DC_LEAF_MODULES: Final[tuple[str, ...]] = tuple(
     f"ProofGraphSpiderUniversal.Hog{house_of_graphs_id}"
@@ -348,7 +353,8 @@ def {short}Certificate : ThreeDecompositionCertificate where
 
 theorem {short}_certificateAccepted :
     checkThreeDecomposition {short} {short}Certificate = true := by
-  decide
+  set_option maxRecDepth {CUBIC3DC_CERTIFICATE_MAX_REC_DEPTH} in
+    decide
 
 theorem {short}_hasThreeDecomposition : HasThreeDecomposition {short} :=
   checked_hasThreeDecomposition
@@ -1473,6 +1479,7 @@ __all__ = [
     "CUBIC3DC_ASSEMBLY_MODULE",
     "CUBIC3DC_ASSEMBLY_PATH",
     "CUBIC3DC_ASSEMBLY_THEOREM",
+    "CUBIC3DC_CERTIFICATE_MAX_REC_DEPTH",
     "CUBIC3DC_CHECKED_LEAF_RECEIPT_TYPE",
     "CUBIC3DC_DEFAULT_MEMORY_BYTES",
     "CUBIC3DC_DEFAULT_TIMEOUT_SECONDS",

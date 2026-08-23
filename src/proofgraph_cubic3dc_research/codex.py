@@ -94,13 +94,13 @@ class Cubic3DCCodexBoundaryError(ValueError):
 
 
 CUBIC3DC_CODEX_PROMPT_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/live-causal-stage-prompt@4"
+    "proofgraph.cubic3dc.research/live-causal-stage-prompt@5"
 )
 CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/live-codex-stage-implementation@4"
+    "proofgraph.cubic3dc.research/live-codex-stage-implementation@5"
 )
 CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE: Final[str] = (
-    "proofgraph.cubic3dc.research/live-codex-source-closure@4"
+    "proofgraph.cubic3dc.research/live-codex-source-closure@5"
 )
 CUBIC3DC_CODEX_OUTPUT_ROLE: Final[str] = "cubic3dc_stage_memo"
 CUBIC3DC_CODEX_OUTPUT_PATH: Final[str] = "stage_memo.json"
@@ -365,9 +365,12 @@ def _instruction(request: Cubic3DCStageRequest, *, model: str) -> str:
             "candidate_certificate_payload_digest to the SHA-256 of the exact "
             "outputs/certificate.json bytes; set authority_effect to 'none', "
             "and authoritative_status_created, closure_created, and "
-            "universal_claim_created all to false. Put the complete nonempty "
-            "mathematical research memo in body, whose UTF-8 encoding must be "
-            "at most 262144 bytes."
+            "universal_claim_created all to false. Set body to exactly one "
+            "nonempty JSON string containing the complete mathematical research "
+            "memo; body must not be a JSON object or array. Before hashing, "
+            "parse stage_memo.json back and assert "
+            "isinstance(parsed_memo['body'], str); its UTF-8 encoding must be at "
+            "most 262144 bytes."
         )
     else:
         mathematical_task = (
@@ -414,8 +417,11 @@ def _instruction(request: Cubic3DCStageRequest, *, model: str) -> str:
             "each at most 4096 UTF-8 bytes). Treat any unchecked assumption, "
             "semantic mismatch, cross-splice, or gap that could invalidate the "
             "campaign claim as unresolved; do not silently downgrade it to a "
-            "comment. Put the complete nonempty skeptical analysis in body, "
-            "whose UTF-8 encoding must be at most 262144 bytes. A structurally "
+            "comment. Set body to exactly one nonempty JSON string containing "
+            "the complete skeptical analysis; body must not be a JSON object "
+            "or array. Before hashing, parse skeptic_report.json back and assert "
+            "isinstance(parsed_report['body'], str); its UTF-8 encoding must be "
+            "at most 262144 bytes. A structurally "
             "valid blocked report is accepted and prevents certification."
         )
     return (

@@ -495,15 +495,15 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
         skeptic, _skeptic_resolved = _skeptic()
         self.assertEqual(
             CUBIC3DC_CODEX_PROMPT_PROFILE,
-            "proofgraph.cubic3dc.research/live-causal-stage-prompt@4",
+            "proofgraph.cubic3dc.research/live-causal-stage-prompt@5",
         )
         self.assertEqual(
             CUBIC3DC_CODEX_IMPLEMENTATION_PROFILE,
-            "proofgraph.cubic3dc.research/live-codex-stage-implementation@4",
+            "proofgraph.cubic3dc.research/live-codex-stage-implementation@5",
         )
         self.assertEqual(
             CUBIC3DC_CODEX_SOURCE_CLOSURE_PROFILE,
-            "proofgraph.cubic3dc.research/live-codex-source-closure@4",
+            "proofgraph.cubic3dc.research/live-codex-source-closure@5",
         )
         expected_tools = tuple(
             sorted(
@@ -581,6 +581,18 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
                         "its length equals len(graph['edges'])",
                         action.envelope.instruction,
                     )
+                    self.assertIn(
+                        "body to exactly one nonempty JSON string",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "body must not be a JSON object or array",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "isinstance(parsed_memo['body'], str)",
+                        action.envelope.instruction,
+                    )
                 else:
                     self.assertIn(
                         CUBIC3DC_CODEX_SKEPTIC_OUTPUT_PATH,
@@ -592,6 +604,18 @@ class Cubic3DCCodexActionTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "disposition to 'blocked' if and only if",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "body to exactly one nonempty JSON string",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "body must not be a JSON object or array",
+                        action.envelope.instruction,
+                    )
+                    self.assertIn(
+                        "isinstance(parsed_report['body'], str)",
                         action.envelope.instruction,
                     )
 
@@ -956,6 +980,28 @@ class Cubic3DCCodexFakeBoundaryTests(unittest.TestCase):
             action,
             resolved,
             _result(action, candidate_payload=compact_string),
+        )
+        assert attempt.check_result is not None
+        self.assertIs(
+            attempt.check_result.verdict,
+            ResearchCheckVerdict.INVALID_CANDIDATE,
+        )
+
+    def test_exploration_rejects_object_stage_memo_body(self) -> None:
+        action, resolved = _exploration()
+        candidate_payload = _candidate(action).to_bytes()
+        memo = _memo(action, candidate_payload=candidate_payload).to_dict()
+        memo["body"] = {
+            "summary": "A structured object is not a StageMemo body string."
+        }
+        _checker, attempt = _execute(
+            action,
+            resolved,
+            _result(
+                action,
+                candidate_payload=candidate_payload,
+                memo_payload=canonical_json_bytes(memo),
+            ),
         )
         assert attempt.check_result is not None
         self.assertIs(
