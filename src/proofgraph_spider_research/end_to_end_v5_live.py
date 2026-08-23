@@ -124,7 +124,11 @@ class FourTwosV5LiveCodexExecutorFactory(SpiderLiveCodexExecutorFactory):
             != four_twos_v5_codex_output_role_specs(task.role)
         ):
             _fail("generic live worker output schema differs from v5")
-        worker = CodexCliResearchWorker(worker_config, environment={})
+        worker = CodexCliResearchWorker(
+            worker_config,
+            environment={},
+            progress_sink=self._progress_sink(action),
+        )
         checker = FourTwosV5CodexRoleChecker(task.role)
         return CodexCliResearchExecutor(
             worker,

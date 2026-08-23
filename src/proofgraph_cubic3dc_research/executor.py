@@ -19,6 +19,7 @@ from proofgraph_research.models import CheckedResearchAttempt, ProposedResearchA
 from .components import EXPLORE_ACTION_KIND, SKEPTIC_ACTION_KIND
 from .lean import Cubic3DCLeanGoal
 from .lean_components import LEAN_ACTION_KINDS, build_cubic3dc_lean_action
+from .problem import Cubic3DCProblemPackage
 
 
 class Cubic3DCExecutionError(ValueError):
@@ -89,7 +90,13 @@ def _checked(
 class Cubic3DCHeterogeneousAttemptExecutor:
     """Route static, exact Lean, and live exploration/skeptic actions."""
 
-    __slots__ = ("_codex_factory", "_in_process", "_routes", "store")
+    __slots__ = (
+        "_codex_factory",
+        "_in_process",
+        "_routes",
+        "problem_package",
+        "store",
+    )
 
     def __init__(
         self,
@@ -98,6 +105,7 @@ class Cubic3DCHeterogeneousAttemptExecutor:
         in_process_executor: InProcessResearchExecutor,
         static_routes: Mapping[str, str],
         codex_executor_factory: Cubic3DCCodexExecutorFactory,
+        problem_package: Cubic3DCProblemPackage,
     ) -> None:
         if not isinstance(store, ContentAddressedStore):
             _fail("cubic3dc heterogeneous executor requires a CAS")
@@ -105,7 +113,12 @@ class Cubic3DCHeterogeneousAttemptExecutor:
             _fail("cubic3dc local routes require the exact in-process executor")
         if not isinstance(codex_executor_factory, Cubic3DCCodexExecutorFactory):
             _fail("cubic3dc Codex factory does not implement its protocol")
+        package = problem_package
+        if type(package) is not Cubic3DCProblemPackage:
+            _fail("cubic3dc heterogeneous executor requires an exact problem package")
+        package.__post_init__()
         self.store = store
+        self.problem_package = package
         self._in_process = in_process_executor
         self._routes = _static_routes(static_routes)
         self._codex_factory = codex_executor_factory
@@ -145,6 +158,7 @@ class Cubic3DCHeterogeneousAttemptExecutor:
                     adapter_id=action.binding.adapter_id,
                     frontier_digest=action.envelope.frontier_digest,
                     goal=goal,
+                    problem_package=self.problem_package,
                 )
             except (KeyError, TypeError, ValueError) as exc:
                 raise Cubic3DCExecutionError(

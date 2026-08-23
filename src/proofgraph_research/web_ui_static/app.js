@@ -32,6 +32,7 @@
 
   const state = {
     snapshot: null,
+    activity: null,
     events: [],
     eventCursor: 0,
     selected: null,
@@ -294,11 +295,17 @@
     state.polling = true;
     if (initial) setConnection("connecting", "Connecting");
     try {
-      const [snapshot, eventResult] = await Promise.all([
-        requestJson("/api/v1/snapshot"),
+      const [liveView, eventResult] = await Promise.all([
+        requestJson("/api/v1/live-view"),
         fetchEventPages(state.eventCursor)
       ]);
+      const snapshot = liveView.snapshot;
+      const activity = liveView.activity;
+      if (!snapshot || !activity || liveView.campaign_digest !== snapshot.campaign_digest) {
+        throw new Error("live campaign view is malformed");
+      }
       state.snapshot = snapshot;
+      state.activity = activity;
       state.events.push(...eventResult.events);
       if (state.events.length > 3000) state.events.splice(0, state.events.length - 3000);
       state.eventCursor = eventResult.cursor;
@@ -335,6 +342,32 @@
     return attempts.find((attempt) => !attempt.journal_committed) || null;
   }
 
+  function activityForAttempt(attempt) {
+    const activity = state.activity;
+    if (!attempt || !activity || activity.action_digest !== attempt.action_digest) return null;
+    return activity;
+  }
+
+  function activitySummary(activity) {
+    if (!activity) return "Waiting for worker heartbeat";
+    if (activity.state === "stale") {
+      return `Activity interrupted · heartbeat ${humanDuration(activity.age_ms)} old`;
+    }
+    if (activity.state === "unavailable") return "Waiting for worker heartbeat";
+    if (activity.state === "finishing") return "Worker finished · committing atomic step";
+    if (activity.state !== "active") return titleCase(activity.state);
+    const parts = [titleCase(activity.phase), humanDuration(activity.elapsed_ms)];
+    parts.push(`${Number(activity.event_count || 0)} events`);
+    parts.push(`${Number(activity.tool_calls || 0)} tools`);
+    if (Number(activity.network_requests || 0)) {
+      parts.push(`${activity.network_requests} web`);
+    }
+    if (Array.isArray(activity.active_tool_types) && activity.active_tool_types.length) {
+      parts.push(`active: ${activity.active_tool_types.map(titleCase).join(", ")}`);
+    }
+    return parts.join(" · ");
+  }
+
   function renderHeader() {
     const snapshot = state.snapshot;
     dom["campaign-digest"].textContent = shortDigest(snapshot.campaign_digest, 18);
@@ -350,14 +383,27 @@
     const button = dom["active-node"];
     if (!active) {
       button.textContent = "None — journal is settled";
+      delete button.dataset.activityState;
+      button.removeAttribute("title");
       button.disabled = true;
       button.onclick = null;
       return;
     }
     const action = (snapshot.actions || []).find((item) => item.action_digest === active.action_digest);
-    button.textContent = action ? `${actionLabel(action)} · ${shortDigest(action.action_digest)}` : shortDigest(active.action_digest);
+    const activity = activityForAttempt(active);
+    const label = action ? actionLabel(action) : shortDigest(active.action_digest);
+    button.textContent = `${label} · ${activitySummary(activity)}`;
+    button.dataset.activityState = activity ? activity.state : "unavailable";
+    button.title = activity && activity.state === "stale"
+      ? "The disposable, non-authoritative worker heartbeat expired; campaign state remains open."
+      : "Inspect the selected attempt and authority-inert runtime activity.";
     button.disabled = false;
-    button.onclick = () => select({ type: "attempt", value: active });
+    button.onclick = () => select({
+      type: "attempt",
+      value: activity ? { ...active, ...Object.fromEntries(
+        Object.entries(activity).map(([key, value]) => [`runtime_${key}`, value])
+      ) } : active
+    });
   }
 
   function renderChecks() {
@@ -650,7 +696,7 @@
     const actions = new Map(
       (state.snapshot.actions || []).map((action) => [action.action_digest, action]),
     );
-    replace(dom["execution-lane"], ...events.map((event) => {
+    const entries = events.map((event) => {
       const action = actionForEvent(event, actions);
       const item = element("li", "timeline-entry");
       item.dataset.tone = eventTone(event);
@@ -672,7 +718,26 @@
       button.addEventListener("click", () => select({ type: "event", value: event }));
       item.append(button);
       return item;
-    }));
+    });
+    const active = activeAttempt();
+    const activity = activityForAttempt(active);
+    if (activity && ["active", "finishing", "stale"].includes(activity.state)) {
+      const action = actions.get(active.action_digest);
+      const item = element("li", "timeline-entry runtime-activity-entry");
+      item.dataset.tone = activity.state === "stale" ? "invalid" : "active";
+      item.append(element("span", "timeline-node"));
+      const button = element("button", "timeline-button");
+      button.type = "button";
+      button.append(
+        element("time", "", activity.state === "stale" ? "stale heartbeat" : "live · non-authoritative"),
+        element("strong", "", action ? actionLabel(action) : `Step ${active.ordinal}`),
+        element("p", "", activitySummary(activity))
+      );
+      button.addEventListener("click", () => select({ type: "runtime activity", value: activity }));
+      item.append(button);
+      entries.push(item);
+    }
+    replace(dom["execution-lane"], ...entries);
   }
 
   function badge(text, tone = "neutral") {
@@ -722,7 +787,18 @@
     if (snapshot.incomplete_reason) blockers.push(["Campaign in progress", titleCase(snapshot.incomplete_reason)]);
     (snapshot.attempts || []).forEach((attempt) => {
       if (["failed", "inconclusive", "executing_uncommitted", "selected_not_started"].includes(attempt.status)) {
-        blockers.push([`Step ${attempt.ordinal}: ${titleCase(attempt.status)}`, attempt.incomplete_reason || shortDigest(attempt.action_digest, 18)]);
+        const activity = attempt.journal_committed ? null : activityForAttempt(attempt);
+        const status = activity && activity.state === "active"
+          ? "Executing live"
+          : activity && activity.state === "finishing"
+            ? "Committing step"
+            : activity && activity.state === "stale"
+              ? "Execution heartbeat stale"
+              : titleCase(attempt.status);
+        const detail = attempt.journal_committed
+          ? attempt.incomplete_reason || shortDigest(attempt.action_digest, 18)
+          : activitySummary(activity);
+        blockers.push([`Step ${attempt.ordinal}: ${status}`, detail]);
       }
     });
     (snapshot.checks || []).forEach((check) => {

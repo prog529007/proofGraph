@@ -7,6 +7,7 @@ import stat
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests._live_runtime_support import (
     minimal_python_runtime_roots,
@@ -47,6 +48,10 @@ from proofgraph_cubic3dc_research.launch import (
     prepare_cubic3dc_lean_base_archive,
     prepare_cubic3dc_launch,
 )
+import proofgraph_cubic3dc_research.launch as cubic3dc_launch_module
+from proofgraph_cubic3dc_research.problem import (
+    load_cubic3dc_problem_package,
+)
 from proofgraph_cubic3dc_research.lean import (
     cubic3dc_lean_executor_identity,
 )
@@ -58,6 +63,7 @@ from proofgraph_cubic3dc_research.wire import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BATCH3_ROOT = "problems/hoffmann_ostenhof_3dc_exact44_batch3"
 
 
 class Cubic3DCResearchLaunchTests(unittest.TestCase):
@@ -149,6 +155,7 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
         self.assertIsInstance(
             launch.codex_executor_factory, Cubic3DCLiveCodexExecutorFactory
         )
+
         self.assertIsInstance(
             launch.attempt_executor, Cubic3DCHeterogeneousAttemptExecutor
         )
@@ -179,6 +186,12 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
         argv = launch.locator.web_ui_argv()
         self.assertIn("proofgraph_research.web_ui", argv)
         self.assertIn(launch.locator.campaign_digest, argv)
+        self.assertIn("--runtime-activity", argv)
+        self.assertIn(launch.locator.runtime_activity_path.as_posix(), argv)
+        self.assertEqual(
+            launch.codex_executor_factory.runtime_activity_path,
+            launch.locator.runtime_activity_path,
+        )
 
         with open_cubic3dc_execution(launch) as execution:
             self.assertEqual(execution.seed.spec, launch.seed.spec)
@@ -188,6 +201,47 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
                 ).completed_steps,
                 0,
             )
+
+    def test_batch3_prepare_and_reopen_are_target_free_and_package_bound(self) -> None:
+        package = load_cubic3dc_problem_package(ROOT, BATCH3_ROOT)
+        with patch.object(
+            cubic3dc_launch_module,
+            "find_three_decomposition",
+            side_effect=AssertionError("batch3 finder must not run during preflight"),
+        ):
+            launch = prepare_cubic3dc_launch(
+                ROOT,
+                self.runtime_root / "batch3-store",
+                self.runtime_root / "batch3-research.sqlite3",
+                self.live_config,
+                classification="batch3-target-free-preflight",
+                lean_build_step=self._build_step,
+                max_codex_wall_time_ms=10_000,
+                max_codex_tool_calls=8,
+                max_codex_network_requests=8,
+                problem_package=package,
+            )
+            self.assertEqual(launch.problem_package, package)
+            self.assertEqual(
+                launch.attempt_executor.problem_package, package
+            )
+            self.assertEqual(
+                launch.plan.manifest_payload_digest,
+                package.manifest_payload_digest,
+            )
+            self.assertEqual(
+                launch.plan.problem_package_identity_digest,
+                package.package_identity_digest,
+            )
+            self.assertNotEqual(
+                launch.plan.lean_implementation_digest,
+                cubic3dc_lean_executor_identity(),
+            )
+            with open_cubic3dc_execution(launch) as opened:
+                self.assertEqual(opened.seed.problem_package, package)
+                self.assertEqual(
+                    opened.attempt_executor.problem_package, package
+                )
 
     def test_snapshot_is_deterministic_and_excludes_local_build_cache(self) -> None:
         first = build_cubic3dc_repository_snapshot(ROOT)

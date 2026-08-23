@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 import unittest
 from unittest import mock
+from unittest.mock import patch
 
 from proofgraph.canonical import sha256_digest
 from proofgraph.research import (
@@ -135,6 +136,53 @@ class ResearchComponentTests(unittest.TestCase):
         self.assertIs(attempt.check_result.verdict, ResearchCheckVerdict.VALID_CANDIDATE)
         self.assertEqual(attempt.telemetry.outcome, "submitted")
         self.assertEqual(attempt.telemetry.wall_time_ms, 2)
+
+    def test_default_memory_measurement_excludes_preexisting_process_hwm(self) -> None:
+        action = proposed_action()
+        preexisting_hwm = 1 << 30
+        ticks = iter((0, 1_000_000))
+        with patch(
+            "proofgraph_research.components._process_peak_memory_bytes",
+            side_effect=(preexisting_hwm, preexisting_hwm + 4096),
+        ) as process_hwm:
+            executor = InProcessResearchExecutor(
+                self.registry(
+                    lambda _envelope: (("application/octet-stream", b"candidate"),)
+                ),
+                monotonic_ns=lambda: next(ticks),
+            )
+            attempt = executor.execute(
+                action, {action.envelope.target_digest: b"target"}
+            )
+
+        self.assertEqual(attempt.telemetry.peak_memory_bytes, 4096)
+        self.assertEqual(process_hwm.call_count, 2)
+
+    def test_injected_memory_measurement_retains_absolute_single_sample_semantics(
+        self,
+    ) -> None:
+        action = proposed_action()
+        ticks = iter((0, 1_000_000))
+        sample_count = 0
+
+        def peak_memory_bytes() -> int:
+            nonlocal sample_count
+            sample_count += 1
+            return 4096
+
+        executor = InProcessResearchExecutor(
+            self.registry(
+                lambda _envelope: (("application/octet-stream", b"candidate"),)
+            ),
+            monotonic_ns=lambda: next(ticks),
+            peak_memory_bytes=peak_memory_bytes,
+        )
+        attempt = executor.execute(
+            action, {action.envelope.target_digest: b"target"}
+        )
+
+        self.assertEqual(attempt.telemetry.peak_memory_bytes, 4096)
+        self.assertEqual(sample_count, 1)
 
     def test_worker_and_checker_failures_remain_non_authoritative_attempts(self) -> None:
         action = proposed_action()

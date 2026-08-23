@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from proofgraph.canonical import SchemaValidationError
+from proofgraph.canonical import SchemaValidationError, validate_digest
 from proofgraph.models import StrictModel
 from proofgraph.research import ResearchOutputBlob
 
@@ -30,6 +30,11 @@ from .journal import (
     reduce_research_journal,
     research_frontier_digest,
 )
+from .distributed_contract import (
+    ResearchWorkCompletion,
+    ResearchWorkExchangeError,
+    ResearchWorkOrder,
+)
 from .models import (
     CheckedResearchAttempt,
     DerivedResearchDelta,
@@ -38,7 +43,11 @@ from .models import (
     ResearchGraphDelta,
     ResearchStateView,
 )
-from .protocols import ResearchDomainAdapter
+from .protocols import (
+    ResearchDomainAdapter,
+    coordinator_derivation_identity_digest,
+    declared_coordinator_derivation_identity_digest,
+)
 
 
 class ResearchCampaignError(ValueError):
@@ -157,7 +166,11 @@ class ResearchCampaignRunner:
             else:
                 decision = journal_state.open_decision
 
-            terminal, state = self._execute_open_decision(state, decision, adapter)
+            terminal, state = self._execute_open_decision(
+                state,
+                decision,
+                adapter,
+            )
             journal_state = reduce_research_journal(
                 journal_state.spec,
                 journal_state.initial_graph,
@@ -165,6 +178,172 @@ class ResearchCampaignRunner:
                 (*journal_state.step_terminals, terminal),
             )
             self._require_projection_match(journal_state, state)
+
+    def advance_to_open_decision(
+        self,
+        spec: ResearchCampaignSpec,
+        initial_graph: ResearchInitialGraph,
+        adapter: ResearchDomainAdapter,
+    ) -> ResearchStepDecision | ResearchCampaignResult:
+        """Seed/resume and stop at one durable decision or campaign terminal.
+
+        This is the coordinator-facing scheduling boundary.  It performs no
+        selected worker execution.  A future distributed coordinator can
+        publish the returned decision and later pass an exact checked attempt
+        to :meth:`accept_checked_attempt`; the existing local ``run`` method is
+        just the synchronous composition of those two operations.
+        """
+
+        self._require_configuration(spec, initial_graph, adapter)
+        self._require_seed_payloads(initial_graph)
+        self.journal.persist_initial_graph(initial_graph)
+        self.journal.append_campaign(spec)
+        journal_state = self.journal.resume(spec.campaign_digest)
+        state = self._replay_state(journal_state)
+        if journal_state.campaign_terminal is not None:
+            return ResearchCampaignResult(
+                spec,
+                state,
+                journal_state,
+                journal_state.campaign_terminal,
+            )
+        if journal_state.open_decision is not None:
+            self._require_decision_derivation_identity(
+                journal_state.open_decision,
+                adapter,
+            )
+            return journal_state.open_decision
+        stop_reason = _budget_stop_reason(journal_state)
+        if stop_reason is not None:
+            return self._seal(journal_state, state, stop_reason)
+        decision_or_stop = self._propose_and_commit_decision(
+            journal_state,
+            state,
+            adapter,
+        )
+        if decision_or_stop is None:
+            return self._seal(
+                journal_state,
+                state,
+                ResearchStopReason.NO_ACTIONS,
+            )
+        if type(decision_or_stop) is ResearchStopReason:
+            return self._seal(journal_state, state, decision_or_stop)
+        return decision_or_stop
+
+    def accept_checked_attempt(
+        self,
+        campaign_digest: str,
+        adapter: ResearchDomainAdapter,
+        attempt: CheckedResearchAttempt,
+    ) -> ResearchStepTerminal:
+        """Validate, derive, and atomically close the matching open decision.
+
+        The caller supplies frozen worker/checker facts, never graph authority.
+        Delta derivation and the step terminal remain coordinator-local.  An
+        exact retry of an already committed attempt returns its terminal, which
+        gives the local composition an idempotent acknowledgement boundary.
+        Distributed callers must use :meth:`accept_work_completion` so the
+        returned work and completion manifests are also checked.
+        """
+
+        try:
+            canonical_campaign = validate_digest(campaign_digest)
+        except (TypeError, ValueError) as exc:
+            raise ResearchCampaignError("checked attempt campaign is invalid") from exc
+        if type(attempt) is not CheckedResearchAttempt:
+            raise ResearchCampaignError("checked attempt has wrong type")
+        attempt.__post_init__()
+        journal_state = self.journal.resume(canonical_campaign)
+        self._require_adapter(journal_state.spec, adapter)
+
+        # Completion acknowledgements may be retried after the journal terminal
+        # was durably written, including after the next decision was opened.
+        decisions_by_digest = {
+            decision.decision_digest: decision
+            for decision in journal_state.decisions
+        }
+        for terminal in reversed(journal_state.step_terminals):
+            if terminal.action_digest != attempt.action.binding.action_digest:
+                continue
+            persisted = self.journal.load_checked_attempt(
+                action_digest=terminal.action_digest,
+                submission_digest=terminal.submission_digest,
+                telemetry_digest=terminal.telemetry_digest,
+                check_result_digest=terminal.check_result_digest,
+            )
+            if persisted != attempt:
+                raise ResearchCampaignError(
+                    "checked attempt conflicts with an already committed action"
+                )
+            self._require_decision_derivation_identity(
+                decisions_by_digest[terminal.decision_digest],
+                adapter,
+            )
+            return terminal
+
+        if journal_state.campaign_terminal is not None:
+            raise ResearchCampaignError("campaign is terminal and has no matching attempt")
+        if journal_state.open_decision is None:
+            raise ResearchCampaignError("campaign has no open decision")
+        self._require_decision_derivation_identity(
+            journal_state.open_decision,
+            adapter,
+        )
+        state = self._replay_state(journal_state)
+        return self._commit_open_attempt(
+            state,
+            journal_state.open_decision,
+            adapter,
+            attempt,
+        )[0]
+
+    def accept_work_completion(
+        self,
+        campaign_digest: str,
+        adapter: ResearchDomainAdapter,
+        work: ResearchWorkOrder,
+        completion: ResearchWorkCompletion,
+        attempt: CheckedResearchAttempt,
+    ) -> ResearchStepTerminal:
+        """Accept one exact distributed completion at the single-writer seam."""
+
+        if type(work) is not ResearchWorkOrder:
+            raise ResearchCampaignError("work completion has wrong work-order type")
+        if type(completion) is not ResearchWorkCompletion:
+            raise ResearchCampaignError("work completion has wrong completion type")
+        try:
+            canonical_campaign = validate_digest(campaign_digest)
+            work.require_valid_digest()
+            completion.require_for(work, attempt)
+        except (TypeError, ValueError) as exc:
+            raise ResearchCampaignError("work completion is invalid") from exc
+        if work.campaign_digest != canonical_campaign:
+            raise ResearchCampaignError("work order names another campaign")
+
+        journal_state = self.journal.resume(canonical_campaign)
+        self._require_adapter(journal_state.spec, adapter)
+        decision = next(
+            (
+                item
+                for item in journal_state.decisions
+                if item.decision_digest == work.decision_digest
+            ),
+            None,
+        )
+        if decision is None:
+            raise ResearchCampaignError("work order names an unknown decision")
+        self._require_declared_decision_derivation_identity(decision, adapter)
+        action = self.journal.load_proposed_action(
+            decision.selected_action_digest
+        )
+        try:
+            expected_work = ResearchWorkOrder.bind(decision, action)
+        except ResearchWorkExchangeError as exc:
+            raise ResearchCampaignError("persisted work binding is invalid") from exc
+        if work != expected_work:
+            raise ResearchCampaignError("work order differs from its durable decision")
+        return self.accept_checked_attempt(canonical_campaign, adapter, attempt)
 
     def _require_configuration(
         self,
@@ -178,18 +357,63 @@ class ResearchCampaignRunner:
             raise ResearchCampaignError("initial graph has wrong type")
         spec.require_valid_digest()
         initial_graph.require_valid_digest()
-        if not isinstance(adapter, ResearchDomainAdapter):
-            raise ResearchCampaignError("adapter does not implement ResearchDomainAdapter")
-        if adapter.interface_version != "research.domain-adapter/1":
-            raise ResearchCampaignError("adapter interface version differs")
-        if adapter.adapter_id != spec.adapter_id:
-            raise ResearchCampaignError("adapter ID differs from campaign spec")
+        self._require_adapter(spec, adapter)
         if (
             initial_graph.initial_state_digest != spec.initial_state_digest
             or initial_graph.root_question_digest != spec.root_question_digest
             or spec.initial_frontier_digest != initial_graph.initial_state_digest
         ):
             raise ResearchCampaignError("initial graph differs from campaign spec")
+
+    @staticmethod
+    def _require_adapter(
+        spec: ResearchCampaignSpec,
+        adapter: ResearchDomainAdapter,
+    ) -> None:
+        if not isinstance(adapter, ResearchDomainAdapter):
+            raise ResearchCampaignError("adapter does not implement ResearchDomainAdapter")
+        if adapter.interface_version != "research.domain-adapter/1":
+            raise ResearchCampaignError("adapter interface version differs")
+        if adapter.adapter_id != spec.adapter_id:
+            raise ResearchCampaignError("adapter ID differs from campaign spec")
+        try:
+            coordinator_derivation_identity_digest(adapter)
+        except (TypeError, ValueError) as exc:
+            raise ResearchCampaignError(
+                "adapter coordinator derivation identity is invalid"
+            ) from exc
+
+    @staticmethod
+    def _require_decision_derivation_identity(
+        decision: ResearchStepDecision,
+        adapter: ResearchDomainAdapter,
+    ) -> None:
+        if (
+            decision.coordinator_derivation_identity_digest
+            != coordinator_derivation_identity_digest(adapter)
+        ):
+            raise ResearchCampaignError(
+                "decision coordinator derivation identity differs from adapter"
+            )
+
+    @staticmethod
+    def _require_declared_decision_derivation_identity(
+        decision: ResearchStepDecision,
+        adapter: ResearchDomainAdapter,
+    ) -> None:
+        """Require the explicit semantic closure used by distributed work."""
+
+        try:
+            declared = declared_coordinator_derivation_identity_digest(adapter)
+        except (TypeError, ValueError) as exc:
+            raise ResearchCampaignError(
+                "distributed work requires an explicitly declared coordinator "
+                "derivation identity"
+            ) from exc
+        if decision.coordinator_derivation_identity_digest != declared:
+            raise ResearchCampaignError(
+                "decision coordinator derivation identity differs from adapter"
+            )
 
     def _require_seed_payloads(self, initial_graph: ResearchInitialGraph) -> None:
         digests = {
@@ -323,6 +547,9 @@ class ResearchCampaignRunner:
             ordinal=journal_state.next_ordinal,
             previous_terminal_digest=journal_state.head_step_terminal_digest,
             frontier_digest=state.frontier_digest,
+            coordinator_derivation_identity_digest=(
+                coordinator_derivation_identity_digest(adapter)
+            ),
             candidate_action_digests=action_digests,
             selected_action_digest=selected.binding.action_digest,
             selected_envelope_digest=selected.envelope.payload_digest,
@@ -340,6 +567,7 @@ class ResearchCampaignRunner:
         decision: ResearchStepDecision,
         adapter: ResearchDomainAdapter,
     ) -> tuple[ResearchStepTerminal, ResearchStateView]:
+        self._require_decision_derivation_identity(decision, adapter)
         action = self.journal.load_proposed_action(decision.selected_action_digest)
         resolved_inputs = self._resolved_inputs(action)
         action.require_for_state(
@@ -350,8 +578,29 @@ class ResearchCampaignRunner:
         attempt = self.attempt_executor.execute(action, resolved_inputs)
         if type(attempt) is not CheckedResearchAttempt:
             raise ResearchCampaignError("attempt executor returned another type")
+        return self._commit_open_attempt(state, decision, adapter, attempt)
+
+    def _commit_open_attempt(
+        self,
+        state: ResearchStateView,
+        decision: ResearchStepDecision,
+        adapter: ResearchDomainAdapter,
+        attempt: CheckedResearchAttempt,
+    ) -> tuple[ResearchStepTerminal, ResearchStateView]:
+        """Coordinator-local derivation and terminal construction."""
+
+        self._require_decision_derivation_identity(decision, adapter)
+        action = self.journal.load_proposed_action(decision.selected_action_digest)
+        resolved_inputs = self._resolved_inputs(action)
+        action.require_for_state(
+            state,
+            adapter_id=adapter.adapter_id,
+            resolved_inputs=resolved_inputs,
+        )
+        if type(attempt) is not CheckedResearchAttempt:
+            raise ResearchCampaignError("attempt executor returned another type")
         attempt.__post_init__()
-        if attempt.action.binding.action_digest != decision.selected_action_digest:
+        if attempt.action != action:
             raise ResearchCampaignError("attempt executor ran another action")
 
         derived = adapter.derive_delta(state, attempt, resolved_inputs)

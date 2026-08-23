@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from proofgraph.canonical import sha256_digest
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.ledger import SQLiteLedger
 from proofgraph.research import (
     ResearchNetworkPolicy,
@@ -20,7 +20,15 @@ from proofgraph_research.components import (
     InProcessResearchExecutor,
     ResearchComponentRegistry,
 )
+from proofgraph_research.distributed_contract import (
+    LocalResearchWorkExchange,
+    ResearchWorkExchangeError,
+    ResearchWorkOrder,
+    work_order_for_open_decision,
+)
 from proofgraph_research.journal import (
+    LEGACY_STEP_DECISION_PROFILE,
+    STEP_DECISION_RECORD_KIND,
     ResearchCampaignSpec,
     ResearchInitialGraph,
     ResearchJournal,
@@ -72,8 +80,17 @@ class InvalidFixtureChecker(FixtureChecker):
 class TwoStepAdapter:
     interface_version = "research.domain-adapter/1"
     adapter_id = "fixture"
+    coordinator_derivation_identity_digest = digest("fixture-derivation-v1")
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        coordinator_derivation_identity_digest: str | None = None,
+    ) -> None:
+        if coordinator_derivation_identity_digest is not None:
+            self.coordinator_derivation_identity_digest = (
+                coordinator_derivation_identity_digest
+            )
         self.proposed_at_steps: list[int] = []
 
     def _action(
@@ -153,6 +170,8 @@ class TwoStepAdapter:
 class RawOutputObservationAdapter(TwoStepAdapter):
     """Feed an output byte-for-byte into the next adaptive proposal."""
 
+    coordinator_derivation_identity_digest = digest("raw-output-derivation-v1")
+
     def propose_actions(self, state, resolved_observations):  # type: ignore[no-untyped-def]
         self.proposed_at_steps.append(state.completed_steps)
         if state.completed_steps == 0:
@@ -181,9 +200,17 @@ class RawOutputObservationAdapter(TwoStepAdapter):
 
 
 class ExcessiveFrontierAdapter(TwoStepAdapter):
+    coordinator_derivation_identity_digest = digest("excessive-frontier-derivation-v1")
+
     def propose_actions(self, state, resolved_observations):  # type: ignore[no-untyped-def]
         action = self._action(state, suffix="too-many", payload=b"too-many")
         return (action,) * 10_001
+
+
+class SourceFallbackTwoStepAdapter(TwoStepAdapter):
+    """Legacy local adapter with no explicit semantic-configuration closure."""
+
+    coordinator_derivation_identity_digest = None
 
 
 class ResearchCampaignLoopTests(unittest.TestCase):
@@ -333,6 +360,9 @@ class ResearchCampaignLoopTests(unittest.TestCase):
             campaign_digest=spec.campaign_digest,
             ordinal=0,
             frontier_digest=initial.frontier_digest,
+            coordinator_derivation_identity_digest=(
+                adapter.coordinator_derivation_identity_digest
+            ),
             candidate_action_digests=tuple(
                 item.binding.action_digest for item in proposals
             ),
@@ -352,6 +382,269 @@ class ResearchCampaignLoopTests(unittest.TestCase):
         self.assertEqual(adapter.proposed_at_steps, [0, 1, 2])
         self.assertEqual(result.state.completed_steps, 2)
 
+    def test_local_exchange_can_execute_and_idempotently_return_an_open_step(self) -> None:
+        calls: list[str] = []
+        adapter = TwoStepAdapter()
+        spec = self.spec()
+        executor = self.executor(calls)
+        runner = ResearchCampaignRunner(self.journal, executor)
+
+        opened = runner.advance_to_open_decision(spec, self.initial_graph, adapter)
+        self.assertIsInstance(opened, ResearchStepDecision)
+        assert type(opened) is ResearchStepDecision
+        self.assertEqual(calls, [])
+        self.assertEqual(
+            runner.advance_to_open_decision(spec, self.initial_graph, adapter),
+            opened,
+        )
+        self.assertEqual(adapter.proposed_at_steps, [0])
+
+        work, action = work_order_for_open_decision(
+            self.journal,
+            spec.campaign_digest,
+            adapter=adapter,
+        )
+        exchange = LocalResearchWorkExchange(self.store)
+        exchange.publish(work, action)
+        claim = exchange.claim("local-worker-1", digest("worker"))
+        self.assertIsNotNone(claim)
+        assert claim is not None
+        attempt = executor.execute(claim.action, claim.resolved_inputs())
+        completion = exchange.complete(claim, attempt)
+        self.assertEqual(completion.work_digest, work.work_digest)
+
+        terminal = runner.accept_work_completion(
+            spec.campaign_digest,
+            adapter,
+            work,
+            completion,
+            attempt,
+        )
+        self.assertEqual(terminal.action_digest, opened.selected_action_digest)
+        self.assertEqual(
+            runner.accept_work_completion(
+                spec.campaign_digest,
+                adapter,
+                work,
+                completion,
+                attempt,
+            ),
+            terminal,
+        )
+        self.assertEqual(self.journal.resume(spec.campaign_digest).completed_steps, 1)
+
+        second = runner.advance_to_open_decision(spec, self.initial_graph, adapter)
+        self.assertIsInstance(second, ResearchStepDecision)
+        assert type(second) is ResearchStepDecision
+        self.assertEqual(second.ordinal, 1)
+        result = runner.run(spec, self.initial_graph, adapter)
+        self.assertEqual(calls, ["research-step-0", "research-step-1"])
+        self.assertEqual(adapter.proposed_at_steps, [0, 1, 2])
+        self.assertEqual(result.state.completed_steps, 2)
+
+    def test_in_flight_completion_cannot_cross_adapter_derivation_upgrade(self) -> None:
+        calls: list[str] = []
+        original = TwoStepAdapter()
+        upgraded = TwoStepAdapter(
+            coordinator_derivation_identity_digest=digest(
+                "fixture-derivation-v2"
+            )
+        )
+        spec = self.spec()
+        executor = self.executor(calls)
+        runner = ResearchCampaignRunner(self.journal, executor)
+        opened = runner.advance_to_open_decision(
+            spec,
+            self.initial_graph,
+            original,
+        )
+        self.assertIsInstance(opened, ResearchStepDecision)
+        assert type(opened) is ResearchStepDecision
+
+        with self.assertRaisesRegex(
+            ResearchWorkExchangeError,
+            "coordinator derivation identity differs",
+        ):
+            work_order_for_open_decision(
+                self.journal,
+                spec.campaign_digest,
+                adapter=upgraded,
+            )
+
+        work, action = work_order_for_open_decision(
+            self.journal,
+            spec.campaign_digest,
+            adapter=original,
+        )
+        exchange = LocalResearchWorkExchange(self.store)
+        exchange.publish(work, action)
+        claim = exchange.claim("local-worker-1", digest("worker"))
+        assert claim is not None
+        attempt = executor.execute(claim.action, claim.resolved_inputs())
+        completion = exchange.complete(claim, attempt)
+
+        with self.assertRaisesRegex(
+            ResearchCampaignError,
+            "decision coordinator derivation identity differs",
+        ):
+            runner.accept_work_completion(
+                spec.campaign_digest,
+                upgraded,
+                work,
+                completion,
+                attempt,
+            )
+        self.assertEqual(
+            self.journal.resume(spec.campaign_digest).open_decision,
+            opened,
+        )
+
+        terminal = runner.accept_work_completion(
+            spec.campaign_digest,
+            original,
+            work,
+            completion,
+            attempt,
+        )
+        self.assertEqual(
+            runner.accept_work_completion(
+                spec.campaign_digest,
+                original,
+                work,
+                completion,
+                attempt,
+            ),
+            terminal,
+        )
+        with self.assertRaisesRegex(
+            ResearchCampaignError,
+            "decision coordinator derivation identity differs",
+        ):
+            runner.accept_work_completion(
+                spec.campaign_digest,
+                upgraded,
+                work,
+                completion,
+                attempt,
+            )
+
+    def test_source_fallback_remains_local_only(self) -> None:
+        calls: list[str] = []
+        adapter = SourceFallbackTwoStepAdapter()
+        spec = self.spec()
+        executor = self.executor(calls)
+        runner = ResearchCampaignRunner(self.journal, executor)
+        opened = runner.advance_to_open_decision(
+            spec,
+            self.initial_graph,
+            adapter,
+        )
+        self.assertIsInstance(opened, ResearchStepDecision)
+        assert type(opened) is ResearchStepDecision
+
+        with self.assertRaisesRegex(
+            ResearchWorkExchangeError,
+            "explicitly declared coordinator derivation identity",
+        ):
+            work_order_for_open_decision(
+                self.journal,
+                spec.campaign_digest,
+                adapter=adapter,
+            )
+
+        action = self.journal.load_proposed_action(opened.selected_action_digest)
+        work = ResearchWorkOrder.bind(opened, action)
+        exchange = LocalResearchWorkExchange(self.store)
+        exchange.publish(work, action)
+        claim = exchange.claim("local-worker-1", digest("worker"))
+        assert claim is not None
+        attempt = executor.execute(claim.action, claim.resolved_inputs())
+        completion = exchange.complete(claim, attempt)
+        with self.assertRaisesRegex(
+            ResearchCampaignError,
+            "explicitly declared coordinator derivation identity",
+        ):
+            runner.accept_work_completion(
+                spec.campaign_digest,
+                adapter,
+                work,
+                completion,
+                attempt,
+            )
+        self.assertEqual(
+            self.journal.resume(spec.campaign_digest).open_decision,
+            opened,
+        )
+
+        result = runner.run(spec, self.initial_graph, adapter)
+        self.assertEqual(result.state.completed_steps, 2)
+        self.assertEqual(
+            calls,
+            ["research-step-0", "research-step-0", "research-step-1"],
+        )
+
+    def test_legacy_open_decision_is_readable_but_cannot_resume_or_publish(self) -> None:
+        adapter = TwoStepAdapter()
+        spec = self.spec()
+        self.journal.persist_initial_graph(self.initial_graph)
+        self.journal.append_campaign(spec)
+        state = self.journal.resume(spec.campaign_digest).initial_state
+        proposals = adapter.propose_actions(state, {})
+        selected = proposals[0]
+        for proposal in proposals:
+            self.journal.persist_proposed_action(
+                ProposedResearchAction(proposal.binding, proposal.envelope)
+            )
+        self.journal.persist_proposed_action(selected)
+        legacy = ResearchStepDecision(
+            campaign_digest=spec.campaign_digest,
+            ordinal=0,
+            frontier_digest=state.frontier_digest,
+            coordinator_derivation_identity_digest=None,
+            candidate_action_digests=tuple(
+                item.binding.action_digest for item in proposals
+            ),
+            selected_action_digest=selected.binding.action_digest,
+            selected_envelope_digest=selected.envelope.payload_digest,
+            input_blob_digests=(selected.envelope.target_digest,),
+            new_input_blob_digests=(selected.envelope.target_digest,),
+            profile=LEGACY_STEP_DECISION_PROFILE,
+        ).with_digest()
+        self.journal.ledger.append_record(
+            STEP_DECISION_RECORD_KIND,
+            canonical_json_bytes(legacy.to_dict()),
+            identity_field="decision_digest",
+            expected_id=legacy.decision_digest,
+        )
+        self.assertEqual(
+            self.journal.resume(spec.campaign_digest).open_decision,
+            legacy,
+        )
+
+        runner = ResearchCampaignRunner(self.journal, self.executor([]))
+        with self.assertRaisesRegex(
+            ResearchCampaignError,
+            "decision coordinator derivation identity differs",
+        ):
+            runner.advance_to_open_decision(
+                spec,
+                self.initial_graph,
+                adapter,
+            )
+        with self.assertRaisesRegex(
+            ResearchWorkExchangeError,
+            "coordinator derivation identity differs",
+        ):
+            work_order_for_open_decision(
+                self.journal,
+                spec.campaign_digest,
+                adapter=adapter,
+            )
+        self.assertEqual(
+            self.journal.resume(spec.campaign_digest).open_decision,
+            legacy,
+        )
+
     def test_orphan_attempt_components_do_not_commit_state_and_are_reexecuted(self) -> None:
         calls: list[str] = []
         adapter = TwoStepAdapter()
@@ -370,6 +663,9 @@ class ResearchCampaignLoopTests(unittest.TestCase):
             campaign_digest=spec.campaign_digest,
             ordinal=0,
             frontier_digest=initial.frontier_digest,
+            coordinator_derivation_identity_digest=(
+                adapter.coordinator_derivation_identity_digest
+            ),
             candidate_action_digests=tuple(
                 item.binding.action_digest for item in proposals
             ),

@@ -50,6 +50,7 @@ from proofgraph_research.codex_worker import (
     codex_bubblewrap_filesystem_policy,
 )
 from proofgraph_research.models import ProposedResearchAction
+from proofgraph_research.runtime_activity import ResearchRuntimeActivitySink
 
 from .end_to_end_codex import (
     CODEX_ROLE_CONSTRUCTOR,
@@ -1497,13 +1498,20 @@ class SpiderLiveCodexBoundaryConfig:
 class SpiderLiveCodexExecutorFactory:
     """Build an action-specific live executor from exact action and CAS bytes."""
 
-    __slots__ = ("config", "manifest")
+    __slots__ = (
+        "campaign_digest",
+        "config",
+        "manifest",
+        "runtime_activity_path",
+    )
 
     def __init__(
         self,
         config: SpiderLiveCodexBoundaryConfig,
         *,
         expected_boundary_profile: str,
+        campaign_digest: str | None = None,
+        runtime_activity_path: Path | None = None,
     ) -> None:
         if type(config) is not SpiderLiveCodexBoundaryConfig:
             _fail("live Codex factory requires an exact boundary config")
@@ -1516,6 +1524,23 @@ class SpiderLiveCodexExecutorFactory:
             _fail("live Codex boundary profile differs from its canonical manifest")
         self.config = config
         self.manifest = manifest
+        if (campaign_digest is None) != (runtime_activity_path is None):
+            _fail(
+                "live Codex runtime activity requires both campaign and sidecar path"
+            )
+        if campaign_digest is not None:
+            try:
+                self.campaign_digest = validate_digest(campaign_digest)
+            except (TypeError, ValueError) as exc:
+                raise SpiderLiveCodexBoundaryError(
+                    "live Codex runtime activity campaign is invalid"
+                ) from exc
+            if type(runtime_activity_path) is not type(Path()):
+                _fail("live Codex runtime activity path must be an exact Path")
+            self.runtime_activity_path = runtime_activity_path
+        else:
+            self.campaign_digest = None
+            self.runtime_activity_path = None
 
     @property
     def boundary_profile(self) -> str:
@@ -1525,6 +1550,26 @@ class SpiderLiveCodexExecutorFactory:
         self.config.__post_init__()
         if self.config.manifest() != self.manifest:
             _fail("live Codex executable or deployment boundary changed")
+
+    def _progress_sink(
+        self,
+        action: ProposedResearchAction,
+    ) -> ResearchRuntimeActivitySink | None:
+        """Return disposable progress plumbing outside every action identity."""
+
+        if self.runtime_activity_path is None:
+            return None
+        assert self.campaign_digest is not None
+        try:
+            return ResearchRuntimeActivitySink(
+                self.runtime_activity_path,
+                campaign_digest=self.campaign_digest,
+                action_digest=action.binding.action_digest,
+            )
+        except (OSError, ValueError):
+            # Sidecar configuration or filesystem drift is observational only.
+            # The asynchronous emitter will make an absent record visibly stale.
+            return None
 
     def _install_manifest(self, store: ContentAddressedStore) -> None:
         payload = self.manifest.to_bytes()
@@ -1628,6 +1673,7 @@ class SpiderLiveCodexExecutorFactory:
         worker = CodexCliResearchWorker(
             self.config.worker_config_for_role(task.role),
             environment={},
+            progress_sink=self._progress_sink(action),
         )
         checker = SpiderCodexRoleChecker(task.role)
         return CodexCliResearchExecutor(

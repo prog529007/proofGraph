@@ -70,6 +70,7 @@ class SpiderUniversalLeanTests(unittest.TestCase):
                 "lean/ProofGraphSpiderUniversal/FourTwosFamily.lean",
                 "lean/ProofGraphSpiderUniversal/FourTwosFamilyAudit.lean",
                 "lean/ProofGraphSpiderUniversal/FourTwosGoal.lean",
+                "lean/ProofGraphSpiderUniversal/FourTwosV5Goals.lean",
                 "lean/ProofGraphSpiderUniversal/HubZeroReduction.lean",
                 "lean/ProofGraphSpiderUniversal/InteriorEndpointFamily.lean",
                 "lean/ProofGraphSpiderUniversal/InteriorEndpointFamilyAudit.lean",

@@ -16,6 +16,11 @@ from proofgraph.research import (
 )
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.models import ResearchCheckVerdict
+from proofgraph_research.strategy import (
+    CUBIC3DC_RECIPE_ROLLBACK_CONNECTIVITY_CSP,
+    ResearchStrategyCapsule,
+    ResearchStrategySelection,
+)
 
 from proofgraph_cubic3dc.instances import FROZEN_MANIFEST, graph_for_house_of_graphs_id
 from proofgraph_cubic3dc.models import EXACT_HOG_IDS, ThreeDecompositionCertificate
@@ -46,6 +51,7 @@ from proofgraph_cubic3dc_research.components import (
     build_exploration_actions,
     build_final_audit_action,
     build_skeptic_action,
+    validate_cubic3dc_stage_inputs,
 )
 from proofgraph_cubic3dc_research.wire import (
     CAMPAIGN_SCOPE,
@@ -350,6 +356,53 @@ class Cubic3DCResearchWireTests(unittest.TestCase):
 
 
 class Cubic3DCResearchComponentTests(unittest.TestCase):
+    def test_exploration_consumes_only_closed_recipe_capsules(self) -> None:
+        graph = graph_for_house_of_graphs_id(FIRST_HOG_ID)
+        capsule_payload = ResearchStrategyCapsule.from_selection(
+            ResearchStrategySelection(
+                recipe_id=CUBIC3DC_RECIPE_ROLLBACK_CONNECTIVITY_CSP
+            )
+        ).to_bytes()
+        capsule_digest = sha256_digest(capsule_payload)
+        request = Cubic3DCStageRequest(
+            stage=STAGE_EXPLORATION,
+            scope=scope_for_hog_id(FIRST_HOG_ID),
+            subject_claim_digest=_id(f"claim-{FIRST_HOG_ID}"),
+            ordered_input_digests=(
+                FROZEN_MANIFEST.payload_digest,
+                graph.payload_digest,
+                capsule_digest,
+            ),
+        )
+        inputs = {
+            FROZEN_MANIFEST.payload_digest: FROZEN_MANIFEST.to_bytes(),
+            graph.payload_digest: graph.to_bytes(),
+            capsule_digest: capsule_payload,
+        }
+        validate_cubic3dc_stage_inputs(request, inputs)
+
+        attacked = json.loads(capsule_payload)
+        attacked["edge_colors"] = ["G", "R", "B"]
+        attacked_payload = canonical_json_bytes(attacked)
+        attacked_digest = sha256_digest(attacked_payload)
+        attacked_request = replace(
+            request,
+            ordered_input_digests=(
+                FROZEN_MANIFEST.payload_digest,
+                graph.payload_digest,
+                attacked_digest,
+            ),
+        )
+        with self.assertRaises(ValueError):
+            validate_cubic3dc_stage_inputs(
+                attacked_request,
+                {
+                    FROZEN_MANIFEST.payload_digest: FROZEN_MANIFEST.to_bytes(),
+                    graph.payload_digest: graph.to_bytes(),
+                    attacked_digest: attacked_payload,
+                },
+            )
+
     def test_three_exploration_actions_are_visible_distinct_and_network_configurable(self) -> None:
         subjects = {item: _id(f"claim-{item}") for item in EXACT_HOG_IDS}
         budget = ResearchResourceBudget(

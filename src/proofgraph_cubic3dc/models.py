@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
+import re
 from typing import Any, ClassVar
 
 from proofgraph.canonical import sha256_digest
@@ -79,6 +81,9 @@ EXACT_SELECTION_SORT = "house_of_graphs_id_ascending"
 EXACT_LOCAL_EXCLUSION = "no_petersen_graph_minus_one_vertex_subgraph"
 EDGE_COLOR_ORDER_PROFILE = "simple-graph-lexicographic-edges-g-r-b-v1"
 EDGE_COLORS = frozenset({"G", "R", "B"})
+
+_PROBLEM_ID = re.compile(r"\A[a-z][a-z0-9-]{0,127}\Z")
+EXACT_BATCH_SIZE = 3
 
 
 def _girth(neighbors: list[set[int]]) -> int | None:
@@ -361,7 +366,14 @@ class ExactSelectionPool:
 
 @dataclass(frozen=True, slots=True)
 class ExactInstanceManifest:
-    """The frozen ordered three-instance experiment input."""
+    """One frozen ordered three-instance experiment input.
+
+    The original batch-2 values remain the defaults and are still required by
+    :func:`proofgraph_cubic3dc.instances.load_frozen_manifest`.  The wire
+    model itself accepts another prospectively frozen order-44 batch so the
+    research runtime can be manifest-driven instead of recompiling result
+    identities into module globals.
+    """
 
     _FIELDS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -389,27 +401,49 @@ class ExactInstanceManifest:
         )
         if self.manifest_type != EXACT_MANIFEST_TYPE:
             raise GraphSchemaError("ExactInstanceManifest.type is unsupported")
-        if self.problem_id != EXACT_PROBLEM_ID:
-            raise GraphSchemaError("ExactInstanceManifest.problem_id is unsupported")
+        if (
+            type(self.problem_id) is not str
+            or _PROBLEM_ID.fullmatch(self.problem_id) is None
+        ):
+            raise GraphSchemaError(
+                "ExactInstanceManifest.problem_id must be a bounded lowercase id"
+            )
         if self.source_name != EXACT_SOURCE_NAME:
             raise GraphSchemaError("ExactInstanceManifest.source_name is unsupported")
-        if self.retrieved_on != FROZEN_RETRIEVAL_DATE:
+        if type(self.retrieved_on) is not str:
             raise GraphSchemaError(
-                "ExactInstanceManifest.retrieved_on is not the frozen date"
+                "ExactInstanceManifest.retrieved_on must be an ISO date"
+            )
+        try:
+            parsed_date = date.fromisoformat(self.retrieved_on)
+        except ValueError as exc:
+            raise GraphSchemaError(
+                "ExactInstanceManifest.retrieved_on must be an ISO date"
+            ) from exc
+        if parsed_date.isoformat() != self.retrieved_on:
+            raise GraphSchemaError(
+                "ExactInstanceManifest.retrieved_on must be a canonical ISO date"
             )
         if self.graph6_profile != GRAPH6_SMALL_ORDER_PROFILE:
             raise GraphSchemaError(
                 "ExactInstanceManifest.graph6_profile is unsupported"
             )
-        if type(self.instances) is not tuple or any(
-            type(item) is not ExactCubicInstance for item in self.instances
+        if (
+            type(self.instances) is not tuple
+            or len(self.instances) != EXACT_BATCH_SIZE
+            or any(type(item) is not ExactCubicInstance for item in self.instances)
         ):
             raise GraphSchemaError(
-                "ExactInstanceManifest.instances must contain exact instance records"
+                "ExactInstanceManifest.instances must contain exactly three records"
             )
-        if tuple(item.house_of_graphs_id for item in self.instances) != EXACT_HOG_IDS:
+        for item in self.instances:
+            item.__post_init__()
+        selected_ids = tuple(
+            item.house_of_graphs_id for item in self.instances
+        )
+        if selected_ids != tuple(sorted(set(selected_ids))):
             raise GraphSchemaError(
-                "ExactInstanceManifest.instances must be the ordered exact HoG ids"
+                "ExactInstanceManifest.instances must have ascending unique HoG ids"
             )
 
     @classmethod
@@ -572,6 +606,7 @@ __all__ = [
     "EDGE_COLORS",
     "EDGE_COLOR_ORDER_PROFILE",
     "EXACT_CANDIDATE_HOG_IDS",
+    "EXACT_BATCH_SIZE",
     "EXACT_EDGE_COUNT",
     "EXACT_GIRTH",
     "EXACT_HOG_IDS",

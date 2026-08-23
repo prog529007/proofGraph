@@ -1,0 +1,160 @@
+# Distributed Research Readiness
+
+Status: pre-transport contract ready as of 2026-08-23.
+
+ProofGraph is ready to begin implementing distributed research-node transport,
+but it does not yet provide a distributed runtime. The ready topology has one
+state-writing campaign coordinator and any number of authority-inert workers.
+Only the coordinator may hold a `ResearchJournal` or append campaign records.
+
+## Ready single-writer topology
+
+The supported boundary is:
+
+1. The coordinator durably appends one `ResearchStepDecision` before publishing
+   work.
+2. `work_order_for_open_decision` receives the active adapter, requires its
+   explicitly declared coordinator derivation identity, reconstructs the
+   selected action, and emits a canonical, authority-inert `ResearchWorkOrder`.
+   It resolves input references against the ordinary CAS before publication.
+3. A worker receives only the exact action and digest-addressed input bytes. It
+   never receives the journal and cannot derive or commit research graph state.
+4. The worker/checker path returns a frozen `CheckedResearchAttempt`; the
+   exchange binds its component digests into a canonical
+   `ResearchWorkCompletion`.
+5. The coordinator calls `ResearchCampaignRunner.accept_work_completion`.
+   That method reconstructs the expected work from the durable decision,
+   requires exact equality with the returned work and completion, checks the
+   current adapter derivation identity, and only then derives a graph delta and
+   appends the step terminal.
+
+The following identities are transitively bound before acceptance:
+
+- campaign, decision, ordinal, and semantic frontier;
+- selected action and node envelope;
+- worker and checker implementations;
+- every required input blob;
+- worker submission, telemetry, and check-result components; and
+- the coordinator-side adapter derivation identity.
+
+`ResearchStepDecision`, `ResearchWorkOrder`, and
+`ResearchWorkCompletion` carry the same
+`coordinator_derivation_identity_digest`. The decision and exchange profiles
+were advanced to version 2 for this required field. A completion opened under
+one adapter identity cannot be accepted by another identity, even when the
+adapter ID and all worker output are unchanged.
+
+Distributed-capable adapters must expose an exact
+`coordinator_derivation_identity_digest` covering their derivation source and
+semantic configuration. The Cubic 3DC adapter does so over its adapter source,
+campaign plan, Lean base project, and boundary profile. Existing source-backed
+adapters without an explicit field retain a compatibility digest over every
+class module in their adapter MRO for synchronous local execution only. That
+fallback does not cover instance configuration or imported semantic helpers,
+so it cannot publish work or accept a distributed completion.
+
+Historical `ResearchStepDecision` profile-1 records remain byte-identical and
+readable for replay and UI inspection. New profile-1 decisions cannot be
+appended, and an open profile-1 decision cannot become distributed work; it has
+no coordinator derivation identity to bind. The current runner also refuses to
+execute such an open decision. Complete it with its pinned legacy build before
+upgrading, or retain it as unresolved historical state.
+
+Completion acceptance is idempotent. An exact retry under the identity that
+opened the decision returns the already committed terminal. A retry under a
+different identity fails closed before coordinator derivation or journal
+mutation.
+
+## Upgrade rule
+
+Adapter upgrades must drain open decisions before deployment. If a coordinator
+is upgraded while work is in flight, the new build must reject that completion;
+the old build can be restored to accept the exact result. There is currently no
+durable abandon-and-reissue transition for an open decision, so silently
+rebinding old work to a new adapter is intentionally impossible.
+
+An eventual transport may add an explicit cancellation/replacement protocol,
+but it must preserve the original decision and record the transition rather
+than rewriting the work identity.
+
+## What the local exchange proves
+
+`LocalResearchWorkExchange` rehearses the protocol in one process. It provides:
+
+- canonical work and completion serialization;
+- CAS-only input resolution;
+- atomic selection of one pending order for a matching worker identity;
+- exact duplicate publication and completion handling; and
+- conflict rejection when one immutable work identity is reused for different
+  material. Completion attempts must carry the exact stripped action supplied
+  by the claim, never coordinator-only proposal-construction blobs.
+
+Its claims are deliberately permanent. It has no timeout, requeue, heartbeat,
+or restart recovery. Therefore it is a contract test double, not a broker.
+
+The exact-spider campaign additionally exercises the most important payload
+boundary for remote proof work: Lean preparation emits the complete,
+digest-bound source archive as an ordinary worker output before a later Lean
+action consumes it. A regression test uses distinct worker and coordinator
+stores, transfers only declared output blobs, and compiles the reconstructed
+goal. No shared checkout or hidden worker filesystem is needed for that
+handoff. Component identities cover the direct semantic source closure used to
+construct and check those outputs.
+
+## Future broker and transport work
+
+The following must be designed and tested before claiming multi-host runtime
+readiness:
+
+- a durable broker or queue with atomic claim, lease, heartbeat, expiry,
+  redelivery, and dead-letter semantics;
+- persistent idempotency and conflict detection across coordinator and broker
+  restarts;
+- authenticated coordinator/worker identities, authorization by worker and
+  checker digest, transport encryption, and replay protection;
+- a remote CAS protocol or immutable blob distribution layer with digest and
+  size verification before execution;
+- bounded message sizes, admission control, rate limiting, backpressure, and
+  per-tenant resource accounting;
+- version negotiation for canonical profiles and a migration policy that never
+  reinterprets an existing digest under another schema;
+- coordinator crash recovery and an explicit leader/fencing design if more
+  than one coordinator process can exist;
+- operational telemetry for queue age, lease loss, duplicate delivery,
+  completion rejection, and identity mismatch; and
+- fault-injection tests covering process death at every publish, claim,
+  completion, CAS-write, derivation, and journal-append boundary.
+
+The first distributed implementation should retain one fenced coordinator and
+move only authority-inert execution across the transport. Multi-writer journals,
+coordinator failover, and transport-level mathematical authority are separate
+design problems and are not implied by this readiness milestone.
+
+## Verification evidence
+
+Focused regression coverage exercises:
+
+- canonical work/completion round trips and authority invariants;
+- concurrent local claims and conflicting completions;
+- exact work reconstruction at the coordinator acceptance seam;
+- rejection of an in-flight result after an adapter-identity upgrade without
+  closing the open journal decision;
+- successful retry and idempotent acknowledgement under the original adapter
+  identity;
+- rejection of an upgraded-identity retry after the original terminal is
+  committed;
+- byte-preserving replay of historical profile-1 decisions while refusing new
+  profile-1 append/publication;
+- rejection of source-only adapter identities at publication and completion;
+- rejection of completion attempts that alias coordinator construction blobs;
+- source-archive transport between distinct worker/coordinator stores; and
+- plan-bound reconstruction of long-running deterministic DFS work, including
+  its separate wall-time budget.
+
+The focused distributed/campaign suite and the core journal/Cubic integration
+suite pass with these invariants. The repository-wide default gate is also
+green: it ran 1,746 tests in 4,318.922 seconds, with 1,744 passes and two
+deliberate opt-in skips. The skipped checks are the exact mutable-host CaDiCaL
+toolchain snapshot and the full offline CaDiCaL rebuild; both remain available
+explicitly, and the exact-host verifier remains fail-closed when the recorded
+snapshot differs from the current VM.

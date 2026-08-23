@@ -249,7 +249,17 @@ class SpiderV5LaunchTests(unittest.TestCase):
         ui = launch.locator.web_ui_kwargs()
         self.assertEqual(ui["ledger_path"], launch.ledger_path)
         self.assertEqual(ui["store_path"], launch.store_root)
-        self.assertIn(launch.locator.campaign_digest, launch.locator.web_ui_argv())
+        self.assertEqual(
+            ui["runtime_activity_path"], launch.locator.runtime_activity_path
+        )
+        argv = launch.locator.web_ui_argv()
+        self.assertIn(launch.locator.campaign_digest, argv)
+        self.assertIn("--runtime-activity", argv)
+        self.assertIn(launch.locator.runtime_activity_path.as_posix(), argv)
+        self.assertEqual(
+            launch.codex_executor_factory.runtime_activity_path,
+            launch.locator.runtime_activity_path,
+        )
 
     def test_live_fake_run_and_terminal_resume(self) -> None:
         launch = self._prepare()
