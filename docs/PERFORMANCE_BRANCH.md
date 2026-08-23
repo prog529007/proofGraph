@@ -1,9 +1,18 @@
 # ProofGraph performance branch
 
-`dev/framework-performance` is based on
-`origin/dev/research-poc-integrated` at `76c7f0c`.  It is an experimental,
-standalone performance line for the current research framework.  It does not
+`dev/framework-performance` began from
+`origin/dev/research-poc-integrated` at `76c7f0c`. It is an experimental,
+standalone performance line for the current research framework. It does not
 merge the older local compatibility/calibration branches.
+
+After the measured performance work, this branch merged the newer
+distributed-ready research baseline and became the isolated home of an
+experimental distributed-runtime prototype. The branch name is therefore no
+longer a stability signal. Do not use it as a base for mainline, proof campaign,
+approval, release, or unrelated agent work. See the root
+`EXPERIMENTAL_DISTRIBUTED_BRANCH.md` marker and
+[`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) for
+the exact scope and nonclaims.
 
 ## Non-negotiable boundaries
 
@@ -170,9 +179,12 @@ not be hidden by relocking approved packages.
 1. Add a rebuildable per-campaign journal projection with explicit SQLite
    generation invalidation, prefix-by-prefix cold-replay parity, and crash and
    external-writer tests.  Never use it as evidence.
-2. Define the collaborator-owned distributed protocol: coordinator lease,
-   atomic head compare-and-append, idempotent submission, deterministic ordered
-   commit, heartbeat/cancel, and content-addressed worker inputs.
+2. This branch now rehearses the experimental at-least-once distributed control
+   plane with one statically exclusive coordinator, authority-inert workers, a
+   durable SQLite broker, idempotent completion import,
+   heartbeat/expiry/redelivery, and filesystem-CAS inputs and quarantine. The
+   production target is PostgreSQL plus S3/MinIO and pull-based HTTPS with mTLS
+   and authorization. Coordinator fencing and failover are not implemented.
 3. Version action-wave identities before parallelizing independent exploration
    or Lean leaves.  Keep the skeptic, final audit, and independent Lean replay
    as quality barriers.

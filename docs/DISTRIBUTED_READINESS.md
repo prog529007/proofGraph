@@ -1,11 +1,18 @@
 # Distributed Research Readiness
 
-Status: pre-transport contract ready as of 2026-08-23.
+Status: pre-transport contract ready; experimental local broker implemented on
+an isolated branch as of 2026-08-23.
 
 ProofGraph is ready to begin implementing distributed research-node transport,
-but it does not yet provide a distributed runtime. The ready topology has one
-state-writing campaign coordinator and any number of authority-inert workers.
-Only the coordinator may hold a `ResearchJournal` or append campaign records.
+but it does not yet provide a tested multi-host runtime. The ready topology has
+one state-writing campaign coordinator and any number of authority-inert
+workers. Only the coordinator may hold a `ResearchJournal` or append campaign
+records.
+
+The experimental implementation and intended production mapping are specified
+in [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md).
+That work lives on an explicitly experimental branch and does not change this
+readiness claim: a local durable broker is not a tested multi-host runtime.
 
 ## Ready single-writer topology
 
@@ -101,15 +108,31 @@ goal. No shared checkout or hidden worker filesystem is needed for that
 handoff. Component identities cover the direct semantic source closure used to
 construct and check those outputs.
 
-## Future broker and transport work
+## Experimental broker and future transport work
+
+The experimental branch implements `ExperimentalSQLiteResearchBroker` around
+the existing canonical work boundary. It is a single-machine emulator for
+atomic leases, heartbeat, expiry, redelivery, restart-persistent idempotency,
+completion retention, acknowledgement, dead-letter behavior, and full durable
+state/CAS integrity checks. Worker output payloads are written and revalidated
+in quarantine. A private coordinator composition enforces broker-result
+reconstruction, journal acceptance, then non-authoritative acknowledgement in
+that order. It uses filesystem CAS and retains one statically exclusive
+coordinator. It does not add network transport or coordinator fencing, and the
+private APIs have no compatibility guarantee.
+
+The intended production mapping is PostgreSQL for broker/control state,
+S3/MinIO for digest-addressed ordinary and quarantine bytes, and pull-based
+HTTPS workers authenticated with mTLS and explicit application authorization.
+That mapping remains design work until it has a service implementation and
+multi-host fault-injection evidence.
 
 The following must be designed and tested before claiming multi-host runtime
 readiness:
 
-- a durable broker or queue with atomic claim, lease, heartbeat, expiry,
-  redelivery, and dead-letter semantics;
-- persistent idempotency and conflict detection across coordinator and broker
-  restarts;
+- production PostgreSQL equivalents of the locally rehearsed atomic claim,
+  lease, heartbeat, expiry, redelivery, acknowledgement, dead-letter,
+  idempotency, and conflict semantics;
 - authenticated coordinator/worker identities, authorization by worker and
   checker digest, transport encryption, and replay protection;
 - a remote CAS protocol or immutable blob distribution layer with digest and
@@ -118,17 +141,20 @@ readiness:
   per-tenant resource accounting;
 - version negotiation for canonical profiles and a migration policy that never
   reinterprets an existing digest under another schema;
-- coordinator crash recovery and an explicit leader/fencing design if more
-  than one coordinator process can exist;
+- coordinator crash recovery and a versioned journal/epoch/fencing design
+  before more than one coordinator process can exist;
 - operational telemetry for queue age, lease loss, duplicate delivery,
   completion rejection, and identity mismatch; and
 - fault-injection tests covering process death at every publish, claim,
   completion, CAS-write, derivation, and journal-append boundary.
 
-The first distributed implementation should retain one fenced coordinator and
-move only authority-inert execution across the transport. Multi-writer journals,
-coordinator failover, and transport-level mathematical authority are separate
-design problems and are not implied by this readiness milestone.
+The first distributed implementation retains one statically exclusive
+coordinator and moves only authority-inert execution across the transport. The
+current protocol has no true coordinator failover or fence. Multi-writer
+journals, coordinator failover, transport-level mathematical authority, and
+parallel action waves within one campaign are separate design problems and are
+not implied by this readiness milestone. Initial parallelism is across
+independent campaigns.
 
 ## Verification evidence
 
@@ -151,10 +177,19 @@ Focused regression coverage exercises:
 - plan-bound reconstruction of long-running deterministic DFS work, including
   its separate wall-time budget.
 
+On the experimental branch, 17 durable-broker tests cover restart persistence,
+concurrent and deterministic claims, lease fencing at lock and CAS boundaries,
+redelivery/dead-letter behavior, canonical/CAS/schema integrity, and real
+coordinator accept/crash/replay/acknowledge recovery with exact local terminal
+and frontier parity. The broader research suite excluding host-specific Codex
+worker fixtures passes 122 tests.
+
 The focused distributed/campaign suite and the core journal/Cubic integration
-suite pass with these invariants. The repository-wide default gate is also
-green: it ran 1,746 tests in 4,318.922 seconds, with 1,744 passes and two
-deliberate opt-in skips. The skipped checks are the exact mutable-host CaDiCaL
-toolchain snapshot and the full offline CaDiCaL rebuild; both remain available
-explicitly, and the exact-host verifier remains fail-closed when the recorded
-snapshot differs from the current VM.
+suite pass with these invariants. Before the experimental broker was added, the
+repository-wide default gate was also green: it ran 1,746 tests in 4,318.922
+seconds, with 1,744 passes and two deliberate opt-in skips. That run is retained
+as pre-broker baseline evidence, not as verification of the new emulator. The
+skipped checks are the exact mutable-host CaDiCaL toolchain snapshot and the
+full offline CaDiCaL rebuild; both remain available explicitly, and the
+exact-host verifier remains fail-closed when the recorded snapshot differs from
+the current VM.
