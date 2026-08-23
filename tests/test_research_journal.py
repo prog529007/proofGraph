@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.ledger import SQLiteLedger
@@ -231,6 +232,56 @@ class ResearchJournalTests(unittest.TestCase):
         resumed = self.journal.resume(self.spec.campaign_digest)
         self.assertEqual(resumed.decisions, (decision,))
         self.assertEqual(resumed.campaign_terminal, campaign_terminal)
+
+    def test_resume_reads_each_blob_namespace_once_per_integrity_pass(self) -> None:
+        _, terminal = self.commit_valid_step()
+        with (
+            mock.patch.object(
+                self.store,
+                "get",
+                wraps=self.store.get,
+            ) as get_ordinary,
+            mock.patch.object(
+                self.store,
+                "get_quarantined",
+                wraps=self.store.get_quarantined,
+            ) as get_quarantined,
+        ):
+            first = self.journal.resume(self.spec.campaign_digest)
+            second = self.journal.resume(self.spec.campaign_digest)
+
+        self.assertEqual(first, second)
+        ordinary_calls = tuple(call.args[0] for call in get_ordinary.call_args_list)
+        quarantined_calls = tuple(
+            call.args[0] for call in get_quarantined.call_args_list
+        )
+        self.assertEqual(
+            tuple(sorted(ordinary_calls)),
+            tuple(sorted(terminal.ordinary_blob_digests * 2)),
+        )
+        self.assertEqual(
+            tuple(sorted(quarantined_calls)),
+            tuple(sorted(terminal.quarantined_blob_digests * 2)),
+        )
+        promoted = terminal.promoted_blob_digests[0]
+        self.assertEqual(ordinary_calls.count(promoted), 2)
+        self.assertEqual(quarantined_calls.count(promoted), 2)
+
+    def test_resume_blob_cache_never_survives_an_integrity_pass(self) -> None:
+        _, terminal = self.commit_valid_step()
+        self.journal.resume(self.spec.campaign_digest)
+
+        missing = terminal.derived_blob_digests[0]
+        hexadecimal = missing.removeprefix("sha256:")
+        blob_path = (
+            self.store.layout.objects
+            / hexadecimal[:2]
+            / hexadecimal[2:]
+        )
+        blob_path.unlink()
+
+        with self.assertRaisesRegex(ResearchJournalIntegrityError, missing):
+            self.journal.resume(self.spec.campaign_digest)
 
     def test_next_decision_links_terminal_but_uses_semantic_frontier(self) -> None:
         _, terminal = self.commit_valid_step()

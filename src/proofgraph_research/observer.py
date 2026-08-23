@@ -46,6 +46,7 @@ from proofgraph.research import (
 )
 from proofgraph.storage import BlobNotFound
 
+from ._schema_cache import resolve_strict_model_annotations
 from .journal import (
     ACTION_RECORD_KIND,
     CAMPAIGN_SPEC_RECORD_KIND,
@@ -747,6 +748,29 @@ class ResearchEventPage(StrictModel):
 ModelT = TypeVar("ModelT", bound=StrictModel)
 
 
+def _fresh_model_from_template(
+    template: ModelT,
+    model_type: type[ModelT],
+) -> ModelT:
+    """Reconstruct one public model without exposing cache-owned objects."""
+
+    if type(template) is not model_type:
+        raise ResearchObservationIntegrityError(
+            "cached observation model changed concrete type"
+        )
+    try:
+        model = model_type.from_dict(template.to_dict())
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise ResearchObservationIntegrityError(
+            "cached observation model could not be reconstructed"
+        ) from exc
+    if type(model) is not model_type:
+        raise ResearchObservationIntegrityError(
+            "cached observation model changed concrete type"
+        )
+    return model
+
+
 @dataclass(frozen=True, slots=True)
 class _Projection:
     entries: tuple[ObservationAppendEntry, ...]
@@ -827,7 +851,10 @@ class ResearchObserver:
     def snapshot(self) -> ResearchObservationSnapshot:
         """Return a deterministic view of one exact captured ledger prefix."""
 
-        return self._projection_for(self._index.entries()).snapshot
+        return _fresh_model_from_template(
+            self._projection_for(self._index.entries()).snapshot,
+            ResearchObservationSnapshot,
+        )
 
     def terminal_dossier(self) -> ResearchTerminalDossier | None:
         """Return the final research-only dossier, or ``None`` while incomplete."""
@@ -989,7 +1016,13 @@ class ResearchObserver:
             next_cursor=next_cursor,
             tail_cursor=tail,
             has_more=has_more,
-            events=selected,
+            events=tuple(
+                _fresh_model_from_template(
+                    event,
+                    ResearchObservationEvent,
+                )
+                for event in selected
+            ),
         )
 
     def _projection_for(
@@ -1029,7 +1062,7 @@ class ResearchObserver:
         self,
         projection: _Projection,
     ) -> tuple[ResearchObservationEvent, ...]:
-        """Return immutable events derived from one exact cached projection."""
+        """Return private event templates for one cached projection."""
 
         with self._cache_lock:
             cached = self._cached_events
@@ -1946,6 +1979,20 @@ def _record_ref(record: CanonicalRecord) -> ObservationRecordRef:
         envelope_digest=record.envelope_digest,
         identity_field=record.identity_field,
     )
+
+
+resolve_strict_model_annotations(
+    ResearchResourceTotals,
+    ResearchActionObservation,
+    ResearchAttemptObservation,
+    ResearchCheckObservation,
+    ResearchDeltaObservation,
+    ResearchTerminalDossier,
+    ResearchPayloadPreview,
+    ResearchObservationSnapshot,
+    ResearchObservationEvent,
+    ResearchEventPage,
+)
 
 
 __all__ = [

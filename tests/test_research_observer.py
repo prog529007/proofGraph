@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import fields
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,6 +10,7 @@ from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes
 from proofgraph.ledger import SQLiteLedger
+from proofgraph.models import StrictModel
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.components import (
     InProcessResearchExecutor,
@@ -30,6 +33,28 @@ from proofgraph_spider_research.experiment import (
     prepare_exact16_experiment,
     run_exact16_experiment,
 )
+
+
+def strict_model_ids(value: object) -> frozenset[int]:
+    """Return every force-mutable model identity in one public object graph."""
+
+    result: set[int] = set()
+
+    def visit(item: object) -> None:
+        if isinstance(item, StrictModel):
+            result.add(id(item))
+            for field in fields(item):
+                visit(getattr(item, field.name))
+        elif isinstance(item, Mapping):
+            for key, nested in item.items():
+                visit(key)
+                visit(nested)
+        elif isinstance(item, (tuple, list)):
+            for nested in item:
+                visit(nested)
+
+    visit(value)
+    return frozenset(result)
 
 
 class ResearchObserverTests(unittest.TestCase):
@@ -193,6 +218,92 @@ class ResearchObserverTests(unittest.TestCase):
         actions = projection.actions
         with self.assertRaises(TypeError):
             actions[action_digest] = actions[action_digest]  # type: ignore[index]
+
+    def test_public_models_cannot_poison_cached_observation_state(self) -> None:
+        result = run_exact16_experiment(self.root)
+        ledger, _, journal = self.open_runtime()
+        self.addCleanup(ledger.close)
+        observer = ResearchObserver(journal, campaign_digest=result.spec.campaign_digest)
+
+        snapshot = observer.snapshot()
+        events = observer.events()
+        projection = observer._cached_projection
+        assert projection is not None
+        event_templates = observer._events_for(projection)
+        expected_snapshot = canonical_json_bytes(snapshot.to_dict())
+        expected_events = canonical_json_bytes(
+            {
+                "schema_version": 1,
+                "events": [event.to_dict() for event in events],
+            }
+        )
+
+        object.__setattr__(snapshot, "lifecycle_status", "in_progress")
+        object.__setattr__(
+            snapshot.artifacts[0],
+            "payload_digest",
+            "sha256:" + "0" * 64,
+        )
+        object.__setattr__(events[0], "event_type", "campaign_terminal")
+        object.__setattr__(events[0].record, "kind", "poisoned")
+
+        with (
+            mock.patch.object(
+                observer,
+                "_project",
+                side_effect=AssertionError("public mutation rebuilt the projection"),
+            ),
+            mock.patch.object(
+                observer,
+                "_events",
+                side_effect=AssertionError("public mutation rebuilt the events"),
+            ),
+        ):
+            fresh_snapshot = observer.snapshot()
+            fresh_events = observer.events()
+
+        self.assertIsNot(fresh_snapshot, snapshot)
+        self.assertIsNot(fresh_snapshot.artifacts[0], snapshot.artifacts[0])
+        self.assertIsNot(fresh_events[0], events[0])
+        self.assertIsNot(fresh_events[0].record, events[0].record)
+        snapshot_ids = strict_model_ids(snapshot)
+        fresh_snapshot_ids = strict_model_ids(fresh_snapshot)
+        template_snapshot_ids = strict_model_ids(projection.snapshot)
+        self.assertTrue(snapshot_ids.isdisjoint(fresh_snapshot_ids))
+        self.assertTrue(snapshot_ids.isdisjoint(template_snapshot_ids))
+        self.assertTrue(fresh_snapshot_ids.isdisjoint(template_snapshot_ids))
+        event_ids = strict_model_ids(events)
+        fresh_event_ids = strict_model_ids(fresh_events)
+        template_event_ids = strict_model_ids(event_templates)
+        self.assertTrue(event_ids.isdisjoint(fresh_event_ids))
+        self.assertTrue(event_ids.isdisjoint(template_event_ids))
+        self.assertTrue(fresh_event_ids.isdisjoint(template_event_ids))
+        self.assertEqual(
+            canonical_json_bytes(fresh_snapshot.to_dict()),
+            expected_snapshot,
+        )
+        self.assertEqual(
+            canonical_json_bytes(
+                {
+                    "schema_version": 1,
+                    "events": [event.to_dict() for event in fresh_events],
+                }
+            ),
+            expected_events,
+        )
+        self.assertEqual(
+            canonical_json_bytes(projection.snapshot.to_dict()),
+            expected_snapshot,
+        )
+        self.assertEqual(
+            canonical_json_bytes(
+                {
+                    "schema_version": 1,
+                    "events": [event.to_dict() for event in event_templates],
+                }
+            ),
+            expected_events,
+        )
 
     def test_cached_projection_revalidates_ordinary_and_quarantined_cas(self) -> None:
         result = run_exact16_experiment(self.root)

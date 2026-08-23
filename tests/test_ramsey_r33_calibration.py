@@ -339,6 +339,7 @@ class RamseyCanonicalizationDifferentialTests(unittest.TestCase):
         expected = _reference_canonicalize_coloring(coloring)
         actual = canonicalize_coloring(coloring)
         self.assertEqual(actual, expected)
+        self.assertTrue(independent_verify_canonicalization(coloring, actual[1]))
 
     def test_exhaustive_colorings_through_five_vertices(self) -> None:
         for vertex_count in range(6):
@@ -388,6 +389,43 @@ class RamseyCanonicalizationDifferentialTests(unittest.TestCase):
         self.assertTrue(certificate.canonical_red_bits.startswith("0"))
         self.assertEqual(certificate.canonical_red_bits.count("1"), 1)
 
+    def test_independent_verifier_rejects_nonminimal_and_later_tie_mappings(
+        self,
+    ) -> None:
+        source = CompleteTwoColoring(
+            vertex_count=6,
+            red_edges=((0, 1), (0, 3), (1, 4), (2, 3), (2, 5), (4, 5)),
+        )
+        _, expected = canonicalize_coloring(source)
+        identity = tuple(range(source.vertex_count))
+        self.assertNotEqual(expected.old_to_new, identity)
+        identity_coloring = relabel_coloring(source, identity)
+        nonminimal = ColorCanonicalizationCertificate(
+            source_payload_digest=source.payload_digest,
+            canonical_payload_digest=identity_coloring.payload_digest,
+            old_to_new=identity,
+            canonical_red_bits=red_bits(identity_coloring),
+        )
+        self.assertFalse(
+            independent_verify_canonicalization(source, nonminimal)
+        )
+
+        all_red = CompleteTwoColoring(
+            vertex_count=5,
+            red_edges=complete_edges(5),
+        )
+        canonical, first = canonicalize_coloring(all_red)
+        self.assertEqual(first.old_to_new, tuple(range(5)))
+        later_tie = ColorCanonicalizationCertificate(
+            source_payload_digest=all_red.payload_digest,
+            canonical_payload_digest=canonical.payload_digest,
+            old_to_new=(0, 1, 2, 4, 3),
+            canonical_red_bits=first.canonical_red_bits,
+        )
+        self.assertFalse(
+            independent_verify_canonicalization(all_red, later_tie)
+        )
+
 
 class RamseyCoverageTests(unittest.TestCase):
     @classmethod
@@ -396,9 +434,29 @@ class RamseyCoverageTests(unittest.TestCase):
 
     def test_complete_coverage_replays_three_ways(self) -> None:
         self.assertEqual(len(self.coverage.entries), R33_ASSIGNMENT_COUNT)
+        self.assertEqual(
+            self.coverage.payload_digest,
+            "sha256:c868ab290e57c380cf175315fcbea8a7b82130a55daf869fcf08f675927d4f48",
+        )
         self.assertTrue(verify_k6_coverage(self.coverage))
         self.assertTrue(verify_k6_coverage_against_cnf(self.coverage))
         self.assertTrue(independent_verify_k6_coverage(self.coverage))
+
+    def test_bitmask_generation_matches_object_semantics_exhaustively(
+        self,
+    ) -> None:
+        for assignment, claimed_witness in self.coverage.entries:
+            coloring = coloring_from_assignment_code(6, assignment)
+            self.assertEqual(
+                claimed_witness,
+                least_monochromatic_witness_code(coloring),
+                assignment,
+            )
+            self.assertEqual(
+                claimed_witness,
+                independent_least_monochromatic_witness_code(coloring),
+                assignment,
+            )
 
     def test_truncation_reordering_and_later_valid_witness_rejected(self) -> None:
         truncated = K6CoverageCertificate(entries=self.coverage.entries[:-1])
@@ -424,6 +482,23 @@ class RamseyCoverageTests(unittest.TestCase):
         self.assertFalse(verify_k6_coverage(later))
         self.assertFalse(verify_k6_coverage_against_cnf(later))
         self.assertFalse(independent_verify_k6_coverage(later))
+
+        # Flipping the colour bit keeps the same triangle but claims the one
+        # colour it cannot have.  Exercise all-blue, mixed, and all-red rows.
+        for assignment in (0, 12_345, R33_ASSIGNMENT_COUNT - 1):
+            wrong_color_entries = list(self.coverage.entries)
+            expected_assignment, witness_code = wrong_color_entries[assignment]
+            wrong_color_entries[assignment] = (
+                expected_assignment,
+                witness_code ^ 1,
+            )
+            wrong_color = K6CoverageCertificate(
+                entries=tuple(wrong_color_entries)
+            )
+            with self.subTest(assignment=assignment):
+                self.assertFalse(verify_k6_coverage(wrong_color))
+                self.assertFalse(verify_k6_coverage_against_cnf(wrong_color))
+                self.assertFalse(independent_verify_k6_coverage(wrong_color))
 
     def test_composite_r33_conjunction(self) -> None:
         evidence = R33CalibrationEvidence(

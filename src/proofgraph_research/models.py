@@ -31,6 +31,8 @@ from proofgraph.research import (
     ResearchSubmission,
 )
 
+from ._schema_cache import resolve_strict_model_annotations
+
 
 RESEARCH_ACTION_PROFILE = "proofgraph.research.action-binding/1"
 RESEARCH_CHECK_PROFILE = "proofgraph.research.check-result/1"
@@ -914,6 +916,16 @@ class DerivedResearchDelta:
             _fail("research delta references unavailable payload bytes")
         if not new_payloads.issubset(referenced_payloads):
             _fail("research delta carries unreferenced derived bytes")
+
+
+resolve_strict_model_annotations(
+    ResearchCampaignLimits,
+    ResearchActionBinding,
+    ResearchCheckResult,
+    ResearchAssessment,
+    ResearchGraphDelta,
+    ResearchStateView,
+)
 
 
 __all__ = [

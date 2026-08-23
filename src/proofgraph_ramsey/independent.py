@@ -131,14 +131,47 @@ def independent_verify_triangle_witness(
     )
 
 
-def _coloring_from_assignment(assignment: int) -> CompleteTwoColoring:
-    edges = _edges(6)
-    return CompleteTwoColoring(
-        vertex_count=6,
-        red_edges=tuple(
-            edge for index, edge in enumerate(edges) if assignment & (1 << index)
-        ),
-    )
+def _independent_k6_triangle_masks() -> tuple[int, ...]:
+    """Derive K6 masks without the primary edge or triangle generators."""
+
+    edge_indexes: dict[tuple[int, int], int] = {}
+    edge_index = 0
+    for left in range(6):
+        for right in range(left + 1, 6):
+            edge_indexes[(left, right)] = edge_index
+            edge_index += 1
+
+    masks: list[int] = []
+    for left in range(6):
+        for middle in range(left + 1, 6):
+            for right in range(middle + 1, 6):
+                masks.append(
+                    (1 << edge_indexes[(left, middle)])
+                    | (1 << edge_indexes[(left, right)])
+                    | (1 << edge_indexes[(middle, right)])
+                )
+    return tuple(masks)
+
+
+_INDEPENDENT_K6_TRIANGLE_MASKS = _independent_k6_triangle_masks()
+
+
+def _independent_least_k6_witness_code(assignment: int) -> int | None:
+    for triangle_index, mask in enumerate(_INDEPENDENT_K6_TRIANGLE_MASKS):
+        marked = assignment & mask
+        if marked == mask:
+            return 2 * triangle_index
+        if marked == 0:
+            return 2 * triangle_index + 1
+    return None
+
+
+def _independent_k6_witness_is_monochromatic(
+    assignment: int, witness_code: int
+) -> bool:
+    mask = _INDEPENDENT_K6_TRIANGLE_MASKS[witness_code // 2]
+    marked = assignment & mask
+    return marked == 0 if witness_code % 2 else marked == mask
 
 
 def independent_verify_k6_coverage(certificate: K6CoverageCertificate) -> bool:
@@ -148,32 +181,46 @@ def independent_verify_k6_coverage(certificate: K6CoverageCertificate) -> bool:
         return False
     if len(certificate.entries) != R33_ASSIGNMENT_COUNT:
         return False
-    triangles = _triangles(6)
     for expected_assignment, entry in enumerate(certificate.entries):
         assignment, witness_code = entry
         if assignment != expected_assignment:
             return False
-        coloring = _coloring_from_assignment(assignment)
-        if independent_least_monochromatic_witness_code(coloring) != witness_code:
+        if _independent_least_k6_witness_code(assignment) != witness_code:
             return False
-        triangle = triangles[witness_code // 2]
-        color = BLUE if witness_code % 2 else RED
-        if not independent_triangle_is_monochromatic(coloring, triangle, color):
+        if not _independent_k6_witness_is_monochromatic(
+            assignment, witness_code
+        ):
             return False
     return True
 
 
-def _relabel_bits(
-    coloring: CompleteTwoColoring, old_to_new: tuple[int, ...]
-) -> str:
-    transformed_red = {
-        (min(old_to_new[left], old_to_new[right]), max(old_to_new[left], old_to_new[right]))
-        for left, right in coloring.red_edges
-    }
-    return "".join(
-        "1" if edge in transformed_red else "0"
-        for edge in _edges(coloring.vertex_count)
-    )
+def _relabel_mask(
+    coloring: CompleteTwoColoring,
+    old_to_new: tuple[int, ...],
+    *,
+    losing_mask: int | None = None,
+) -> int:
+    """Encode a relabeling via the closed-form upper-triangle slot index."""
+
+    vertex_count = coloring.vertex_count
+    edge_count = vertex_count * (vertex_count - 1) // 2
+    result = 0
+    for source_left, source_right in coloring.red_edges:
+        left = old_to_new[source_left]
+        right = old_to_new[source_right]
+        if left > right:
+            left, right = right, left
+        preceding_slots = left * (2 * vertex_count - left - 1) // 2
+        slot = preceding_slots + right - left - 1
+        result |= 1 << (edge_count - slot - 1)
+        # Every remaining operation only adds a nonnegative power of two.
+        if losing_mask is not None and result > losing_mask:
+            break
+    return result
+
+
+def _fixed_width_bits(mask: int, width: int) -> str:
+    return "" if width == 0 else f"{mask:0{width}b}"
 
 
 def _digest_coloring_bits(bits: str, vertex_count: int) -> str:
@@ -207,17 +254,23 @@ def independent_verify_canonicalization(
         return False
     if len(certificate.old_to_new) != source.vertex_count:
         return False
-    mapped_bits = _relabel_bits(source, certificate.old_to_new)
+    edge_count = source.vertex_count * (source.vertex_count - 1) // 2
+    mapped_bits = _fixed_width_bits(
+        _relabel_mask(source, certificate.old_to_new), edge_count
+    )
     if mapped_bits != certificate.canonical_red_bits:
         return False
-    best_bits: str | None = None
+    best_mask: int | None = None
     best_permutation: tuple[int, ...] | None = None
     for permutation in permutations(range(source.vertex_count)):
-        bits = _relabel_bits(source, permutation)
-        if best_bits is None or bits < best_bits:
-            best_bits = bits
+        candidate_mask = _relabel_mask(
+            source, permutation, losing_mask=best_mask
+        )
+        if best_mask is None or candidate_mask < best_mask:
+            best_mask = candidate_mask
             best_permutation = permutation
-    assert best_bits is not None and best_permutation is not None
+    assert best_mask is not None and best_permutation is not None
+    best_bits = _fixed_width_bits(best_mask, edge_count)
     return (
         certificate.canonical_red_bits == best_bits
         and certificate.old_to_new == best_permutation

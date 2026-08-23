@@ -26,12 +26,15 @@ approved packages.
 - Ramsey colour canonicalization compares fixed-width upper-triangle bitmasks,
   prunes monotone losing candidates, and constructs the canonical model once.
   The certificate and first lexicographic minimizing permutation are exact.
-- The research observer caches immutable projections and event tuples for an
-  already validated ledger prefix.  Every request still synchronizes and
-  validates the observation index and rechecks every ordinary and quarantined
-  CAS payload used by the projection.  Empty-tail polls avoid semantic replay
-  and event reconstruction.  The browser stops automatic polling only after
-  its event cursor catches the immutable terminal snapshot prefix.
+- The research observer caches private projection and event model templates for
+  an already validated ledger prefix.  Public models are reconstructed through
+  strict wire conversion with no shared `StrictModel` instances at any nesting
+  depth, so even a forced model mutation through `object.__setattr__` cannot
+  poison the cache.  Every request still synchronizes and validates the
+  observation index and rechecks every ordinary and quarantined CAS payload used
+  by the projection.  Empty-tail polls avoid semantic replay and event
+  reconstruction.  The browser stops automatic polling only after its event
+  cursor catches the immutable terminal snapshot prefix.
 - A live campaign invocation carries its already verified semantic projection
   between steps.  Durable journal append APIs still cold-validate every
   transition, and startup, reopen, crash recovery, sealing, and explicit audit
@@ -54,6 +57,28 @@ approved packages.
   identity.
 - Research peak-memory telemetry now converts `ru_maxrss` correctly on both
   Linux and Darwin.
+- Research-only `StrictModel` classes resolve their postponed type annotations
+  once at import.  The locked core decoder and every instance-level validation
+  still run; only repeated schema reflection is avoided.  No parsed campaign
+  models are cached because force-mutating a returned frozen dataclass could
+  otherwise poison later replay.
+- A journal integrity pass validates each `(namespace, digest)` CAS object once
+  and retains only its byte length for repeated accounting.  The cache is local
+  to that one pass, ordinary and quarantine remain separate, and the next
+  public pass rereads every referenced object.
+- K6 Ramsey coverage generation and both semantic replayers evaluate exact
+  triangle masks directly over the 15-bit assignment.  The independent replay
+  derives its own edge slots and masks.  The 32,768-entry certificate remains
+  byte-for-byte identical.
+- Independent Ramsey canonical replay uses its own closed-form upper-triangle
+  slot calculation and monotone integer-mask pruning, distinct from the
+  primary canonicalizer's weight matrix.
+- The optional cubic MILP uses one signed net-flow variable per canonically
+  oriented edge instead of two nonnegative directed flows.  The formulations
+  have the same feasible binary colourings, and returned candidates still pass
+  both exact semantic checkers.  A zero-objective solve may select a different
+  valid colouring after this formulation change, so certificate bytes are not
+  treated as stable across finder identities.
 
 These source-closure changes intentionally rotate new cubic finder/live/fallback
 identities and Spider/FourTwos-v5 live worker/checker identities.  Every
@@ -63,6 +88,11 @@ available.  A Spider/FourTwos-v5 campaign with an old Codex action already open
 requires its historical code or a new campaign, while a state with no open
 action can propose newly versioned identities.  The performance branch does not
 rewrite or relock historical evidence.
+
+The signed-flow MILP follow-up rotates the finder identity once more.  A plan
+prepared by an earlier performance-branch commit therefore also fails closed
+before fallback execution and must be prepared again under the current source
+closure.
 
 The finder identity deliberately remains a source-closure identity: it does
 not yet bind Python, NumPy, SciPy, or HiGHS versions, and the project currently
@@ -81,11 +111,29 @@ Measurements compare `76c7f0c` with this worktree on the same host and inputs.
 | Hot path | Before | After | Result |
 | --- | ---: | ---: | ---: |
 | Ramsey order-8 canonicalization, median | 0.468075 s | 0.012481 s | 37.50x faster |
-| Cached exact-16 observer snapshot with CAS revalidation | 0.2160 s | 0.0228 s | 9.5x faster |
-| Exact-16 empty-tail event poll with CAS revalidation | 0.2325 s | 0.0230 s | 10.1x faster |
-| 40-step research campaign | 43.2984 s | 24.4304 s | 43.6% faster |
+| Mutation-safe cached exact-16 observer snapshot with CAS revalidation | 0.2160 s | 0.0419 s | 5.2x faster |
+| Exact-16 empty-tail event poll with CAS revalidation | 0.2325 s | 0.0219 s | 10.6x faster |
+| 40-step research campaign | 43.2984 s | 14.2629 s | 67.1% faster |
 | Codex 10,000-event parse peak allocation | 4,117,451 B | 1,312,855 B | 68.1% lower |
 | 200 adapter lookups over 200 artifacts | 3.3199 ms | 0.1378 ms | 24.1x faster |
+| K6 coverage build | 1.3233 s | 0.0198 s | 67.0x faster |
+| K6 primary / independent replay | 1.3365 / 1.3728 s | 0.0102 / 0.0098 s | 131x / 140x faster |
+| Complete Ramsey calibration semantic replay | 2.80 s | 0.0615 s | 45.6x faster |
+| Independent order-8 Ramsey canonical replay | 0.1550 s | 0.0342 s | 4.5x faster |
+| Exact HoG44 cubic MILP fallback, three-instance aggregate | 1.662 s | 0.960 s | 42.2% faster |
+
+Against the first performance commit (`a0714df`), a deterministic 15-step
+research campaign fell from a 3.8527 s median to 2.5337 s, a further 34.2%
+reduction.  The 40-step median fell a further 41.6% from 24.4304 s to
+14.2629 s.  Its terminal and final-frontier digests were exact matches.  An
+exact-16 journal replay reduced CAS reads from 40 to 20; four references to one
+16 MiB object fell from 58.60 ms to 14.62 ms while retaining only an integer
+size in the pass-local cache.
+
+The exact-16 observer's private projection and 63-event cache retained 328,989
+bytes under recursive `sys.getsizeof` accounting.  Keeping duplicate canonical
+snapshot/event bytes instead measured 432,204 bytes, so private model templates
+avoid 23.9% of retained cache memory while preserving fresh public model graphs.
 
 Campaign terminal and final-frontier digests matched the old implementation at
 2, 5, 10, 20, and 40 steps.  The 40-step run reduced ledger record reads from
@@ -96,15 +144,21 @@ per step without introducing an authoritative cache.
 Ramsey differential tests compare the complete model and certificate against
 the former implementation for all 1,100 colourings through order 5, plus
 deterministic samples and symmetry/width edge cases through order 8.
+The K6 coverage fast path is also compared exhaustively against both former
+object-level semantics for all 32,768 assignments, with the golden certificate
+digest unchanged at
+`sha256:c868ab290e57c380cf175315fcbea8a7b82130a55daf869fcf08f675927d4f48`.
 The cached observer snapshot and complete 63-event exact-16 feed are byte-for-
-byte identical to the base implementation on the same retained ledger.
+byte identical to the base implementation on the same retained ledger, while
+fresh returned objects cannot mutate cache-owned state.
 
 ## Verification state
 
 Focused research, observer/UI, campaign/journal, optional-import, Codex event,
 Ramsey differential, and complete cubic adapter state-machine suites pass.  A
-repository-wide run with disposable NumPy/SciPy dependencies executed 1,559
-tests: 1,190 passed, 103 skipped, 94 failed, and 172 errored.  The observed
+repository-wide run with disposable NumPy/SciPy dependencies executed 1,569
+tests: 1,200 passed, 103 skipped, 94 failed, and 172 errored.  All ten tests
+added by the follow-up optimization pass are in the passing total.  The observed
 failure families were already present on the base branch or are
 environment-dependent: the repository-pinned Lean executable is absent,
 Python 3.14 changes terminal process facts expected by the current runtime

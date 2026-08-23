@@ -62,6 +62,44 @@ class CubicThreeDecompositionSearchTests(unittest.TestCase):
         )
         self.assertIsNone(find_three_decomposition(cycle))
 
+    def test_connectivity_uses_one_bounded_signed_flow_per_edge(self) -> None:
+        graph = _k4()
+        captured = {}
+
+        def reject_candidate(**arguments):  # type: ignore[no-untyped-def]
+            captured.update(arguments)
+            return SimpleNamespace(status=1, success=False, x=None)
+
+        with patch(
+            "proofgraph_cubic3dc.search.milp",
+            side_effect=reject_candidate,
+        ):
+            self.assertIsNone(find_three_decomposition(graph))
+
+        edge_count = len(graph.edges)
+        flow_start = 3 * edge_count + graph.vertex_count
+        expected_variables = flow_start + edge_count
+        bounds = captured["bounds"]
+        self.assertEqual(bounds.lb.shape, (expected_variables,))
+        self.assertEqual(bounds.ub.shape, (expected_variables,))
+        np.testing.assert_array_equal(
+            bounds.lb[flow_start:],
+            np.full(edge_count, -(graph.vertex_count - 1), dtype=float),
+        )
+        np.testing.assert_array_equal(
+            bounds.ub[flow_start:],
+            np.full(edge_count, graph.vertex_count - 1, dtype=float),
+        )
+
+        matrix = captured["constraints"].A.toarray()
+        first_capacity_row = edge_count + 2 * graph.vertex_count + 1
+        green = 0
+        flow = flow_start
+        self.assertEqual(matrix[first_capacity_row, green], -3.0)
+        self.assertEqual(matrix[first_capacity_row, flow], 1.0)
+        self.assertEqual(matrix[first_capacity_row + 1, green], -3.0)
+        self.assertEqual(matrix[first_capacity_row + 1, flow], -1.0)
+
     def test_solver_failure_timeout_and_nonintegral_output_are_not_candidates(
         self,
     ) -> None:
@@ -69,11 +107,11 @@ class CubicThreeDecompositionSearchTests(unittest.TestCase):
         outcomes = (
             RuntimeError("injected solver failure"),
             # A timed-out solve may expose an incumbent; it is still rejected.
-            SimpleNamespace(status=1, success=False, x=np.zeros(34)),
+            SimpleNamespace(status=1, success=False, x=np.zeros(28)),
             SimpleNamespace(
                 status=0,
                 success=True,
-                x=np.asarray([0.5, *([0.0] * 33)]),
+                x=np.asarray([0.5, *([0.0] * 27)]),
             ),
         )
         for outcome in outcomes:

@@ -23,15 +23,25 @@ ROOT = Path(__file__).resolve().parents[1]
 LEGACY_FINDER_IMPLEMENTATION_IDENTITY = (
     "sha256:43817eb7121d4f9aa7e74f2e6f5a914b15fffbd9a3a6b28377823ed7216f7352"
 )
+PREVIOUS_PERFORMANCE_FINDER_IMPLEMENTATION_IDENTITY = (
+    "sha256:51930108a3643ed2d550e83d73a509e95ff7893e43ec26edc1cdbe4f5de6b6ee"
+)
 FINDER_IMPLEMENTATION_IDENTITY = cubic3dc_finder_implementation_identity()
 
 
 class Cubic3DCOptionalSolverImportTests(unittest.TestCase):
     def test_lazy_loader_versions_the_finder_source_closure(self) -> None:
-        self.assertNotEqual(
-            FINDER_IMPLEMENTATION_IDENTITY,
+        historical = (
             LEGACY_FINDER_IMPLEMENTATION_IDENTITY,
+            PREVIOUS_PERFORMANCE_FINDER_IMPLEMENTATION_IDENTITY,
         )
+        self.assertNotIn(FINDER_IMPLEMENTATION_IDENTITY, historical)
+        for identity in historical:
+            with self.subTest(identity=identity), self.assertRaisesRegex(
+                Cubic3DCCampaignAdapterError,
+                "identity differs from its source closure",
+            ):
+                VerifiedLazyCubic3DCFinder(identity)
 
     def test_observation_and_planning_import_without_numpy_or_scipy(self) -> None:
         script = f"""
