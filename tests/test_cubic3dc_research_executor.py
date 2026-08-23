@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import sha256_digest
 from proofgraph.storage import FilesystemContentAddressedStore
@@ -22,6 +23,8 @@ from proofgraph_cubic3dc.instances import (
 )
 from proofgraph_cubic3dc.models import EXACT_HOG_IDS
 from proofgraph_cubic3dc.search import find_three_decomposition
+import proofgraph_cubic3dc_research.executor as cubic3dc_executor
+import proofgraph_cubic3dc_research.lean as cubic3dc_lean
 from proofgraph_cubic3dc_research.components import (
     FIND_FALLBACK_ACTION_KIND,
     PROMOTE_ACTION_KIND,
@@ -37,7 +40,22 @@ from proofgraph_cubic3dc_research.executor import (
     Cubic3DCHeterogeneousAttemptExecutor,
 )
 from proofgraph_cubic3dc_research.experiment import CUBIC3DC_ADAPTER_ID
-from proofgraph_cubic3dc_research.lean_components import LEAN_LEAF_ACTION_KIND
+from proofgraph_cubic3dc_research.lean import (
+    CUBIC3DC_LEAF_GOAL_KIND,
+    CUBIC3DC_LEAN_COMMAND,
+    Cubic3DCLeanGoal,
+    leaf_module_name,
+    leaf_source_path,
+    leaf_theorem_name,
+)
+from proofgraph_cubic3dc_research.lean_components import (
+    LEAN_LEAF_ACTION_KIND,
+    build_cubic3dc_lean_action,
+)
+from proofgraph_cubic3dc_research.problem import (
+    default_cubic3dc_problem_package,
+    load_cubic3dc_problem_package,
+)
 from proofgraph_cubic3dc_research.wire import (
     STAGE_EXPLORATION,
     Cubic3DCStageMemo,
@@ -52,6 +70,90 @@ class _UnexpectedCodexFactory:
 
 
 class Cubic3DCResearchExecutorTests(unittest.TestCase):
+    def test_fresh_package_lean_route_reconstructs_only_with_its_package(self) -> None:
+        package = load_cubic3dc_problem_package(
+            Path(__file__).resolve().parents[1],
+            "problems/hoffmann_ostenhof_3dc_exact44_batch3",
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="proofgraph-cubic-fresh-lean-route-"
+        ) as tmp:
+            store = FilesystemContentAddressedStore(Path(tmp) / "cas")
+            candidate_digest = store.put(b"fresh package candidate source")
+            certificate_digest = store.put(b"fresh package certificate")
+            archive_digest = store.put(b"fresh package source archive")
+            base_digest = store.put(b"fresh package base project")
+            house_of_graphs_id = package.house_of_graphs_ids[0]
+            goal = Cubic3DCLeanGoal(
+                goal_kind=CUBIC3DC_LEAF_GOAL_KIND,
+                house_of_graphs_id=house_of_graphs_id,
+                task_claim_digest=sha256_digest(b"fresh package task claim"),
+                module_name=leaf_module_name(house_of_graphs_id, package),
+                theorem_name=leaf_theorem_name(house_of_graphs_id, package),
+                expected_rendered_type=cubic3dc_lean._leaf_expected_type(
+                    house_of_graphs_id, package
+                ),
+                source_path=leaf_source_path(house_of_graphs_id, package),
+                candidate_source_payload_digest=candidate_digest,
+                certificate_payload_digest=certificate_digest,
+                source_archive_payload_digest=archive_digest,
+                base_project_payload_digest=base_digest,
+                toolchain_digest=(
+                    cubic3dc_lean._sealed.resolved_lean_toolchain_digest(
+                        CUBIC3DC_LEAN_COMMAND
+                    )
+                ),
+                problem_package_identity_digest=package.package_identity_digest,
+            )
+            action = build_cubic3dc_lean_action(
+                adapter_id=CUBIC3DC_ADAPTER_ID,
+                frontier_digest=sha256_digest(b"fresh package frontier"),
+                goal=goal,
+                problem_package=package,
+            )
+            for blob in action.new_input_blobs:
+                store.put(blob.payload)
+            resolved = {
+                digest: store.get(digest)
+                for digest in {
+                    action.envelope.target_digest,
+                    *action.envelope.context_digests,
+                }
+            }
+            in_process = InProcessResearchExecutor(
+                ResearchComponentRegistry(workers={}, checkers={})
+            )
+            static_routes = {
+                sha256_digest(b"unused static worker"): sha256_digest(
+                    b"unused static checker"
+                )
+            }
+            configured = Cubic3DCHeterogeneousAttemptExecutor(
+                store=store,
+                in_process_executor=in_process,
+                static_routes=static_routes,
+                codex_executor_factory=_UnexpectedCodexFactory(),
+                problem_package=package,
+            )
+            sentinel = object()
+            with mock.patch.object(
+                cubic3dc_executor, "_checked", return_value=sentinel
+            ) as checked:
+                self.assertIs(configured.execute(action, resolved), sentinel)
+            checked.assert_called_once_with(action, in_process, resolved)
+
+            batch2_executor = Cubic3DCHeterogeneousAttemptExecutor(
+                store=store,
+                in_process_executor=in_process,
+                static_routes=static_routes,
+                codex_executor_factory=_UnexpectedCodexFactory(),
+                problem_package=default_cubic3dc_problem_package(),
+            )
+            with self.assertRaisesRegex(
+                Cubic3DCExecutionError, "Lean action cannot be reconstructed"
+            ):
+                batch2_executor.execute(action, resolved)
+
     def test_static_promotion_uses_registered_byte_identical_route(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-cubic-executor-") as tmp:
             store = FilesystemContentAddressedStore(Path(tmp) / "cas")
@@ -104,6 +206,7 @@ class Cubic3DCResearchExecutorTests(unittest.TestCase):
                     worker.worker_identity_digest: checker.checker_identity_digest
                 },
                 codex_executor_factory=_UnexpectedCodexFactory(),
+                problem_package=default_cubic3dc_problem_package(),
             )
             resolved = {
                 digest: store.get(digest)
@@ -181,6 +284,7 @@ class Cubic3DCResearchExecutorTests(unittest.TestCase):
                     worker.worker_identity_digest: checker.checker_identity_digest
                 },
                 codex_executor_factory=_UnexpectedCodexFactory(),
+                problem_package=default_cubic3dc_problem_package(),
             )
             resolved = {
                 digest: store.get(digest)
@@ -257,6 +361,7 @@ class Cubic3DCResearchExecutorTests(unittest.TestCase):
                     )
                 },
                 codex_executor_factory=_UnexpectedCodexFactory(),
+                problem_package=default_cubic3dc_problem_package(),
             )
             changed_binding = replace(
                 action.binding,

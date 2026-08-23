@@ -470,6 +470,7 @@ def _execution_stack(
         in_process_executor=in_process,
         static_routes=routes,
         codex_executor_factory=factory,
+        problem_package=package,
     )
     adapter = Cubic3DCResearchCampaignAdapter(
         seed,

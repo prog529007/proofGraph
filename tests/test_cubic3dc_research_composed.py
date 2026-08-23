@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -29,8 +30,8 @@ from proofgraph_spider_research.end_to_end_live import (
     SPIDER_LIVE_CODEX_BOUNDARY_MANIFEST_PROFILE,
 )
 
-from proofgraph_cubic3dc.instances import graph_for_house_of_graphs_id
-from proofgraph_cubic3dc.models import EXACT_HOG_IDS
+from proofgraph_cubic3dc.instances import FROZEN_INSTANCES
+from proofgraph_cubic3dc.models import ExactInstanceManifest
 from proofgraph_cubic3dc.search import find_three_decomposition
 from proofgraph_cubic3dc_research.adapter import (
     CUBIC3DC_CERTIFICATE_ARTIFACT_KIND,
@@ -54,9 +55,11 @@ from proofgraph_cubic3dc_research.codex import (
 )
 from proofgraph_cubic3dc_research.components import (
     CERTIFICATE_MEDIA_TYPE,
+    EXPLORE_ACTION_KIND,
     FIND_FALLBACK_ACTION_KIND,
     FINAL_AUDIT_ACTION_KIND,
     PROMOTE_ACTION_KIND,
+    SKEPTIC_ACTION_KIND,
     SKEPTIC_REPORT_MEDIA_TYPE,
     STAGE_MEMO_MEDIA_TYPE,
     Cubic3DCCertificateFallbackChecker,
@@ -75,6 +78,8 @@ from proofgraph_cubic3dc_research.experiment import (
 )
 from proofgraph_cubic3dc_research.lean import (
     CUBIC3DC_ALLOWED_AXIOMS,
+    CUBIC3DC_ASSEMBLY_GOAL_KIND,
+    CUBIC3DC_LEAF_GOAL_KIND,
     Cubic3DCLeanExecutor,
     Cubic3DCLeanGoal,
     Cubic3DCLeanObservation,
@@ -86,6 +91,11 @@ from proofgraph_cubic3dc_research.lean_components import (
     LEAN_LEAF_ACTION_KIND,
     Cubic3DCLeanResearchChecker,
     Cubic3DCLeanResearchWorker,
+)
+from proofgraph_cubic3dc_research.problem import (
+    Cubic3DCProblemPackage,
+    default_cubic3dc_problem_package,
+    package_from_manifest,
 )
 from proofgraph_cubic3dc_research.wire import (
     SKEPTIC_DISPOSITION_CLEAR,
@@ -108,6 +118,34 @@ BOUNDARY_PROFILE = (
 FIXTURE_TOOLCHAIN_DIGEST = sha256_digest(
     b"cubic3dc-composed-fixture-toolchain"
 )
+NONDEFAULT_HOG_IDS = (40001, 40003, 40005)
+
+
+def _nondefault_problem_package() -> Cubic3DCProblemPackage:
+    instances = tuple(
+        replace(
+            instance,
+            house_of_graphs_id=house_of_graphs_id,
+            source_url=(
+                "https://houseofgraphs.org/api/graphs/"
+                f"{house_of_graphs_id}"
+            ),
+        )
+        for instance, house_of_graphs_id in zip(
+            FROZEN_INSTANCES, NONDEFAULT_HOG_IDS, strict=True
+        )
+    )
+    manifest = ExactInstanceManifest(
+        instances=instances,
+        problem_id="synthetic-cubic3dc-composed-package-v1",
+        retrieved_on="2026-08-23",
+    )
+    return package_from_manifest(
+        manifest,
+        repository_relative_root=(
+            "problems/synthetic-cubic3dc-composed-package"
+        ),
+    )
 
 
 def _strategy_selection() -> ResearchStrategySelection:
@@ -149,9 +187,12 @@ class _FakeCodexBoundary:
 class _CheckedFakeCodexFactory:
     """Replace only the external model call; retain the production checker."""
 
-    def __init__(self, store, certificates):  # type: ignore[no-untyped-def]
+    def __init__(
+        self, store, certificates, problem_package
+    ):  # type: ignore[no-untyped-def]
         self.store = store
         self.certificates = certificates
+        self.problem_package = problem_package
         self.live_candidate_payloads: dict[int, bytes] = {}
 
     @staticmethod
@@ -246,6 +287,7 @@ class _CheckedFakeCodexFactory:
             model=MODEL,
             boundary_manifest_digest=BOUNDARY_DIGEST,
             boundary_profile=BOUNDARY_PROFILE,
+            problem_package=self.problem_package,
         )
         return CodexCliResearchExecutor(
             _FakeCodexBoundary(self._result(action)),
@@ -294,11 +336,14 @@ def _deterministic_lean_execute(
 class Cubic3DCComposedCampaignTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        cls.problem_package = _nondefault_problem_package()
         cls.certificates = {}
-        for house_of_graphs_id in EXACT_HOG_IDS:
-            certificate = find_three_decomposition(
-                graph_for_house_of_graphs_id(house_of_graphs_id)
-            )
+        for house_of_graphs_id, graph in zip(
+            cls.problem_package.house_of_graphs_ids,
+            cls.problem_package.graphs,
+            strict=True,
+        ):
+            certificate = find_three_decomposition(graph)
             if certificate is None:
                 raise AssertionError("fixture certificate was not found")
             cls.certificates[house_of_graphs_id] = certificate
@@ -311,6 +356,16 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
     def test_live_candidates_flow_through_real_checkers_to_ready(
         self, _toolchain_digest: mock.Mock
     ) -> None:
+        problem_package = self.problem_package
+        default_package = default_cubic3dc_problem_package()
+        self.assertNotEqual(
+            problem_package.manifest_payload_digest,
+            default_package.manifest_payload_digest,
+        )
+        self.assertNotEqual(
+            problem_package.package_identity_digest,
+            default_package.package_identity_digest,
+        )
         with tempfile.TemporaryDirectory(
             prefix="proofgraph-cubic3dc-composed-"
         ) as temporary:
@@ -327,6 +382,12 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
                 repository_snapshot_digest=sha256_digest(
                     b"composed fixture repository"
                 ),
+                manifest_payload_digest=(
+                    problem_package.manifest_payload_digest
+                ),
+                problem_package_identity_digest=(
+                    problem_package.package_identity_digest
+                ),
                 codex_boundary_manifest_digest=BOUNDARY_DIGEST,
                 exploration_implementation_digest=(
                     cubic3dc_codex_implementation_identity(
@@ -334,23 +395,31 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
                         model=MODEL,
                         boundary_manifest_digest=BOUNDARY_DIGEST,
                         boundary_profile=BOUNDARY_PROFILE,
+                        problem_package=problem_package,
                     )
                 ),
                 finder_implementation_digest=(
-                    cubic3dc_finder_implementation_identity()
+                    cubic3dc_finder_implementation_identity(problem_package)
                 ),
-                lean_implementation_digest=cubic3dc_lean_executor_identity(),
+                lean_implementation_digest=(
+                    cubic3dc_lean_executor_identity(problem_package)
+                ),
                 skeptic_implementation_digest=(
                     cubic3dc_codex_implementation_identity(
                         stage=STAGE_SKEPTIC,
                         model=MODEL,
                         boundary_manifest_digest=BOUNDARY_DIGEST,
                         boundary_profile=BOUNDARY_PROFILE,
+                        problem_package=problem_package,
                     )
                 ),
             )
             seed = prepare_cubic3dc_seed(
-                plan, store, max_steps=20, max_failures=4
+                plan,
+                store,
+                problem_package=problem_package,
+                max_steps=20,
+                max_failures=4,
             )
             adapter = Cubic3DCResearchCampaignAdapter(
                 seed,
@@ -371,8 +440,12 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
                         checker.checker_identity_digest
                     )
 
-            promotion_worker = Cubic3DCCertificatePromotionWorker(store)
-            promotion_checker = Cubic3DCCertificatePromotionChecker()
+            promotion_worker = Cubic3DCCertificatePromotionWorker(
+                store, problem_package
+            )
+            promotion_checker = Cubic3DCCertificatePromotionChecker(
+                problem_package
+            )
             register(promotion_worker, promotion_checker, static=True)
 
             finder_calls: list[str] = []
@@ -385,9 +458,10 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
                 store,
                 fallback_finder,
                 plan.finder_implementation_digest,
+                problem_package,
             )
             fallback_checker = Cubic3DCCertificateFallbackChecker(
-                plan.finder_implementation_digest
+                plan.finder_implementation_digest, problem_package
             )
             register(fallback_worker, fallback_checker, static=True)
 
@@ -396,13 +470,17 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
                 LEAN_ASSEMBLY_ACTION_KIND,
             ):
                 register(
-                    Cubic3DCLeanResearchWorker(action_kind, store),
-                    Cubic3DCLeanResearchChecker(action_kind, store),
+                    Cubic3DCLeanResearchWorker(
+                        action_kind, store, problem_package
+                    ),
+                    Cubic3DCLeanResearchChecker(
+                        action_kind, store, problem_package
+                    ),
                     static=False,
                 )
 
-            audit_worker = Cubic3DCFinalAuditWorker(store)
-            audit_checker = Cubic3DCFinalAuditChecker()
+            audit_worker = Cubic3DCFinalAuditWorker(store, problem_package)
+            audit_checker = Cubic3DCFinalAuditChecker(problem_package)
             register(audit_worker, audit_checker, static=True)
 
             registry = ResearchComponentRegistry(
@@ -410,13 +488,14 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
                 checkers=checkers,  # type: ignore[arg-type]
             )
             fake_codex = _CheckedFakeCodexFactory(
-                store, self.certificates
+                store, self.certificates, problem_package
             )
             executor = Cubic3DCHeterogeneousAttemptExecutor(
                 store=store,
                 in_process_executor=InProcessResearchExecutor(registry),
                 static_routes=static_routes,
                 codex_executor_factory=fake_codex,
+                problem_package=problem_package,
             )
 
             # This campaign-composition test keeps canonical Lean goal/action
@@ -447,10 +526,64 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
             self.assertEqual(result.state.completed_steps, 12)
             self.assertEqual(result.state.failed_steps, 0)
             self.assertEqual(lean_execute.call_count, 8)
+            lean_goals = tuple(
+                call.args[-1] for call in lean_execute.call_args_list
+            )
+            self.assertTrue(
+                all(type(goal) is Cubic3DCLeanGoal for goal in lean_goals)
+            )
+            self.assertTrue(
+                all(
+                    goal.problem_package_identity_digest
+                    == problem_package.package_identity_digest
+                    for goal in lean_goals
+                )
+            )
+            self.assertEqual(
+                sum(
+                    goal.goal_kind == CUBIC3DC_LEAF_GOAL_KIND
+                    for goal in lean_goals
+                ),
+                6,
+            )
+            self.assertEqual(
+                sum(
+                    goal.goal_kind == CUBIC3DC_ASSEMBLY_GOAL_KIND
+                    for goal in lean_goals
+                ),
+                2,
+            )
+            for house_of_graphs_id in problem_package.house_of_graphs_ids:
+                self.assertEqual(
+                    sum(
+                        goal.goal_kind == CUBIC3DC_LEAF_GOAL_KIND
+                        and goal.house_of_graphs_id == house_of_graphs_id
+                        for goal in lean_goals
+                    ),
+                    2,
+                )
             self.assertEqual(finder_calls, [])
             self.assertNotIn(FIND_FALLBACK_ACTION_KIND, action_kinds)
-            self.assertEqual(action_kinds.count(PROMOTE_ACTION_KIND), 3)
-            self.assertEqual(action_kinds[-1], FINAL_AUDIT_ACTION_KIND)
+            self.assertEqual(
+                action_kinds,
+                (
+                    *(
+                        EXPLORE_ACTION_KIND
+                        for _ in problem_package.house_of_graphs_ids
+                    ),
+                    *(
+                        PROMOTE_ACTION_KIND
+                        for _ in problem_package.house_of_graphs_ids
+                    ),
+                    *(
+                        LEAN_LEAF_ACTION_KIND
+                        for _ in problem_package.house_of_graphs_ids
+                    ),
+                    LEAN_ASSEMBLY_ACTION_KIND,
+                    SKEPTIC_ACTION_KIND,
+                    FINAL_AUDIT_ACTION_KIND,
+                ),
+            )
 
             candidates = {
                 item.provenance["house_of_graphs_id"]: item
@@ -463,12 +596,17 @@ class Cubic3DCComposedCampaignTests(unittest.TestCase):
                 for item in result.state.artifacts
                 if item.kind == CUBIC3DC_CERTIFICATE_ARTIFACT_KIND
             }
-            self.assertEqual(set(candidates), set(EXACT_HOG_IDS))
-            self.assertEqual(set(certificates), set(EXACT_HOG_IDS))
             self.assertEqual(
-                set(fake_codex.live_candidate_payloads), set(EXACT_HOG_IDS)
+                set(candidates), set(problem_package.house_of_graphs_ids)
             )
-            for house_of_graphs_id in EXACT_HOG_IDS:
+            self.assertEqual(
+                set(certificates), set(problem_package.house_of_graphs_ids)
+            )
+            self.assertEqual(
+                set(fake_codex.live_candidate_payloads),
+                set(problem_package.house_of_graphs_ids),
+            )
+            for house_of_graphs_id in problem_package.house_of_graphs_ids:
                 live_payload = fake_codex.live_candidate_payloads[
                     house_of_graphs_id
                 ]

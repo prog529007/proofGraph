@@ -80,6 +80,11 @@ from proofgraph_cubic3dc_research.lean_components import (
     LEAN_LEAF_ACTION_KIND,
     LEAN_OBSERVATION_MEDIA_TYPE,
 )
+from proofgraph_cubic3dc_research.problem import (
+    Cubic3DCProblemPackage,
+    default_cubic3dc_problem_package,
+    load_cubic3dc_problem_package,
+)
 from proofgraph_cubic3dc_research.wire import (
     STAGE_EXPLORATION,
     STAGE_SKEPTIC,
@@ -362,35 +367,55 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
                 raise AssertionError("fixture finder did not find a certificate")
             cls.certificates[house_of_graphs_id] = certificate
 
-    def _prepare(self, temporary: str):  # type: ignore[no-untyped-def]
+    def _prepare(
+        self,
+        temporary: str,
+        *,
+        problem_package: Cubic3DCProblemPackage | None = None,
+    ):  # type: ignore[no-untyped-def]
         root = Path(temporary)
         store = FilesystemContentAddressedStore(root / "cas")
         base_digest = store.put(build_cubic3dc_lean_base_archive(PACK))
+        package = (
+            default_cubic3dc_problem_package()
+            if problem_package is None
+            else problem_package
+        )
         exploration_identity = cubic3dc_codex_implementation_identity(
             stage=STAGE_EXPLORATION,
             model=MODEL,
             boundary_manifest_digest=BOUNDARY_DIGEST,
             boundary_profile=BOUNDARY_PROFILE,
+            problem_package=package,
         )
         skeptic_identity = cubic3dc_codex_implementation_identity(
             stage=STAGE_SKEPTIC,
             model=MODEL,
             boundary_manifest_digest=BOUNDARY_DIGEST,
             boundary_profile=BOUNDARY_PROFILE,
+            problem_package=package,
         )
         plan = Cubic3DCCampaignPlan(
             classification="new-exact-cubic3dc",
             model=MODEL,
+            manifest_payload_digest=package.manifest_payload_digest,
+            problem_package_identity_digest=package.package_identity_digest,
             repository_snapshot_digest=sha256_digest(b"fixture-repository"),
             codex_boundary_manifest_digest=BOUNDARY_DIGEST,
             exploration_implementation_digest=exploration_identity,
             finder_implementation_digest=(
-                cubic3dc_finder_implementation_identity()
+                cubic3dc_finder_implementation_identity(package)
             ),
-            lean_implementation_digest=cubic3dc_lean_executor_identity(),
+            lean_implementation_digest=cubic3dc_lean_executor_identity(package),
             skeptic_implementation_digest=skeptic_identity,
         )
-        seed = prepare_cubic3dc_seed(plan, store, max_steps=20, max_failures=4)
+        seed = prepare_cubic3dc_seed(
+            plan,
+            store,
+            problem_package=package,
+            max_steps=20,
+            max_failures=4,
+        )
         adapter = Cubic3DCResearchCampaignAdapter(
             seed,
             store,
@@ -398,6 +423,69 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
             boundary_profile=BOUNDARY_PROFILE,
         )
         return root, store, seed, adapter
+
+    def test_nondefault_package_invalid_memo_route_reaches_worker_guard(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory(
+                prefix="proofgraph-cubic3dc-nondefault-route-"
+            ) as tmp,
+            mock.patch(
+                "proofgraph_spider_research.end_to_end_lean.resolved_lean_toolchain_digest",
+                return_value=FIXTURE_TOOLCHAIN_DIGEST,
+            ),
+        ):
+            package = load_cubic3dc_problem_package(
+                ROOT,
+                "problems/hoffmann_ostenhof_3dc_exact44_batch3",
+            )
+            _root, _store, seed, adapter = self._prepare(
+                tmp,
+                problem_package=package,
+            )
+            state = seed.initial_graph.materialize(
+                campaign_digest=seed.spec.campaign_digest,
+                frontier_digest=seed.spec.initial_frontier_digest,
+            )
+            request = adapter._exploration_request(
+                package.house_of_graphs_ids[0]
+            )
+            unsupported = build_cubic3dc_codex_stage_action(
+                adapter_id=adapter.adapter_id,
+                frontier_digest=state.frontier_digest,
+                request=request,
+                model=f"{MODEL}-unsupported-route",
+                boundary_manifest_digest=BOUNDARY_DIGEST,
+                boundary_profile=BOUNDARY_PROFILE,
+                max_wall_time_ms=adapter.max_codex_wall_time_ms,
+                max_tool_calls=adapter.max_codex_tool_calls,
+                max_network_requests=adapter.max_codex_network_requests,
+                problem_package=package,
+            )
+            attempt = CheckedResearchAttempt(
+                unsupported,
+                None,
+                ResearchNodeTelemetry(
+                    unsupported.envelope.payload_digest,
+                    unsupported.binding.worker_identity_digest,
+                    "failed",
+                    None,
+                    "synthetic unsupported memo route",
+                    "measured",
+                    0,
+                    0,
+                    0,
+                    0,
+                ),
+                None,
+            )
+
+            with self.assertRaisesRegex(
+                Cubic3DCCampaignAdapterError,
+                "memo worker identity is unsupported",
+            ):
+                adapter._memo_expected(state, attempt, request)
 
     def _run(
         self,

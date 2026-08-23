@@ -223,6 +223,9 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
             )
             self.assertEqual(launch.problem_package, package)
             self.assertEqual(
+                launch.attempt_executor.problem_package, package
+            )
+            self.assertEqual(
                 launch.plan.manifest_payload_digest,
                 package.manifest_payload_digest,
             )
@@ -236,6 +239,9 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
             )
             with open_cubic3dc_execution(launch) as opened:
                 self.assertEqual(opened.seed.problem_package, package)
+                self.assertEqual(
+                    opened.attempt_executor.problem_package, package
+                )
 
     def test_snapshot_is_deterministic_and_excludes_local_build_cache(self) -> None:
         first = build_cubic3dc_repository_snapshot(ROOT)

@@ -1155,6 +1155,7 @@ class Cubic3DCResearchCampaignAdapter:
             model=self.plan.model,
             boundary_manifest_digest=self.plan.codex_boundary_manifest_digest,
             boundary_profile=self.boundary_profile,
+            problem_package=self.problem_package,
         )
         # ``build_stage_action`` folds the implementation into its worker
         # identity; comparing the two canonical routes avoids inspecting an
