@@ -28,6 +28,7 @@ PORTABLE_TEST_MODULES := \
 
 LINUX_TEST_MODULES := \
 	tests.test_executor_sandbox \
+	tests.test_live_runtime_support \
 	tests.test_research_codex_worker \
 	tests.test_spider_end_to_end_smoke
 
@@ -76,7 +77,7 @@ check-linux:
 	PYTHONPATH=src python3 -m proofgraph.cli sandbox check
 	PYTHONPATH=src python3 -m unittest -v $(LINUX_TEST_MODULES)
 
-check-lean:
+check-lean: bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require lean
 	PYTHONPATH=src python3 -B tools/check_lean_projects.py --root .
 	PYTHONPATH=src python3 -m unittest -v $(LEAN_TEST_MODULES)

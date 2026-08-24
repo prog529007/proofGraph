@@ -37,7 +37,7 @@ from proofgraph_spider_research.end_to_end_live import (
 )
 
 
-FAKE_CODEX = r'''#!/usr/bin/python3
+FAKE_CODEX = r'''#!/usr/bin/python3 -S
 from __future__ import annotations
 
 import hashlib

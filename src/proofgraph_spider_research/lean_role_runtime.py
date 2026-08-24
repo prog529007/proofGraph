@@ -202,12 +202,24 @@ def _canonical_file(path: Path, label: str, *, executable: bool = False) -> Path
     return path
 
 
-def _file_digest(path: Path, label: str) -> tuple[str, int]:
+def _file_digest(
+    path: Path,
+    label: str,
+    *,
+    compiler_input: bool = False,
+) -> tuple[str, int]:
     _canonical_file(path, label)
     metadata = path.stat(follow_symlinks=False)
+    if compiler_input:
+        if (
+            metadata.st_uid not in {0, os.geteuid()}
+            or metadata.st_mode & 0o022
+        ):
+            _fail(f"{label} ownership or mode is unsafe")
+    elif metadata.st_uid != os.geteuid():
+        _fail(f"{label} is outside its byte bound")
     if (
-        metadata.st_uid != os.geteuid()
-        or metadata.st_nlink != 1
+        metadata.st_nlink != 1
         or not 0 < metadata.st_size <= _MAX_RUNTIME_FILE_BYTES
     ):
         _fail(f"{label} is outside its byte bound")
@@ -249,7 +261,11 @@ def _wrapper_bytes(runtime_root: Path, toolchain_root: Path, command: str) -> by
 
 def _compiler_identity(compiler: Path) -> dict[str, object]:
     _canonical_file(compiler, "Lean-role runtime compiler", executable=True)
-    digest, size = _file_digest(compiler, "Lean-role runtime compiler")
+    digest, size = _file_digest(
+        compiler,
+        "Lean-role runtime compiler",
+        compiler_input=True,
+    )
     return {
         "path": compiler.as_posix(),
         "payload_digest": digest,

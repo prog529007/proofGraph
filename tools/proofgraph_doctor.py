@@ -22,9 +22,13 @@ else:
 
 from proofgraph.canonical import canonical_json_bytes
 from proofgraph.sandbox import sandbox_capabilities
+from proofgraph_spider_research.lean_role_runtime import (
+    SPIDER_LEAN_ROLE_RUNTIME_COMPILER,
+)
 
 
 DOCTOR_TYPE = "proofgraph.development-doctor/1"
+LEAN_ROLE_RUNTIME_COMPILER_ENV = "PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER"
 SUPPORTED_PROFILES = ("browser", "lean", "linux-sandbox", "portable")
 _PROFILE_CHECKS = {
     "portable": ("python", "source-imports", "web-ui-assets"),
@@ -41,6 +45,7 @@ _PROFILE_CHECKS = {
         "lean-toolchain-declaration",
         "pinned-lean",
         "pinned-lake",
+        "lean-role-runtime-compiler",
     ),
     "linux-sandbox": (
         "python",
@@ -193,6 +198,47 @@ def _lean_checks(repository_root: Path) -> tuple[DoctorCheck, DoctorCheck, Docto
     )
 
 
+def _lean_role_runtime_compiler_check() -> DoctorCheck:
+    configured = os.environ.get(LEAN_ROLE_RUNTIME_COMPILER_ENV)
+    compiler = (
+        SPIDER_LEAN_ROLE_RUNTIME_COMPILER if configured is None else Path(configured)
+    )
+    source = (
+        "production default"
+        if configured is None
+        else LEAN_ROLE_RUNTIME_COMPILER_ENV
+    )
+    try:
+        metadata = compiler.stat(follow_symlinks=False)
+        canonical = compiler.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return _check(
+            "lean-role-runtime-compiler",
+            False,
+            f"{source} compiler unavailable: {compiler}",
+        )
+    available = (
+        compiler.is_absolute()
+        and not compiler.is_symlink()
+        and canonical == compiler
+        and compiler.is_file()
+        and os.access(compiler, os.X_OK)
+        and metadata.st_uid in {0, os.geteuid()}
+        and (metadata.st_mode & 0o022) == 0
+        and metadata.st_nlink == 1
+        and 0 < metadata.st_size <= 16 * 1024 * 1024
+    )
+    return _check(
+        "lean-role-runtime-compiler",
+        available,
+        (
+            f"exact {source} compiler {compiler}"
+            if available
+            else f"{source} compiler is not a canonical runtime input: {compiler}"
+        ),
+    )
+
+
 def _linux_checks() -> tuple[DoctorCheck, ...]:
     machine = platform.machine().lower()
     native = sys.platform.startswith("linux") and machine in {"x86_64", "amd64"}
@@ -235,6 +281,7 @@ def collect_checks(repository_root: Path = _REPOSITORY_ROOT) -> tuple[DoctorChec
         _web_asset_check(repository_root),
         *_playwright_checks(),
         *_lean_checks(repository_root),
+        _lean_role_runtime_compiler_check(),
         *_linux_checks(),
     )
     return tuple(sorted(checks, key=lambda item: item.name))

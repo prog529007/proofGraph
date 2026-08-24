@@ -14,13 +14,36 @@ from proofgraph_spider_research.lean_role_runtime import (
     LEAN_ROLE_RUNTIME_COMPILE_ARGV,
     LEAN_ROLE_RUNTIME_PROFILE,
     LEAN_ROLE_RUNTIME_SOURCE,
-    SPIDER_LEAN_ROLE_RUNTIME_COMPILER,
     LeanRoleRuntimeError,
     ensure_lean_role_runtime,
     inspect_lean_role_runtime,
 )
 
 
+LEAN_ROLE_RUNTIME_COMPILER_ENV = "PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER"
+
+
+def _resolved_test_compiler() -> Path:
+    configured = os.environ.get(LEAN_ROLE_RUNTIME_COMPILER_ENV)
+    selected = (
+        configured
+        if configured is not None
+        else shutil.which("gcc") or shutil.which("cc")
+    )
+    if selected is None:
+        raise RuntimeError("Lean-role runtime tests require a C compiler")
+    candidate = Path(selected)
+    resolved = candidate.resolve(strict=True)
+    if configured is not None and candidate != resolved:
+        raise RuntimeError(
+            f"{LEAN_ROLE_RUNTIME_COMPILER_ENV} must name the exact resolved compiler"
+        )
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise RuntimeError("Lean-role runtime test compiler is not executable")
+    return resolved
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux launcher runtime")
 class LeanRoleRuntimeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = Path(tempfile.mkdtemp(prefix="proofgraph-lean-launcher-test-"))
@@ -33,6 +56,7 @@ class LeanRoleRuntimeTests(unittest.TestCase):
             path.write_bytes(b"#!/bin/sh\nexit 0\n")
             path.chmod(0o755)
         self.runtime = self.root / "launcher"
+        self.compiler = _resolved_test_compiler()
         self.toolchain_digest = sha256_digest(b"fixture Lean toolchain")
         self.toolchain_profile = "proofgraph.spiders.research.fixture-lean-toolchain-runtime/1"
 
@@ -54,6 +78,7 @@ class LeanRoleRuntimeTests(unittest.TestCase):
             toolchain_root=self.toolchain,
             toolchain_digest=self.toolchain_digest,
             toolchain_identity_profile=self.toolchain_profile,
+            compiler=self.compiler,
         )
 
     def test_runtime_is_reproducible_closed_and_identity_bound(self) -> None:
@@ -64,6 +89,7 @@ class LeanRoleRuntimeTests(unittest.TestCase):
             toolchain_root=self.toolchain,
             toolchain_digest=self.toolchain_digest,
             toolchain_identity_profile=self.toolchain_profile,
+            compiler=self.compiler,
         )
         self.assertEqual(first, second)
         self.assertEqual(first, inspected)
@@ -73,11 +99,15 @@ class LeanRoleRuntimeTests(unittest.TestCase):
         self.assertEqual(canonical_json_bytes(manifest), manifest_bytes)
         self.assertEqual(
             manifest["compiler"]["path"],
-            SPIDER_LEAN_ROLE_RUNTIME_COMPILER.as_posix(),
+            self.compiler.as_posix(),
+        )
+        self.assertEqual(
+            manifest["compiler"]["payload_digest"],
+            sha256_digest(self.compiler.read_bytes()),
         )
         self.assertEqual(
             manifest["compile_argv"],
-            list(LEAN_ROLE_RUNTIME_COMPILE_ARGV),
+            [self.compiler.as_posix(), *LEAN_ROLE_RUNTIME_COMPILE_ARGV[1:]],
         )
         self.assertEqual(
             manifest["source"]["payload_digest"],
@@ -99,6 +129,7 @@ class LeanRoleRuntimeTests(unittest.TestCase):
                 toolchain_root=self.toolchain,
                 toolchain_digest=self.toolchain_digest,
                 toolchain_identity_profile=self.toolchain_profile,
+                compiler=self.compiler,
             )
 
     def test_external_hardlink_is_rejected(self) -> None:
@@ -116,6 +147,7 @@ class LeanRoleRuntimeTests(unittest.TestCase):
                 toolchain_root=self.toolchain,
                 toolchain_digest=self.toolchain_digest,
                 toolchain_identity_profile=self.toolchain_profile,
+                compiler=self.compiler,
             )
 
     def test_interposer_delegates_nonmatching_process_and_paths(self) -> None:
@@ -174,13 +206,14 @@ class LeanRoleRuntimeTests(unittest.TestCase):
                 toolchain_root=self.toolchain,
                 toolchain_digest=self.toolchain_digest,
                 toolchain_identity_profile=self.toolchain_profile,
+                compiler=self.compiler,
             )
 
     def test_alternate_compiler_path_is_executed_and_bound(self) -> None:
         compiler = self.root / "compiler"
         compiler.write_text(
             "#!/bin/sh\nexec "
-            + SPIDER_LEAN_ROLE_RUNTIME_COMPILER.as_posix()
+            + self.compiler.as_posix()
             + " \"$@\"\n",
             encoding="utf-8",
         )
@@ -196,6 +229,22 @@ class LeanRoleRuntimeTests(unittest.TestCase):
         manifest = json.loads((runtime / "manifest.json").read_bytes())
         self.assertEqual(manifest["compiler"]["path"], compiler.as_posix())
         self.assertEqual(manifest["compile_argv"][0], compiler.as_posix())
+
+    def test_group_or_world_writable_compiler_is_rejected(self) -> None:
+        compiler = self.root / "unsafe-compiler"
+        compiler.write_bytes(self.compiler.read_bytes())
+        compiler.chmod(0o722)
+        with self.assertRaisesRegex(
+            LeanRoleRuntimeError,
+            "compiler ownership or mode is unsafe",
+        ):
+            ensure_lean_role_runtime(
+                self.root / "unsafe-launcher",
+                toolchain_root=self.toolchain,
+                toolchain_digest=self.toolchain_digest,
+                toolchain_identity_profile=self.toolchain_profile,
+                compiler=compiler,
+            )
 
 
 if __name__ == "__main__":

@@ -58,4 +58,13 @@ jobs:
       - uses: leanprover/lean-action@v1
         with:
           auto-config: false
+      - name: Resolve Lean-role runtime compiler
+        shell: bash
+        run: |
+          compiler="$(command -v gcc)"
+          compiler="$(readlink -f "$compiler")"
+          test -f "$compiler"
+          test -x "$compiler"
+          test ! -L "$compiler"
+          printf 'PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
       - run: make check-lean

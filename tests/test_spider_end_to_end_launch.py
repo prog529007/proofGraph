@@ -61,7 +61,7 @@ from proofgraph_spider_research.sweep import exact_six_arm_edge_layer
 ROOT = Path(__file__).resolve().parents[1]
 
 
-FAKE_CODEX = r'''#!/usr/bin/python3
+FAKE_CODEX = r'''#!/usr/bin/python3 -S
 from __future__ import annotations
 
 import hashlib
