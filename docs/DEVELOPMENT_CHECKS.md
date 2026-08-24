@@ -10,8 +10,14 @@ environment cannot be mistaken for a passing test:
   binary, then drives the real observer-backed UI in a headless browser.
 - `make check-linux` requires x86-64 Linux, Landlock, seccomp, resource limits,
   and Bubblewrap before running isolation tests.
-- `make check-lean` requires the exact elan toolchain in `lean-toolchain`,
-  builds every checked-in Lake project, and runs the Lean-focused Python tests.
+- `make check-lean` stages the reviewed portable universal-spider fixtures,
+  requires the exact elan toolchain in `lean-toolchain`, builds every checked-in
+  Lake project, and runs the Lean-focused Python tests. The Linux launcher tests
+  require a canonical compiler path in
+  `PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER`; CI resolves the runner's compiler to
+  its final non-symlink path. The compiler must be owned by the current user or
+  root and must not be group- or world-writable. That exact executable and its
+  bytes remain bound into each launcher manifest.
 - `make calibration-registry` requires the historical native calibration
   environment before checking the five frozen registry entries.
 - `make calibration-registry-container` reconstructs that environment in a

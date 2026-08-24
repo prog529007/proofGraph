@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 from tools.proofgraph_doctor import (
     CALIBRATION_EXECUTOR_AUTHORITY_DIGEST,
@@ -12,7 +15,9 @@ from tools.proofgraph_doctor import (
     CALIBRATION_PYTHON_EXECUTABLE_DIGEST,
     DOCTOR_TYPE,
     MINIMUM_PYTHON,
+    LEAN_ROLE_RUNTIME_COMPILER_ENV,
     SUPPORTED_PROFILES,
+    _lean_role_runtime_compiler_check,
     build_report,
     collect_checks,
 )
@@ -105,6 +110,59 @@ class DevelopmentDoctorTests(unittest.TestCase):
         required = [item for item in report["checks"] if item["required"]]
         self.assertTrue(required)
         self.assertTrue(all(item["available"] for item in required))
+
+    def test_lean_role_compiler_must_be_an_exact_resolved_executable(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-doctor-compiler-") as raw:
+            root = Path(raw).resolve(strict=True)
+            compiler = root / "compiler"
+            compiler.write_bytes(b"#!/bin/sh\nexit 0\n")
+            compiler.chmod(0o700)
+            with patch.dict(
+                os.environ,
+                {LEAN_ROLE_RUNTIME_COMPILER_ENV: compiler.as_posix()},
+            ):
+                available = _lean_role_runtime_compiler_check()
+            self.assertTrue(available.available, available)
+            self.assertIn("lean", available.profiles)
+            self.assertIn(compiler.as_posix(), available.detail)
+
+            alias = root / "compiler-alias"
+            alias.symlink_to(compiler)
+            with patch.dict(
+                os.environ,
+                {LEAN_ROLE_RUNTIME_COMPILER_ENV: alias.as_posix()},
+            ):
+                rejected = _lean_role_runtime_compiler_check()
+            self.assertFalse(rejected.available)
+
+            compiler.chmod(0o722)
+            with patch.dict(
+                os.environ,
+                {LEAN_ROLE_RUNTIME_COMPILER_ENV: compiler.as_posix()},
+            ):
+                writable = _lean_role_runtime_compiler_check()
+            self.assertFalse(writable.available)
+
+    def test_lean_ci_resolves_compiler_and_stages_portable_fixtures(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        makefile = (root / "Makefile").read_text(encoding="utf-8")
+        self.assertIn(
+            "check-lean: bootstrap-spider-universal-fixtures\n",
+            makefile,
+        )
+
+        workflow = (
+            root / ".github" / "workflows" / "framework-hardening.yml"
+        ).read_text(encoding="utf-8")
+        lean_job = workflow.split("  lean:\n", maxsplit=1)[1]
+        selection = 'compiler="$(command -v gcc)"'
+        resolution = 'compiler="$(readlink -f "$compiler")"'
+        export = "PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER=%s"
+        self.assertIn(selection, lean_job)
+        self.assertIn(resolution, lean_job)
+        self.assertIn('test ! -L "$compiler"', lean_job)
+        self.assertIn(export, lean_job)
+        self.assertLess(lean_job.index(export), lean_job.index("make check-lean"))
 
 
 if __name__ == "__main__":
