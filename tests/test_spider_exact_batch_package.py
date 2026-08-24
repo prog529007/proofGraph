@@ -248,6 +248,38 @@ class ExactSpiderBatchPackageTests(unittest.TestCase):
                 ).read_bytes(),
                 manifest_file=(package_root / "instances.json").read_bytes(),
             )
+
+    def test_frozen_exact41_batch2_is_disjoint_and_replays_without_search(
+        self,
+    ) -> None:
+        problems_root = Path(__file__).resolve().parents[1] / "problems"
+        package_root = problems_root / "spider_graceful_exact41_fresh_batch2"
+        first = load_exact_spider_frozen_package_directory(
+            problems_root / "spider_graceful_exact41_fresh_batch1"
+        )
+        second = load_exact_spider_frozen_package_directory(package_root)
+        self.assertEqual(second.pool, first.pool)
+        self.assertEqual(
+            second.selection.payload_digest,
+            "sha256:1cfc608129e75432d950ef83bb0555da452b021bca2b3dccb619c45ed9028ae9",
+        )
+        self.assertEqual(
+            second.manifest.payload_digest,
+            "sha256:0cf55c06063604f4c8ba18a41c408918f41c69dd78a6c81aff6ddbf33debfd94",
+        )
+        self.assertEqual(
+            tuple(instance.arm_lengths for instance in second.manifest.instances),
+            (
+                (2, 3, 4, 6, 12, 14),
+                (2, 2, 2, 3, 4, 28),
+                (2, 2, 5, 8, 8, 16),
+            ),
+        )
+        self.assertTrue(
+            set(first.selection.selected_instance_payload_digests).isdisjoint(
+                second.selection.selected_instance_payload_digests
+            )
+        )
         with tempfile.TemporaryDirectory() as temporary:
             linked = Path(temporary) / "linked-package"
             linked.symlink_to(package_root, target_is_directory=True)

@@ -82,6 +82,12 @@ from proofgraph_spider_exact_batch.package import (
     ExactSpiderHashSelection,
     ExactSpiderSelectionPool,
 )
+import proofgraph_spider_exact_batch.hints as hints_module
+from proofgraph_spider_exact_batch.hints import (
+    EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,
+    EXACT_SPIDER_NEAR_LABELING_HINT_TYPE,
+    ExactSpiderNearLabelingHint,
+)
 import proofgraph_spider_exact_batch.wire as wire_module
 from proofgraph_spider_exact_batch.wire import (
     BATCH_SCOPE,
@@ -131,7 +137,7 @@ _CHECKER_CAPABILITY_BY_STAGE: Final[Mapping[str, str]] = {
 }
 
 EXACT_SPIDER_EXPLORATION_MEMO_TYPE: Final[str] = (
-    "proofgraph.spiders.exact-batch/ExplorationMemo@1"
+    "proofgraph.spiders.exact-batch/ExplorationMemo@2"
 )
 EXACT_SPIDER_EXPLORATION_MEMO_MEDIA_TYPE: Final[str] = (
     "application/vnd.proofgraph.exact-spider-exploration-memo+json"
@@ -152,6 +158,9 @@ EXACT_SPIDER_CODEX_EXPLORATION_MEMO_ROLE: Final[str] = (
 EXACT_SPIDER_CODEX_CANDIDATE_ROLE: Final[str] = (
     "exact_spider_candidate"
 )
+EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_ROLE: Final[str] = (
+    "exact_spider_near_labeling_hint"
+)
 EXACT_SPIDER_CODEX_SKEPTIC_REPORT_ROLE: Final[str] = (
     "exact_spider_skeptic_report"
 )
@@ -159,6 +168,9 @@ EXACT_SPIDER_CODEX_EXPLORATION_MEMO_PATH: Final[str] = (
     "exploration_memo.json"
 )
 EXACT_SPIDER_CODEX_CANDIDATE_PATH: Final[str] = "candidate.json"
+EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_PATH: Final[str] = (
+    "near_labeling_hint.json"
+)
 EXACT_SPIDER_CODEX_SKEPTIC_REPORT_PATH: Final[str] = "skeptic_report.json"
 
 EXACT_SPIDER_CODEX_MAX_WALL_TIME_MS: Final[int] = 2 * 60 * 60 * 1000
@@ -268,7 +280,7 @@ def _decode(
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ExactSpiderExplorationMemo:
-    """Canonical model memo bound to one exact leaf request and candidate."""
+    """Canonical model memo bound to one exact leaf request and its outputs."""
 
     _FIELDS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -278,6 +290,7 @@ class ExactSpiderExplorationMemo:
             "instance_payload_digest",
             "leaf_ordinal",
             "manifest_payload_digest",
+            "near_labeling_hint_payload_digest",
             "ordered_input_digests",
             "request_payload_digest",
             "schema_version",
@@ -295,6 +308,7 @@ class ExactSpiderExplorationMemo:
     subject_claim_digest: str
     ordered_input_digests: tuple[str, ...]
     candidate_certificate_payload_digest: str | None
+    near_labeling_hint_payload_digest: str | None
     body: str
     schema_version: int = SCHEMA_VERSION
     type: str = EXACT_SPIDER_EXPLORATION_MEMO_TYPE
@@ -342,6 +356,11 @@ class ExactSpiderExplorationMemo:
                 self.candidate_certificate_payload_digest,
                 label="exploration memo candidate certificate",
             )
+        if self.near_labeling_hint_payload_digest is not None:
+            _digest(
+                self.near_labeling_hint_payload_digest,
+                label="exploration memo near-labeling hint",
+            )
         _text(
             self.body,
             label="exploration memo body",
@@ -356,6 +375,7 @@ class ExactSpiderExplorationMemo:
         *,
         body: str,
         candidate_certificate_payload_digest: str | None,
+        near_labeling_hint_payload_digest: str | None = None,
     ) -> "ExactSpiderExplorationMemo":
         if type(request) is not ExactSpiderBatchStageRequest:
             _fail("exploration memo requires an exact stage request")
@@ -374,6 +394,9 @@ class ExactSpiderExplorationMemo:
             ordered_input_digests=request.ordered_input_digests,
             candidate_certificate_payload_digest=(
                 candidate_certificate_payload_digest
+            ),
+            near_labeling_hint_payload_digest=(
+                near_labeling_hint_payload_digest
             ),
             body=body,
         )
@@ -441,6 +464,9 @@ class ExactSpiderExplorationMemo:
                 candidate_certificate_payload_digest=value[
                     "candidate_certificate_payload_digest"
                 ],
+                near_labeling_hint_payload_digest=value[
+                    "near_labeling_hint_payload_digest"
+                ],
                 body=value["body"],
             )
         except (KeyError, TypeError, ValueError) as exc:
@@ -473,6 +499,9 @@ class ExactSpiderExplorationMemo:
             "instance_payload_digest": self.instance_payload_digest,
             "leaf_ordinal": self.leaf_ordinal,
             "manifest_payload_digest": self.manifest_payload_digest,
+            "near_labeling_hint_payload_digest": (
+                self.near_labeling_hint_payload_digest
+            ),
             "ordered_input_digests": list(self.ordered_input_digests),
             "request_payload_digest": self.request_payload_digest,
             "schema_version": self.schema_version,
@@ -506,6 +535,7 @@ _SOURCE_CLOSURE_DIGEST: Final[str] = sha256_digest(
             "codex_worker_source": _source_digest(codex_worker_module),
             "components_source": _source_digest(components_module),
             "graceful_source": _source_digest(graceful_module),
+            "hints_source": _source_digest(hints_module),
             "independent_source": _source_digest(independent_module),
             "live_boundary_source": _source_digest(live_boundary_module),
             "package_source": _source_digest(package_module),
@@ -567,6 +597,12 @@ def exact_spider_codex_output_role_specs(
                 max_count=1,
                 media_types=(EXACT_SPIDER_EXPLORATION_MEMO_MEDIA_TYPE,),
             ),
+            CodexOutputRoleSpec(
+                role=EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_ROLE,
+                min_count=0,
+                max_count=1,
+                media_types=(EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,),
+            ),
         )
     else:
         specs = (
@@ -615,6 +651,7 @@ def exact_spider_codex_implementation_identity(
                     [
                         EXACT_SPIDER_CODEX_CANDIDATE_PATH,
                         EXACT_SPIDER_CODEX_EXPLORATION_MEMO_PATH,
+                        EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_PATH,
                     ]
                     if selected == STAGE_LIVE_EXPLORATION
                     else [EXACT_SPIDER_CODEX_SKEPTIC_REPORT_PATH]
@@ -684,10 +721,10 @@ def _budget(
         if type(value) is not int or not 1 <= value <= maximum:
             _fail(f"exact-spider Codex {label} budget is outside its bound")
     return ResearchResourceBudget(
-        # At most two semantic outputs plus the executor-owned observation.
-        max_output_blobs=3 if selected == STAGE_LIVE_EXPLORATION else 2,
+        # At most three semantic outputs plus the executor-owned observation.
+        max_output_blobs=4 if selected == STAGE_LIVE_EXPLORATION else 2,
         max_output_blob_bytes=1024 * 1024,
-        max_total_output_bytes=(3 if selected == STAGE_LIVE_EXPLORATION else 2)
+        max_total_output_bytes=(4 if selected == STAGE_LIVE_EXPLORATION else 2)
         * 1024
         * 1024,
         max_wall_time_ms=max_wall_time_ms,
@@ -729,6 +766,47 @@ def _instruction(
             "and use external sources, but independently check every proposed "
             "labeling against the exact supplied instance."
         )
+        refinement_inputs = request.ordered_input_digests[3:]
+        if refinement_inputs:
+            if selected_workflow.dfs_node_limit == 1:
+                route_requirement = (
+                    f"A refinement hint authorizes the one second DFS only when "
+                    f"its early route key differs from the prior key. For this "
+                    f"one-node allowance, complement-normalize by replacing every "
+                    f"label x with {instance.edge_count}-x when the hub label is "
+                    f"greater than {instance.edge_count // 2}; the key is then the "
+                    f"normalized hub label. With no prior hint, the legacy key is "
+                    f"0. "
+                )
+            else:
+                route_requirement = (
+                    f"A refinement hint authorizes the one second DFS only when "
+                    f"its early route key differs from the prior key. "
+                    f"Complement-normalize by replacing every label x with "
+                    f"{instance.edge_count}-x when the hub label is greater than "
+                    f"{instance.edge_count // 2}; the key is then the ordered pair "
+                    f"(normalized hub label, normalized label on the first vertex "
+                    f"of arm 0). With no prior hint, the legacy key is "
+                    f"(0, {instance.edge_count}). A change only to later vertex "
+                    f"labels is retained as research context but does not schedule "
+                    f"the second DFS. "
+                )
+            mathematical_task += (
+                " This is a causal refinement pass, not an initial exploration. "
+                "The extra digest-named inputs include the prior exploration memo "
+                "and its typed bounded-DFS progress record: "
+                f"{', '.join(refinement_inputs)}. You must read and materially "
+                "consume that prior memo and DFS progress, including any checked "
+                "near-labeling, its recorded missing and repeated differences, and "
+                "the recorded node-limit status and nodes visited, before choosing "
+                "new work. The progress record does not contain a serialized "
+                "visited prefix or resumable frontier. "
+                f"{route_requirement}"
+                "Seek a genuinely different candidate or eligible hint; do not "
+                "merely re-emit the prior hint. In the new memo, state concretely how "
+                "this pass used the prior artifacts and how its work differs from "
+                "them."
+            )
         output_contract = (
             f"Always create outputs/{EXACT_SPIDER_CODEX_EXPLORATION_MEMO_PATH} "
             f"with semantic role {EXACT_SPIDER_CODEX_EXPLORATION_MEMO_ROLE!r} "
@@ -745,7 +823,11 @@ def _instruction(
             "closure_created, and universal_claim_created all to false. Set body "
             "to one nonempty string (at most 262144 UTF-8 bytes) explaining the "
             "mathematical work, attempted constructions, citations, checks, and "
-            "remaining gaps."
+            "remaining gaps. Always include the nullable fields "
+            "candidate_certificate_payload_digest and "
+            "near_labeling_hint_payload_digest. Set each to the exact digest of "
+            "its corresponding optional output after canonical serialization, or "
+            "to null when that output is absent."
         )
         candidate_contract = (
             "If and only if you have a concrete labeling that you believe is "
@@ -766,7 +848,37 @@ def _instruction(
             "after hashing. If you do not have a checked candidate, omit "
             "candidate.json entirely and set candidate_certificate_payload_digest "
             "to null. Failure to find a labeling is inconclusive, never negative "
-            "evidence. Return no other deliverable."
+            "evidence."
+        )
+        hint_contract = (
+            "If you have no valid candidate but do have a complete exact "
+            f"permutation of the integers 0..{instance.edge_count}, also create "
+            f"outputs/{EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_PATH} with semantic "
+            f"role {EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_ROLE!r} and media type "
+            f"{EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE!r}. It must be exactly "
+            "one canonical ExactSpiderNearLabelingHint JSON object with precisely "
+            "authoritative_status_created, authority_effect, closure_created, "
+            "collision_count, instance_payload_digest, leaf_ordinal, "
+            "manifest_payload_digest, missing_differences, "
+            "repeated_differences, request_payload_digest, schema_version, type, "
+            "universal_claim_created, vertex_labels, and workflow_payload_digest. "
+            "Copy the request, manifest, workflow, instance, and leaf bindings "
+            f"exactly; set type to {EXACT_SPIDER_NEAR_LABELING_HINT_TYPE!r}, "
+            "schema_version to 1, authority_effect to 'none', and all three "
+            "authority/closure/universal booleans to false. vertex_labels must "
+            f"contain exactly {instance.vertex_count} integers in deterministic "
+            "vertex order and be exactly a permutation of the full label range. "
+            "Recompute every edge difference on the supplied deterministic graph. "
+            "missing_differences is the sorted list of values from 1 through the "
+            "edge count that do not occur; repeated_differences is sorted with one "
+            "entry for each occurrence beyond the first; collision_count is the "
+            "length of both lists. Hash the final canonical hint bytes and set "
+            "near_labeling_hint_payload_digest in exploration_memo.json to that "
+            "exact digest. Never emit both candidate.json and a hint. If no exact "
+            "permutation is available, omit the hint and set its memo digest field "
+            "to null. A hint is search guidance only: it is not a certificate, "
+            "proof, negative result, or source of authority. Return no other "
+            "deliverable."
         )
     else:
         if request.scope != BATCH_SCOPE:
@@ -801,6 +913,7 @@ def _instruction(
             "and return no other deliverable."
         )
         candidate_contract = ""
+        hint_contract = ""
     return (
         f"{EXACT_SPIDER_CODEX_PROMPT_PROFILE}\n"
         f"Configured model identity: {selected_model}\n"
@@ -822,7 +935,8 @@ def _instruction(
         "or batch evidence, and (for a leaf) its deterministic graph. Do substantive "
         "mathematical research before writing outputs. Do not seek credentials, "
         "ambient repository state, or any loopback UI payload preview.\n\n"
-        f"{output_contract} {candidate_contract} A safe canonical serializer is "
+        f"{output_contract} {candidate_contract} {hint_contract} A safe canonical "
+        "serializer is "
         "Python json.dumps(record, ensure_ascii=False, sort_keys=True, "
         "separators=(',', ':')).encode('utf-8'). Model output creates no proof "
         "authority; exact candidates are independently dual-checked."
@@ -1146,6 +1260,10 @@ def _allowed_output_contract(stage: str) -> dict[str, tuple[str, str]]:
                 EXACT_SPIDER_CODEX_EXPLORATION_MEMO_ROLE,
                 EXACT_SPIDER_EXPLORATION_MEMO_MEDIA_TYPE,
             ),
+            f"outputs/{EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_PATH}": (
+                EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_ROLE,
+                EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,
+            ),
         }
     return {
         f"outputs/{EXACT_SPIDER_CODEX_SKEPTIC_REPORT_PATH}": (
@@ -1358,6 +1476,38 @@ class ExactSpiderCodexStageChecker:
             candidate_output = outputs_by_media.get(
                 EXACT_SPIDER_CODEX_CANDIDATE_MEDIA_TYPE
             )
+            hint_output = outputs_by_media.get(
+                EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE
+            )
+            if candidate_output is not None and hint_output is not None:
+                return _inconclusive(
+                    submission.outputs,
+                    "exact-spider-codex-live-output-combination-inconclusive",
+                )
+            if hint_output is None:
+                if memo.near_labeling_hint_payload_digest is not None:
+                    return _inconclusive(
+                        submission.outputs,
+                        "exact-spider-codex-near-labeling-hint-binding-inconclusive",
+                    )
+            else:
+                try:
+                    if (
+                        memo.near_labeling_hint_payload_digest
+                        != hint_output.payload_digest
+                    ):
+                        _fail("exploration memo names another near-labeling hint")
+                    if instance is None:
+                        _fail("near-labeling hint has no exact leaf instance")
+                    hint = ExactSpiderNearLabelingHint.from_bytes(
+                        hint_output.payload
+                    )
+                    hint.require_for(request, self.workflow, instance)
+                except Exception:
+                    return _inconclusive(
+                        submission.outputs,
+                        "exact-spider-codex-near-labeling-hint-inconclusive",
+                    )
             if candidate_output is None:
                 if memo.candidate_certificate_payload_digest is not None:
                     return _inconclusive(
@@ -1366,7 +1516,12 @@ class ExactSpiderCodexStageChecker:
                     )
                 return _valid(
                     submission.outputs,
-                    "exact-spider-codex-exploration-memo-only",
+                    (
+                        "exact-spider-codex-exploration-memo-with-"
+                        "near-labeling-hint"
+                        if hint_output is not None
+                        else "exact-spider-codex-exploration-memo-only"
+                    ),
                 )
             try:
                 if (
@@ -1530,6 +1685,8 @@ __all__ = [
     "EXACT_SPIDER_CODEX_MAX_NETWORK_REQUESTS",
     "EXACT_SPIDER_CODEX_MAX_TOOL_CALLS",
     "EXACT_SPIDER_CODEX_MAX_WALL_TIME_MS",
+    "EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_PATH",
+    "EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_ROLE",
     "EXACT_SPIDER_CODEX_PROMPT_PROFILE",
     "EXACT_SPIDER_CODEX_SIMPLE_GRAPH_MEDIA_TYPE",
     "EXACT_SPIDER_CODEX_SKEPTIC_ACTION_KIND",

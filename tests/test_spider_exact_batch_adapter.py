@@ -37,6 +37,16 @@ from proofgraph_spider_exact_batch.codex import (
     ExactSpiderExplorationMemo,
     exact_spider_codex_implementation_identity,
 )
+from proofgraph_spider_exact_batch.hints import (
+    EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,
+    ExactSpiderNearLabelingHint,
+)
+from proofgraph_spider_exact_batch.inconclusive import (
+    EXACT_SPIDER_INCONCLUSIVE_SUMMARY_ACTION_KIND,
+    EXACT_SPIDER_ROOT_INCONCLUSIVE_REASON,
+    ExactSpiderInconclusiveSummaryChecker,
+    ExactSpiderInconclusiveSummaryWorker,
+)
 from proofgraph_spider_exact_batch.components import (
     ASSEMBLY_ACTION_KIND,
     BOUNDED_DFS_ACTION_KIND,
@@ -125,8 +135,12 @@ class _SyntheticAttemptExecutor:
         *,
         fail_first_live_exploration: bool = False,
         fail_live_skeptic: bool = False,
-        exhaust_first_dfs: bool = False,
+        node_limit_dfs_ordinals: frozenset[int] = frozenset(),
+        node_limit_once_dfs_ordinals: frozenset[int] = frozenset(),
         promotion_ordinals: frozenset[int] = frozenset({0, 2}),
+        initial_hint_ordinals: frozenset[int] = frozenset(),
+        refinement_hint_ordinals: frozenset[int] = frozenset(),
+        late_only_refinement_hint_ordinals: frozenset[int] = frozenset(),
         malformed_final_audit: bool = False,
     ) -> None:
         self.store = store
@@ -140,18 +154,38 @@ class _SyntheticAttemptExecutor:
         self.fail_live_skeptic = fail_live_skeptic
         self.fail_first_live_exploration = fail_first_live_exploration
         self.failed_live_exploration = False
-        self.exhaust_first_dfs = exhaust_first_dfs
+        self.node_limit_dfs_ordinals = node_limit_dfs_ordinals
+        self.node_limit_once_dfs_ordinals = node_limit_once_dfs_ordinals
+        self.dfs_calls: dict[int, int] = {}
         self.promotion_ordinals = promotion_ordinals
+        self.initial_hint_ordinals = initial_hint_ordinals
+        self.refinement_hint_ordinals = refinement_hint_ordinals
+        self.late_only_refinement_hint_ordinals = (
+            late_only_refinement_hint_ordinals
+        )
         self.malformed_final_audit = malformed_final_audit
         self.failed_live_skeptic = False
         self.action_kinds: list[str] = []
 
-    def _finder(self, instance, *, node_limit):  # type: ignore[no-untyped-def]
-        if self.exhaust_first_dfs:
+    def _finder(
+        self,
+        instance,
+        *,
+        node_limit,
+        preferred_vertex_labels=None,
+    ):  # type: ignore[no-untyped-def]
+        ordinal = self.workflow.ordered_instance_payload_digests.index(
+            instance.payload_digest
+        )
+        calls = self.dfs_calls.get(ordinal, 0) + 1
+        self.dfs_calls[ordinal] = calls
+        if ordinal in self.node_limit_dfs_ordinals or (
+            ordinal in self.node_limit_once_dfs_ordinals and calls == 1
+        ):
             return SpiderSearchResult(
                 instance=instance,
-                status=SpiderSearchStatus.EXHAUSTED,
-                nodes_visited=7,
+                status=SpiderSearchStatus.NODE_LIMIT,
+                nodes_visited=node_limit,
                 node_limit=node_limit,
             )
         return SpiderSearchResult(
@@ -218,6 +252,12 @@ class _SyntheticAttemptExecutor:
         elif kind == FINAL_AUDIT_ACTION_KIND:
             worker = ExactSpiderFinalAuditWorker(self.store, self.workflow)
             checker = ExactSpiderFinalAuditChecker(self.workflow)
+        elif kind == EXACT_SPIDER_INCONCLUSIVE_SUMMARY_ACTION_KIND:
+            worker = ExactSpiderInconclusiveSummaryWorker(
+                self.store,
+                self.workflow,
+            )
+            checker = ExactSpiderInconclusiveSummaryChecker(self.workflow)
         else:
             raise AssertionError(f"unexpected static action {kind}")
         outputs = (
@@ -236,6 +276,7 @@ class _SyntheticAttemptExecutor:
         )
         if request.stage == STAGE_LIVE_EXPLORATION:
             ordinal = LEAF_SCOPES.index(request.scope)
+            is_refinement = len(request.ordered_input_digests) > 3
             if (
                 self.fail_first_live_exploration
                 and not self.failed_live_exploration
@@ -258,15 +299,38 @@ class _SyntheticAttemptExecutor:
             # leaf 1 records a memo without a candidate and uses bounded DFS.
             candidate = (
                 self.certificates[ordinal]
-                if ordinal in self.promotion_ordinals
+                if ordinal in self.promotion_ordinals and not is_refinement
                 else None
             )
+            hint = None
+            if not is_refinement and ordinal in self.initial_hint_ordinals:
+                hint = ExactSpiderNearLabelingHint.for_request(
+                    request,
+                    self.workflow,
+                    self.adapter.frozen_package.manifest.instances[ordinal],
+                    vertex_labels=self.certificates[ordinal].vertex_labels,
+                )
+            elif is_refinement and ordinal in self.refinement_hint_ordinals:
+                labels = list(self.certificates[ordinal].vertex_labels)
+                if ordinal in self.late_only_refinement_hint_ordinals:
+                    labels[-1], labels[-2] = labels[-2], labels[-1]
+                else:
+                    labels[1], labels[-1] = labels[-1], labels[1]
+                hint = ExactSpiderNearLabelingHint.for_request(
+                    request,
+                    self.workflow,
+                    self.adapter.frozen_package.manifest.instances[ordinal],
+                    vertex_labels=tuple(labels),
+                )
             memo = ExactSpiderExplorationMemo.for_request(
                 request,
                 self.workflow,
                 body=f"Synthetic exploration memo for exact leaf {ordinal}.",
                 candidate_certificate_payload_digest=(
                     None if candidate is None else candidate.payload_digest
+                ),
+                near_labeling_hint_payload_digest=(
+                    None if hint is None else hint.payload_digest
                 ),
             )
             outputs: tuple[tuple[str, bytes], ...] = (
@@ -275,6 +339,13 @@ class _SyntheticAttemptExecutor:
             if candidate is not None:
                 outputs += (
                     (EXACT_SPIDER_CODEX_CANDIDATE_MEDIA_TYPE, candidate.to_bytes()),
+                )
+            if hint is not None:
+                outputs += (
+                    (
+                        EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,
+                        hint.to_bytes(),
+                    ),
                 )
             outputs += (
                 (CODEX_RUN_OBSERVATION_MEDIA_TYPE, b"synthetic-codex-pass"),
@@ -513,7 +584,12 @@ class ExactSpiderBatchAdapterTests(unittest.TestCase):
         temporary: str,
         *,
         fail_live_skeptic: bool = False,
-        exhaust_first_dfs: bool = False,
+        node_limit_dfs_ordinals: frozenset[int] = frozenset(),
+        node_limit_once_dfs_ordinals: frozenset[int] = frozenset(),
+        promotion_ordinals: frozenset[int] = frozenset({0, 2}),
+        initial_hint_ordinals: frozenset[int] = frozenset(),
+        refinement_hint_ordinals: frozenset[int] = frozenset(),
+        late_only_refinement_hint_ordinals: frozenset[int] = frozenset(),
         malformed_final_audit: bool = False,
     ):  # type: ignore[no-untyped-def]
         store, seed, adapter, certificates = self._prepare(temporary)
@@ -522,7 +598,14 @@ class ExactSpiderBatchAdapterTests(unittest.TestCase):
             adapter,
             certificates,
             fail_live_skeptic=fail_live_skeptic,
-            exhaust_first_dfs=exhaust_first_dfs,
+            node_limit_dfs_ordinals=node_limit_dfs_ordinals,
+            node_limit_once_dfs_ordinals=node_limit_once_dfs_ordinals,
+            promotion_ordinals=promotion_ordinals,
+            initial_hint_ordinals=initial_hint_ordinals,
+            refinement_hint_ordinals=refinement_hint_ordinals,
+            late_only_refinement_hint_ordinals=(
+                late_only_refinement_hint_ordinals
+            ),
             malformed_final_audit=malformed_final_audit,
         )
         with SQLiteLedger(Path(temporary) / "ledger.sqlite3") as ledger:
@@ -593,24 +676,319 @@ class ExactSpiderBatchAdapterTests(unittest.TestCase):
         "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",
         return_value=TOOLCHAIN_DIGEST,
     )
-    def test_one_exhausted_dfs_is_terminal_and_never_retries_or_reaches_lean(
+    def test_leaf_zero_node_limit_continues_later_leaves_without_partial_assembly(
         self, _toolchain
     ) -> None:  # type: ignore[no-untyped-def]
         with tempfile.TemporaryDirectory(prefix="proofgraph-exact-adapter-") as tmp:
             result, action_kinds, _adapter = self._run(
-                tmp, exhaust_first_dfs=True
+                tmp,
+                node_limit_dfs_ordinals=frozenset({0}),
+                promotion_ordinals=frozenset(),
             )
 
         self.assertEqual(result.terminal.stop_reason.value, "no_actions")
-        self.assertEqual(action_kinds.count(BOUNDED_DFS_ACTION_KIND), 1)
-        # Leaf 0 completed before the ordered leaf-1 DFS.  The inconclusive
-        # leaf-1 result must terminate immediately: no second preparation or
-        # Lean action, and no retry of the bounded DFS.
-        self.assertEqual(action_kinds.count(LEAN_PREPARATION_ACTION_KIND), 1)
-        self.assertEqual(action_kinds.count(LEAN_CHECK_ACTION_KIND), 1)
+        self.assertEqual(result.state.failed_steps, 2)
+        self.assertTrue(
+            any(
+                assessment.diagnostic
+                == "exact-spider-stage-failure:bounded-dfs-fallback:"
+                "leaf-0:bounded-dfs:honest-node_limit"
+                for assessment in result.state.assessments
+            )
+        )
+        self.assertEqual(
+            action_kinds.count(EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND), 4
+        )
+        self.assertEqual(action_kinds.count(BOUNDED_DFS_ACTION_KIND), 3)
+        # Leaf 0 stays unresolved, while leaves 1 and 2 complete independently.
+        self.assertEqual(action_kinds.count(LEAN_PREPARATION_ACTION_KIND), 2)
+        self.assertEqual(action_kinds.count(LEAN_CHECK_ACTION_KIND), 2)
         self.assertNotIn(ASSEMBLY_ACTION_KIND, action_kinds)
         self.assertNotIn(EXACT_SPIDER_CODEX_SKEPTIC_ACTION_KIND, action_kinds)
         self.assertNotIn(FINAL_AUDIT_ACTION_KIND, action_kinds)
+        self.assertEqual(
+            action_kinds.count(EXACT_SPIDER_INCONCLUSIVE_SUMMARY_ACTION_KIND),
+            1,
+        )
+        self.assertTrue(
+            any(
+                assessment.diagnostic == EXACT_SPIDER_ROOT_INCONCLUSIVE_REASON
+                for assessment in result.state.assessments
+            )
+        )
+
+    @mock.patch(
+        "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",
+        return_value=TOOLCHAIN_DIGEST,
+    )
+    def test_all_node_limited_leaves_are_attempted_once_without_assembly(
+        self, _toolchain
+    ) -> None:  # type: ignore[no-untyped-def]
+        with tempfile.TemporaryDirectory(prefix="proofgraph-exact-adapter-") as tmp:
+            result, action_kinds, _adapter = self._run(
+                tmp,
+                node_limit_dfs_ordinals=frozenset({0, 1, 2}),
+                promotion_ordinals=frozenset(),
+            )
+
+        self.assertEqual(result.terminal.stop_reason.value, "no_actions")
+        self.assertEqual(result.state.failed_steps, 4)
+        node_limit_diagnostics = tuple(
+            assessment.diagnostic
+            for assessment in result.state.assessments
+            if assessment.diagnostic.endswith(":honest-node_limit")
+        )
+        self.assertEqual(len(node_limit_diagnostics), 3)
+        self.assertEqual(
+            set(node_limit_diagnostics),
+            {
+                "exact-spider-stage-failure:bounded-dfs-fallback:"
+                f"leaf-{ordinal}:bounded-dfs:honest-node_limit"
+                for ordinal in range(3)
+            },
+        )
+        self.assertEqual(
+            action_kinds.count(EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND), 6
+        )
+        self.assertEqual(action_kinds.count(BOUNDED_DFS_ACTION_KIND), 3)
+        self.assertNotIn(LEAN_PREPARATION_ACTION_KIND, action_kinds)
+        self.assertNotIn(LEAN_CHECK_ACTION_KIND, action_kinds)
+        self.assertNotIn(ASSEMBLY_ACTION_KIND, action_kinds)
+        self.assertNotIn(EXACT_SPIDER_CODEX_SKEPTIC_ACTION_KIND, action_kinds)
+        self.assertNotIn(FINAL_AUDIT_ACTION_KIND, action_kinds)
+        self.assertEqual(
+            action_kinds.count(EXACT_SPIDER_INCONCLUSIVE_SUMMARY_ACTION_KIND),
+            1,
+        )
+        self.assertTrue(
+            any(
+                assessment.diagnostic == EXACT_SPIDER_ROOT_INCONCLUSIVE_REASON
+                for assessment in result.state.assessments
+            )
+        )
+
+    @mock.patch(
+        "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",
+        return_value=TOOLCHAIN_DIGEST,
+    )
+    def test_new_refinement_hint_drives_one_route_distinct_second_dfs(
+        self, _toolchain
+    ) -> None:  # type: ignore[no-untyped-def]
+        with tempfile.TemporaryDirectory(prefix="proofgraph-exact-adapter-") as tmp:
+            result, action_kinds, _adapter = self._run(
+                tmp,
+                node_limit_once_dfs_ordinals=frozenset({0}),
+                promotion_ordinals=frozenset(),
+                refinement_hint_ordinals=frozenset({0}),
+            )
+
+        self.assertEqual(result.terminal.stop_reason.value, "no_actions")
+        self.assertEqual(result.state.failed_steps, 1)
+        self.assertEqual(
+            action_kinds.count(EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND), 4
+        )
+        self.assertEqual(action_kinds.count(BOUNDED_DFS_ACTION_KIND), 4)
+        self.assertEqual(action_kinds.count(LEAN_PREPARATION_ACTION_KIND), 3)
+        self.assertEqual(action_kinds.count(LEAN_CHECK_ACTION_KIND), 4)
+        self.assertEqual(action_kinds.count(ASSEMBLY_ACTION_KIND), 1)
+        self.assertEqual(action_kinds.count(FINAL_AUDIT_ACTION_KIND), 1)
+        refinement_hints = tuple(
+            artifact
+            for artifact in result.state.artifacts
+            if artifact.provenance.get("stage")
+            == "live-exploration-refinement"
+            and artifact.provenance.get("role") == "near-labeling-hint"
+        )
+        self.assertEqual(len(refinement_hints), 1)
+        self.assertTrue(
+            any(
+                assessment.kind
+                is ResearchAssessmentKind.READY_FOR_CERTIFICATION
+                for assessment in result.state.assessments
+            )
+        )
+
+    @mock.patch(
+        "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",
+        return_value=TOOLCHAIN_DIGEST,
+    )
+    def test_normalized_distinct_late_only_hint_does_not_repeat_dfs_prefix(
+        self, _toolchain
+    ) -> None:  # type: ignore[no-untyped-def]
+        with tempfile.TemporaryDirectory(prefix="proofgraph-exact-adapter-") as tmp:
+            result, action_kinds, adapter = self._run(
+                tmp,
+                node_limit_once_dfs_ordinals=frozenset({0}),
+                promotion_ordinals=frozenset(),
+                initial_hint_ordinals=frozenset({0}),
+                refinement_hint_ordinals=frozenset({0}),
+                late_only_refinement_hint_ordinals=frozenset({0}),
+            )
+            retained_hints = tuple(
+                ExactSpiderNearLabelingHint.from_bytes(
+                    adapter.store.get(artifact.payload_digest)
+                )
+                for artifact in result.state.artifacts
+                if artifact.provenance.get("leaf_ordinal") == 0
+                and artifact.provenance.get("role") == "near-labeling-hint"
+            )
+        self.assertEqual(len(retained_hints), 2)
+        self.assertNotEqual(
+            retained_hints[0].vertex_labels,
+            retained_hints[1].vertex_labels,
+        )
+        self.assertEqual(
+            retained_hints[0].vertex_labels[:2],
+            retained_hints[1].vertex_labels[:2],
+        )
+        self.assertEqual(action_kinds.count(BOUNDED_DFS_ACTION_KIND), 3)
+        self.assertEqual(action_kinds.count(LEAN_PREPARATION_ACTION_KIND), 2)
+        self.assertNotIn(ASSEMBLY_ACTION_KIND, action_kinds)
+        self.assertEqual(
+            action_kinds.count(EXACT_SPIDER_INCONCLUSIVE_SUMMARY_ACTION_KIND),
+            1,
+        )
+        self.assertTrue(
+            any(
+                assessment.diagnostic
+                == "exact-spider-stage-failure:live-exploration:"
+                "leaf-0:refinement:no-new-route"
+                for assessment in result.state.assessments
+            )
+        )
+
+    @mock.patch(
+        "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",
+        return_value=TOOLCHAIN_DIGEST,
+    )
+    def test_zero_node_limit_has_no_entered_state_route(
+        self, _toolchain
+    ) -> None:  # type: ignore[no-untyped-def]
+        with tempfile.TemporaryDirectory(prefix="proofgraph-exact-adapter-") as tmp:
+            _store, _seed, adapter, certificates = self._prepare(tmp)
+            request = adapter._exploration_request(0)
+            hint = ExactSpiderNearLabelingHint.for_request(
+                request,
+                adapter.workflow,
+                adapter.frozen_package.manifest.instances[0],
+                vertex_labels=certificates[0].vertex_labels,
+            )
+            configured_limit = adapter.workflow.dfs_node_limit
+            try:
+                object.__setattr__(adapter.workflow, "dfs_node_limit", 0)
+                self.assertEqual(
+                    adapter._dfs_entered_state_route_key(0, None), ()
+                )
+                self.assertEqual(
+                    adapter._dfs_entered_state_route_key(0, hint), ()
+                )
+            finally:
+                object.__setattr__(
+                    adapter.workflow, "dfs_node_limit", configured_limit
+                )
+
+    @mock.patch(
+        "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",
+        return_value=TOOLCHAIN_DIGEST,
+    )
+    def test_resume_reconstructs_causal_refinement_then_leaf_one_exploration(
+        self, _toolchain
+    ) -> None:  # type: ignore[no-untyped-def]
+        with tempfile.TemporaryDirectory(prefix="proofgraph-exact-adapter-") as tmp:
+            store, seed, adapter, certificates = self._prepare(tmp)
+            executor = _SyntheticAttemptExecutor(
+                store,
+                adapter,
+                certificates,
+                node_limit_dfs_ordinals=frozenset({0}),
+                promotion_ordinals=frozenset(),
+            )
+            with SQLiteLedger(Path(tmp) / "ledger.sqlite3") as ledger:
+                journal = ResearchJournal(ledger, store)
+                runner = ResearchCampaignRunner(journal, executor)
+                observed_requests: list[ExactSpiderBatchStageRequest] = []
+                for expected_kind in (
+                    EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND,
+                    BOUNDED_DFS_ACTION_KIND,
+                    EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND,
+                ):
+                    decision = runner.advance_to_open_decision(
+                        seed.spec, seed.initial_graph, adapter
+                    )
+                    self.assertFalse(hasattr(decision, "terminal"))
+                    action = journal.load_proposed_action(
+                        decision.selected_action_digest  # type: ignore[union-attr]
+                    )
+                    self.assertEqual(action.binding.action_kind, expected_kind)
+                    observed_requests.append(
+                        ExactSpiderBatchStageRequest.from_bytes(
+                            store.get(action.envelope.target_digest)
+                        )
+                    )
+                    runner.accept_checked_attempt(
+                        seed.spec.campaign_digest,
+                        adapter,
+                        executor.execute(action, runner._resolved_inputs(action)),
+                    )
+
+                state = runner._replay_state(
+                    journal.resume(seed.spec.campaign_digest)
+                )
+                observations = {
+                    digest: store.get(digest)
+                    for digest in state.opaque_observation_digests
+                }
+                proposal = adapter.propose_actions(state, observations)
+                reopened = ExactSpiderBatchResearchCampaignAdapter(
+                    seed, store, boundary_profile=BOUNDARY_PROFILE
+                )
+
+                self.assertEqual(
+                    reopened.propose_actions(state, observations), proposal
+                )
+                self.assertEqual(len(proposal), 1)
+                self.assertEqual(
+                    proposal[0].binding.action_kind,
+                    EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND,
+                )
+                request = ExactSpiderBatchStageRequest.from_bytes(
+                    next(
+                        blob.payload
+                        for blob in proposal[0].new_input_blobs
+                        if blob.payload_digest
+                        == proposal[0].envelope.target_digest
+                    )
+                )
+                self.assertEqual(request.scope, LEAF_SCOPES[1])
+                self.assertEqual(observed_requests[0].scope, LEAF_SCOPES[0])
+                self.assertEqual(len(observed_requests[0].ordered_input_digests), 3)
+                self.assertEqual(observed_requests[2].scope, LEAF_SCOPES[0])
+                self.assertGreater(
+                    len(observed_requests[2].ordered_input_digests), 3
+                )
+                initial_memo_digest = next(
+                    artifact.payload_digest
+                    for artifact in state.artifacts
+                    if artifact.provenance.get("stage")
+                    == STAGE_LIVE_EXPLORATION
+                    and artifact.provenance.get("role") == "memo"
+                    and artifact.provenance.get("leaf_ordinal") == 0
+                )
+                progress_digest = next(
+                    assessment.observation_payload_digests[0]
+                    for assessment in state.assessments
+                    if assessment.diagnostic.endswith(
+                        "leaf-0:bounded-dfs:honest-node_limit"
+                    )
+                )
+                self.assertIn(
+                    initial_memo_digest,
+                    observed_requests[2].ordered_input_digests,
+                )
+                self.assertIn(
+                    progress_digest,
+                    observed_requests[2].ordered_input_digests,
+                )
 
     @mock.patch(
         "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",

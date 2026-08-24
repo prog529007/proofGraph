@@ -49,6 +49,8 @@ from proofgraph_spider_exact_batch.components import (
     exact_spider_component_worker_identity,
 )
 import proofgraph_spider_exact_batch.components as component_module
+from proofgraph_spider_exact_batch.codex import ExactSpiderExplorationMemo
+from proofgraph_spider_exact_batch.hints import ExactSpiderNearLabelingHint
 from proofgraph_spider_exact_batch.lean import (
     prepare_exact_spider_assembly_lean_goal,
     prepare_exact_spider_leaf_lean_goal,
@@ -65,6 +67,7 @@ from proofgraph_spider_exact_batch.wire import (
     STAGE_BOUNDED_DFS_FALLBACK,
     STAGE_EXACT_CANDIDATE_PROMOTION,
     STAGE_LEAN_LEAF,
+    STAGE_LIVE_EXPLORATION,
     STAGE_SKEPTIC,
     STAGE_THREE_LEAF_ASSEMBLY,
     ExactSpiderBatchStageRequest,
@@ -364,6 +367,96 @@ class ExactSpiderBatchComponentExecutionTests(unittest.TestCase):
         )
         self.assertIs(outcome.verdict, ResearchCheckVerdict.VALID_CANDIDATE)
 
+    def test_current_promotion_memo_is_exactly_bound_to_source_and_candidate(
+        self,
+    ) -> None:
+        live_request = self._request(
+            stage=STAGE_LIVE_EXPLORATION,
+            trailing_payloads=(),
+        )
+        memo = ExactSpiderExplorationMemo.for_request(
+            live_request,
+            self.workflow,
+            body="A checked live candidate is ready for exact promotion.",
+            candidate_certificate_payload_digest=self.candidate.payload_digest,
+            near_labeling_hint_payload_digest=None,
+        )
+        request = self._request(
+            stage=STAGE_EXACT_CANDIDATE_PROMOTION,
+            trailing_payloads=(memo.to_bytes(), self.candidate.to_bytes()),
+        )
+        envelope = self._envelope(request)
+        worker = ExactSpiderCandidatePromotionWorker(self.store, self.workflow)
+        checker = ExactSpiderCandidatePromotionChecker(self.workflow)
+        outputs = worker(envelope)
+        self.assertIs(
+            checker.check(
+                envelope,
+                self._submission(
+                    envelope,
+                    worker.worker_identity_digest,
+                    outputs,
+                ),
+                self._resolved(envelope),
+            ).verdict,
+            ResearchCheckVerdict.VALID_CANDIDATE,
+        )
+
+        complement = replace(
+            self.candidate,
+            vertex_labels=tuple(
+                self.instance.edge_count - label
+                for label in self.candidate.vertex_labels
+            ),
+        )
+        mismatched_request = self._request(
+            stage=STAGE_EXACT_CANDIDATE_PROMOTION,
+            trailing_payloads=(memo.to_bytes(), complement.to_bytes()),
+        )
+        with self.assertRaisesRegex(
+            ExactSpiderBatchComponentError,
+            "memo or candidate was cross-spliced",
+        ):
+            worker(self._envelope(mismatched_request))
+
+        cross_bound_live_request = replace(
+            live_request,
+            subject_claim_digest=_digest("cross-bound promotion source claim"),
+        )
+        cross_bound_memo = ExactSpiderExplorationMemo.for_request(
+            cross_bound_live_request,
+            self.workflow,
+            body="This live candidate memo belongs to another source request.",
+            candidate_certificate_payload_digest=self.candidate.payload_digest,
+            near_labeling_hint_payload_digest=None,
+        )
+        cross_bound_request = self._request(
+            stage=STAGE_EXACT_CANDIDATE_PROMOTION,
+            trailing_payloads=(
+                cross_bound_memo.to_bytes(),
+                self.candidate.to_bytes(),
+            ),
+        )
+        cross_bound_envelope = self._envelope(cross_bound_request)
+        with self.assertRaisesRegex(
+            ExactSpiderBatchComponentError,
+            "memo was cross-spliced",
+        ):
+            worker(cross_bound_envelope)
+        cross_bound_outcome = checker.check(
+            cross_bound_envelope,
+            self._submission(
+                cross_bound_envelope,
+                worker.worker_identity_digest,
+                outputs,
+            ),
+            self._resolved(cross_bound_envelope),
+        )
+        self.assertIs(
+            cross_bound_outcome.verdict,
+            ResearchCheckVerdict.INVALID_CANDIDATE,
+        )
+
     def test_promotion_rejects_cross_instance_or_invalid_candidate(self) -> None:
         invalid_candidate = replace(
             self.candidate,
@@ -459,6 +552,10 @@ class ExactSpiderBatchComponentExecutionTests(unittest.TestCase):
                 )
                 observation = ExactSpiderDFSObservation.from_bytes(outputs[0][1])
                 self.assertEqual(observation.status, status.value)
+                self.assertEqual(
+                    observation.type,
+                    "proofgraph.spiders.exact-batch/DFSObservation@2",
+                )
                 self.assertEqual(observation.authority_effect, "none")
                 self.assertFalse(observation.closure_created)
                 outcome = checker.check(
@@ -475,6 +572,176 @@ class ExactSpiderBatchComponentExecutionTests(unittest.TestCase):
                     outcome.checked_output_digests,
                     (observation.payload_digest,),
                 )
+
+    def test_bounded_dfs_consumes_and_rechecks_memo_bound_structured_hint(
+        self,
+    ) -> None:
+        live_request = self._request(
+            stage=STAGE_LIVE_EXPLORATION,
+            trailing_payloads=(),
+        )
+        hint = ExactSpiderNearLabelingHint.for_request(
+            live_request,
+            self.workflow,
+            self.instance,
+            vertex_labels=_LABELS[0],
+        )
+        memo = ExactSpiderExplorationMemo.for_request(
+            live_request,
+            self.workflow,
+            body="A checked complete permutation is supplied as a search hint.",
+            candidate_certificate_payload_digest=None,
+            near_labeling_hint_payload_digest=hint.payload_digest,
+        )
+        request = self._request(
+            stage=STAGE_BOUNDED_DFS_FALLBACK,
+            trailing_payloads=(memo.to_bytes(), hint.to_bytes()),
+        )
+        envelope = self._envelope(request)
+        observed_preferences: list[tuple[int, ...] | None] = []
+
+        def finder(  # type: ignore[no-untyped-def]
+            instance, *, node_limit, preferred_vertex_labels=None
+        ):
+            observed_preferences.append(preferred_vertex_labels)
+            return SpiderSearchResult(
+                instance=instance,
+                status=SpiderSearchStatus.NODE_LIMIT,
+                nodes_visited=node_limit,
+                node_limit=node_limit,
+            )
+
+        finder_identity = _digest("synthetic guided deterministic finder")
+        worker = ExactSpiderBoundedDFSWorker(
+            self.store,
+            self.workflow,
+            finder,
+            finder_identity,
+        )
+        checker = ExactSpiderBoundedDFSChecker(
+            self.workflow,
+            finder_identity,
+        )
+        outputs = worker(envelope)
+
+        self.assertEqual(observed_preferences, [hint.vertex_labels])
+        observation = ExactSpiderDFSObservation.from_bytes(outputs[0][1])
+        self.assertEqual(
+            observation.near_labeling_hint_payload_digest,
+            hint.payload_digest,
+        )
+        outcome = checker.check(
+            envelope,
+            self._submission(envelope, worker.worker_identity_digest, outputs),
+            self._resolved(envelope),
+        )
+        self.assertIs(outcome.verdict, ResearchCheckVerdict.INCONCLUSIVE)
+
+        missing_hint_request = self._request(
+            stage=STAGE_BOUNDED_DFS_FALLBACK,
+            trailing_payloads=(memo.to_bytes(),),
+        )
+        with self.assertRaisesRegex(
+            ExactSpiderBatchComponentError,
+            "omitted its memo-bound near-labeling hint",
+        ):
+            worker(self._envelope(missing_hint_request))
+
+        candidate_bound_memo = ExactSpiderExplorationMemo.for_request(
+            live_request,
+            self.workflow,
+            body="A live candidate must take the promotion route.",
+            candidate_certificate_payload_digest=self.candidate.payload_digest,
+            near_labeling_hint_payload_digest=None,
+        )
+        candidate_bound_fallback = self._request(
+            stage=STAGE_BOUNDED_DFS_FALLBACK,
+            trailing_payloads=(candidate_bound_memo.to_bytes(),),
+        )
+        with self.assertRaisesRegex(
+            ExactSpiderBatchComponentError,
+            "live candidate for promotion",
+        ):
+            worker(self._envelope(candidate_bound_fallback))
+
+        unhinted_memo = ExactSpiderExplorationMemo.for_request(
+            live_request,
+            self.workflow,
+            body="No structured traversal guidance was discovered.",
+            candidate_certificate_payload_digest=None,
+            near_labeling_hint_payload_digest=None,
+        )
+        unhinted_request = self._request(
+            stage=STAGE_BOUNDED_DFS_FALLBACK,
+            trailing_payloads=(unhinted_memo.to_bytes(),),
+        )
+        unhinted_outputs = worker(self._envelope(unhinted_request))
+        self.assertIsNone(
+            ExactSpiderDFSObservation.from_bytes(
+                unhinted_outputs[0][1]
+            ).near_labeling_hint_payload_digest
+        )
+        self.assertIsNone(observed_preferences[-1])
+
+        cross_bound_live_request = replace(
+            live_request,
+            subject_claim_digest=_digest("cross-bound live source claim"),
+        )
+        cross_bound_unhinted_memo = ExactSpiderExplorationMemo.for_request(
+            cross_bound_live_request,
+            self.workflow,
+            body="This null-output memo belongs to another live request.",
+            candidate_certificate_payload_digest=None,
+            near_labeling_hint_payload_digest=None,
+        )
+        cross_bound_unhinted_request = self._request(
+            stage=STAGE_BOUNDED_DFS_FALLBACK,
+            trailing_payloads=(cross_bound_unhinted_memo.to_bytes(),),
+        )
+        with self.assertRaisesRegex(
+            ExactSpiderBatchComponentError,
+            "memo was cross-spliced",
+        ):
+            worker(self._envelope(cross_bound_unhinted_request))
+
+        forged_observation = replace(
+            observation,
+            near_labeling_hint_payload_digest=_digest("another structured hint"),
+        )
+        forged = ((DFS_OBSERVATION_MEDIA_TYPE, forged_observation.to_bytes()),)
+        forged_outcome = checker.check(
+            envelope,
+            self._submission(envelope, worker.worker_identity_digest, forged),
+            self._resolved(envelope),
+        )
+        self.assertIs(
+            forged_outcome.verdict,
+            ResearchCheckVerdict.INVALID_CANDIDATE,
+        )
+
+        cross_bound_hint = replace(
+            hint,
+            request_payload_digest=_digest("another live exploration request"),
+        )
+        cross_bound_memo = ExactSpiderExplorationMemo.for_request(
+            live_request,
+            self.workflow,
+            body="A deliberately cross-bound hint is supplied for rejection.",
+            candidate_certificate_payload_digest=None,
+            near_labeling_hint_payload_digest=cross_bound_hint.payload_digest,
+        )
+        cross_bound_request = self._request(
+            stage=STAGE_BOUNDED_DFS_FALLBACK,
+            trailing_payloads=(
+                cross_bound_memo.to_bytes(),
+                cross_bound_hint.to_bytes(),
+            ),
+        )
+        with self.assertRaisesRegex(
+            ExactSpiderBatchComponentError,
+            "failed exact replay",
+        ):
+            worker(self._envelope(cross_bound_request))
 
     def test_lean_preparation_and_checked_receipt_bind_exact_source(self) -> None:
         route = self._routes()[0]
@@ -859,6 +1126,9 @@ class ExactSpiderBatchComponentExecutionTests(unittest.TestCase):
             ),
             "independent_verifier_source": source_digest(
                 component_module.independent_verifier_module.__file__
+            ),
+            "near_labeling_hint_source": source_digest(
+                component_module.exact_batch_hints_module.__file__
             ),
             "lean_derivation_source": source_digest(
                 component_module.exact_batch_lean_module.__file__
