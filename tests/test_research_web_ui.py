@@ -288,6 +288,8 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b'requestJson("/api/v1/live-view")',
             b'activity.state === "stale"',
             b'"live \xc2\xb7 non-authoritative"',
+            b"attempt.failure_facts",
+            b'"Failure facts"',
         ):
             self.assertIn(interaction_contract, script_body)
         self.assertNotIn(b'requestJson("/api/v1/activity")', script_body)

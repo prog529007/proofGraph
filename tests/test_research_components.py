@@ -4,7 +4,6 @@ import ast
 from dataclasses import replace
 from pathlib import Path
 import unittest
-from unittest import mock
 from unittest.mock import patch
 
 from proofgraph.canonical import sha256_digest
@@ -18,7 +17,6 @@ from proofgraph_research.components import (
     InProcessResearchExecutor,
     ResearchComponentError,
     ResearchComponentRegistry,
-    _process_peak_memory_bytes,
 )
 from proofgraph_research.models import (
     ProposedResearchAction,
@@ -80,33 +78,6 @@ class AcceptingChecker:
 
 
 class ResearchComponentTests(unittest.TestCase):
-    def test_process_peak_memory_normalizes_linux_and_darwin_units(self) -> None:
-        usage = mock.Mock(ru_maxrss=4096)
-        with (
-            mock.patch(
-                "proofgraph_research.components.resource.getrusage",
-                return_value=usage,
-            ),
-            mock.patch("proofgraph_research.components.sys.platform", "linux"),
-        ):
-            self.assertEqual(_process_peak_memory_bytes(), 4096 * 1024)
-        with (
-            mock.patch(
-                "proofgraph_research.components.resource.getrusage",
-                return_value=usage,
-            ),
-            mock.patch("proofgraph_research.components.sys.platform", "darwin"),
-        ):
-            self.assertEqual(_process_peak_memory_bytes(), 4096)
-
-    def test_process_peak_memory_clamps_negative_kernel_values(self) -> None:
-        usage = mock.Mock(ru_maxrss=-1)
-        with mock.patch(
-            "proofgraph_research.components.resource.getrusage",
-            return_value=usage,
-        ):
-            self.assertEqual(_process_peak_memory_bytes(), 0)
-
     def registry(self, worker) -> ResearchComponentRegistry:  # type: ignore[no-untyped-def]
         return ResearchComponentRegistry(
             workers={digest("worker"): worker},
@@ -142,7 +113,7 @@ class ResearchComponentTests(unittest.TestCase):
         preexisting_hwm = 1 << 30
         ticks = iter((0, 1_000_000))
         with patch(
-            "proofgraph_research.components._process_peak_memory_bytes",
+            "proofgraph_research.components.process_peak_memory_bytes",
             side_effect=(preexisting_hwm, preexisting_hwm + 4096),
         ) as process_hwm:
             executor = InProcessResearchExecutor(

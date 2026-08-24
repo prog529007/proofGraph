@@ -9,8 +9,6 @@ actually invoked.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-import resource
-import sys
 import time
 
 from proofgraph.canonical import sha256_digest, validate_digest
@@ -26,6 +24,7 @@ from .models import (
     bind_check_outcome,
 )
 from .protocols import ResearchChecker
+from .resource_usage import process_peak_memory_bytes
 
 
 class ResearchComponentError(ValueError):
@@ -144,7 +143,7 @@ class InProcessResearchExecutor:
         self._registry = registry
         self._monotonic_ns = monotonic_ns
         if peak_memory_bytes is None:
-            self._peak_memory_bytes = _process_peak_memory_bytes
+            self._peak_memory_bytes = process_peak_memory_bytes
             self._measure_process_hwm_increase = True
         else:
             # Injected measurements retain the original single-sample,
@@ -256,25 +255,6 @@ class InProcessResearchExecutor:
             0,
             0,
         )
-
-
-def _process_peak_memory_bytes() -> int:
-    """Return the process high-water mark in bytes on Linux and Darwin.
-
-    The in-process executor reports an action's increase in this value.  That
-    prevents a high-water mark established by an earlier action from being
-    charged repeatedly, but it is only a POC approximation: allocations that
-    fit below the pre-existing process high-water mark are not observable.
-    Process isolation is required for a true per-attempt peak measurement.
-    """
-
-    usage = resource.getrusage(resource.RUSAGE_SELF)
-    peak = max(0, int(usage.ru_maxrss))
-    # Linux reports KiB while Darwin reports bytes.  Keep this conversion at
-    # the resource boundary so telemetry and persisted budgets use bytes on
-    # both hosts.
-    return peak if sys.platform == "darwin" else peak * 1024
-
 
 __all__ = [
     "InProcessResearchExecutor",

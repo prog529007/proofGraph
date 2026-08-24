@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import threading
 from types import MappingProxyType
 from typing import ClassVar, TypeVar
@@ -109,6 +110,41 @@ _ATTEMPT_STATUSES = frozenset(
         item.value for item in ResearchStepOutcome
     )}
 )
+_FAILURE_CODE_RE = re.compile(r"\A[a-z][a-z0-9-]{0,63}\Z")
+_MAX_FAILURE_FACTS = 64
+_FAILURE_STAGES = frozenset(
+    {
+        "checker",
+        "resource",
+        "retention",
+        "runtime",
+        "submission",
+        "telemetry",
+        "unclassified",
+        "worker",
+    }
+)
+_FAILURE_STAGE_BY_CODE = {
+    "checker-failed": "checker",
+    "lean-checker-failed": "checker",
+    "resource-budget": "resource",
+    "observation-exceeds-node-output-budget": "resource",
+    "declared-outputs-omitted": "resource",
+    "channel-limit-exceeded": "resource",
+    "hard-wall-timeout": "resource",
+    "telemetry-outside-node-budget": "resource",
+    "retention-failed": "retention",
+    "submission-wrap-failed": "submission",
+    "observation-build-failed": "telemetry",
+    "partial-telemetry": "telemetry",
+    "peak-memory-measurement-failed": "telemetry",
+    "telemetry-unavailable": "telemetry",
+    "worker-failed": "worker",
+    "worker-boundary-failed": "worker",
+    "worker-status": "worker",
+    "lean-worker-failed": "worker",
+    "scratch-materialization-failed": "worker",
+}
 
 
 class ResearchObservationError(ProofGraphError):
@@ -150,6 +186,64 @@ def _authority(
         raise SchemaValidationError("research observation authority constants changed")
     if closure_created is not False or authoritative_status_created is not False:
         raise SchemaValidationError("research observation cannot create authority")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResearchFailureObservation(StrictModel):
+    """One structured, non-authoritative view of a telemetry diagnostic."""
+
+    schema_version: int = SCHEMA_VERSION
+    source: str = "telemetry_diagnostic"
+    stage: str
+    code: str
+    detail: str | None = None
+    authority_effect: str = NO_AUTHORITY
+    retry_policy_effect: str = "none"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.source != "telemetry_diagnostic":
+            raise SchemaValidationError("research failure observation source changed")
+        if self.stage not in _FAILURE_STAGES:
+            raise SchemaValidationError("research failure observation stage is unsupported")
+        if _FAILURE_CODE_RE.fullmatch(self.code) is None:
+            raise SchemaValidationError("research failure observation code is invalid")
+        if self.detail is not None:
+            _nonempty(self.detail, "ResearchFailureObservation.detail")
+        if self.authority_effect != NO_AUTHORITY or self.retry_policy_effect != "none":
+            raise SchemaValidationError(
+                "research failure observation cannot affect authority or retries"
+            )
+
+
+def project_research_failure_facts(
+    diagnostic: str,
+) -> tuple[ResearchFailureObservation, ...]:
+    """Parse display facts from an existing diagnostic without changing it."""
+
+    if type(diagnostic) is not str:
+        raise TypeError("research diagnostic must be exact text")
+    if not diagnostic:
+        return ()
+    facts: list[ResearchFailureObservation] = []
+    # Keep an adversarial 64 KiB diagnostic from expanding into thousands of
+    # observer objects. The final fact retains the unsplit diagnostic suffix.
+    for segment in diagnostic.split(";", _MAX_FAILURE_FACTS - 1):
+        candidate, separator, remainder = segment.partition(":")
+        if _FAILURE_CODE_RE.fullmatch(candidate) is None:
+            code = "unclassified-diagnostic"
+            detail = segment or None
+        else:
+            code = candidate
+            detail = remainder if separator and remainder else None
+        facts.append(
+            ResearchFailureObservation(
+                stage=_FAILURE_STAGE_BY_CODE.get(code, "unclassified"),
+                code=code,
+                detail=detail,
+            )
+        )
+    return tuple(facts)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -276,6 +370,8 @@ class ResearchAttemptObservation(StrictModel):
     output_blob_digests: tuple[str, ...] = ()
     telemetry_digest: str | None = None
     telemetry_outcome: str | None = None
+    diagnostic: str | None = None
+    failure_facts: tuple[ResearchFailureObservation, ...] | None = None
     measurement_state: str | None = None
     measured_wall_time_ms: int | None = None
     peak_memory_bytes: int | None = None
@@ -321,6 +417,18 @@ class ResearchAttemptObservation(StrictModel):
             value = getattr(self, name)
             if value is not None:
                 _nonnegative(value, f"ResearchAttemptObservation.{name}")
+        if self.diagnostic is None:
+            if self.failure_facts is not None:
+                raise SchemaValidationError(
+                    "research failure facts require a telemetry diagnostic"
+                )
+        else:
+            _nonempty(self.diagnostic, "ResearchAttemptObservation.diagnostic")
+            expected_facts = project_research_failure_facts(self.diagnostic)
+            if self.failure_facts != expected_facts:
+                raise SchemaValidationError(
+                    "research failure facts differ from the telemetry diagnostic"
+                )
         if self.journal_committed:
             if self.step_terminal_digest is None or self.delta_digest is None:
                 raise SchemaValidationError("committed research attempt lacks terminal/delta")
@@ -1517,6 +1625,7 @@ class ResearchObserver:
                 else submissions[terminal.submission_digest]
             )
             telemetry = telemetries[terminal.telemetry_digest]
+            diagnostic = telemetry.diagnostic or None
             components = tuple(
                 sorted(
                     {
@@ -1543,6 +1652,12 @@ class ResearchObserver:
                     ),
                     telemetry_digest=terminal.telemetry_digest,
                     telemetry_outcome=telemetry.outcome,
+                    diagnostic=diagnostic,
+                    failure_facts=(
+                        None
+                        if diagnostic is None
+                        else project_research_failure_facts(diagnostic)
+                    ),
                     measurement_state=telemetry.measurement_state,
                     measured_wall_time_ms=telemetry.wall_time_ms,
                     peak_memory_bytes=telemetry.peak_memory_bytes,
@@ -1983,6 +2098,7 @@ def _record_ref(record: CanonicalRecord) -> ObservationRecordRef:
 
 resolve_strict_model_annotations(
     ResearchResourceTotals,
+    ResearchFailureObservation,
     ResearchActionObservation,
     ResearchAttemptObservation,
     ResearchCheckObservation,
@@ -2004,6 +2120,7 @@ __all__ = [
     "ResearchCheckObservation",
     "ResearchDeltaObservation",
     "ResearchEventPage",
+    "ResearchFailureObservation",
     "ResearchObservationError",
     "ResearchObservationEvent",
     "ResearchObservationIntegrityError",
@@ -2012,4 +2129,5 @@ __all__ = [
     "ResearchPayloadPreview",
     "ResearchResourceTotals",
     "ResearchTerminalDossier",
+    "project_research_failure_facts",
 ]
