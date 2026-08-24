@@ -88,6 +88,26 @@ jobs:
       - uses: leanprover/lean-action@v1
         with:
           auto-config: false
+      - name: Stage production Lean filesystem layout
+        shell: bash
+        run: |
+          toolchain="$(tr -d '\r\n' < lean-toolchain)"
+          toolchain_directory="${toolchain//\//--}"
+          toolchain_directory="${toolchain_directory//:/---}"
+          source_lean="$(readlink -f "$(elan which lean)")"
+          source_root="$(dirname "$(dirname "$source_lean")")"
+          test "$(basename "$source_root")" = "$toolchain_directory"
+          sudo install -d -m 0755 /root/.elan/bin /root/.elan/toolchains
+          sudo test ! -e "/root/.elan/toolchains/$toolchain_directory"
+          sudo cp -a "$source_root" \
+            "/root/.elan/toolchains/$toolchain_directory"
+          sudo install -m 0755 "$(command -v elan)" /root/.elan/bin/elan
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lake
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lean
+          sudo chmod 0711 /root
+          sudo chmod -R a+rX /root/.elan
+          test -x "/root/.elan/toolchains/$toolchain_directory/bin/lake"
+          test "$(readlink -f /usr/local/bin/lake)" = /root/.elan/bin/elan
       - run: sudo apt-get update
       - name: Install Linux sandbox prerequisites
         shell: bash
@@ -120,6 +140,26 @@ jobs:
       - uses: leanprover/lean-action@v1
         with:
           auto-config: false
+      - name: Stage production Lean filesystem layout
+        shell: bash
+        run: |
+          toolchain="$(tr -d '\r\n' < lean-toolchain)"
+          toolchain_directory="${toolchain//\//--}"
+          toolchain_directory="${toolchain_directory//:/---}"
+          source_lean="$(readlink -f "$(elan which lean)")"
+          source_root="$(dirname "$(dirname "$source_lean")")"
+          test "$(basename "$source_root")" = "$toolchain_directory"
+          sudo install -d -m 0755 /root/.elan/bin /root/.elan/toolchains
+          sudo test ! -e "/root/.elan/toolchains/$toolchain_directory"
+          sudo cp -a "$source_root" \
+            "/root/.elan/toolchains/$toolchain_directory"
+          sudo install -m 0755 "$(command -v elan)" /root/.elan/bin/elan
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lake
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lean
+          sudo chmod 0711 /root
+          sudo chmod -R a+rX /root/.elan
+          test -x "/root/.elan/toolchains/$toolchain_directory/bin/lake"
+          test "$(readlink -f /usr/local/bin/lake)" = /root/.elan/bin/elan
       - run: sudo apt-get update
       - name: Install Linux sandbox prerequisites
         shell: bash

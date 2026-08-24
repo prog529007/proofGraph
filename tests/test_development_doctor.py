@@ -167,6 +167,14 @@ class DevelopmentDoctorTests(unittest.TestCase):
                 self.assertNotIn(
                     "apparmor_restrict_unprivileged_userns=0", job
                 )
+        for name in ("lean-linux", "cubic3dc-solver"):
+            with self.subTest(lean_filesystem_layout=name):
+                self.assertIn(
+                    "Stage production Lean filesystem layout",
+                    sections[name],
+                )
+                self.assertIn("/root/.elan/toolchains", sections[name])
+                self.assertIn("/usr/local/bin/lake", sections[name])
 
     def test_cubic3dc_solver_ci_uses_exact_floor_compatible_wheels(self) -> None:
         root = Path(__file__).resolve().parents[1]
