@@ -765,7 +765,7 @@
       element("p", "dossier-stop", `Stop reason: ${titleCase(dossier.stop_reason)}`),
       keyValueGrid([
         ["completed steps", dossier.completed_steps], ["failed steps", dossier.failed_steps],
-        ["valid checks", dossier.valid_candidate_checks], ["inconclusive checks", dossier.inconclusive_checks],
+        ["checker-accepted steps", dossier.valid_candidate_checks], ["inconclusive checks", dossier.inconclusive_checks],
         ["artifacts", dossier.artifact_count], ["claims", dossier.claim_count],
         ["edges", dossier.edge_count], ["wall time", humanDuration(dossier.total_wall_time_ms)]
       ], "dossier-grid")

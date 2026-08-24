@@ -1,17 +1,28 @@
 # Distributed Research Readiness
 
-Status: single-writer pre-transport contract implemented and software-gated at
-`a8ea0bb`; two bounded live research-loop campaigns remain as of 2026-08-24.
+Status: the single-writer pre-transport contract and finite causal research
+loop are implemented. The two-run live gate closed successfully on 2026-08-24.
+Focused native-solver and remote source-handoff repairs prompted by the live
+evidence and pre-transport review are undergoing the required post-change
+repository gate before the first distributed POC starts.
 
 ProofGraph does not yet provide a distributed runtime, and distributed
 implementation has not started. The intended topology has one state-writing
 campaign coordinator and any number of authority-inert workers. Only the
 coordinator may hold a `ResearchJournal` or append campaign records. The
-single-writer contract for that topology is implemented and tested. Before
-work begins on the first distributed POC, both the non-pristine batch-1
-recovery rerun and the prospectively frozen, disjoint batch-2 run must complete
-without an implementation, provenance, replay, or authority-boundary defect.
-A correct mathematically inconclusive outcome may close this gate.
+single-writer contract for that topology is implemented and tested. The
+readiness rule required both the non-pristine batch-1 recovery rerun and the
+prospectively frozen, disjoint batch-2 run to complete without an
+orchestration, binding, replay, or authority-boundary defect that invalidated
+the retained evidence before work could begin on the first distributed POC.
+They did. Batch 1 found one checked candidate and exercised the Lean leaf while
+two other leaves reached their bounded search limits; batch 2 exercised
+all three initial-search/refinement/second-search paths and ended honestly
+inconclusive. Independent storage, causal-replay, mathematical, and authority
+audits are the acceptance evidence, not merely the terminal status.
+The full retained chronology, mathematical outputs, resource observations,
+and digest inventory are in
+[`SPIDER_EXACT41_EXPERIMENTS.md`](SPIDER_EXACT41_EXPERIMENTS.md).
 
 ## Implemented single-writer contract
 
@@ -100,14 +111,19 @@ or restart recovery. Therefore it is a contract test double, not a broker.
 
 The exact-spider campaign additionally exercises the most important payload
 boundary for remote proof work: Lean preparation emits the complete,
-digest-bound source archive as an ordinary worker output before a later Lean
-action consumes it. A regression test uses distinct worker and coordinator
-stores, transfers only declared output blobs, and compiles the reconstructed
-goal. No shared checkout or hidden worker filesystem is needed for that
-handoff. Component identities cover the direct semantic source closure used to
-construct and check those outputs.
+digest-bound source archive as a worker output before a later Lean action
+consumes it. Component-level transport coverage originally used distinct
+stores but manually preloaded returned bytes into coordinator ordinary CAS,
+so it did not exercise distributed completion acceptance. The follow-up
+regression runs preparation in a distinct worker store through
+`accept_work_completion`, begins with both returned outputs absent from the
+coordinator, and checks coordinator quarantine/materialization before the next
+Lean action resolves the exact goal and source. No shared checkout, manual
+ordinary-CAS preload, or hidden worker filesystem is needed. Component
+identities cover the direct semantic source closure used to construct and
+check those outputs.
 
-## Live campaign evidence and the remaining gate
+## Live campaign evidence and the closed gate
 
 The completed campaigns provide three deliberately distinct kinds of evidence.
 They must not be described as interchangeable replications.
@@ -145,14 +161,14 @@ allowance and returned `node_limit`, also without a certificate. No Lean leaf,
 assembly, skeptic, or final-audit action ran, and no mathematical failure or
 counterexample was claimed.
 
-That run exposed two concrete orchestration gaps. First, a leaf-local exhausted
+That run exposed two concrete orchestration gaps. First, a leaf-local node-limited
 or failed fallback returned no actions for the whole campaign, so the two later
 leaves were never attempted. Second, the memo digest was bound into the DFS
 request, but the DFS worker did not consume the memo's mathematical content;
 the handoff was causal in provenance only. Adding remote workers would not fix
 either issue because the coordinator exposed no successor action.
 
-### Implemented finite recovery path and remaining live gate
+### Implemented finite recovery path
 
 The bounded POC research-loop changes are now implemented:
 
@@ -185,49 +201,192 @@ stop can therefore occur before all leaves terminate; such a run cannot be
 described as full leaf coverage and cannot emit the root inconclusive summary
 that requires three exact leaf-terminal records.
 
-The post-change repository gate precedes the live campaigns. At commit
-`a8ea0bb`, it ran 1,775 tests in 4,403.142 seconds and reported `OK`, with two
-deliberate opt-in skips. The remaining live work is a batch-1 recovery rerun
-and fresh disjoint batch 2. Each launch must pin a clean repository commit
-containing the implementation gated at `a8ea0bb`; a documentation-only
-descendant does not change that implementation evidence. The software gate
-need only be repeated if a live finding changes code.
+The Codex worker's `network_requests` telemetry field has a narrower meaning
+than its historical name suggests: it counts hosted `web_search` tool events,
+not network operations issued inside a command tool. Command events and their
+raw output are retained. The wall limit and channel/event byte and count caps
+are enforced while the process runs. Tool-call and hosted-search ceilings are
+checked against parsed events after the CLI exits; exceeding them rejects the
+attempt but does not preempt it at the Nth call. A `curl` download is not
+incrementally request-metered by the hosted-search field. Distributed egress
+accounting must not mistake it for a total network-request counter.
 
-Batch 1 starts a separate ledger over the old frozen targets. It is a
-non-pristine, post-hoc recovery rerun, not a literal resume or import of spider
-v1. It counts as live causal-handoff evidence only if its retained action graph
-actually traverses the exact causal branch. Batch 2 is the prospective,
-disjoint test. A terminal alone is not the acceptance criterion: local route
-failure must not suppress later leaves; causal inputs and refined guidance must
-remain exactly bound; retained replay and UI inspection must agree with the
-ledger; and every result must remain authority-inert. Honest mathematical
-inconclusiveness is acceptable. Only after both runs behave correctly should
-work start on the distributed POC below.
+### Exact-41 batch-1 recovery result
 
-## First fenced-coordinator distributed POC after the gate closes
+Batch 1 used a separate ledger over the previously exposed frozen targets. It
+is non-pristine, post-hoc recovery evidence, not a literal resume or an
+independent discovery replication. Its 13-step retained chronology traversed
+the intended causal path: leaves 0 and 1 each produced an initial checked
+near-labeling, reached the exact 10,000,000-node DFS limit, produced a checked
+refinement consuming the prior memo, hint, and typed DFS observation, and
+reached a route-distinct second 10,000,000-node limit. Leaf 2 produced an exact
+graceful labeling, passed its independent candidate checker, promotion,
+digest-bound Lean-project preparation, and exact Lean theorem check. The root
+then terminalized honestly inconclusive because two leaves remained blocked.
+
+The campaign stopped with `no_actions` after every selected leaf had a terminal
+record. Its root inconclusive report is
+`sha256:e2bd4c2f8ce24d9d205419ddc99f5798df212269cb88e9145993beb85b798904`;
+its campaign terminal is
+`sha256:9544c9031391991ef3781fec2164581f7d9b87afb39a578e5c71281720cbadc7`.
+Independent audits reproduced the candidate, all four bounded DFS results, the
+Lean receipt, every selection and graph delta, CAS/index integrity, and the
+authority-inert root terminal inventory.
+
+### Exact-41 batch-2 prospective result
+
+Batch 2 was frozen prospectively over three profiles disjoint from batch 1.
+All three leaves traversed initial checked hint, exact 10,000,000-node DFS
+limit, causal refinement, and a route-key-distinct second exact
+10,000,000-node DFS limit. It found no candidate and correctly emitted no
+promotion, Lean, assembly, skeptic, or final-proof-audit route. After 13 steps,
+all three leaves were blocked and the root terminalized authority-inert and
+inconclusive with `no_actions`, rather than claiming a disproof or stopping on
+a budget.
+
+Its root inconclusive report is
+`sha256:ca34e08f517d72d67fcc1eaf3333cdcde38d31cfe742b9409ed8c21079bd5e89`;
+its terminal and final-frontier digests are respectively
+`sha256:cdaf0cd33b934b27e870c102c48312568ba58cc5ddc314eb8818d667c664e17a`
+and
+`sha256:177191d80f7fbf9a6f060943ed3c07bb80ae5aed542c2cdcea64e1e7a8f73f9c`.
+Independent implementations reconstructed the three spiders, recomputed all
+six hint collision profiles and route keys, replayed all six searches to their
+exact node caps, replayed the full decision/delta prefix, and checked ordinary
+and quarantine CAS integrity, permissions, UI projection, and root authority.
+
+### Findings that do not reopen the live gate
+
+The campaigns exposed research-efficiency evidence worth carrying into the
+distributed scheduler. One refinement worsened its collision count solely to
+enter a different early route. Another changed the present route key only by
+swapping two equal-length arms, an automorphism of the spider. Both were honest
+under the prospectively documented rule and neither is a replay, provenance,
+or authority defect. Multi-worker task identities should nevertheless become
+symmetry-aware, and scheduling should separate mathematical novelty from a
+hint's local quality instead of treating any different early key as equally
+useful.
+
+Both batches encountered a concrete sandbox capability gap: workers downloaded
+and manually unpacked the `z3-solver` wheel, but its native extension initially
+could not load because the otherwise narrow runtime closure omitted
+`libstdc++.so.6`. The follow-up mounts that one explicit host runtime library,
+includes it in closure/dependency inspection, and advances the sandbox-probe
+identity. The exact no-model nested-boundary probe now loads the C++ runtime in
+addition to rechecking protected-state denial, workspace writes, socket
+creation, and bundled ripgrep. This is a focused research-capability repair;
+it does not expose package-management state or broaden filesystem policy.
+As a direct post-campaign diagnostic, a fresh download from the same PyPI URL
+and 5.1.0.0 manylinux Z3 filename used in batch 2 was imported inside the
+repaired nested boundary. The batch-2 wheel bytes were not retained, so this
+is not a byte-for-byte replay claim. It exited zero in 850 ms with empty stderr
+and reported Z3 5.1.0;
+the fixed stdout digest is
+`sha256:f5ba07c8a61c692ff9cf3d4ab607d27991c64afa416a63978ad41fae5eee0cac`.
+This diagnostic used no model and wrote no campaign state.
+
+The final pre-transport review found a second, narrower seam defect. During a
+genuine remote Lean-preparation completion, coordinator delta derivation ran
+before returned outputs were persisted and therefore could not require the new
+source archive to already exist in coordinator CAS. The old distinct-store
+component test masked this by manually preloading both returned outputs. The
+adapter now derives only from the checked submission payload and its
+digest-bound `LeanGoal`; the runner subsequently quarantines and materializes
+those exact bytes through its normal acceptance path. The new regression
+exercises that ordering through `accept_work_completion` with distinct stores
+and proves the next Lean action resolves the transported archive. It does not
+pre-promote untrusted bytes or reorder coordinator persistence.
+
+The pre-campaign implementation at `a8ea0bb` passed 1,775 default tests in
+4,403.142 seconds with two deliberate opt-in skips. Both live campaigns pinned
+the clean descendant `e12d8b6`. Because the native-runtime and remote-handoff
+findings changed code and therefore the adapter's coordinator-derivation
+identity, the repository-wide default gate is being repeated. The terminal
+live ledgers remain readable and replayable as persisted history under current
+code; reproducing their old derivation is pinned to `e12d8b6`, and any old open
+decision could only be completed under that identity. These two ledgers have no
+open decision. No third live campaign is required: the two fixes concern an
+exact no-model boundary capability and the deterministically exercised
+completion-acceptance seam, not stochastic research behavior.
+
+## First fenced-coordinator distributed POC
 
 The next milestone is a research POC, not a production service. It should
 preserve the implemented evidence boundary while adding only what the first
-multi-VM experiment needs:
+multi-VM experiment needs. Freeze its threat model first: managed trusted VMs,
+the exact-spider adapter, one coordinator host, and no public workers,
+multi-writer journal, automated failover, or shared global lemma authority.
+An authenticated VM principal is not a worker/checker code digest; the
+coordinator must map each principal to an allowlisted, pinned bootstrap,
+repository, toolchain, and sandbox manifest.
 
-- a durable broker or queue with atomic claim, lease, heartbeat, expiry,
-  redelivery, and dead-letter semantics;
-- persistent idempotency and conflict detection across coordinator and broker
-  restarts;
-- authenticated coordinator/worker identities, authorization by worker and
-  checker digest, transport encryption, and replay protection;
-- a remote CAS protocol or immutable blob distribution layer with digest and
-  size verification before execution;
-- operational telemetry for queue age, lease loss, duplicate delivery,
-  completion rejection, and identity mismatch; and
-- focused fault-injection tests at the publish, claim, completion, CAS-write,
-  derivation, and journal-append boundaries needed to trust the first
-  experiment.
+The direct implementation sequence is:
+
+1. Acquire an exclusive process-lifetime lock on the coordinator data
+   directory and advance a durable coordinator epoch. Check the epoch and an
+   opaque lease token on publication, completion acceptance, and journal append
+   so a stale process cannot mutate state. This is operational transport
+   metadata and must not silently rewrite canonical mathematical work identity.
+2. Build a coordinator-owned SQLite work service behind authenticated HTTPS.
+   `pending -> leased -> completed -> accepted/dead-letter` plus server-clock
+   lease, heartbeat, expiry, redelivery, immutable conflict retention, and
+   restart-persistent idempotency are enough for this POC; an external broker
+   is unnecessary.
+3. Add decision-first reconciliation: durably append the journal decision,
+   then idempotently publish it; restart scans republish open decisions. Durably
+   stage the complete inbound bundle and returned bytes before acknowledging
+   receipt, accept it into the journal, then acknowledge the queue record.
+   Exact completion retry after a committed terminal remains idempotent.
+4. Define one canonical network bundle containing the work order, stripped
+   action, and digest/size input manifest, and one containing the completion
+   plus exact submission, telemetry, checker, and output components. Enforce
+   wire byte limits before canonical parsing, exact hashes, replay protection,
+   and immutable conflict rules. `ResearchWorkCompletion` alone contains
+   references and is not a complete durable transport payload.
+5. Serve ordinary coordinator inputs by digest. A worker cache rehashes every
+   download; returned bytes enter only durable staging/quarantine and never
+   ordinary CAS before acceptance. The existing acceptance/persistence path
+   remains the only materialization boundary.
+6. Build the pinned worker loop: advertise capability, claim, heartbeat,
+   execute, check, and complete using scratch-only local state. A remote checker
+   is acceptable only under this managed-VM threat model; untrusted contributor
+   attestation is later work.
+7. Fault-inject every state boundary: crash after decision/before publish,
+   after inbound completion/before terminal, and after terminal/before queue
+   acknowledgement; coordinator restart/fence loss; lease expiry/late
+   duplicate; conflicting completion; CAS truncation/wrong digest; adapter
+   identity mismatch; and worker death/heartbeat loss.
+8. Run a deterministic two- or three-VM no-model smoke, then one inexpensive
+   live routed campaign. Project queue, lease, worker, retry, and dead-letter
+   state into the existing UI before the expensive full experiment.
+9. Normalize advisory work keys for relevant graph automorphisms before the
+   broad run so equal-arm spider symmetries do not duplicate VM effort. Keep
+   equivalence, novelty, and hint-quality scheduling authority-inert.
 
 The first distributed implementation should retain one fenced coordinator and
-move only authority-inert execution across the transport. Multi-writer journals,
-coordinator failover, and transport-level mathematical authority are separate
-design problems and are not implied by the pre-transport contract.
+move only authority-inert execution across the transport. Fencing here means
+rejecting stale coordinator mutations; it does not imply automatic coordinator
+failover or multiple writers.
+
+The current journal permits exactly one open `ResearchStepDecision` per
+campaign, and the runner publishes only its selected action. The first
+transport rehearsal can therefore be intentionally serial without changing
+authority semantics. To use `N` VMs in the first genuine multi-worker
+experiment, the recommended direct path is for the one coordinator to manage
+multiple pinned child campaign or lemma shards under a coordinator-owned
+portfolio manifest, each with one open order, over a shared immutable artifact
+pool. Exact digest and semantic-scope checks govern reuse; a parent coordinator
+action explicitly validates and joins checked child artifacts. Merely sharing
+CAS bytes creates no lemma authority. Extending one campaign to a canonical
+batch of concurrent open decisions is a later explicit journal-semantics
+change, not something the queue may infer. Multi-writer journals, automated
+coordinator failover, and transport-level mathematical authority remain
+separate design problems.
+
+The Cubic adapter's current declared coordinator digest does not enumerate an
+imported semantic source closure as completely as the exact-spider adapter's
+inventory. Scope the first transport POC to exact spider; strengthen Cubic's
+declared closure before advertising Cubic work as distributed-capable.
 
 ## Later production hardening
 
@@ -239,8 +398,8 @@ distributed service, later milestones should add:
   resource accounting;
 - generalized version negotiation and a migration policy that never
   reinterprets an existing digest under another schema;
-- coordinator crash failover and an explicit leader-election/fencing design if
-  more than one coordinator process can exist;
+- automated coordinator crash failover, leader election, and continuity beyond
+  the minimal stale-writer epoch fence;
 - multi-writer journal design, if it is ever justified;
 - public contributor-service authorization and abuse controls; and
 - production operations, availability, and broader fault-injection coverage.
@@ -262,16 +421,20 @@ Focused regression coverage exercises:
   profile-1 append/publication;
 - rejection of source-only adapter identities at publication and completion;
 - rejection of completion attempts that alias coordinator construction blobs;
-- source-archive transport between distinct worker/coordinator stores; and
+- source-archive transport through distributed completion acceptance between
+  distinct worker/coordinator stores, without preloading returned bytes; and
 - plan-bound reconstruction of long-running deterministic DFS work, including
   its hard node limit and separately declared/accounted wall-time budget.
 
-The focused distributed/campaign suite and the core journal/Cubic integration
-suite pass with these invariants. At commit `a8ea0bb`, the repository-wide
-default gate ran 1,775 tests in 4,403.142 seconds and reported `OK`, with two
-deliberate opt-in checks skipped. The skipped checks are the exact
+The current adapter, distinct-store transport, campaign/distributed-contract,
+native-sandbox, and UI focused groups ran 61 tests and passed. An independent
+overlapping distributed/journal/adapter gate ran 37 tests and also passed. At
+the historical pre-campaign commit `a8ea0bb`, the repository-wide default gate
+ran 1,775 tests in 4,403.142 seconds and reported `OK`, with two deliberate
+opt-in checks skipped. That historical result does not gate the later repairs;
+the post-repair repository-wide run is still pending. The skipped checks are the exact
 mutable-host CaDiCaL toolchain snapshot and the full offline CaDiCaL rebuild;
 both remain available explicitly, and the exact-host verifier remains
-fail-closed when the recorded snapshot differs from the current VM. This green
-software gate supports the contract claims above; it does not erase the live
-spider causal-handoff gate.
+fail-closed when the recorded snapshot differs from the current VM. The live
+spider gate was separate and is closed by the independently audited batch-1
+and batch-2 campaigns recorded here.

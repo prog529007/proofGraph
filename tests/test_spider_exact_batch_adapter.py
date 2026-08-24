@@ -12,7 +12,11 @@ from proofgraph.research import ResearchNodeTelemetry, wrap_worker_outputs
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.campaign import ResearchCampaignRunner
 from proofgraph_research.codex_executor import CODEX_RUN_OBSERVATION_MEDIA_TYPE
-from proofgraph_research.journal import ResearchJournal
+from proofgraph_research.distributed_contract import (
+    LocalResearchWorkExchange,
+    work_order_for_open_decision,
+)
+from proofgraph_research.journal import ResearchJournal, ResearchStepDecision
 from proofgraph_research.models import (
     CheckedResearchAttempt,
     RawResearchCheckOutcome,
@@ -619,6 +623,164 @@ class ExactSpiderBatchAdapterTests(unittest.TestCase):
                     seed.spec, seed.initial_graph, adapter
                 )
         return result, tuple(executor.action_kinds), adapter
+
+    @mock.patch(
+        "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",
+        return_value=TOOLCHAIN_DIGEST,
+    )
+    def test_remote_preparation_completion_materializes_source_at_acceptance(
+        self, _toolchain
+    ) -> None:  # type: ignore[no-untyped-def]
+        with tempfile.TemporaryDirectory(prefix="proofgraph-exact-adapter-") as tmp:
+            store, seed, adapter, certificates = self._prepare(tmp)
+            local_executor = _SyntheticAttemptExecutor(
+                store,
+                adapter,
+                certificates,
+            )
+            with SQLiteLedger(Path(tmp) / "ledger.sqlite3") as ledger:
+                journal = ResearchJournal(ledger, store)
+                runner = ResearchCampaignRunner(journal, local_executor)
+
+                for expected_kind in (
+                    EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND,
+                    PROMOTION_ACTION_KIND,
+                ):
+                    opened = runner.advance_to_open_decision(
+                        seed.spec,
+                        seed.initial_graph,
+                        adapter,
+                    )
+                    self.assertIs(type(opened), ResearchStepDecision)
+                    assert type(opened) is ResearchStepDecision
+                    action = journal.load_proposed_action(
+                        opened.selected_action_digest
+                    )
+                    self.assertEqual(action.binding.action_kind, expected_kind)
+                    resolved = {
+                        digest_value: store.get(digest_value)
+                        for digest_value in opened.input_blob_digests
+                    }
+                    attempt = local_executor.execute(action, resolved)
+                    runner.accept_checked_attempt(
+                        seed.spec.campaign_digest,
+                        adapter,
+                        attempt,
+                    )
+
+                opened = runner.advance_to_open_decision(
+                    seed.spec,
+                    seed.initial_graph,
+                    adapter,
+                )
+                self.assertIs(type(opened), ResearchStepDecision)
+                assert type(opened) is ResearchStepDecision
+                work, action = work_order_for_open_decision(
+                    journal,
+                    seed.spec.campaign_digest,
+                    adapter=adapter,
+                )
+                self.assertEqual(
+                    action.binding.action_kind,
+                    LEAN_PREPARATION_ACTION_KIND,
+                )
+
+                worker_store = FilesystemContentAddressedStore(
+                    Path(tmp) / "remote-worker-cas"
+                )
+                for digest_value in work.input_blob_digests:
+                    worker_store.put(
+                        store.get(digest_value),
+                        expected_id=digest_value,
+                    )
+                exchange = LocalResearchWorkExchange(worker_store)
+                exchange.publish(work, action)
+                claim = exchange.claim(
+                    "remote-lean-preparation-worker",
+                    work.worker_identity_digest,
+                )
+                self.assertIsNotNone(claim)
+                assert claim is not None
+                remote_executor = _SyntheticAttemptExecutor(
+                    worker_store,
+                    adapter,
+                    certificates,
+                )
+                attempt = remote_executor.execute(
+                    claim.action,
+                    claim.resolved_inputs(),
+                )
+                self.assertIsNotNone(attempt.submission)
+                assert attempt.submission is not None
+                output_digests = tuple(
+                    output.payload_digest for output in attempt.submission.outputs
+                )
+                self.assertTrue(output_digests)
+                for digest_value in output_digests:
+                    self.assertFalse(store.contains(digest_value))
+                    self.assertFalse(store.contains_quarantined(digest_value))
+
+                completion = exchange.complete(claim, attempt)
+                terminal = runner.accept_work_completion(
+                    seed.spec.campaign_digest,
+                    adapter,
+                    work,
+                    completion,
+                    attempt,
+                )
+                self.assertEqual(
+                    terminal.promoted_blob_digests,
+                    tuple(sorted(output_digests)),
+                )
+                self.assertEqual(
+                    terminal.quarantined_blob_digests,
+                    tuple(sorted(output_digests)),
+                )
+                self.assertTrue(
+                    set(output_digests).issubset(
+                        terminal.ordinary_blob_digests
+                    )
+                )
+                for output in attempt.submission.outputs:
+                    self.assertEqual(
+                        store.get_quarantined(output.payload_digest),
+                        output.payload,
+                    )
+                    self.assertEqual(
+                        store.get(output.payload_digest),
+                        output.payload,
+                    )
+
+                with mock.patch(
+                    "proofgraph_spider_research.end_to_end_lean."
+                    "resolved_lean_toolchain_digest",
+                    return_value=TOOLCHAIN_DIGEST,
+                ):
+                    next_decision = runner.advance_to_open_decision(
+                        seed.spec,
+                        seed.initial_graph,
+                        adapter,
+                    )
+                self.assertIs(type(next_decision), ResearchStepDecision)
+                assert type(next_decision) is ResearchStepDecision
+                next_action = journal.load_proposed_action(
+                    next_decision.selected_action_digest
+                )
+                self.assertEqual(
+                    next_action.binding.action_kind,
+                    LEAN_CHECK_ACTION_KIND,
+                )
+                goal = LeanGoal.from_bytes(
+                    store.get(next_action.envelope.target_digest)
+                )
+                self.assertIn(
+                    goal.source_payload_digest,
+                    next_action.envelope.context_digests,
+                )
+                self.assertEqual(
+                    store.get(goal.source_payload_digest),
+                    attempt.submission.outputs[0].payload,
+                )
 
     @mock.patch(
         "proofgraph_spider_exact_batch.lean.resolved_lean_toolchain_digest",

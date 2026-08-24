@@ -846,8 +846,10 @@ class ExactSpiderBatchComponentExecutionTests(unittest.TestCase):
         goal = LeanGoal.from_bytes(outputs[1][1])
         self.assertFalse(self.store.contains(goal.source_payload_digest))
 
-        # Importing only the ordinary worker outputs is sufficient for the
-        # coordinator to schedule the subsequent sealed Lean action.
+        # The returned source and goal are self-contained when the two worker
+        # outputs are transported together. Coordinator completion acceptance
+        # and its quarantine/materialization ordering are covered by the
+        # adapter-level distinct-store regression.
         for _media_type, payload in outputs:
             self.store.put(payload)
         self.assertEqual(

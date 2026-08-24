@@ -2867,10 +2867,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
         ):
             _fail("exact-spider preparation outputs were not checker-approved")
         goal = LeanGoal.from_bytes(goal_output.payload)
-        if (
-            source_output.payload_digest != goal.source_payload_digest
-            or self.store.get(source_output.payload_digest) != source_output.payload
-        ):
+        if source_output.payload_digest != goal.source_payload_digest:
             _fail("exact-spider preparation source archive was not transported")
         source_artifact = self._make_artifact(
             payload_digest=source_output.payload_digest,

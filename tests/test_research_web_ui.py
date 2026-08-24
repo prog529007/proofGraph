@@ -314,8 +314,33 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"artifactProvenanceEntries(value)",
             b"const action = actionForEvent(event, actions)",
             b"latestRootResearchReadiness(state.snapshot)",
+            b'["checker-accepted steps", dossier.valid_candidate_checks]',
         ):
             self.assertIn(semantic_display_contract, script_body)
+        self.assertNotIn(
+            b'["valid checks", dossier.valid_candidate_checks]',
+            script_body,
+        )
+        for checker_wording in (
+            b'<span class="check-count valid"><b>0</b> accepted</span>',
+            b'<span class="check-count invalid"><b>0</b> rejected</span>',
+            b'<option value="valid">Positive research state</option>',
+            b'<option value="invalid">Rejected / refuting state</option>',
+        ):
+            self.assertIn(checker_wording, index_body)
+        for misleading_checker_wording in (
+            b'<span class="check-count valid"><b>0</b> valid</span>',
+            b'<span class="check-count invalid"><b>0</b> invalid</span>',
+            b'<option value="valid">Valid candidate</option>',
+            b'<option value="invalid">Invalid candidate</option>',
+            b'<option value="valid">Checker-accepted</option>',
+            b'<option value="invalid">Checker-rejected</option>',
+            b'["accepted research outputs", dossier.valid_candidate_checks]',
+        ):
+            self.assertNotIn(
+                misleading_checker_wording,
+                index_body if b"<" in misleading_checker_wording else script_body,
+            )
         for graph_navigation_style in (
             b"cursor: grab;",
             b"cursor: grabbing;",
