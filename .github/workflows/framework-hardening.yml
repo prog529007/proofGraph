@@ -15,7 +15,7 @@ concurrency:
 jobs:
   portable:
     name: Portable / Python 3.14
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,7 +25,7 @@ jobs:
 
   browser:
     name: Chromium UI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,14 +37,22 @@ jobs:
 
   linux-sandbox:
     name: Linux isolation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
       - run: sudo apt-get update
-      - run: sudo apt-get install --yes bubblewrap libseccomp2
+      - name: Install Linux sandbox prerequisites
+        shell: bash
+        run: |
+          sudo apt-get install --yes bubblewrap libseccomp2 apparmor-profiles
+          sudo install -o root -g root -m 0644 \
+            /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+            /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser --replace \
+            /etc/apparmor.d/bwrap-userns-restrict
       - run: make check-linux
 
   calibration:
@@ -56,7 +64,7 @@ jobs:
 
   lean:
     name: Pinned Lean
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

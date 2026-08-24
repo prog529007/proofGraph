@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -17,6 +18,7 @@ from tools.proofgraph_doctor import (
     MINIMUM_PYTHON,
     LEAN_ROLE_RUNTIME_COMPILER_ENV,
     SUPPORTED_PROFILES,
+    _bubblewrap_check,
     _lean_role_runtime_compiler_check,
     build_report,
     collect_checks,
@@ -163,6 +165,71 @@ class DevelopmentDoctorTests(unittest.TestCase):
         self.assertIn('test ! -L "$compiler"', lean_job)
         self.assertIn(export, lean_job)
         self.assertLess(lean_job.index(export), lean_job.index("make check-lean"))
+
+    def test_bubblewrap_check_requires_an_operational_namespace(self) -> None:
+        with patch(
+            "tools.proofgraph_doctor.shutil.which",
+            return_value=None,
+        ):
+            missing = _bubblewrap_check()
+        self.assertFalse(missing.available)
+        self.assertIn("unavailable", missing.detail)
+
+        succeeded = subprocess.CompletedProcess(
+            args=("/usr/bin/bwrap",),
+            returncode=0,
+            stdout="",
+            stderr="",
+        )
+        with (
+            patch(
+                "tools.proofgraph_doctor.shutil.which",
+                return_value="/usr/bin/bwrap",
+            ),
+            patch(
+                "tools.proofgraph_doctor.subprocess.run",
+                return_value=succeeded,
+            ) as run,
+        ):
+            available = _bubblewrap_check()
+        self.assertTrue(available.available)
+        self.assertEqual(available.detail, "namespace probe succeeded")
+        self.assertIn("--unshare-all", run.call_args.args[0])
+
+        failed = subprocess.CompletedProcess(
+            args=("/usr/bin/bwrap",),
+            returncode=1,
+            stdout="",
+            stderr="bwrap: user namespace denied\n",
+        )
+        with (
+            patch(
+                "tools.proofgraph_doctor.shutil.which",
+                return_value="/usr/bin/bwrap",
+            ),
+            patch(
+                "tools.proofgraph_doctor.subprocess.run",
+                return_value=failed,
+            ),
+        ):
+            rejected = _bubblewrap_check()
+        self.assertFalse(rejected.available)
+        self.assertIn("user namespace denied", rejected.detail)
+
+    def test_linux_ci_loads_the_narrow_bubblewrap_apparmor_profile(self) -> None:
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "framework-hardening.yml"
+        ).read_text(encoding="utf-8")
+        linux_job = workflow.split("  linux-sandbox:\n", maxsplit=1)[1].split(
+            "  lean:\n", maxsplit=1
+        )[0]
+        self.assertIn("apparmor-profiles", linux_job)
+        self.assertIn("bwrap-userns-restrict", linux_job)
+        self.assertIn("apparmor_parser --replace", linux_job)
+        self.assertNotIn("apparmor_restrict_unprivileged_userns=0", linux_job)
 
 
 if __name__ == "__main__":

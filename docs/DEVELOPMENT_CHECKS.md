@@ -9,7 +9,9 @@ environment cannot be mistaken for a passing test:
 - `make check-browser` requires the pinned Playwright package and its Chromium
   binary, then drives the real observer-backed UI in a headless browser.
 - `make check-linux` requires x86-64 Linux, Landlock, seccomp, resource limits,
-  and Bubblewrap before running isolation tests.
+  and an operational Bubblewrap namespace before running isolation tests. The
+  doctor executes a bounded namespace probe; finding the binary alone is not
+  sufficient.
 - `make check-lean` stages the reviewed portable universal-spider fixtures,
   requires the exact elan toolchain in `lean-toolchain`, builds every checked-in
   Lake project, and runs the Lean-focused Python tests. The Linux launcher tests
@@ -49,3 +51,9 @@ pins the Ubuntu base and package versions, verifies the locked Python and Lean
 executable digests while building, mounts the checkout read-only, and disables
 networking for the check. It revalidates existing records; it never rewrites or
 relocks them.
+
+Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor. The CI
+lane installs Ubuntu's signed `apparmor-profiles` package and loads its
+`bwrap-userns-restrict` profile. This grants Bubblewrap the namespace setup it
+needs while stripping capabilities from sandbox children. Do not make the
+lane pass by globally disabling `kernel.apparmor_restrict_unprivileged_userns`.
