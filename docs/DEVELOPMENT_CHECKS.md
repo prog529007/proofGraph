@@ -51,9 +51,13 @@ The performance branch's pinned-Lean lane runs all Ramsey wire, semantic, CNF,
 canonicalization-differential, coverage, and boundary tests. It deliberately
 does not run the historical C5 "lock remains current" assertion: performance
 successors rotate the inputs used by a fresh lock, while branch policy forbids
-rewriting that approved historical package. CI instead pins and checks the five
-historical package files byte-for-byte. The current-generator assertion remains
-discoverable for explicit historical-baseline checks.
+rewriting that approved historical package. CI instead pins and checks all eight
+generated historical package files byte-for-byte. Default test discovery records
+the four current-generator assertions as explicit skips while continuing to run
+their unrelated boundary checks. On a compatible historical baseline they can
+be enabled with
+`PROOFGRAPH_CHECK_HISTORICAL_C5_GENERATOR=1`; it is expected to fail on this
+successor branch and must never be used as a reason to relock the package.
 
 Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor. The CI
 lane installs Ubuntu's signed `apparmor-profiles` package and loads its

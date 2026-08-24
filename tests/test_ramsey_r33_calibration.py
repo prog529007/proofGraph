@@ -600,6 +600,15 @@ class RamseyHistoricalPackageLockTests(unittest.TestCase):
         "reproduction_commands.lock.json": (
             "f0e76d5e4c32c749debf271cbfdb7f6240ad42fa764940330f05bba0e593d7e9"
         ),
+        "reproduction/Audit.lean": (
+            "e512532cfb85f810d9aff233f22377b7c8724fc3037e16b04d951a1dec91b2a3"
+        ),
+        "reproduction/Verification.lean": (
+            "160037618632c7867df27c49529e6c3a80e700ddf7cecd59c3ffc7464b3c8233"
+        ),
+        "toolchain.lock.json": (
+            "564fb48d937e96eb74bc8aa45a7550e069e7df109054c80451f989fd9e6bdcf4"
+        ),
         "validator_implementations.lock.json": (
             "b13847a24a14c87f4410f329edc0b53eb824b405a7748203a4fc2143792505b6"
         ),
@@ -615,6 +624,10 @@ class RamseyHistoricalPackageLockTests(unittest.TestCase):
                 actual = hashlib.sha256((package / relative).read_bytes()).hexdigest()
                 self.assertEqual(actual, expected)
 
+    @unittest.skipUnless(
+        os.environ.get("PROOFGRAPH_CHECK_HISTORICAL_C5_GENERATOR") == "1",
+        "current-generator equality is an explicit historical-baseline check",
+    )
     def test_existing_c5_package_lock_remains_current(self) -> None:
         completed = subprocess.run(
             [sys.executable, "tools/lock_graph_c5_package.py", "--check"],

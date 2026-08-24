@@ -468,6 +468,10 @@ class R33RefutationBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    @unittest.skipUnless(
+        os.environ.get("PROOFGRAPH_CHECK_HISTORICAL_C5_GENERATOR") == "1",
+        "current-generator equality is an explicit historical-baseline check",
+    )
     def test_existing_c5_package_lock_remains_current(self) -> None:
         completed = subprocess.run(
             [sys.executable, "tools/lock_graph_c5_package.py", "--check"],

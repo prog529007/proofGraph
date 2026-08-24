@@ -423,6 +423,10 @@ class R33PackageExecutableTests(unittest.TestCase):
                 relative,
             )
 
+    @unittest.skipUnless(
+        os.environ.get("PROOFGRAPH_CHECK_HISTORICAL_C5_GENERATOR") == "1",
+        "current-generator equality is an explicit historical-baseline check",
+    )
     def test_existing_c5_lock_remains_current(self) -> None:
         completed = subprocess.run(
             [sys.executable, "tools/lock_graph_c5_package.py", "--check"],

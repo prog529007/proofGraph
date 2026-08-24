@@ -190,12 +190,32 @@ class DevelopmentDoctorTests(unittest.TestCase):
         ramsey_targets = makefile.split(
             "RAMSEY_PERFORMANCE_TESTS :=", maxsplit=1
         )[1].split("LEAN_TEST_MODULES :=", maxsplit=1)[0]
-        self.assertIn("RamseyCanonicalizationDifferentialTests", ramsey_targets)
-        self.assertIn("RamseyBoundaryTests", ramsey_targets)
+        for selected in (
+            "RamseyWireModelTests",
+            "RamseySemanticsAndCNFTests",
+            "RamseyCanonicalizationDifferentialTests",
+            "RamseyCoverageTests",
+            "RamseyBoundaryTests",
+        ):
+            with self.subTest(ramsey_target=selected):
+                self.assertIn(selected, ramsey_targets)
         self.assertIn("test_existing_c5_package_bytes_remain_frozen", ramsey_targets)
         self.assertNotIn(
             "test_existing_c5_package_lock_remains_current", ramsey_targets
         )
+        for relative in (
+            "test_ramsey_r33_calibration.py",
+            "test_ramsey_r33_domain.py",
+            "test_ramsey_r33_package_semantics.py",
+            "test_ramsey_r33_refutation.py",
+        ):
+            with self.subTest(explicit_historical_generator_check=relative):
+                source = (Path(__file__).resolve().parent / relative).read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn(
+                    "PROOFGRAPH_CHECK_HISTORICAL_C5_GENERATOR", source
+                )
 
     def test_cubic3dc_solver_ci_uses_exact_floor_compatible_wheels(self) -> None:
         root = Path(__file__).resolve().parents[1]
