@@ -239,6 +239,59 @@ def _lean_role_runtime_compiler_check() -> DoctorCheck:
     )
 
 
+def _bubblewrap_check() -> DoctorCheck:
+    executable = shutil.which("bwrap")
+    if executable is None:
+        return _check("bubblewrap", False, "bwrap executable unavailable")
+    try:
+        completed = subprocess.run(
+            (
+                executable,
+                "--unshare-all",
+                "--share-net",
+                "--die-with-parent",
+                "--new-session",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--symlink",
+                "usr/lib",
+                "/lib",
+                "--symlink",
+                "usr/lib64",
+                "/lib64",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--",
+                "/usr/bin/true",
+            ),
+            cwd=Path("/"),
+            env={"PATH": "/usr/bin:/bin"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _check(
+            "bubblewrap",
+            False,
+            f"namespace probe failed: {type(exc).__name__}",
+        )
+    if completed.returncode == 0:
+        return _check("bubblewrap", True, "namespace probe succeeded")
+    detail = " ".join(completed.stderr.split())[:160]
+    return _check(
+        "bubblewrap",
+        False,
+        f"namespace probe exited {completed.returncode}: {detail or 'no stderr'}",
+    )
+
+
 def _linux_checks() -> tuple[DoctorCheck, ...]:
     machine = platform.machine().lower()
     native = sys.platform.startswith("linux") and machine in {"x86_64", "amd64"}
@@ -250,7 +303,7 @@ def _linux_checks() -> tuple[DoctorCheck, ...]:
             _check("landlock", False, f"probe failed: {type(exc).__name__}"),
             _check("seccomp", False, f"probe failed: {type(exc).__name__}"),
             _check("resource-limits", False, f"probe failed: {type(exc).__name__}"),
-            _check("bubblewrap", shutil.which("bwrap") is not None, "bwrap lookup"),
+            _bubblewrap_check(),
         )
     return (
         _check("linux-x86-64", native, f"platform={sys.platform}; machine={machine}"),
@@ -261,11 +314,7 @@ def _linux_checks() -> tuple[DoctorCheck, ...]:
         ),
         _check("seccomp", capabilities.network_isolation, "libseccomp syscall filter"),
         _check("resource-limits", capabilities.resource_limits, "POSIX setrlimit"),
-        _check(
-            "bubblewrap",
-            shutil.which("bwrap") is not None,
-            "bwrap executable found" if shutil.which("bwrap") else "bwrap executable unavailable",
-        ),
+        _bubblewrap_check(),
     )
 
 

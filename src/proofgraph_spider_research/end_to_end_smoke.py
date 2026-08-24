@@ -960,18 +960,30 @@ def _require_result(
     expected_factory_calls: int,
 ) -> None:
     state = journal.resume(prepared.experiment.spec.campaign_digest)
-    if (
-        result.spec != prepared.experiment.spec
-        or result.journal_state != state
-        or result.terminal.stop_reason is not ResearchStopReason.STEP_LIMIT
-        or state.completed_steps != SPIDER_CONSTRUCTOR_SMOKE_MAX_STEPS
-        or state.failed_steps != 0
-        or len(state.decisions) != SPIDER_CONSTRUCTOR_SMOKE_MAX_STEPS
-        or len(state.step_terminals) != SPIDER_CONSTRUCTOR_SMOKE_MAX_STEPS
-        or state.open_decision is not None
-        or gate.call_count != expected_factory_calls
-    ):
-        _fail("constructor smoke did not stop after one successful constructor")
+    differences: list[str] = []
+    if result.spec != prepared.experiment.spec:
+        differences.append("result-spec")
+    if result.journal_state != state:
+        differences.append("result-journal-state")
+    if result.terminal.stop_reason is not ResearchStopReason.STEP_LIMIT:
+        differences.append(f"stop-reason={result.terminal.stop_reason.value}")
+    if state.completed_steps != SPIDER_CONSTRUCTOR_SMOKE_MAX_STEPS:
+        differences.append(f"completed-steps={state.completed_steps}")
+    if state.failed_steps != 0:
+        differences.append(f"failed-steps={state.failed_steps}")
+    if len(state.decisions) != SPIDER_CONSTRUCTOR_SMOKE_MAX_STEPS:
+        differences.append(f"decisions={len(state.decisions)}")
+    if len(state.step_terminals) != SPIDER_CONSTRUCTOR_SMOKE_MAX_STEPS:
+        differences.append(f"step-terminals={len(state.step_terminals)}")
+    if state.open_decision is not None:
+        differences.append(f"open-decision={state.open_decision.ordinal}")
+    if gate.call_count != expected_factory_calls:
+        differences.append(f"factory-calls={gate.call_count}")
+    if differences:
+        _fail(
+            "constructor smoke terminal invariants differ: "
+            + ", ".join(differences)
+        )
     expected_workers = _expected_prefix_workers(prepared.experiment)
     expected_kinds = _expected_prefix_action_kinds()
     roles: list[str] = []

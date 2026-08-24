@@ -474,7 +474,7 @@ class DeterministicLeanActionTests(unittest.TestCase):
 
     def test_production_identity_binds_pinned_toolchain_tree_and_shim(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             invocation_root = root / "invocation"
             invocation_root.mkdir()
             elan = invocation_root / "elan"
@@ -504,6 +504,7 @@ class DeterministicLeanActionTests(unittest.TestCase):
             lean.chmod(0o755)
             command = end_to_end_lean.PINNED_LEAN_PRODUCTION_COMMAND
             shim_digest = sha256_digest(elan.read_bytes())
+            executor = end_to_end_lean._BoundedLeanExecutor()
 
             with (
                 patch.object(end_to_end_lean, "_PINNED_ELAN_HOME", elan_home),
@@ -520,7 +521,6 @@ class DeterministicLeanActionTests(unittest.TestCase):
                     ),
                 ),
             ):
-                executor = end_to_end_lean._BoundedLeanExecutor()
                 self.assertEqual(
                     executor._resolve_command(command),
                     (lake.as_posix(), "build", "ProofGraphSpiderUniversal"),
