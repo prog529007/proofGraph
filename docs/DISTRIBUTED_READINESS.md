@@ -1,13 +1,19 @@
 # Distributed Research Readiness
 
-Status: pre-transport contract ready as of 2026-08-23.
+Status: single-writer pre-transport contract implemented and software-gated at
+`a8ea0bb`; two bounded live research-loop campaigns remain as of 2026-08-24.
 
-ProofGraph is ready to begin implementing distributed research-node transport,
-but it does not yet provide a distributed runtime. The ready topology has one
-state-writing campaign coordinator and any number of authority-inert workers.
-Only the coordinator may hold a `ResearchJournal` or append campaign records.
+ProofGraph does not yet provide a distributed runtime, and distributed
+implementation has not started. The intended topology has one state-writing
+campaign coordinator and any number of authority-inert workers. Only the
+coordinator may hold a `ResearchJournal` or append campaign records. The
+single-writer contract for that topology is implemented and tested. Before
+work begins on the first distributed POC, both the non-pristine batch-1
+recovery rerun and the prospectively frozen, disjoint batch-2 run must complete
+without an implementation, provenance, replay, or authority-boundary defect.
+A correct mathematically inconclusive outcome may close this gate.
 
-## Ready single-writer topology
+## Implemented single-writer contract
 
 The supported boundary is:
 
@@ -101,10 +107,108 @@ goal. No shared checkout or hidden worker filesystem is needed for that
 handoff. Component identities cover the direct semantic source closure used to
 construct and check those outputs.
 
-## Future broker and transport work
+## Live campaign evidence and the remaining gate
 
-The following must be designed and tested before claiming multi-host runtime
-readiness:
+The completed campaigns provide three deliberately distinct kinds of evidence.
+They must not be described as interchangeable replications.
+
+### Cubic v1: prospective, blind-at-launch partial evidence
+
+The first Cubic 3-decomposition campaign was prospectively result-hidden at
+launch. It discovered and promoted exact decompositions for all three selected
+order-44 House of Graphs instances. It then stopped at the first Lean leaf
+because execution resolved the package default instead of the selected problem
+package. The preserved ledger is useful blind-at-launch discovery and seam
+failure evidence, but it is not a complete end-to-end run and should not be
+described as closed-book originality evidence.
+
+### Cubic v2: complete infrastructure-recovery evidence
+
+After binding execution to the selected package, the infrastructure-recovery
+rerun completed 13 steps over the same three targets. It retained one rejected
+model candidate, obtained three exact decompositions, passed all three Lean
+leaves and the Lean assembly, received a clear skeptic report, and passed the
+final audit. This is a complete exercise of the checked chain, not an
+independent or blind reproduction of v1.
+
+The terminal remains correctly authority-inert: its certification status is
+`not_certified` and its mathematical status is `not_determined`. The final
+audit's `ready_for_certification` assessment does not assert a universal claim
+and does not itself create proof authority.
+
+### Spider v1: pristine prospective inconclusive evidence
+
+The pristine graceful-spider campaign ended honestly inconclusive. Live
+exploration produced a structurally valid memo describing a near-labeling but
+no certificate. The deterministic DFS then visited its full 10,000,000-node
+allowance and returned `node_limit`, also without a certificate. No Lean leaf,
+assembly, skeptic, or final-audit action ran, and no mathematical failure or
+counterexample was claimed.
+
+That run exposed two concrete orchestration gaps. First, a leaf-local exhausted
+or failed fallback returned no actions for the whole campaign, so the two later
+leaves were never attempted. Second, the memo digest was bound into the DFS
+request, but the DFS worker did not consume the memo's mathematical content;
+the handoff was causal in provenance only. Adding remote workers would not fix
+either issue because the coordinator exposed no successor action.
+
+### Implemented finite recovery path and remaining live gate
+
+The bounded POC research-loop changes are now implemented:
+
+1. leaf-local failure no longer suppresses successor leaves, so every selected
+   leaf can be attempted absent a global campaign bound or external
+   interruption;
+2. near-labelings have an independently checked, request-, workflow-, leaf-,
+   and instance-bound hint record that guides deterministic DFS without
+   changing its completeness;
+3. an honest initial DFS node limit can trigger exactly one causal refinement
+   over the exact prior memo and typed DFS observation; before another guided
+   DFS is scheduled, any refined hint must pass its checker and have a
+   complement-normalized early-entry key--the hub label and first vertex of
+   arm 0--distinct from the earlier guidance;
+4. full assembly remains fail-closed unless every required Lean receipt
+   exists; and
+5. a zero-tool replay checker emits one explicit authority-inert root
+   inconclusive summary only after all three leaves have terminal records and
+   at least one leaf remains blocked.
+
+### Bound semantics
+
+The configured deterministic DFS node allowance is enforced inside the search
+and is a hard algorithmic cap. Its in-process wall-time and memory declarations
+are bound into the execution contract and measured or accounted in telemetry,
+but the current synchronous DFS finder is not preemptively interrupted when
+either declaration is crossed. Campaign step, failure, charged-wall-time, and
+output limits govern further scheduling at coordinator boundaries. A global
+stop can therefore occur before all leaves terminate; such a run cannot be
+described as full leaf coverage and cannot emit the root inconclusive summary
+that requires three exact leaf-terminal records.
+
+The post-change repository gate precedes the live campaigns. At commit
+`a8ea0bb`, it ran 1,775 tests in 4,403.142 seconds and reported `OK`, with two
+deliberate opt-in skips. The remaining live work is a batch-1 recovery rerun
+and fresh disjoint batch 2. Each launch must pin a clean repository commit
+containing the implementation gated at `a8ea0bb`; a documentation-only
+descendant does not change that implementation evidence. The software gate
+need only be repeated if a live finding changes code.
+
+Batch 1 starts a separate ledger over the old frozen targets. It is a
+non-pristine, post-hoc recovery rerun, not a literal resume or import of spider
+v1. It counts as live causal-handoff evidence only if its retained action graph
+actually traverses the exact causal branch. Batch 2 is the prospective,
+disjoint test. A terminal alone is not the acceptance criterion: local route
+failure must not suppress later leaves; causal inputs and refined guidance must
+remain exactly bound; retained replay and UI inspection must agree with the
+ledger; and every result must remain authority-inert. Honest mathematical
+inconclusiveness is acceptable. Only after both runs behave correctly should
+work start on the distributed POC below.
+
+## First fenced-coordinator distributed POC after the gate closes
+
+The next milestone is a research POC, not a production service. It should
+preserve the implemented evidence boundary while adding only what the first
+multi-VM experiment needs:
 
 - a durable broker or queue with atomic claim, lease, heartbeat, expiry,
   redelivery, and dead-letter semantics;
@@ -114,21 +218,32 @@ readiness:
   checker digest, transport encryption, and replay protection;
 - a remote CAS protocol or immutable blob distribution layer with digest and
   size verification before execution;
-- bounded message sizes, admission control, rate limiting, backpressure, and
-  per-tenant resource accounting;
-- version negotiation for canonical profiles and a migration policy that never
-  reinterprets an existing digest under another schema;
-- coordinator crash recovery and an explicit leader/fencing design if more
-  than one coordinator process can exist;
 - operational telemetry for queue age, lease loss, duplicate delivery,
   completion rejection, and identity mismatch; and
-- fault-injection tests covering process death at every publish, claim,
-  completion, CAS-write, derivation, and journal-append boundary.
+- focused fault-injection tests at the publish, claim, completion, CAS-write,
+  derivation, and journal-append boundaries needed to trust the first
+  experiment.
 
 The first distributed implementation should retain one fenced coordinator and
 move only authority-inert execution across the transport. Multi-writer journals,
 coordinator failover, and transport-level mathematical authority are separate
-design problems and are not implied by this readiness milestone.
+design problems and are not implied by the pre-transport contract.
+
+## Later production hardening
+
+The first multi-VM experiment should not be blocked on multi-tenant or
+high-availability infrastructure. Before presenting ProofGraph as a production
+distributed service, later milestones should add:
+
+- bounded message admission, rate limiting, backpressure, and per-tenant
+  resource accounting;
+- generalized version negotiation and a migration policy that never
+  reinterprets an existing digest under another schema;
+- coordinator crash failover and an explicit leader-election/fencing design if
+  more than one coordinator process can exist;
+- multi-writer journal design, if it is ever justified;
+- public contributor-service authorization and abuse controls; and
+- production operations, availability, and broader fault-injection coverage.
 
 ## Verification evidence
 
@@ -149,12 +264,14 @@ Focused regression coverage exercises:
 - rejection of completion attempts that alias coordinator construction blobs;
 - source-archive transport between distinct worker/coordinator stores; and
 - plan-bound reconstruction of long-running deterministic DFS work, including
-  its separate wall-time budget.
+  its hard node limit and separately declared/accounted wall-time budget.
 
 The focused distributed/campaign suite and the core journal/Cubic integration
-suite pass with these invariants. The repository-wide default gate is also
-green: it ran 1,746 tests in 4,318.922 seconds, with 1,744 passes and two
-deliberate opt-in skips. The skipped checks are the exact mutable-host CaDiCaL
-toolchain snapshot and the full offline CaDiCaL rebuild; both remain available
-explicitly, and the exact-host verifier remains fail-closed when the recorded
-snapshot differs from the current VM.
+suite pass with these invariants. At commit `a8ea0bb`, the repository-wide
+default gate ran 1,775 tests in 4,403.142 seconds and reported `OK`, with two
+deliberate opt-in checks skipped. The skipped checks are the exact
+mutable-host CaDiCaL toolchain snapshot and the full offline CaDiCaL rebuild;
+both remain available explicitly, and the exact-host verifier remains
+fail-closed when the recorded snapshot differs from the current VM. This green
+software gate supports the contract claims above; it does not erase the live
+spider causal-handoff gate.
