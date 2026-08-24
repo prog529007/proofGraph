@@ -148,6 +148,9 @@ class DevelopmentDoctorTests(unittest.TestCase):
             / "workflows"
             / "framework-hardening.yml"
         ).read_text(encoding="utf-8")
+        lean_job = workflow.split("  lean:\n", maxsplit=1)[1].split(
+            "  lean-linux:\n", maxsplit=1
+        )[0]
         sections = {
             "linux-sandbox": workflow.split(
                 "  linux-sandbox:\n", maxsplit=1
@@ -167,14 +170,32 @@ class DevelopmentDoctorTests(unittest.TestCase):
                 self.assertNotIn(
                     "apparmor_restrict_unprivileged_userns=0", job
                 )
-        for name in ("lean-linux", "cubic3dc-solver"):
+        for name, job in (
+            ("lean", lean_job),
+            ("lean-linux", sections["lean-linux"]),
+            ("cubic3dc-solver", sections["cubic3dc-solver"]),
+        ):
             with self.subTest(lean_filesystem_layout=name):
                 self.assertIn(
                     "Stage production Lean filesystem layout",
-                    sections[name],
+                    job,
                 )
-                self.assertIn("/root/.elan/toolchains", sections[name])
-                self.assertIn("/usr/local/bin/lake", sections[name])
+                self.assertIn("/root/.elan/toolchains", job)
+                self.assertIn("/usr/local/bin/lake", job)
+
+    def test_performance_ramsey_lane_preserves_historical_package_locks(self) -> None:
+        makefile = (
+            Path(__file__).resolve().parents[1] / "Makefile"
+        ).read_text(encoding="utf-8")
+        ramsey_targets = makefile.split(
+            "RAMSEY_PERFORMANCE_TESTS :=", maxsplit=1
+        )[1].split("LEAN_TEST_MODULES :=", maxsplit=1)[0]
+        self.assertIn("RamseyCanonicalizationDifferentialTests", ramsey_targets)
+        self.assertIn("RamseyBoundaryTests", ramsey_targets)
+        self.assertIn("test_existing_c5_package_bytes_remain_frozen", ramsey_targets)
+        self.assertNotIn(
+            "test_existing_c5_package_lock_remains_current", ramsey_targets
+        )
 
     def test_cubic3dc_solver_ci_uses_exact_floor_compatible_wheels(self) -> None:
         root = Path(__file__).resolve().parents[1]

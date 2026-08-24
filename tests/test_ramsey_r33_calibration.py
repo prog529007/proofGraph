@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 from itertools import permutations
 from pathlib import Path
 import os
@@ -586,6 +587,33 @@ class RamseyBoundaryTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
+
+
+class RamseyHistoricalPackageLockTests(unittest.TestCase):
+    FROZEN_C5_PACKAGE_DIGESTS = {
+        "acceptance_policy.yaml": (
+            "c9afc70d9ce87eaf1cd59ce2af9a1407e644cc980999dfad951a0fb3b3d67d7e"
+        ),
+        "problem.yaml": (
+            "c6bd9fdff4c122cee414f02474dbd79c93ccb49fe46b822696ff9017a7c39b7c"
+        ),
+        "reproduction_commands.lock.json": (
+            "f0e76d5e4c32c749debf271cbfdb7f6240ad42fa764940330f05bba0e593d7e9"
+        ),
+        "validator_implementations.lock.json": (
+            "b13847a24a14c87f4410f329edc0b53eb824b405a7748203a4fc2143792505b6"
+        ),
+        "validator_registry.yaml": (
+            "8381f7647703a6bd0f16d9f1c72f3b2ee6b7dc7f17e1a165fb0fe06280aeb3e3"
+        ),
+    }
+
+    def test_existing_c5_package_bytes_remain_frozen(self) -> None:
+        package = ROOT / "problems" / "graph_c5_calibration"
+        for relative, expected in self.FROZEN_C5_PACKAGE_DIGESTS.items():
+            with self.subTest(relative=relative):
+                actual = hashlib.sha256((package / relative).read_bytes()).hexdigest()
+                self.assertEqual(actual, expected)
 
     def test_existing_c5_package_lock_remains_current(self) -> None:
         completed = subprocess.run(

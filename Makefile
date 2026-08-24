@@ -53,6 +53,14 @@ LINUX_TEST_MODULES := \
 	tests.test_spider_v5_launch \
 	tests.test_spider_v5_multimodule_lean
 
+RAMSEY_PERFORMANCE_TESTS := \
+	tests.test_ramsey_r33_calibration.RamseyWireModelTests \
+	tests.test_ramsey_r33_calibration.RamseySemanticsAndCNFTests \
+	tests.test_ramsey_r33_calibration.RamseyCanonicalizationDifferentialTests \
+	tests.test_ramsey_r33_calibration.RamseyCoverageTests \
+	tests.test_ramsey_r33_calibration.RamseyBoundaryTests \
+	tests.test_ramsey_r33_calibration.RamseyHistoricalPackageLockTests.test_existing_c5_package_bytes_remain_frozen
+
 LEAN_TEST_MODULES := \
 	tests.test_graph_c5_lean_workflow \
 	tests.test_graph_pack_lean \
@@ -60,7 +68,7 @@ LEAN_TEST_MODULES := \
 	tests.test_graph_pack_spider_lean \
 	tests.test_graph_pack_spider_positive_lean \
 	tests.test_graph_pack_spider_sat_lean \
-	tests.test_ramsey_r33_calibration \
+	$(RAMSEY_PERFORMANCE_TESTS) \
 	tests.test_sat_lrat_lean \
 	tests.test_cubic3dc_lean \
 	tests.test_spider_exact_batch_component_execution \

@@ -20,7 +20,9 @@ passing test:
   `PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER`; CI resolves the runner's compiler to
   its final non-symlink path. The compiler must be owned by the current user or
   root and must not be group- or world-writable. That exact executable and its
-  bytes remain bound into each launcher manifest.
+  bytes remain bound into each launcher manifest. CI also stages the exact
+  production `/root/.elan` toolchain tree and `/usr/local/bin` Elan shims before
+  running components whose identities require that reviewed filesystem layout.
 - `make check-lean-linux` exercises launch construction that jointly requires
   the pinned Lean toolchain and an operational Linux/Bubblewrap sandbox.
 - `make check-cubic3dc-solver` requires both the Linux sandbox and pinned Lean
@@ -44,6 +46,14 @@ The GitHub workflow runs portable, Chromium, Linux-isolation, pinned-Lean,
 combined Lean/Linux, and Cubic3DC-solver jobs separately. The doctor exits
 nonzero when a requested profile is missing; it does not silently downgrade a
 required lane to skipped tests.
+
+The performance branch's pinned-Lean lane runs all Ramsey wire, semantic, CNF,
+canonicalization-differential, coverage, and boundary tests. It deliberately
+does not run the historical C5 "lock remains current" assertion: performance
+successors rotate the inputs used by a fresh lock, while branch policy forbids
+rewriting that approved historical package. CI instead pins and checks the five
+historical package files byte-for-byte. The current-generator assertion remains
+discoverable for explicit historical-baseline checks.
 
 Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor. The CI
 lane installs Ubuntu's signed `apparmor-profiles` package and loads its
