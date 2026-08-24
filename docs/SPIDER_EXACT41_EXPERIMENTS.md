@@ -408,7 +408,9 @@ completion, checks quarantine and ordinary-CAS materialization, and proves the
 successor Lean action resolves the source. This deterministic post-campaign fix
 changes coordinator-derivation identity but does not alter persisted replay of
 the terminal live results. Reproducing the old derivation remains pinned to
-`e12d8b6`, and old open work could only be completed with that identity.
+`e12d8b6`, and old open work could only be completed with that identity. The
+post-repair checkpoint `c4c94b6` passed the full repository gate: 1,776 tests
+in 4,394.719 seconds, `OK`, with two deliberate opt-in skips.
 
 The `Prepared locator` and `Terminal-summary body` digests above hash the
 canonical JSON body, excluding the files' single trailing newline.

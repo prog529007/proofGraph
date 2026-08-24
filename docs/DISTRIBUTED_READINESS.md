@@ -3,8 +3,10 @@
 Status: the single-writer pre-transport contract and finite causal research
 loop are implemented. The two-run live gate closed successfully on 2026-08-24.
 Focused native-solver and remote source-handoff repairs prompted by the live
-evidence and pre-transport review are undergoing the required post-change
-repository gate before the first distributed POC starts.
+evidence and pre-transport review passed the required post-change repository
+gate at `c4c94b6`: 1,776 tests in 4,394.719 seconds, `OK`, with two deliberate
+opt-in skips. ProofGraph is ready to start--but has not yet implemented--the
+first distributed POC.
 
 ProofGraph does not yet provide a distributed runtime, and distributed
 implementation has not started. The intended topology has one state-writing
@@ -299,15 +301,16 @@ pre-promote untrusted bytes or reorder coordinator persistence.
 
 The pre-campaign implementation at `a8ea0bb` passed 1,775 default tests in
 4,403.142 seconds with two deliberate opt-in skips. Both live campaigns pinned
-the clean descendant `e12d8b6`. Because the native-runtime and remote-handoff
-findings changed code and therefore the adapter's coordinator-derivation
-identity, the repository-wide default gate is being repeated. The terminal
-live ledgers remain readable and replayable as persisted history under current
-code; reproducing their old derivation is pinned to `e12d8b6`, and any old open
-decision could only be completed under that identity. These two ledgers have no
-open decision. No third live campaign is required: the two fixes concern an
-exact no-model boundary capability and the deterministically exercised
-completion-acceptance seam, not stochastic research behavior.
+the clean descendant `e12d8b6`. The native-runtime and remote-handoff findings
+changed code and therefore the adapter's coordinator-derivation identity; the
+post-repair checkpoint `c4c94b6` passed 1,776 default tests in 4,394.719 seconds
+with the same two deliberate opt-in skips. The terminal live ledgers remain
+readable and replayable as persisted history under current code; reproducing
+their old derivation is pinned to `e12d8b6`, and any old open decision could
+only be completed under that identity. These two ledgers have no open decision.
+No third live campaign is required: the two fixes concern an exact no-model
+boundary capability and the deterministically exercised completion-acceptance
+seam, not stochastic research behavior.
 
 ## First fenced-coordinator distributed POC
 
@@ -429,12 +432,11 @@ Focused regression coverage exercises:
 The current adapter, distinct-store transport, campaign/distributed-contract,
 native-sandbox, and UI focused groups ran 61 tests and passed. An independent
 overlapping distributed/journal/adapter gate ran 37 tests and also passed. At
-the historical pre-campaign commit `a8ea0bb`, the repository-wide default gate
-ran 1,775 tests in 4,403.142 seconds and reported `OK`, with two deliberate
-opt-in checks skipped. That historical result does not gate the later repairs;
-the post-repair repository-wide run is still pending. The skipped checks are the exact
-mutable-host CaDiCaL toolchain snapshot and the full offline CaDiCaL rebuild;
-both remain available explicitly, and the exact-host verifier remains
-fail-closed when the recorded snapshot differs from the current VM. The live
-spider gate was separate and is closed by the independently audited batch-1
-and batch-2 campaigns recorded here.
+post-repair commit `c4c94b6`, the repository-wide default gate ran 1,776 tests
+in 4,394.719 seconds and reported `OK`, with two deliberate opt-in checks
+skipped. The skipped checks are the exact mutable-host CaDiCaL toolchain
+snapshot and the full offline CaDiCaL rebuild; both remain available
+explicitly, and the exact-host verifier remains fail-closed when the recorded
+snapshot differs from the current VM. The live spider gate was separate and is
+closed by the independently audited batch-1 and batch-2 campaigns recorded
+here.

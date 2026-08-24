@@ -4,11 +4,14 @@ Research date (ProofAtlas public surface): 2026-08-24
 
 ProofGraph live-campaign checkpoint: `e12d8b6` (2026-08-24)
 
+ProofGraph post-repair software checkpoint: `c4c94b6` (2026-08-24)
+
 The reported public counts were rechecked unchanged on 2026-08-24.
 
 Two deterministic post-campaign repairs--the native solver runtime closure and
-distinct-store source-handoff acceptance--are awaiting their new full-suite
-checkpoint before distributed implementation begins.
+distinct-store source-handoff acceptance--passed the repeated repository-wide
+gate at the post-repair checkpoint: 1,776 tests in 4,394.719 seconds, `OK`, with
+two deliberate opt-in skips.
 
 Status: product and architecture comparison based on ProofAtlas's public site,
 downloadable evidence records, one external primary corroboration, and the
@@ -40,12 +43,12 @@ non-pristine batch-1 recovery traversed causal refinements on two leaves and
 found one exact labeling that passed its independent checker and Lean leaf.
 The prospectively frozen, disjoint batch 2 traversed the full two-search causal
 path on all three leaves and ended honestly inconclusive. Independent replay,
-mathematical, storage, and authority audits passed. After the two focused
-post-campaign repairs pass the repeated repository-wide gate, the recommended
-course is to build the first fenced-coordinator distributed POC, then test
-narrow read-only interoperability. Longer term, ProofGraph should borrow
-ProofAtlas's public dossier and discovery strengths without weakening
-ProofGraph's execution and authority model.
+mathematical, storage, and authority audits passed. The two focused
+post-campaign repairs also passed the repeated repository-wide gate. The
+recommended course is now to build the first fenced-coordinator distributed
+POC, then test narrow read-only interoperability. Longer term, ProofGraph
+should borrow ProofAtlas's public dossier and discovery strengths without
+weakening ProofGraph's execution and authority model.
 
 ## What ProofAtlas publicly presents
 
@@ -258,10 +261,9 @@ The current repository implementation demonstrates:
   produce checked candidate/Lean/skeptic/audit chains while remaining
   `not_certified`.
 
-The evidence checkpoint is concrete. At commit `a8ea0bb`, the causal-handoff
-implementation's default gate ran 1,775 tests in 4,403.142 seconds and reported
-`OK`, with two deliberate opt-in skips. The prospectively result-hidden Cubic
-v1 campaign
+The evidence checkpoint is concrete. At post-repair commit `c4c94b6`, the
+default gate ran 1,776 tests in 4,394.719 seconds and reported `OK`, with two
+deliberate opt-in skips. The prospectively result-hidden Cubic v1 campaign
 discovered and promoted all three selected exact decompositions, then stopped
 at its first Lean leaf because execution selected the package default; it is
 blind-at-launch partial evidence, not a complete run. Cubic v2, explicitly an
@@ -412,8 +414,8 @@ searches across the two runs, the batch-1 candidate and Lean receipt, CAS
 integrity, and authority-inert root terminalization. The detailed evidence is recorded
 in [`SPIDER_EXACT41_EXPERIMENTS.md`](SPIDER_EXACT41_EXPERIMENTS.md).
 
-Once the post-repair full gate is green, the first distributed milestone should
-be the smallest sound multi-VM POC: keep one coordinator with a durable,
+With the post-repair full gate green, the first distributed milestone should be
+the smallest sound multi-VM POC: keep one coordinator with a durable,
 monotonically advancing epoch/lease fence and move only authority-inert
 worker/checker execution across a durable transport. Add and enforce its active
 fencing token at publication, completion acceptance, and journal append so a
@@ -502,9 +504,9 @@ public API.
 
 ## Strategic decision
 
-Proceed with the first fenced-coordinator distributed POC after the focused
-post-campaign repairs receive a green repository-wide checkpoint, without a
-ProofAtlas-driven pivot. The batch-1 post-hoc recovery and prospectively
+Proceed with the first fenced-coordinator distributed POC without a
+ProofAtlas-driven pivot. The focused post-campaign repairs have a green
+repository-wide checkpoint. The batch-1 post-hoc recovery and prospectively
 disjoint batch-2 *live* gate is closed, with batch 1 retained explicitly as
 non-pristine recovery evidence rather than a literal continuation or a second
 pristine attempt. Pursue a complementary architecture:
