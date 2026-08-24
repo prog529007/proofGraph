@@ -543,6 +543,11 @@ class DeterministicLeanActionTests(unittest.TestCase):
             with (
                 patch.object(end_to_end_lean, "_PINNED_ELAN_HOME", elan_home),
                 patch.object(
+                    end_to_end_lean,
+                    "_BoundedLeanExecutor",
+                    return_value=executor,
+                ),
+                patch.object(
                     end_to_end_lean.shutil,
                     "which",
                     return_value=str(shim),
