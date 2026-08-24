@@ -21,6 +21,11 @@ passing test:
   its final non-symlink path. The compiler must be owned by the current user or
   root and must not be group- or world-writable. That exact executable and its
   bytes remain bound into each launcher manifest.
+- `make check-lean-linux` exercises launch construction that jointly requires
+  the pinned Lean toolchain and an operational Linux/Bubblewrap sandbox.
+- `make check-cubic3dc-solver` requires both the Linux sandbox and pinned Lean
+  profiles, then exercises the optional deterministic Cubic3DC finder and its
+  research/Lean integration with the exact NumPy and SciPy dependency pins.
 
 Install the optional browser lane with:
 
@@ -29,9 +34,16 @@ python3 -m pip install -e '.[browser-tests]'
 python3 -m playwright install chromium
 ```
 
-The GitHub workflow runs portable, Chromium, Linux-isolation, and pinned-Lean
-jobs separately. The doctor exits nonzero when a requested profile is missing;
-it does not silently downgrade a required lane to skipped tests.
+Install the optional Cubic3DC solver lane with:
+
+```sh
+python3 -m pip install -e '.[cubic3dc-solver]'
+```
+
+The GitHub workflow runs portable, Chromium, Linux-isolation, pinned-Lean,
+combined Lean/Linux, and Cubic3DC-solver jobs separately. The doctor exits
+nonzero when a requested profile is missing; it does not silently downgrade a
+required lane to skipped tests.
 
 Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor. The CI
 lane installs Ubuntu's signed `apparmor-profiles` package and loads its

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 from unittest.mock import patch
 import tempfile
+import tomllib
 import unittest
 
 from tools.proofgraph_doctor import (
@@ -147,13 +148,43 @@ class DevelopmentDoctorTests(unittest.TestCase):
             / "workflows"
             / "framework-hardening.yml"
         ).read_text(encoding="utf-8")
-        linux_job = workflow.split("  linux-sandbox:\n", maxsplit=1)[1].split(
-            "  lean:\n", maxsplit=1
-        )[0]
-        self.assertIn("apparmor-profiles", linux_job)
-        self.assertIn("bwrap-userns-restrict", linux_job)
-        self.assertIn("apparmor_parser --replace", linux_job)
-        self.assertNotIn("apparmor_restrict_unprivileged_userns=0", linux_job)
+        sections = {
+            "linux-sandbox": workflow.split(
+                "  linux-sandbox:\n", maxsplit=1
+            )[1].split("  lean:\n", maxsplit=1)[0],
+            "lean-linux": workflow.split(
+                "  lean-linux:\n", maxsplit=1
+            )[1].split("  cubic3dc-solver:\n", maxsplit=1)[0],
+            "cubic3dc-solver": workflow.split(
+                "  cubic3dc-solver:\n", maxsplit=1
+            )[1],
+        }
+        for name, job in sections.items():
+            with self.subTest(job=name):
+                self.assertIn("apparmor-profiles", job)
+                self.assertIn("bwrap-userns-restrict", job)
+                self.assertIn("apparmor_parser --replace", job)
+                self.assertNotIn(
+                    "apparmor_restrict_unprivileged_userns=0", job
+                )
+
+    def test_cubic3dc_solver_ci_uses_exact_floor_compatible_wheels(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        project = tomllib.loads(
+            (root / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            project["project"]["optional-dependencies"]["cubic3dc-solver"],
+            ["numpy==2.4.4", "scipy==1.17.1"],
+        )
+        workflow = (
+            root / ".github" / "workflows" / "framework-hardening.yml"
+        ).read_text(encoding="utf-8")
+        solver_job = workflow.split(
+            "  cubic3dc-solver:\n", maxsplit=1
+        )[1]
+        self.assertIn("--only-binary=:all:", solver_job)
+        self.assertIn("make check-cubic3dc-solver", solver_job)
 
 
 if __name__ == "__main__":

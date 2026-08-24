@@ -296,15 +296,22 @@ def cubic3dc_finder_implementation_identity(
 class VerifiedLazyCubic3DCFinder:
     """Load the optional solver only when its exact fallback route executes."""
 
-    def __init__(self, implementation_identity_digest: str) -> None:
+    def __init__(
+        self,
+        implementation_identity_digest: str,
+        problem_package: object | None = None,
+    ) -> None:
         if (
             _digest(
                 implementation_identity_digest,
                 label="cubic 3DC lazy finder implementation",
             )
-            != _FINDER_IMPLEMENTATION_IDENTITY
+            != cubic3dc_finder_implementation_identity(problem_package)
         ):
-            _fail("cubic 3DC lazy finder identity differs from its source closure")
+            _fail(
+                "cubic 3DC lazy finder identity differs from its source closure "
+                "or problem package"
+            )
 
     def __call__(
         self,

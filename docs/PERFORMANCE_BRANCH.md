@@ -104,13 +104,13 @@ before fallback execution and must be prepared again under the current source
 closure.
 
 The finder identity deliberately remains a source-closure identity: it does
-not yet bind Python, NumPy, SciPy, or HiGHS versions, and the project currently
-declares no solver extra.  Planning, observation, and promotion are therefore
-dependency-free, while executing the optional fallback requires those packages
-to be installed out of band.  Solver output remains an untrusted candidate and
-must pass both exact semantic checkers, so this reproducibility limitation does
-not grant proof authority.  A distributed execution protocol should add a
-versioned, toolchain-bound finder descriptor before remote fallback workers are
+not yet bind Python, NumPy, SciPy, or HiGHS versions.  Planning, observation,
+and promotion remain dependency-free; the optional `cubic3dc-solver` extra
+provides the exact NumPy and SciPy versions exercised by CI for fallback
+execution.  Solver output remains an untrusted candidate and must pass both
+exact semantic checkers, so this reproducibility limitation does not grant
+proof authority.  A distributed execution protocol should add a versioned,
+toolchain-bound finder descriptor before remote fallback workers are
 interchangeable.
 
 ## Measured results

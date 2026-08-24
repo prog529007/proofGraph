@@ -408,7 +408,10 @@ def _execution_stack(
     # import them; the callable verifies its bound source when first invoked.
     fallback_worker = Cubic3DCCertificateFallbackWorker(
         store,
-        VerifiedLazyCubic3DCFinder(plan.finder_implementation_digest),
+        VerifiedLazyCubic3DCFinder(
+            plan.finder_implementation_digest,
+            package,
+        ),
         plan.finder_implementation_digest,
         package,
     )

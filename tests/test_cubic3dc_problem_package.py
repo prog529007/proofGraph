@@ -184,7 +184,7 @@ class Cubic3DCProblemPackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="proofgraph-cubic3dc-package-"
         ) as temporary:
-            repository = Path(temporary)
+            repository = Path(temporary).resolve(strict=True)
             package_root = repository / "problems" / "candidate"
             package_root.mkdir(parents=True)
             manifest_path = package_root / "instances.json"
@@ -221,7 +221,7 @@ class Cubic3DCProblemPackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="proofgraph-cubic3dc-confinement-"
         ) as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             repository = root / "repository"
             package_root = repository / "problems" / "candidate"
             package_root.mkdir(parents=True)

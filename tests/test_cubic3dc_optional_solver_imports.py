@@ -17,6 +17,7 @@ from proofgraph_cubic3dc_research.adapter import (
     VerifiedLazyCubic3DCFinder,
     cubic3dc_finder_implementation_identity,
 )
+from proofgraph_cubic3dc_research.problem import load_cubic3dc_problem_package
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +43,20 @@ class Cubic3DCOptionalSolverImportTests(unittest.TestCase):
                 "identity differs from its source closure",
             ):
                 VerifiedLazyCubic3DCFinder(identity)
+
+    def test_lazy_finder_identity_binds_the_problem_package(self) -> None:
+        alternate = load_cubic3dc_problem_package(
+            ROOT,
+            "problems/hoffmann_ostenhof_3dc_exact44_batch3",
+        )
+        alternate_identity = cubic3dc_finder_implementation_identity(alternate)
+        self.assertNotEqual(alternate_identity, FINDER_IMPLEMENTATION_IDENTITY)
+        VerifiedLazyCubic3DCFinder(alternate_identity, alternate)
+        with self.assertRaisesRegex(
+            Cubic3DCCampaignAdapterError,
+            "identity differs from its source closure",
+        ):
+            VerifiedLazyCubic3DCFinder(FINDER_IMPLEMENTATION_IDENTITY, alternate)
 
     def test_observation_and_planning_import_without_numpy_or_scipy(self) -> None:
         script = f"""
