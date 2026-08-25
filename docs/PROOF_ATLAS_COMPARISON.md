@@ -1,10 +1,11 @@
 # ProofAtlas and ProofGraph
 
-Research date: 2026-08-23
+Research date: 2026-08-23. ProofGraph implementation status updated 2026-08-25.
 
 Status: product and architecture comparison based on ProofAtlas's public site,
 downloadable evidence records, one external primary corroboration, and the
-current ProofGraph repository. Statements about ProofAtlas's private backend
+ProofGraph repository at that checkpoint, with the later experimental local
+broker status called out below. Statements about ProofAtlas's private backend
 are deliberately avoided: where the public material is silent, this report
 says "not publicly documented or demonstrated," not "does not exist."
 
@@ -241,12 +242,13 @@ The current repository implementation demonstrates:
 Its limitations are material: it is a development version; its strongest
 authoritative demonstrations remain calibrations; provenance, correction and
 retraction, referee-ready export, and the public discovery layer remain
-incomplete; the sandbox is Linux-specific; and distributed execution is the
-next boundary rather than a finished feature. Focused pre-transport tests and
-the repository-wide default gate pass; the planned fresh campaigns are still
-pending at this report checkpoint. Even after those campaigns complete, a
-durable broker, leases and redelivery, remote CAS transport, authentication,
-replay protection, and multi-host operations will remain unimplemented.
+incomplete; the locked sandbox is Linux-specific; and distributed execution is
+not a finished feature. Since the comparison checkpoint, the experimental
+performance branch has added a local SQLite emulator for durable leases,
+redelivery, quarantine, and post-acceptance acknowledgement. It is design and
+crash-recovery evidence, not a production or multi-host service. Remote CAS
+transport, authentication, replay protection, coordinator fencing, and
+multi-host operations remain unimplemented.
 
 ## Direct comparison
 
@@ -262,9 +264,9 @@ replay protection, and multi-host operations will remain unimplemented.
 | Isolation | Not publicly documented | Executor, source boundary, output caps, resource/network policy, sandbox receipts |
 | Breadth | Broad: 198 public workspaces | Narrow: finite/computational graph-theory rehearsals |
 | Public UX | Searchable public site, visual explanation, source browser | Local technical read-only observer/UI |
-| Collaboration | Prepared handoffs visible; claiming/submission/agent controls unavailable | Local executable workers and a canonical remote-work contract; distributed contributor service not yet built |
+| Collaboration | Prepared handoffs visible; claiming/submission/agent controls unavailable | Local executable workers, a canonical remote-work contract, and an experimental single-host durable-broker emulator; distributed contributor service not yet built |
 | Publication | Papers, citations, JSON-LD, rights, credits, reviews, versioning | Typed evidence exists; public/referee release layer incomplete |
-| Distribution | No public execution protocol demonstrated | Single-writer work-order/completion contract and local exchange implemented and tested; fresh campaigns remain before the distributed milestone, while broker, transport, remote CAS, and authentication are not yet implemented |
+| Distribution | No public execution protocol demonstrated | Single-writer work-order/completion contract plus an experimental local SQLite lease/redelivery/acknowledgement emulator; production broker, network transport, remote CAS, authentication, and coordinator fencing are not implemented |
 
 ## Features worth distinguishing
 

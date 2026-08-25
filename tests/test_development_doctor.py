@@ -14,11 +14,10 @@ from tools.proofgraph_doctor import (
     LEAN_ROLE_RUNTIME_COMPILER_ENV,
     SUPPORTED_PROFILES,
     _PROFILE_CHECKS,
-    _authenticated_verifier_appliance_bridge_check,
     _bubblewrap_check,
     _linux_checks,
     _linux_execution_mode_check,
-    _mac_checks,
+    _darwin_checks,
     _lean_role_runtime_compiler_check,
     _production_lean_layout_check,
     build_report,
@@ -45,26 +44,23 @@ class DevelopmentDoctorTests(unittest.TestCase):
         self.assertTrue(required)
         self.assertTrue(all(item["available"] for item in required))
 
-    def test_new_host_profiles_have_closed_explicit_requirements(self) -> None:
-        self.assertIn("mac-controller", SUPPORTED_PROFILES)
-        self.assertIn("linux-verifier-appliance", SUPPORTED_PROFILES)
-        self.assertIn("mac-production-host", SUPPORTED_PROFILES)
+    def test_platform_profiles_have_closed_explicit_requirements(self) -> None:
+        self.assertIn("darwin-portable", SUPPORTED_PROFILES)
+        self.assertIn("linux-x86-64-verifier-runtime", SUPPORTED_PROFILES)
         self.assertIn(
-            "native-verifier-disabled",
-            _PROFILE_CHECKS["mac-controller"],
+            "native-darwin-process",
+            _PROFILE_CHECKS["darwin-portable"],
         )
         self.assertIn(
             "production-lean-layout",
-            _PROFILE_CHECKS["linux-verifier-appliance"],
+            _PROFILE_CHECKS["linux-x86-64-verifier-runtime"],
         )
         self.assertIn(
-            "appliance-runtime-prerequisites",
-            _PROFILE_CHECKS["linux-verifier-appliance"],
+            "linux-verifier-runtime-prerequisites",
+            _PROFILE_CHECKS["linux-x86-64-verifier-runtime"],
         )
-        self.assertIn(
-            "authenticated-verifier-appliance-bridge",
-            _PROFILE_CHECKS["mac-production-host"],
-        )
+        self.assertNotIn("mac-controller", SUPPORTED_PROFILES)
+        self.assertNotIn("mac-production-host", SUPPORTED_PROFILES)
 
     def test_darwin_x86_refuses_before_linux_sandbox_probes(self) -> None:
         with (
@@ -90,7 +86,7 @@ class DevelopmentDoctorTests(unittest.TestCase):
         sandbox_probe.assert_not_called()
         bubblewrap_probe.assert_not_called()
 
-    def test_mac_controller_accepts_native_arm_intel_and_rejects_rosetta(
+    def test_darwin_portable_accepts_native_arm_intel_and_rejects_rosetta(
         self,
     ) -> None:
         with (
@@ -103,10 +99,10 @@ class DevelopmentDoctorTests(unittest.TestCase):
                 side_effect=AssertionError("native arm64 needs no translation probe"),
             ),
         ):
-            arm = {item.name: item for item in _mac_checks()}
+            arm = {item.name: item for item in _darwin_checks()}
         self.assertTrue(arm["darwin-host"].available)
-        self.assertTrue(arm["native-mac-process"].available)
-        self.assertTrue(arm["native-verifier-disabled"].available)
+        self.assertTrue(arm["native-darwin-process"].available)
+        self.assertNotIn("native-verifier-disabled", arm)
 
         with (
             patch.object(proofgraph_doctor.sys, "platform", "darwin"),
@@ -114,9 +110,9 @@ class DevelopmentDoctorTests(unittest.TestCase):
             patch.object(proofgraph_doctor.platform, "machine", return_value="x86_64"),
             patch.object(proofgraph_doctor, "_darwin_sysctl_int", return_value=0),
         ):
-            intel = {item.name: item for item in _mac_checks()}
-        self.assertTrue(intel["native-mac-process"].available)
-        self.assertIn("Intel", intel["native-mac-process"].detail)
+            intel = {item.name: item for item in _darwin_checks()}
+        self.assertTrue(intel["native-darwin-process"].available)
+        self.assertIn("Intel", intel["native-darwin-process"].detail)
 
         def native_intel(name: str) -> int | None:
             return 0 if name == "hw.optional.arm64" else None
@@ -132,10 +128,10 @@ class DevelopmentDoctorTests(unittest.TestCase):
             ),
         ):
             intel_without_translation_key = {
-                item.name: item for item in _mac_checks()
+                item.name: item for item in _darwin_checks()
             }
         self.assertTrue(
-            intel_without_translation_key["native-mac-process"].available
+            intel_without_translation_key["native-darwin-process"].available
         )
 
         def translated(name: str) -> int:
@@ -151,9 +147,9 @@ class DevelopmentDoctorTests(unittest.TestCase):
                 side_effect=translated,
             ),
         ):
-            rosetta = {item.name: item for item in _mac_checks()}
-        self.assertFalse(rosetta["native-mac-process"].available)
-        self.assertIn("Rosetta", rosetta["native-mac-process"].detail)
+            rosetta = {item.name: item for item in _darwin_checks()}
+        self.assertFalse(rosetta["native-darwin-process"].available)
+        self.assertIn("Rosetta", rosetta["native-darwin-process"].detail)
 
     def test_linux_execution_mode_rejects_qemu_user_masquerade(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-doctor-proc-") as raw:
@@ -254,20 +250,14 @@ class DevelopmentDoctorTests(unittest.TestCase):
         self.assertTrue(available.available, available)
         self.assertFalse(rejected.available)
 
-    def test_mac_production_host_has_no_unauthenticated_escape_hatch(self) -> None:
-        bridge = _authenticated_verifier_appliance_bridge_check()
-        self.assertFalse(bridge.available)
-        self.assertIn("no authenticated", bridge.detail)
-        self.assertFalse(build_report(("mac-production-host",))["ok"])
-
-    def test_mac_controller_ci_covers_both_native_architectures_and_contracts(
+    def test_darwin_ci_covers_both_native_architectures_and_contracts(
         self,
     ) -> None:
         root = Path(__file__).resolve().parents[1]
         workflow = (
             root / ".github" / "workflows" / "framework-hardening.yml"
         ).read_text(encoding="utf-8")
-        mac_job = workflow.split("  mac-controller:\n", maxsplit=1)[1].split(
+        mac_job = workflow.split("  darwin:\n", maxsplit=1)[1].split(
             "  browser:\n",
             maxsplit=1,
         )[0]
@@ -284,17 +274,20 @@ class DevelopmentDoctorTests(unittest.TestCase):
             mac_job,
         )
         self.assertIn("make check-portable", mac_job)
-        self.assertIn("make check-mac-controller", mac_job)
+        self.assertIn("make check-darwin-portable", mac_job)
+        self.assertIn("make check-darwin-seatbelt-experimental", mac_job)
 
         makefile = (root / "Makefile").read_text(encoding="utf-8")
         portable = makefile.split("PORTABLE_TEST_MODULES :=", maxsplit=1)[1].split(
             "LINUX_TEST_MODULES :=",
             maxsplit=1,
         )[0]
-        self.assertIn("tests.test_research_verifier_appliance", portable)
-        self.assertIn("check-mac-controller:", makefile)
-        self.assertIn("--require linux-verifier-appliance", makefile)
-        self.assertIn("--require mac-production-host", makefile)
+        self.assertIn("tests.test_research_verification_environment", portable)
+        self.assertIn("tests.test_research_experimental_darwin_verifier", portable)
+        self.assertIn("check-darwin-portable:", makefile)
+        self.assertIn("check-darwin-seatbelt-experimental:", makefile)
+        self.assertIn("--require linux-x86-64-verifier-runtime", makefile)
+        self.assertNotIn("--require mac-production-host", makefile)
         self.assertIn('checks["linux-x86-64"]["available"]', makefile)
         self.assertIn('checks["linux-execution-mode"]["available"]', makefile)
 
@@ -303,7 +296,7 @@ class DevelopmentDoctorTests(unittest.TestCase):
             maxsplit=1,
         )[0]
         self.assertIn(
-            "--require linux-verifier-appliance",
+            "--require linux-x86-64-verifier-runtime",
             lean_linux,
         )
 

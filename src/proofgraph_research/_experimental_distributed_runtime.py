@@ -1,10 +1,12 @@
 """Coordinator-owned composition for the experimental durable broker.
 
-The broker remains authority-inert.  This private module is the only
-experimental layer that deliberately holds both a campaign runner and the
-transport broker, so the required order is explicit: revalidate retained
-completion/appliance bytes, rerun the trusted checker, append (or idempotently
-find) the journal terminal, then acknowledge transport bookkeeping.
+The broker and worker remain authority-inert. This private layer deliberately
+owns the campaign runner and trusted checker registry, enforcing the stage
+order: reconstruct worker completion/provenance, replay the checker, append (or
+find) the journal terminal, create post-replay acceptance provenance bound to
+the configured verification boundary, then atomically acknowledge the broker.
+The requirement is declarative until an identity-bearing verifier runner is
+introduced; this emulator does not claim that it identifies the executing host.
 """
 
 from __future__ import annotations
@@ -17,93 +19,91 @@ from ._experimental_sqlite_broker import (
     ExperimentalSQLiteResearchBroker,
 )
 from .campaign import ResearchCampaignRunner
-from .components import (
-    ResearchComponentError,
-    ResearchComponentRegistry,
-)
+from .components import ResearchComponentError, ResearchComponentRegistry
 from .distributed_contract import (
     ResearchWorkCompletion,
     ResearchWorkOrder,
     work_order_for_open_decision,
 )
 from .journal import ResearchStepTerminal
-from .models import CheckedResearchAttempt
+from .models import CheckedResearchAttempt, ResearchCheckResult
 from .protocols import ResearchDomainAdapter
-from .verifier_appliance import (
-    VerifierApplianceIdentity,
-    VerifierApplianceObservation,
-    VerifierApplianceRunReceipt,
-    VerifierApplianceWorkBinding,
+from .verification_environment import (
+    CoordinatorAcceptanceReceipt,
+    DeclaredWorkerEnvironmentClaim,
+    ConfiguredVerificationBoundary,
+    WorkerExecutionEnvironmentIdentity,
+    WorkerExecutionEnvironmentRequirement,
 )
 
 
 @dataclass(frozen=True, slots=True)
 class ExperimentalCoordinatorImport:
-    """One journal acceptance followed by non-authoritative broker ack."""
+    """One trusted replay and journal acceptance followed by broker ack."""
 
     work: ResearchWorkOrder
     completion: ResearchWorkCompletion
     attempt: CheckedResearchAttempt
-    appliance_identity: VerifierApplianceIdentity
-    appliance_work_binding: VerifierApplianceWorkBinding
-    appliance_observation: VerifierApplianceObservation
-    appliance_run_receipt: VerifierApplianceRunReceipt
+    worker_environment: WorkerExecutionEnvironmentIdentity
+    worker_environment_requirement: WorkerExecutionEnvironmentRequirement
+    worker_environment_claim: DeclaredWorkerEnvironmentClaim
+    configured_verification_boundary: ConfiguredVerificationBoundary
+    trusted_check_result: ResearchCheckResult
     terminal: ResearchStepTerminal
+    acceptance_receipt: CoordinatorAcceptanceReceipt
     broker_state: ExperimentalBrokerWorkState
 
     def __post_init__(self) -> None:
-        if type(self.work) is not ResearchWorkOrder:
-            raise ExperimentalBrokerError("coordinator import work has wrong type")
-        if type(self.completion) is not ResearchWorkCompletion:
-            raise ExperimentalBrokerError(
-                "coordinator import completion has wrong type"
-            )
-        if type(self.attempt) is not CheckedResearchAttempt:
-            raise ExperimentalBrokerError(
-                "coordinator import attempt has wrong type"
-            )
-        if type(self.appliance_identity) is not VerifierApplianceIdentity:
-            raise ExperimentalBrokerError(
-                "coordinator import appliance identity has wrong type"
-            )
-        if type(self.appliance_work_binding) is not VerifierApplianceWorkBinding:
-            raise ExperimentalBrokerError(
-                "coordinator import appliance work binding has wrong type"
-            )
-        if type(self.appliance_observation) is not VerifierApplianceObservation:
-            raise ExperimentalBrokerError(
-                "coordinator import appliance observation has wrong type"
-            )
-        if type(self.appliance_run_receipt) is not VerifierApplianceRunReceipt:
-            raise ExperimentalBrokerError(
-                "coordinator import appliance run receipt has wrong type"
-            )
-        if type(self.terminal) is not ResearchStepTerminal:
-            raise ExperimentalBrokerError(
-                "coordinator import terminal has wrong type"
-            )
-        if type(self.broker_state) is not ExperimentalBrokerWorkState:
-            raise ExperimentalBrokerError(
-                "coordinator import broker state has wrong type"
-            )
+        exact_types = (
+            (self.work, ResearchWorkOrder, "work"),
+            (self.completion, ResearchWorkCompletion, "completion"),
+            (self.attempt, CheckedResearchAttempt, "attempt"),
+            (
+                self.worker_environment,
+                WorkerExecutionEnvironmentIdentity,
+                "worker environment",
+            ),
+            (
+                self.worker_environment_requirement,
+                WorkerExecutionEnvironmentRequirement,
+                "worker environment requirement",
+            ),
+            (
+                self.worker_environment_claim,
+                DeclaredWorkerEnvironmentClaim,
+                "worker environment claim",
+            ),
+            (
+                self.configured_verification_boundary,
+                ConfiguredVerificationBoundary,
+                "verification boundary",
+            ),
+            (self.trusted_check_result, ResearchCheckResult, "trusted check"),
+            (self.terminal, ResearchStepTerminal, "terminal"),
+            (
+                self.acceptance_receipt,
+                CoordinatorAcceptanceReceipt,
+                "acceptance receipt",
+            ),
+            (self.broker_state, ExperimentalBrokerWorkState, "broker state"),
+        )
+        for value, expected, label in exact_types:
+            if type(value) is not expected:
+                raise ExperimentalBrokerError(
+                    f"coordinator import {label} has wrong type"
+                )
         if (
-            self.completion.work_digest != self.work.work_digest
+            self.attempt.submission is None
+            or self.completion.work_digest != self.work.work_digest
             or self.completion.action_digest
             != self.attempt.action.binding.action_digest
             or self.completion.submission_digest
-            != (
-                None
-                if self.attempt.submission is None
-                else self.attempt.submission.payload_digest
-            )
+            != self.attempt.submission.payload_digest
             or self.completion.telemetry_digest
             != self.attempt.telemetry.payload_digest
             or self.completion.check_result_digest
-            != (
-                None
-                if self.attempt.check_result is None
-                else self.attempt.check_result.check_digest
-            )
+            != self.trusted_check_result.check_digest
+            or self.attempt.check_result != self.trusted_check_result
             or self.terminal.campaign_digest != self.work.campaign_digest
             or self.terminal.ordinal != self.work.ordinal
             or self.terminal.decision_digest != self.work.decision_digest
@@ -111,53 +111,59 @@ class ExperimentalCoordinatorImport:
             or self.terminal.submission_digest != self.completion.submission_digest
             or self.terminal.telemetry_digest != self.completion.telemetry_digest
             or self.terminal.check_result_digest
-            != self.completion.check_result_digest
+            != self.trusted_check_result.check_digest
             or self.broker_state.work_digest != self.work.work_digest
             or self.broker_state.campaign_digest != self.work.campaign_digest
             or self.broker_state.decision_digest != self.work.decision_digest
             or self.broker_state.completion_digest
             != self.completion.completion_digest
-            or self.broker_state.appliance_identity_digest
-            != self.appliance_identity.appliance_identity_digest
-            or self.broker_state.appliance_work_binding_digest
-            != self.appliance_work_binding.work_binding_digest
-            or self.broker_state.appliance_observation_digest
-            != self.appliance_observation.observation_digest
-            or self.broker_state.appliance_run_receipt_digest
-            != self.appliance_run_receipt.run_receipt_digest
+            or self.broker_state.worker_environment_identity_digest
+            != self.worker_environment.worker_environment_identity_digest
+            or self.broker_state.worker_environment_requirement_digest
+            != self.worker_environment_requirement.worker_environment_requirement_digest
+            or self.broker_state.worker_environment_claim_digest
+            != self.worker_environment_claim.worker_environment_claim_digest
+            or self.broker_state.configured_verification_boundary_digest
+            != self.configured_verification_boundary.configured_verification_boundary_digest
+            or self.broker_state.accepted_terminal_digest
+            != self.terminal.terminal_digest
+            or self.broker_state.coordinator_acceptance_receipt_digest
+            != self.acceptance_receipt.acceptance_receipt_digest
             or self.broker_state.status != "acknowledged"
         ):
             raise ExperimentalBrokerError(
                 "coordinator import components differ from accepted work"
             )
         try:
-            self.appliance_run_receipt.require_for(
-                self.appliance_work_binding,
-                self.appliance_identity,
-                self.appliance_observation,
+            self.acceptance_receipt.require_for(
+                self.worker_environment_requirement,
+                self.worker_environment,
+                self.worker_environment_claim,
+                self.configured_verification_boundary,
                 self.work,
                 self.completion,
                 self.attempt,
-                lease_consumer_id=self.appliance_run_receipt.lease_consumer_id,
-                lease_generation=self.appliance_run_receipt.lease_generation,
+                self.trusted_check_result,
+                self.terminal,
             )
         except (TypeError, ValueError) as exc:
             raise ExperimentalBrokerError(
-                "coordinator import appliance receipt is not cross-bound"
+                "coordinator import acceptance receipt is not cross-bound"
             ) from exc
 
 
 class ExperimentalDistributedResearchCoordinator:
     """Private single-writer orchestration boundary for the local emulator."""
 
-    interface_version = "proofgraph.research.experimental-coordinator/2"
+    interface_version = "proofgraph.research.experimental-coordinator/4"
 
     def __init__(
         self,
         runner: ResearchCampaignRunner,
         broker: ExperimentalSQLiteResearchBroker,
         component_registry: ResearchComponentRegistry,
-        appliance_identity: VerifierApplianceIdentity,
+        worker_environment: WorkerExecutionEnvironmentIdentity,
+        configured_verification_boundary: ConfiguredVerificationBoundary,
     ) -> None:
         if type(runner) is not ResearchCampaignRunner:
             raise ExperimentalBrokerError(
@@ -171,15 +177,22 @@ class ExperimentalDistributedResearchCoordinator:
             raise ExperimentalBrokerError(
                 "experimental coordinator requires an exact component registry"
             )
-        if type(appliance_identity) is not VerifierApplianceIdentity:
+        if type(worker_environment) is not WorkerExecutionEnvironmentIdentity:
             raise ExperimentalBrokerError(
-                "experimental coordinator requires an exact appliance identity"
+                "experimental coordinator requires an exact worker environment"
             )
-        appliance_identity.require_valid_digest()
+        if type(configured_verification_boundary) is not ConfiguredVerificationBoundary:
+            raise ExperimentalBrokerError(
+                "experimental coordinator requires an exact configured verification "
+                "boundary"
+            )
+        worker_environment.require_valid_digest()
+        configured_verification_boundary.require_valid_digest()
         self.runner = runner
         self.broker = broker
         self.component_registry = component_registry
-        self.appliance_identity = appliance_identity
+        self.worker_environment = worker_environment
+        self.configured_verification_boundary = configured_verification_boundary
 
     def publish_open_work(
         self,
@@ -197,14 +210,16 @@ class ExperimentalDistributedResearchCoordinator:
         )
         try:
             self.component_registry.trusted_checker_for(action)
-        except ResearchComponentError as exc:
+            self.configured_verification_boundary.require_checker(work.checker_identity_digest)
+        except (ResearchComponentError, TypeError, ValueError) as exc:
             raise ExperimentalBrokerError(
                 "trusted coordinator checker is unavailable for open work"
             ) from exc
         return self.broker.publish(
             work,
             action,
-            appliance_identity=self.appliance_identity,
+            worker_environment=self.worker_environment,
+            configured_verification_boundary=self.configured_verification_boundary,
             max_deliveries=max_deliveries,
         )
 
@@ -214,12 +229,12 @@ class ExperimentalDistributedResearchCoordinator:
         adapter: ResearchDomainAdapter,
         work_digest: str,
     ) -> ExperimentalCoordinatorImport:
-        """Revalidate completion, accept journal state, then acknowledge.
+        """Replay, journal-accept, issue receipt, and acknowledge in order.
 
-        An exception before journal acceptance leaves the broker completion
-        replayable.  A crash after the append but before acknowledgement is
-        recovered by retrying this method: campaign acceptance and broker
-        acknowledgement are independently idempotent.
+        An exception before journal acceptance leaves the completion replayable.
+        A crash after journal append but before acknowledgement is recovered by
+        retry: journal acceptance, receipt construction, and broker ack are all
+        exact and idempotent.
         """
 
         result = self.broker.result(work_digest)
@@ -228,19 +243,18 @@ class ExperimentalDistributedResearchCoordinator:
                 "experimental coordinator work has no completed result"
             )
         if (
-            result.appliance_identity != self.appliance_identity
-            or type(result.appliance_work_binding)
-            is not VerifierApplianceWorkBinding
-            or type(result.appliance_observation)
-            is not VerifierApplianceObservation
-            or type(result.appliance_run_receipt)
-            is not VerifierApplianceRunReceipt
+            result.worker_environment != self.worker_environment
+            or type(result.worker_environment_requirement)
+            is not WorkerExecutionEnvironmentRequirement
+            or type(result.worker_environment_claim)
+            is not DeclaredWorkerEnvironmentClaim
+            or result.configured_verification_boundary != self.configured_verification_boundary
         ):
             raise ExperimentalBrokerError(
-                "completed work does not carry the configured appliance provenance"
+                "completed work does not carry the configured routing/provenance"
             )
         try:
-            self.component_registry.require_trusted_check(
+            trusted_check_result = self.component_registry.require_trusted_check(
                 result.attempt,
                 self.broker.resolved_inputs(result.work),
             )
@@ -248,6 +262,10 @@ class ExperimentalDistributedResearchCoordinator:
             raise ExperimentalBrokerError(
                 "trusted coordinator checker replay rejected the completion"
             ) from exc
+        if type(trusted_check_result) is not ResearchCheckResult:
+            raise ExperimentalBrokerError(
+                "completed distributed work lacks a trusted replay result"
+            )
         terminal = self.runner.accept_work_completion(
             campaign_digest,
             adapter,
@@ -255,19 +273,35 @@ class ExperimentalDistributedResearchCoordinator:
             result.completion,
             result.attempt,
         )
+        acceptance_receipt = CoordinatorAcceptanceReceipt.bind(
+            result.worker_environment_requirement,
+            self.worker_environment,
+            result.worker_environment_claim,
+            self.configured_verification_boundary,
+            result.work,
+            result.completion,
+            result.attempt,
+            trusted_check_result,
+            terminal,
+        )
         broker_state = self.broker.acknowledge(
             result.work.work_digest,
             result.completion.completion_digest,
+            configured_verification_boundary=self.configured_verification_boundary,
+            terminal=terminal,
+            acceptance_receipt=acceptance_receipt,
         )
         return ExperimentalCoordinatorImport(
             result.work,
             result.completion,
             result.attempt,
-            result.appliance_identity,
-            result.appliance_work_binding,
-            result.appliance_observation,
-            result.appliance_run_receipt,
+            self.worker_environment,
+            result.worker_environment_requirement,
+            result.worker_environment_claim,
+            self.configured_verification_boundary,
+            trusted_check_result,
             terminal,
+            acceptance_receipt,
             broker_state,
         )
 

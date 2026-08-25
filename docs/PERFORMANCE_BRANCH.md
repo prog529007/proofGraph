@@ -7,13 +7,13 @@ merge the older local compatibility/calibration branches.
 
 After the measured performance work, this branch merged the newer
 distributed-ready research baseline and became the isolated home of an
-experimental distributed-runtime prototype and Mac/verifier-appliance contract
+experimental distributed-runtime prototype and cross-platform verifier
 scaffolding. The branch name is therefore no longer a stability signal. Do not
 use it as a base for mainline, proof campaign, approval, release, or unrelated
 agent work. See the root
 `EXPERIMENTAL_DISTRIBUTED_BRANCH.md` marker and
 [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) and
-[`MAC_PRODUCTION_VERIFIER.md`](MAC_PRODUCTION_VERIFIER.md) for the exact scope
+[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md) for the exact scope
 and nonclaims.
 
 ## Non-negotiable boundaries
@@ -68,20 +68,29 @@ approved packages.
   identity.
 - Research peak-memory telemetry now converts `ru_maxrss` correctly on both
   Linux and Darwin.
-- Authority-inert experimental verifier-appliance records bind one immutable
-  Linux x86-64 appliance identity, an existing version-2 work order, one
-  declared runtime observation, and one completion/run receipt without changing
-  the existing work/completion bytes or granting authority. Native ARM64 and Intel
-  macOS CI exercise the controller-role diagnostics and require the Linux
-  appliance/production-host profiles to remain unavailable. This is contract
-  scaffolding, not an executor interlock, image, attestation, remote
-  service, or production-equivalence claim.
-- The version-2 experimental SQLite broker can route an order to an exact
-  appliance identity, requires a matching observation at completion, persists
-  and revalidates the appliance work binding and run receipt, and prevents
-  appliance-bound and legacy consumers from claiming each other's work. This
-  rotates only the private experimental broker schema/interface; the canonical
-  version-2 research order/completion profiles stay unchanged.
+- Capability-neutral environment records separate an authority-inert worker's
+  stable routing identity and declared execution claim from a declarative
+  configured verification boundary. The supported coordinator composition
+  creates its acceptance receipt only after exact checker replay and journal
+  acceptance, but the receipt alone cannot prove ordering, journal existence,
+  or execution under the named configuration. None of these records grants
+  authority or changes the existing version-2 work/completion bytes.
+- The experimental SQLite broker routes only on the stable worker-environment
+  identity, retains the worker's explicitly unauthenticated claim at
+  completion, rejects worker-authored measured counters, and charges configured
+  imports the full reserved wall budget. Post-acceptance acknowledgement stores
+  the terminal and receipt, not an “accepted verifier environment.” The worker
+  requirement and configured verification boundary are never treated as the
+  same runtime merely because their manifests happen to match.
+- An authority-ineligible native-Darwin shadow executor now runs real
+  parameterized Seatbelt probes and bounded execution through an isolated
+  absolute launcher. It rejects unsupported memory/process/network requests,
+  requires finite timeouts and empty approved output roots, bounds diagnostic
+  capture, monitors output quotas, rechecks target/configuration identities, and
+  emits backend-neutral differential records. Its version-2 report permanently
+  records deprecated/private sandbox interfaces, socket/socketpair,
+  dynamic-library, memory, output-quota, TOCTOU, and attestation gaps; neither a
+  green probe nor matching Linux behavior grants certification authority.
 - Research-only `StrictModel` classes resolve their postponed type annotations
   once at import.  The locked core decoder and every instance-level validation
   still run; only repeated schema reflection is avoided.  No parsed campaign
@@ -201,12 +210,15 @@ not be hidden by relocking approved packages.
    heartbeat/expiry/redelivery, and filesystem-CAS inputs and quarantine. The
    production target is PostgreSQL plus S3/MinIO and pull-based HTTPS with mTLS
    and authorization. Coordinator fencing and failover are not implemented.
-3. Build a reproducible, read-only x86-64 Linux verifier appliance and
-   fresh-boot qualification harness around the experimental identity records.
-   Keep journal, trusted checker replay, derivation, and promotion inside it;
-   give native macOS only supervision and read-only observation. Test first on
-   a dedicated physical Mac in shadow mode. Containers and hosted macOS CI do
-   not qualify the appliance.
+3. Qualify a versioned verifier environment independently on Linux x86-64 and
+   Darwin. Linux remains the historical locked reference; fresh Linux
+   qualification also needs an isolated absolute-launcher successor. Native
+   Darwin begins with the experimental Seatbelt executor and differential
+   shadow runs; production eligibility requires a supported App Sandbox or VM
+   boundary, exact
+   toolchain manifests, fresh package approvals, and the same adversarial and
+   resource-budget gates. Reserve “appliance” for an actual immutable VM image,
+   not a protocol role or runtime probe.
 4. Version action-wave identities before parallelizing independent exploration
    or Lean leaves.  Keep the skeptic, final audit, and independent Lean replay
    as quality barriers.

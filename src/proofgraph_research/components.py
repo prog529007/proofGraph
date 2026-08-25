@@ -130,8 +130,9 @@ class ResearchComponentRegistry:
         attribute on ``ResearchChecker``.  Distributed coordinator replay is a
         stricter boundary: it refuses to stamp an action-owned digest onto an
         implementation that does not itself declare the same digest.  The
-        appliance runtime manifest must still bind the implementation's source
-        and dependency closure; this declaration is not remote attestation.
+        configured verification boundary may pin an expected implementation
+        closure, but this declaration is neither runtime binding nor remote
+        attestation.
         """
 
         checker = self.checker_for(action)
@@ -157,9 +158,11 @@ class ResearchComponentRegistry:
 
         Distributed workers and transports are authority-inert.  In
         particular, a worker-side :class:`ResearchCheckResult` is only a
-        claim about checker execution.  The coordinator calls this method in
-        its own trusted runtime before it lets a completion reach campaign
-        derivation or the single-writer journal.
+        claim about checker execution.  The coordinator calls this method
+        before it lets a completion reach campaign derivation or the
+        single-writer journal.  The current emulator has no identity-bearing
+        isolated verifier runner, so its configured verification boundary
+        remains a declarative aggregate rather than execution evidence.
 
         Worker failures have no submission to promote and therefore have no
         check result to reproduce.  Every returned submission, including one

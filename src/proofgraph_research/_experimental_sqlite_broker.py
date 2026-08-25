@@ -39,24 +39,26 @@ from proofgraph.research import (
 from proofgraph.storage import ContentAddressedStore, StorageError
 
 from .distributed_contract import ResearchWorkCompletion, ResearchWorkOrder
+from .journal import ResearchStepTerminal
 from .models import (
     CheckedResearchAttempt,
     ProposedResearchAction,
     ResearchActionBinding,
     ResearchCheckResult,
 )
-from .verifier_appliance import (
-    VerifierApplianceIdentity,
-    VerifierApplianceObservation,
-    VerifierApplianceRunReceipt,
-    VerifierApplianceWorkBinding,
+from .verification_environment import (
+    CoordinatorAcceptanceReceipt,
+    DeclaredWorkerEnvironmentClaim,
+    ConfiguredVerificationBoundary,
+    WorkerExecutionEnvironmentIdentity,
+    WorkerExecutionEnvironmentRequirement,
 )
 
 
 EXPERIMENTAL_SQLITE_BROKER_INTERFACE = (
-    "proofgraph.research.experimental-sqlite-broker/2"
+    "proofgraph.research.experimental-sqlite-broker/4"
 )
-EXPERIMENTAL_SQLITE_BROKER_SCHEMA_VERSION = 2
+EXPERIMENTAL_SQLITE_BROKER_SCHEMA_VERSION = 4
 DEFAULT_LEASE_DURATION_NS = 60 * 1_000_000_000
 DEFAULT_MAX_DELIVERIES = 3
 
@@ -126,7 +128,9 @@ def _decode_canonical_json(payload: object, label: str) -> object:
     return decoded
 
 
-def _strict_bytes(record: ResearchActionBinding | ResearchCheckResult) -> bytes:
+def _strict_bytes(
+    record: ResearchActionBinding | ResearchCheckResult | ResearchStepTerminal,
+) -> bytes:
     record.__post_init__()
     record.require_valid_digest()
     return canonical_json_bytes(record.to_dict())
@@ -147,8 +151,8 @@ class ExperimentalResearchLease:
     work: ResearchWorkOrder
     action: ProposedResearchAction
     input_blobs: tuple[tuple[str, bytes], ...]
-    appliance_identity: VerifierApplianceIdentity | None = None
-    appliance_work_binding: VerifierApplianceWorkBinding | None = None
+    worker_environment: WorkerExecutionEnvironmentIdentity | None = None
+    worker_environment_requirement: WorkerExecutionEnvironmentRequirement | None = None
 
     def __post_init__(self) -> None:
         _consumer_id(self.consumer_id)
@@ -179,27 +183,28 @@ class ExperimentalResearchLease:
             raise ExperimentalBrokerIntegrityError(
                 "lease inputs differ from the work order"
             )
-        appliance_components = (
-            self.appliance_identity,
-            self.appliance_work_binding,
+        environment_components = (
+            self.worker_environment,
+            self.worker_environment_requirement,
         )
-        if all(item is None for item in appliance_components):
+        if all(item is None for item in environment_components):
             return
         if (
-            type(self.appliance_identity) is not VerifierApplianceIdentity
-            or type(self.appliance_work_binding) is not VerifierApplianceWorkBinding
+            type(self.worker_environment) is not WorkerExecutionEnvironmentIdentity
+            or type(self.worker_environment_requirement)
+            is not WorkerExecutionEnvironmentRequirement
         ):
             raise ExperimentalBrokerIntegrityError(
-                "lease appliance identity and work binding must be present together"
+                "lease worker environment and requirement must be present together"
             )
         try:
-            self.appliance_work_binding.require_for(
+            self.worker_environment_requirement.require_for(
                 self.work,
-                self.appliance_identity,
+                self.worker_environment,
             )
         except (TypeError, ValueError) as exc:
             raise ExperimentalBrokerIntegrityError(
-                "lease appliance components are not exactly cross-bound"
+                "lease worker environment components are not exactly cross-bound"
             ) from exc
 
     def resolved_inputs(self) -> dict[str, bytes]:
@@ -213,10 +218,12 @@ class ExperimentalBrokerResult:
     work: ResearchWorkOrder
     completion: ResearchWorkCompletion
     attempt: CheckedResearchAttempt
-    appliance_identity: VerifierApplianceIdentity | None = None
-    appliance_work_binding: VerifierApplianceWorkBinding | None = None
-    appliance_observation: VerifierApplianceObservation | None = None
-    appliance_run_receipt: VerifierApplianceRunReceipt | None = None
+    worker_environment: WorkerExecutionEnvironmentIdentity | None = None
+    worker_environment_requirement: WorkerExecutionEnvironmentRequirement | None = None
+    worker_environment_claim: DeclaredWorkerEnvironmentClaim | None = None
+    configured_verification_boundary: ConfiguredVerificationBoundary | None = None
+    accepted_terminal: ResearchStepTerminal | None = None
+    coordinator_acceptance_receipt: CoordinatorAcceptanceReceipt | None = None
 
     def __post_init__(self) -> None:
         if type(self.work) is not ResearchWorkOrder:
@@ -230,37 +237,77 @@ class ExperimentalBrokerResult:
                 "broker result attempt has wrong type"
             )
         self.completion.require_for(self.work, self.attempt)
-        appliance_components = (
-            self.appliance_identity,
-            self.appliance_work_binding,
-            self.appliance_observation,
-            self.appliance_run_receipt,
+        configured_components = (
+            self.worker_environment,
+            self.worker_environment_requirement,
+            self.worker_environment_claim,
+            self.configured_verification_boundary,
         )
-        if all(item is None for item in appliance_components):
+        acceptance_components = (
+            self.accepted_terminal,
+            self.coordinator_acceptance_receipt,
+        )
+        if all(item is None for item in configured_components):
+            if any(item is not None for item in acceptance_components):
+                raise ExperimentalBrokerIntegrityError(
+                    "legacy broker result cannot carry coordinator acceptance"
+                )
             return
         if (
-            type(self.appliance_identity) is not VerifierApplianceIdentity
-            or type(self.appliance_work_binding) is not VerifierApplianceWorkBinding
-            or type(self.appliance_observation) is not VerifierApplianceObservation
-            or type(self.appliance_run_receipt) is not VerifierApplianceRunReceipt
+            type(self.worker_environment) is not WorkerExecutionEnvironmentIdentity
+            or type(self.worker_environment_requirement)
+            is not WorkerExecutionEnvironmentRequirement
+            or type(self.worker_environment_claim)
+            is not DeclaredWorkerEnvironmentClaim
+            or type(self.configured_verification_boundary)
+            is not ConfiguredVerificationBoundary
         ):
             raise ExperimentalBrokerIntegrityError(
-                "broker result appliance components must be present together"
+                "broker result environment components must be present together"
             )
         try:
-            self.appliance_run_receipt.require_for(
-                self.appliance_work_binding,
-                self.appliance_identity,
-                self.appliance_observation,
+            self.worker_environment_requirement.require_for(
                 self.work,
-                self.completion,
-                self.attempt,
-                lease_consumer_id=self.appliance_run_receipt.lease_consumer_id,
-                lease_generation=self.appliance_run_receipt.lease_generation,
+                self.worker_environment,
+            )
+            self.worker_environment_claim.require_for(
+                self.worker_environment_requirement,
+                self.worker_environment,
+                lease_consumer_id=self.worker_environment_claim.lease_consumer_id,
+                lease_generation=self.worker_environment_claim.lease_generation,
+            )
+            self.configured_verification_boundary.require_checker(
+                self.work.checker_identity_digest
             )
         except (TypeError, ValueError) as exc:
             raise ExperimentalBrokerIntegrityError(
-                "broker result appliance components are not exactly cross-bound"
+                "broker result environment/boundary is not exactly cross-bound"
+            ) from exc
+        if all(item is None for item in acceptance_components):
+            return
+        if (
+            type(self.accepted_terminal) is not ResearchStepTerminal
+            or type(self.coordinator_acceptance_receipt)
+            is not CoordinatorAcceptanceReceipt
+        ):
+            raise ExperimentalBrokerIntegrityError(
+                "broker result coordinator acceptance components differ"
+            )
+        try:
+            self.coordinator_acceptance_receipt.require_for(
+                self.worker_environment_requirement,
+                self.worker_environment,
+                self.worker_environment_claim,
+                self.configured_verification_boundary,
+                self.work,
+                self.completion,
+                self.attempt,
+                self.attempt.check_result,
+                self.accepted_terminal,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ExperimentalBrokerIntegrityError(
+                "broker result coordinator acceptance is not exactly cross-bound"
             ) from exc
 
 
@@ -276,10 +323,12 @@ class ExperimentalBrokerWorkState:
     lease_consumer_id: str | None
     lease_expires_ns: int | None
     completion_digest: str | None
-    appliance_identity_digest: str | None
-    appliance_work_binding_digest: str | None
-    appliance_observation_digest: str | None
-    appliance_run_receipt_digest: str | None
+    worker_environment_identity_digest: str | None
+    worker_environment_requirement_digest: str | None
+    worker_environment_claim_digest: str | None
+    configured_verification_boundary_digest: str | None
+    accepted_terminal_digest: str | None
+    coordinator_acceptance_receipt_digest: str | None
     dead_letter_reason: str | None
 
 
@@ -319,10 +368,12 @@ CREATE TABLE broker_work (
     envelope_payload BLOB NOT NULL,
     worker_identity_digest TEXT NOT NULL,
     checker_identity_digest TEXT NOT NULL,
-    appliance_identity_digest TEXT,
-    appliance_identity_payload BLOB,
-    appliance_work_binding_digest TEXT UNIQUE,
-    appliance_work_binding_payload BLOB,
+    worker_environment_identity_digest TEXT,
+    worker_environment_identity_payload BLOB,
+    worker_environment_requirement_digest TEXT UNIQUE,
+    worker_environment_requirement_payload BLOB,
+    configured_verification_boundary_digest TEXT,
+    configured_verification_boundary_payload BLOB,
     status TEXT NOT NULL CHECK (
         status IN ('pending', 'leased', 'completed', 'acknowledged', 'dead_letter')
     ),
@@ -337,10 +388,12 @@ CREATE TABLE broker_work (
     submission_payload BLOB,
     telemetry_payload BLOB,
     check_result_payload BLOB,
-    appliance_observation_digest TEXT,
-    appliance_observation_payload BLOB,
-    appliance_run_receipt_digest TEXT UNIQUE,
-    appliance_run_receipt_payload BLOB,
+    worker_environment_claim_digest TEXT UNIQUE,
+    worker_environment_claim_payload BLOB,
+    accepted_terminal_digest TEXT UNIQUE,
+    accepted_terminal_payload BLOB,
+    coordinator_acceptance_receipt_digest TEXT UNIQUE,
+    coordinator_acceptance_receipt_payload BLOB,
     created_ns INTEGER NOT NULL,
     updated_ns INTEGER NOT NULL,
     completed_ns INTEGER,
@@ -354,7 +407,7 @@ ON broker_work(
     status,
     worker_identity_digest,
     checker_identity_digest,
-    appliance_identity_digest,
+    worker_environment_identity_digest,
     work_digest
 );
 """
@@ -398,10 +451,12 @@ _EXPECTED_COLUMNS = {
         "envelope_payload",
         "worker_identity_digest",
         "checker_identity_digest",
-        "appliance_identity_digest",
-        "appliance_identity_payload",
-        "appliance_work_binding_digest",
-        "appliance_work_binding_payload",
+        "worker_environment_identity_digest",
+        "worker_environment_identity_payload",
+        "worker_environment_requirement_digest",
+        "worker_environment_requirement_payload",
+        "configured_verification_boundary_digest",
+        "configured_verification_boundary_payload",
         "status",
         "generation",
         "delivery_count",
@@ -414,10 +469,12 @@ _EXPECTED_COLUMNS = {
         "submission_payload",
         "telemetry_payload",
         "check_result_payload",
-        "appliance_observation_digest",
-        "appliance_observation_payload",
-        "appliance_run_receipt_digest",
-        "appliance_run_receipt_payload",
+        "worker_environment_claim_digest",
+        "worker_environment_claim_payload",
+        "accepted_terminal_digest",
+        "accepted_terminal_payload",
+        "coordinator_acceptance_receipt_digest",
+        "coordinator_acceptance_receipt_payload",
         "created_ns",
         "updated_ns",
         "completed_ns",
@@ -436,13 +493,15 @@ _EXPECTED_WORK_INDEXES = frozenset(
                 "status",
                 "worker_identity_digest",
                 "checker_identity_digest",
-                "appliance_identity_digest",
+                "worker_environment_identity_digest",
                 "work_digest",
             ),
         ),
         (1, "u", 0, ("work_digest",)),
-        (1, "u", 0, ("appliance_work_binding_digest",)),
-        (1, "u", 0, ("appliance_run_receipt_digest",)),
+        (1, "u", 0, ("worker_environment_requirement_digest",)),
+        (1, "u", 0, ("worker_environment_claim_digest",)),
+        (1, "u", 0, ("accepted_terminal_digest",)),
+        (1, "u", 0, ("coordinator_acceptance_receipt_digest",)),
         (1, "u", 0, ("campaign_digest", "decision_digest")),
     }
 )
@@ -732,14 +791,16 @@ class ExperimentalSQLiteResearchBroker:
         work: ResearchWorkOrder,
         action: ProposedResearchAction,
         *,
-        appliance_identity: VerifierApplianceIdentity | None = None,
+        worker_environment: WorkerExecutionEnvironmentIdentity | None = None,
+        configured_verification_boundary: ConfiguredVerificationBoundary | None = None,
         max_deliveries: int | None = None,
     ) -> ResearchWorkOrder:
         """Durably publish exact canonical components after CAS validation.
 
-        Passing an appliance identity creates a versioned companion binding.
-        Such work can only be claimed by a consumer that names that exact
-        identity.  Omitting it retains the local legacy rehearsal path.
+        Configured distributed work binds a stable worker environment for
+        routing and a separate declarative verification-boundary aggregate.
+        Omitting both retains the local legacy broker rehearsal path.  Supplying
+        only one side is rejected because it would collapse the trust roles.
         """
 
         if type(work) is not ResearchWorkOrder:
@@ -753,20 +814,30 @@ class ExperimentalSQLiteResearchBroker:
                 "coordinator construction blobs"
             )
         persisted_action = action
-        appliance_binding: VerifierApplianceWorkBinding | None = None
-        if appliance_identity is not None:
-            if type(appliance_identity) is not VerifierApplianceIdentity:
+        environment_requirement: WorkerExecutionEnvironmentRequirement | None = None
+        if (worker_environment is None) != (configured_verification_boundary is None):
+            raise ExperimentalBrokerError(
+                "published distributed work requires both a worker environment "
+                "identity and a configured verification boundary"
+            )
+        if worker_environment is not None:
+            if type(worker_environment) is not WorkerExecutionEnvironmentIdentity:
                 raise ExperimentalBrokerError(
-                    "published appliance identity has wrong type"
+                    "published worker environment has wrong type"
+                )
+            if type(configured_verification_boundary) is not ConfiguredVerificationBoundary:
+                raise ExperimentalBrokerError(
+                    "published verification boundary has wrong type"
                 )
             try:
-                appliance_binding = VerifierApplianceWorkBinding.bind(
+                environment_requirement = WorkerExecutionEnvironmentRequirement.bind(
                     work,
-                    appliance_identity,
+                    worker_environment,
                 )
+                configured_verification_boundary.require_checker(work.checker_identity_digest)
             except (TypeError, ValueError) as exc:
                 raise ExperimentalBrokerError(
-                    "published appliance identity cannot execute this work"
+                    "published environment/boundary records do not bind this work"
                 ) from exc
         input_blobs = self._ordinary_inputs(work.input_blob_digests)
         if tuple(digest for digest, _ in input_blobs) != work.input_blob_digests:
@@ -792,23 +863,31 @@ class ExperimentalSQLiteResearchBroker:
                 work.checker_identity_digest,
                 (
                     None
-                    if appliance_identity is None
-                    else appliance_identity.appliance_identity_digest
+                    if worker_environment is None
+                    else worker_environment.worker_environment_identity_digest
+                ),
+                (
+                    None if worker_environment is None else worker_environment.to_bytes()
                 ),
                 (
                     None
-                    if appliance_identity is None
-                    else appliance_identity.to_bytes()
+                    if environment_requirement is None
+                    else environment_requirement.worker_environment_requirement_digest
                 ),
                 (
                     None
-                    if appliance_binding is None
-                    else appliance_binding.work_binding_digest
+                    if environment_requirement is None
+                    else environment_requirement.to_bytes()
                 ),
                 (
                     None
-                    if appliance_binding is None
-                    else appliance_binding.to_bytes()
+                    if configured_verification_boundary is None
+                    else configured_verification_boundary.configured_verification_boundary_digest
+                ),
+                (
+                    None
+                    if configured_verification_boundary is None
+                    else configured_verification_boundary.to_bytes()
                 ),
                 "pending",
                 deliveries,
@@ -820,11 +899,14 @@ class ExperimentalSQLiteResearchBroker:
                     "INSERT INTO broker_work ("
                     "work_digest, campaign_digest, decision_digest, work_payload, "
                     "binding_payload, envelope_payload, worker_identity_digest, "
-                    "checker_identity_digest, appliance_identity_digest, "
-                    "appliance_identity_payload, appliance_work_binding_digest, "
-                    "appliance_work_binding_payload, status, max_deliveries, "
+                    "checker_identity_digest, worker_environment_identity_digest, "
+                    "worker_environment_identity_payload, "
+                    "worker_environment_requirement_digest, "
+                    "worker_environment_requirement_payload, "
+                    "configured_verification_boundary_digest, "
+                    "configured_verification_boundary_payload, status, max_deliveries, "
                     "created_ns, updated_ns) VALUES ("
-                    "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     values,
                 )
             except sqlite3.IntegrityError:
@@ -836,15 +918,21 @@ class ExperimentalSQLiteResearchBroker:
                 if existing is None:
                     raise
                 existing_work, existing_action = self._pair_from_row(existing)
-                existing_appliance, existing_appliance_binding = (
-                    self._appliance_pair_from_row(existing, existing_work)
+                (
+                    existing_worker_environment,
+                    existing_environment_requirement,
+                    existing_verification_boundary,
+                ) = (
+                    self._environment_definition_from_row(existing, existing_work)
                 )
                 self._validate_row_lifecycle(existing)
                 if (
                     existing_work != work
                     or existing_action != persisted_action
-                    or existing_appliance != appliance_identity
-                    or existing_appliance_binding != appliance_binding
+                    or existing_worker_environment != worker_environment
+                    or existing_environment_requirement != environment_requirement
+                    or existing_verification_boundary
+                    != configured_verification_boundary
                     or existing["max_deliveries"] != deliveries
                 ):
                     raise ExperimentalBrokerConflict(
@@ -859,35 +947,35 @@ class ExperimentalSQLiteResearchBroker:
         worker_identity_digest: str,
         checker_identity_digest: str,
         *,
-        appliance_identity_digest: str | None = None,
+        worker_environment_identity_digest: str | None = None,
     ) -> ExperimentalResearchLease | None:
-        """Lease the lowest-digest work matching components and appliance.
+        """Lease work matching components and a stable worker environment.
 
-        Legacy calls without an appliance digest cannot claim appliance-bound
-        work.  Conversely, an appliance consumer cannot claim legacy work.
+        Legacy calls without an environment digest cannot claim configured
+        distributed work, and configured workers cannot claim legacy work.
         """
 
         consumer = _consumer_id(consumer_id)
         worker = _canonical_digest(worker_identity_digest, "worker identity")
         checker = _canonical_digest(checker_identity_digest, "checker identity")
-        appliance = (
+        worker_environment_id = (
             None
-            if appliance_identity_digest is None
+            if worker_environment_identity_digest is None
             else _canonical_digest(
-                appliance_identity_digest,
-                "appliance identity",
+                worker_environment_identity_digest,
+                "worker environment identity",
             )
         )
         token, raw_token = self._next_token()
         with self._transaction() as connection:
             now = self._now()
             self._expire_leases(connection, now)
-            if appliance is None:
+            if worker_environment_id is None:
                 row = connection.execute(
                     "SELECT * FROM broker_work WHERE status = 'pending' "
                     "AND worker_identity_digest = ? "
                     "AND checker_identity_digest = ? "
-                    "AND appliance_identity_digest IS NULL "
+                    "AND worker_environment_identity_digest IS NULL "
                     "ORDER BY work_digest LIMIT 1",
                     (worker, checker),
                 ).fetchone()
@@ -896,16 +984,15 @@ class ExperimentalSQLiteResearchBroker:
                     "SELECT * FROM broker_work WHERE status = 'pending' "
                     "AND worker_identity_digest = ? "
                     "AND checker_identity_digest = ? "
-                    "AND appliance_identity_digest = ? "
+                    "AND worker_environment_identity_digest = ? "
                     "ORDER BY work_digest LIMIT 1",
-                    (worker, checker, appliance),
+                    (worker, checker, worker_environment_id),
                 ).fetchone()
             if row is None:
                 return None
             work, action = self._pair_from_row(row)
-            appliance_identity, appliance_binding = self._appliance_pair_from_row(
-                row,
-                work,
+            worker_environment, environment_requirement, _ = (
+                self._environment_definition_from_row(row, work)
             )
             self._validate_row_lifecycle(row)
             inputs = self._ordinary_inputs(work.input_blob_digests)
@@ -941,8 +1028,8 @@ class ExperimentalSQLiteResearchBroker:
                 work,
                 action,
                 inputs,
-                appliance_identity,
-                appliance_binding,
+                worker_environment,
+                environment_requirement,
             )
 
     def heartbeat(
@@ -989,8 +1076,8 @@ class ExperimentalSQLiteResearchBroker:
             lease.work,
             lease.action,
             lease.input_blobs,
-            lease.appliance_identity,
-            lease.appliance_work_binding,
+            lease.worker_environment,
+            lease.worker_environment_requirement,
         )
 
     def complete(
@@ -998,7 +1085,7 @@ class ExperimentalSQLiteResearchBroker:
         lease: ExperimentalResearchLease,
         attempt: CheckedResearchAttempt,
         *,
-        appliance_observation: VerifierApplianceObservation | None = None,
+        worker_environment_claim: DeclaredWorkerEnvironmentClaim | None = None,
     ) -> ResearchWorkCompletion:
         """Persist one exact result; identical retries remain idempotent forever."""
 
@@ -1012,44 +1099,42 @@ class ExperimentalSQLiteResearchBroker:
             raise ExperimentalBrokerError(
                 "completion attempt differs from the exact leased action"
             )
-        if lease.appliance_identity is not None and (
-            attempt.submission is None or attempt.check_result is None
-        ):
+        if attempt.submission is None or attempt.check_result is None:
             raise ExperimentalBrokerError(
-                "appliance-bound work requires a submitted, checked result; "
+                "distributed completion requires a submitted, checked result; "
                 "execution/checker failures remain transport failures"
             )
         completion = ResearchWorkCompletion.bind(lease.work, attempt)
-        appliance_receipt: VerifierApplianceRunReceipt | None = None
-        if lease.appliance_identity is None:
-            if appliance_observation is not None:
+        if lease.worker_environment is None:
+            if worker_environment_claim is not None:
                 raise ExperimentalBrokerError(
-                    "legacy work cannot accept an appliance observation"
+                    "legacy work cannot accept a worker environment claim"
                 )
         else:
             if (
-                type(appliance_observation) is not VerifierApplianceObservation
-                or type(lease.appliance_work_binding)
-                is not VerifierApplianceWorkBinding
+                type(worker_environment_claim) is not DeclaredWorkerEnvironmentClaim
+                or type(lease.worker_environment_requirement)
+                is not WorkerExecutionEnvironmentRequirement
             ):
                 raise ExperimentalBrokerError(
-                    "appliance-bound completion requires its exact observation"
+                    "configured completion requires its exact worker environment claim"
                 )
             try:
-                appliance_receipt = VerifierApplianceRunReceipt.bind(
-                    lease.appliance_work_binding,
-                    lease.appliance_identity,
-                    appliance_observation,
-                    lease.work,
-                    completion,
-                    attempt,
+                worker_environment_claim.require_for(
+                    lease.worker_environment_requirement,
+                    lease.worker_environment,
                     lease_consumer_id=lease.consumer_id,
                     lease_generation=lease.generation,
                 )
             except (TypeError, ValueError) as exc:
                 raise ExperimentalBrokerError(
-                    "completion appliance observation is not exactly bound"
+                    "completion worker environment claim is not exactly bound"
                 ) from exc
+            if attempt.telemetry.measurement_state != "unmeasured_external_import":
+                raise ExperimentalBrokerError(
+                    "configured completion telemetry must be an unmeasured external "
+                    "import; worker-authored counters cannot charge campaign budgets"
+                )
         component_payloads = self._attempt_payloads(
             lease.work,
             completion,
@@ -1073,8 +1158,7 @@ class ExperimentalSQLiteResearchBroker:
                     lease,
                     completion,
                     component_payloads,
-                    appliance_observation,
-                    appliance_receipt,
+                    worker_environment_claim,
                 )
             elif row["status"] == "leased" and int(row["lease_expires_ns"]) <= now:
                 self._expire_row(connection, row, now)
@@ -1113,8 +1197,7 @@ class ExperimentalSQLiteResearchBroker:
                     lease,
                     completion,
                     component_payloads,
-                    appliance_observation,
-                    appliance_receipt,
+                    worker_environment_claim,
                 )
             elif row["status"] == "leased" and int(row["lease_expires_ns"]) <= now:
                 self._expire_row(connection, row, now)
@@ -1125,10 +1208,8 @@ class ExperimentalSQLiteResearchBroker:
                     "UPDATE broker_work SET status = 'completed', "
                     "completion_digest = ?, completion_payload = ?, "
                     "submission_payload = ?, telemetry_payload = ?, "
-                    "check_result_payload = ?, appliance_observation_digest = ?, "
-                    "appliance_observation_payload = ?, "
-                    "appliance_run_receipt_digest = ?, "
-                    "appliance_run_receipt_payload = ?, completed_ns = ?, "
+                    "check_result_payload = ?, worker_environment_claim_digest = ?, "
+                    "worker_environment_claim_payload = ?, completed_ns = ?, "
                     "updated_ns = ? "
                     "WHERE sequence = ? AND status = 'leased'",
                     (
@@ -1139,23 +1220,12 @@ class ExperimentalSQLiteResearchBroker:
                         check_payload,
                         (
                             None
-                            if appliance_observation is None
-                            else appliance_observation.observation_digest
+                            if worker_environment_claim is None
+                            else worker_environment_claim.worker_environment_claim_digest
                         ),
                         (
-                            None
-                            if appliance_observation is None
-                            else appliance_observation.to_bytes()
-                        ),
-                        (
-                            None
-                            if appliance_receipt is None
-                            else appliance_receipt.run_receipt_digest
-                        ),
-                        (
-                            None
-                            if appliance_receipt is None
-                            else appliance_receipt.to_bytes()
+                            None if worker_environment_claim is None
+                            else worker_environment_claim.to_bytes()
                         ),
                         now,
                         now,
@@ -1176,8 +1246,22 @@ class ExperimentalSQLiteResearchBroker:
         self,
         work_digest: str,
         completion_digest: str,
+        *,
+        configured_verification_boundary: ConfiguredVerificationBoundary | None = None,
+        terminal: ResearchStepTerminal | None = None,
+        acceptance_receipt: CoordinatorAcceptanceReceipt | None = None,
     ) -> ExperimentalBrokerWorkState:
-        """Record caller-reported acceptance as non-authoritative bookkeeping."""
+        """Atomically persist post-replay acceptance and acknowledge transport.
+
+        Configured distributed work requires the exact configured verification
+        boundary, committed journal terminal, and coordinator-created receipt.
+        Legacy local rehearsal work accepts no such provenance.  Validation
+        here is structural and non-authoritative: the broker does not own or
+        query the journal, so storing a terminal payload and cross-bound
+        receipt is not proof that the terminal exists in an authoritative
+        journal.  The coordinator is the trusted caller that establishes that
+        fact before invoking this method.
+        """
 
         work_id = _canonical_digest(work_digest, "work_digest")
         completion_id = _canonical_digest(completion_digest, "completion_digest")
@@ -1193,14 +1277,87 @@ class ExperimentalSQLiteResearchBroker:
                 raise ExperimentalBrokerConflict(
                     "acknowledgment names another completion"
                 )
-            self._result_from_row(row)
+            result = self._result_from_row(row)
+            configured = result.worker_environment is not None
+            acceptance_components = (
+                configured_verification_boundary,
+                terminal,
+                acceptance_receipt,
+            )
+            if not configured:
+                if any(item is not None for item in acceptance_components):
+                    raise ExperimentalBrokerError(
+                        "legacy acknowledgment cannot carry coordinator acceptance "
+                        "provenance"
+                    )
+            else:
+                if (
+                    type(configured_verification_boundary) is not ConfiguredVerificationBoundary
+                    or type(terminal) is not ResearchStepTerminal
+                    or type(acceptance_receipt) is not CoordinatorAcceptanceReceipt
+                    or result.configured_verification_boundary != configured_verification_boundary
+                    or type(result.worker_environment_requirement)
+                    is not WorkerExecutionEnvironmentRequirement
+                    or type(result.worker_environment_claim)
+                    is not DeclaredWorkerEnvironmentClaim
+                ):
+                    raise ExperimentalBrokerError(
+                        "configured acknowledgment requires exact coordinator "
+                        "acceptance provenance"
+                    )
+                try:
+                    acceptance_receipt.require_for(
+                        result.worker_environment_requirement,
+                        result.worker_environment,
+                        result.worker_environment_claim,
+                        configured_verification_boundary,
+                        result.work,
+                        result.completion,
+                        result.attempt,
+                        result.attempt.check_result,
+                        terminal,
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise ExperimentalBrokerError(
+                        "acknowledgment receipt is not exactly cross-bound"
+                    ) from exc
             if row["status"] == "completed":
-                connection.execute(
+                changed = connection.execute(
                     "UPDATE broker_work SET status = 'acknowledged', "
-                    "acknowledged_ns = ?, updated_ns = ? WHERE sequence = ?",
-                    (now, now, row["sequence"]),
-                )
+                    "accepted_terminal_digest = ?, accepted_terminal_payload = ?, "
+                    "coordinator_acceptance_receipt_digest = ?, "
+                    "coordinator_acceptance_receipt_payload = ?, "
+                    "acknowledged_ns = ?, updated_ns = ? "
+                    "WHERE sequence = ? AND status = 'completed'",
+                    (
+                        None if terminal is None else terminal.terminal_digest,
+                        None if terminal is None else _strict_bytes(terminal),
+                        None
+                        if acceptance_receipt is None
+                        else acceptance_receipt.acceptance_receipt_digest,
+                        None
+                        if acceptance_receipt is None
+                        else acceptance_receipt.to_bytes(),
+                        now,
+                        now,
+                        row["sequence"],
+                    ),
+                ).rowcount
+                if changed != 1:
+                    raise ExperimentalBrokerIntegrityError(
+                        "atomic broker acknowledgment changed an unexpected row count"
+                    )
                 row = self._row_for_work(connection, work_id)
+                self._validate_row_lifecycle(row)
+                self._result_from_row(row)
+            elif configured:
+                if (
+                    result.accepted_terminal != terminal
+                    or result.coordinator_acceptance_receipt != acceptance_receipt
+                ):
+                    raise ExperimentalBrokerConflict(
+                        "work already has different coordinator acceptance"
+                    )
             return self._state_from_row(row)
 
     def result(self, work_digest: str) -> ExperimentalBrokerResult | None:
@@ -1234,13 +1391,13 @@ class ExperimentalSQLiteResearchBroker:
             now = self._now()
             row = self._row_for_work(connection, work_id)
             work, _ = self._pair_from_row(row)
-            self._appliance_pair_from_row(row, work)
+            self._environment_definition_from_row(row, work)
             self._validate_row_lifecycle(row)
             if row["status"] == "leased" and int(row["lease_expires_ns"]) <= now:
                 self._expire_row(connection, row, now)
                 row = self._row_for_work(connection, work_id)
             work, _ = self._pair_from_row(row)
-            self._appliance_pair_from_row(row, work)
+            self._environment_definition_from_row(row, work)
             self._validate_row_lifecycle(row)
             return self._state_from_row(row)
 
@@ -1261,7 +1418,12 @@ class ExperimentalSQLiteResearchBroker:
             return ExperimentalBrokerCounts(**values)
 
     def check_integrity(self) -> None:
-        """Revalidate SQLite, every canonical component, and referenced CAS bytes."""
+        """Revalidate SQLite, canonical components, work inputs, and submissions.
+
+        Accepted-terminal ordinary/derived references belong to the journal and
+        are not all broker-owned CAS inputs; authoritative journal replay must
+        validate those separately.
+        """
 
         with self._read_transaction() as connection:
             self._require_schema(connection)
@@ -1273,7 +1435,7 @@ class ExperimentalSQLiteResearchBroker:
             self._require_unique_identities(connection)
             for row in connection.execute("SELECT * FROM broker_work ORDER BY sequence"):
                 work, _ = self._pair_from_row(row)
-                self._appliance_pair_from_row(row, work)
+                self._environment_definition_from_row(row, work)
                 self._ordinary_inputs(work.input_blob_digests)
                 self._validate_row_lifecycle(row)
                 if row["status"] in ("completed", "acknowledged"):
@@ -1303,8 +1465,7 @@ class ExperimentalSQLiteResearchBroker:
         lease: ExperimentalResearchLease,
         completion: ResearchWorkCompletion,
         component_payloads: tuple[bytes, bytes | None, bytes, bytes | None],
-        appliance_observation: VerifierApplianceObservation | None,
-        appliance_receipt: VerifierApplianceRunReceipt | None,
+        worker_environment_claim: DeclaredWorkerEnvironmentClaim | None,
     ) -> ResearchWorkCompletion:
         self._require_current_lease(row, lease, completed=True)
         existing = self._result_from_row(row)
@@ -1317,8 +1478,7 @@ class ExperimentalSQLiteResearchBroker:
                 quarantine=False,
             )
             != component_payloads
-            or existing.appliance_observation != appliance_observation
-            or existing.appliance_run_receipt != appliance_receipt
+            or existing.worker_environment_claim != worker_environment_claim
         ):
             raise ExperimentalBrokerConflict(
                 "leased work already has a different completion"
@@ -1400,51 +1560,68 @@ class ExperimentalSQLiteResearchBroker:
             )
         return work, action
 
-    def _appliance_pair_from_row(
+    def _environment_definition_from_row(
         self,
         row: sqlite3.Row,
         work: ResearchWorkOrder,
     ) -> tuple[
-        VerifierApplianceIdentity | None,
-        VerifierApplianceWorkBinding | None,
+        WorkerExecutionEnvironmentIdentity | None,
+        WorkerExecutionEnvironmentRequirement | None,
+        ConfiguredVerificationBoundary | None,
     ]:
-        identity_payload = row["appliance_identity_payload"]
-        binding_payload = row["appliance_work_binding_payload"]
-        if identity_payload is None and binding_payload is None:
-            if (
-                row["appliance_identity_digest"] is not None
-                or row["appliance_work_binding_digest"] is not None
-            ):
+        worker_payload = row["worker_environment_identity_payload"]
+        requirement_payload = row["worker_environment_requirement_payload"]
+        boundary_payload = row["configured_verification_boundary_payload"]
+        payloads = (worker_payload, requirement_payload, boundary_payload)
+        indexed = (
+            row["worker_environment_identity_digest"],
+            row["worker_environment_requirement_digest"],
+            row["configured_verification_boundary_digest"],
+        )
+        if all(item is None for item in payloads):
+            if any(item is not None for item in indexed):
                 raise ExperimentalBrokerIntegrityError(
-                    "broker appliance indexes exist without canonical payloads"
+                    "broker environment indexes exist without canonical payloads"
                 )
-            return None, None
-        if type(identity_payload) is not bytes or type(binding_payload) is not bytes:
+            return None, None, None
+        if any(type(item) is not bytes for item in payloads):
             raise ExperimentalBrokerIntegrityError(
-                "broker appliance payloads must be exact bytes"
+                "broker environment definition payloads must be exact bytes"
             )
         try:
-            identity = VerifierApplianceIdentity.from_bytes(identity_payload)
-            binding = VerifierApplianceWorkBinding.from_bytes(binding_payload)
-            binding.require_for(work, identity)
+            worker_environment = WorkerExecutionEnvironmentIdentity.from_bytes(
+                worker_payload
+            )
+            requirement = WorkerExecutionEnvironmentRequirement.from_bytes(
+                requirement_payload
+            )
+            configured_verification_boundary = ConfiguredVerificationBoundary.from_bytes(
+                boundary_payload
+            )
+            requirement.require_for(work, worker_environment)
+            configured_verification_boundary.require_checker(work.checker_identity_digest)
         except Exception as exc:
             raise ExperimentalBrokerIntegrityError(
-                "broker appliance components failed strict reconstruction"
+                "broker environment definition failed strict reconstruction"
             ) from exc
         if (
-            row["appliance_identity_digest"]
-            != identity.appliance_identity_digest
-            or row["appliance_work_binding_digest"]
-            != binding.work_binding_digest
+            row["worker_environment_identity_digest"]
+            != worker_environment.worker_environment_identity_digest
+            or row["worker_environment_requirement_digest"]
+            != requirement.worker_environment_requirement_digest
+            or row["configured_verification_boundary_digest"]
+            != configured_verification_boundary.configured_verification_boundary_digest
         ):
             raise ExperimentalBrokerIntegrityError(
-                "broker indexed appliance identities differ from canonical records"
+                "broker indexed environments differ from canonical records"
             )
-        return identity, binding
+        return worker_environment, requirement, configured_verification_boundary
 
     def _result_from_row(self, row: sqlite3.Row) -> ExperimentalBrokerResult:
         work, action = self._pair_from_row(row)
-        appliance, appliance_binding = self._appliance_pair_from_row(row, work)
+        worker_environment, requirement, configured_boundary = (
+            self._environment_definition_from_row(row, work)
+        )
         try:
             completion = ResearchWorkCompletion.from_bytes(row["completion_payload"])
             submission = (
@@ -1477,39 +1654,72 @@ class ExperimentalSQLiteResearchBroker:
                         raise ExperimentalBrokerIntegrityError(
                             "quarantined output differs from persisted submission"
                         )
-            observation = None
-            receipt = None
-            if appliance is not None:
-                if type(appliance_binding) is not VerifierApplianceWorkBinding:
+            claim = None
+            if worker_environment is not None:
+                if type(requirement) is not WorkerExecutionEnvironmentRequirement:
                     raise ExperimentalBrokerIntegrityError(
-                        "broker result lacks its appliance work binding"
+                        "broker result lacks its worker environment requirement"
                     )
-                observation = VerifierApplianceObservation.from_bytes(
-                    row["appliance_observation_payload"]
+                claim = DeclaredWorkerEnvironmentClaim.from_bytes(
+                    row["worker_environment_claim_payload"]
                 )
-                receipt = VerifierApplianceRunReceipt.from_bytes(
-                    row["appliance_run_receipt_payload"]
+                claim.require_for(
+                    requirement,
+                    worker_environment,
+                    lease_consumer_id=claim.lease_consumer_id,
+                    lease_generation=claim.lease_generation,
                 )
-                receipt.require_for(
-                    appliance_binding,
-                    appliance,
-                    observation,
+                if (
+                    row["worker_environment_claim_digest"]
+                    != claim.worker_environment_claim_digest
+                    or row["lease_consumer_id"] != claim.lease_consumer_id
+                    or row["generation"] != claim.lease_generation
+                ):
+                    raise ExperimentalBrokerIntegrityError(
+                        "indexed worker environment claim differs from its lease"
+                    )
+            terminal = None
+            acceptance_receipt = None
+            if row["accepted_terminal_payload"] is not None:
+                terminal_data = _decode_canonical_json(
+                    row["accepted_terminal_payload"],
+                    "broker accepted terminal",
+                )
+                parsed_terminal = ResearchStepTerminal.from_dict(terminal_data)  # type: ignore[arg-type]
+                if type(parsed_terminal) is not ResearchStepTerminal:
+                    raise TypeError("terminal parser returned another type")
+                terminal = parsed_terminal
+                acceptance_receipt = CoordinatorAcceptanceReceipt.from_bytes(
+                    row["coordinator_acceptance_receipt_payload"]
+                )
+                if (
+                    worker_environment is None
+                    or type(requirement) is not WorkerExecutionEnvironmentRequirement
+                    or type(claim) is not DeclaredWorkerEnvironmentClaim
+                    or type(configured_boundary) is not ConfiguredVerificationBoundary
+                ):
+                    raise ExperimentalBrokerIntegrityError(
+                        "coordinator acceptance lacks its configured verification "
+                        "boundary"
+                    )
+                acceptance_receipt.require_for(
+                    requirement,
+                    worker_environment,
+                    claim,
+                    configured_boundary,
                     work,
                     completion,
                     attempt,
-                    lease_consumer_id=receipt.lease_consumer_id,
-                    lease_generation=receipt.lease_generation,
+                    attempt.check_result,
+                    terminal,
                 )
                 if (
-                    row["appliance_observation_digest"]
-                    != observation.observation_digest
-                    or row["appliance_run_receipt_digest"]
-                    != receipt.run_receipt_digest
-                    or row["lease_consumer_id"] != receipt.lease_consumer_id
-                    or row["generation"] != receipt.lease_generation
+                    row["accepted_terminal_digest"] != terminal.terminal_digest
+                    or row["coordinator_acceptance_receipt_digest"]
+                    != acceptance_receipt.acceptance_receipt_digest
                 ):
                     raise ExperimentalBrokerIntegrityError(
-                        "indexed appliance result differs from canonical receipt"
+                        "indexed coordinator acceptance differs from canonical records"
                     )
         except ExperimentalBrokerIntegrityError:
             raise
@@ -1521,10 +1731,12 @@ class ExperimentalSQLiteResearchBroker:
             work,
             completion,
             attempt,
-            appliance,
-            appliance_binding,
-            observation,
-            receipt,
+            worker_environment,
+            requirement,
+            claim,
+            configured_boundary,
+            terminal,
+            acceptance_receipt,
         )
 
     @staticmethod
@@ -1572,12 +1784,14 @@ class ExperimentalSQLiteResearchBroker:
                 "lease generation, consumer, or token is stale"
             )
         work, action = self._pair_from_row(row)
-        appliance, appliance_binding = self._appliance_pair_from_row(row, work)
+        worker_environment, requirement, _ = self._environment_definition_from_row(
+            row, work
+        )
         if (
             work != lease.work
             or action != lease.action
-            or appliance != lease.appliance_identity
-            or appliance_binding != lease.appliance_work_binding
+            or worker_environment != lease.worker_environment
+            or requirement != lease.worker_environment_requirement
         ):
             raise ExperimentalBrokerLeaseLost(
                 "lease material differs from durable broker work"
@@ -1593,7 +1807,7 @@ class ExperimentalSQLiteResearchBroker:
         )
         for row in rows:
             work, _ = self._pair_from_row(row)
-            self._appliance_pair_from_row(row, work)
+            self._environment_definition_from_row(row, work)
             self._validate_row_lifecycle(row)
             self._expire_row(connection, row, now)
 
@@ -1633,10 +1847,20 @@ class ExperimentalSQLiteResearchBroker:
             lease_consumer_id=row["lease_consumer_id"],
             lease_expires_ns=row["lease_expires_ns"],
             completion_digest=row["completion_digest"],
-            appliance_identity_digest=row["appliance_identity_digest"],
-            appliance_work_binding_digest=row["appliance_work_binding_digest"],
-            appliance_observation_digest=row["appliance_observation_digest"],
-            appliance_run_receipt_digest=row["appliance_run_receipt_digest"],
+            worker_environment_identity_digest=(
+                row["worker_environment_identity_digest"]
+            ),
+            worker_environment_requirement_digest=(
+                row["worker_environment_requirement_digest"]
+            ),
+            worker_environment_claim_digest=row["worker_environment_claim_digest"],
+            configured_verification_boundary_digest=(
+                row["configured_verification_boundary_digest"]
+            ),
+            accepted_terminal_digest=row["accepted_terminal_digest"],
+            coordinator_acceptance_receipt_digest=(
+                row["coordinator_acceptance_receipt_digest"]
+            ),
             dead_letter_reason=row["dead_letter_reason"],
         )
 
@@ -1706,6 +1930,16 @@ class ExperimentalSQLiteResearchBroker:
                 raise ExperimentalBrokerIntegrityError(
                     f"broker lifecycle {name} is not an exact timestamp"
                 )
+        chronology = [row["created_ns"]]
+        if row["completed_ns"] is not None:
+            chronology.append(row["completed_ns"])
+        if row["acknowledged_ns"] is not None:
+            chronology.append(row["acknowledged_ns"])
+        chronology.append(row["updated_ns"])
+        if chronology != sorted(chronology):
+            raise ExperimentalBrokerIntegrityError(
+                "broker lifecycle timestamps are not chronological"
+            )
         for name in ("work_payload", "binding_payload", "envelope_payload"):
             if type(row[name]) is not bytes:
                 raise ExperimentalBrokerIntegrityError(
@@ -1716,10 +1950,12 @@ class ExperimentalSQLiteResearchBroker:
             "submission_payload",
             "telemetry_payload",
             "check_result_payload",
-            "appliance_identity_payload",
-            "appliance_work_binding_payload",
-            "appliance_observation_payload",
-            "appliance_run_receipt_payload",
+            "worker_environment_identity_payload",
+            "worker_environment_requirement_payload",
+            "configured_verification_boundary_payload",
+            "worker_environment_claim_payload",
+            "accepted_terminal_payload",
+            "coordinator_acceptance_receipt_payload",
         ):
             if row[name] is not None and type(row[name]) is not bytes:
                 raise ExperimentalBrokerIntegrityError(
@@ -1766,7 +2002,9 @@ class ExperimentalSQLiteResearchBroker:
         required_completion = (
             "completion_digest",
             "completion_payload",
+            "submission_payload",
             "telemetry_payload",
+            "check_result_payload",
             "completed_ns",
         )
         if completed != all(row[name] is not None for name in required_completion):
@@ -1781,10 +2019,12 @@ class ExperimentalSQLiteResearchBroker:
                     "broker completion digest is malformed"
                 ) from exc
         for name in (
-            "appliance_identity_digest",
-            "appliance_work_binding_digest",
-            "appliance_observation_digest",
-            "appliance_run_receipt_digest",
+            "worker_environment_identity_digest",
+            "worker_environment_requirement_digest",
+            "configured_verification_boundary_digest",
+            "worker_environment_claim_digest",
+            "accepted_terminal_digest",
+            "coordinator_acceptance_receipt_digest",
         ):
             if row[name] is not None:
                 try:
@@ -1793,37 +2033,48 @@ class ExperimentalSQLiteResearchBroker:
                     raise ExperimentalBrokerIntegrityError(
                         f"broker {name} is malformed"
                     ) from exc
-        appliance_definition = (
-            "appliance_identity_digest",
-            "appliance_identity_payload",
-            "appliance_work_binding_digest",
-            "appliance_work_binding_payload",
+        environment_definition = (
+            "worker_environment_identity_digest",
+            "worker_environment_identity_payload",
+            "worker_environment_requirement_digest",
+            "worker_environment_requirement_payload",
+            "configured_verification_boundary_digest",
+            "configured_verification_boundary_payload",
         )
-        has_appliance = all(row[name] is not None for name in appliance_definition)
-        if has_appliance != any(
-            row[name] is not None for name in appliance_definition
+        configured = all(row[name] is not None for name in environment_definition)
+        if configured != any(
+            row[name] is not None for name in environment_definition
         ):
             raise ExperimentalBrokerIntegrityError(
-                "broker appliance identity/binding columns are inconsistent"
+                "broker environment definition columns are inconsistent"
             )
-        appliance_result = (
-            "appliance_observation_digest",
-            "appliance_observation_payload",
-            "appliance_run_receipt_digest",
-            "appliance_run_receipt_payload",
+        worker_claim = (
+            "worker_environment_claim_digest",
+            "worker_environment_claim_payload",
         )
-        has_appliance_result = all(
-            row[name] is not None for name in appliance_result
-        )
-        if has_appliance_result != any(
-            row[name] is not None for name in appliance_result
-        ):
+        has_worker_claim = all(row[name] is not None for name in worker_claim)
+        if has_worker_claim != any(row[name] is not None for name in worker_claim):
             raise ExperimentalBrokerIntegrityError(
-                "broker appliance observation/receipt columns are inconsistent"
+                "broker worker environment claim columns are inconsistent"
             )
-        if has_appliance_result != (has_appliance and completed):
+        if has_worker_claim != (configured and completed):
             raise ExperimentalBrokerIntegrityError(
-                "broker appliance result differs from work/completion lifecycle"
+                "broker worker claim differs from work/completion lifecycle"
+            )
+        acceptance = (
+            "accepted_terminal_digest",
+            "accepted_terminal_payload",
+            "coordinator_acceptance_receipt_digest",
+            "coordinator_acceptance_receipt_payload",
+        )
+        has_acceptance = all(row[name] is not None for name in acceptance)
+        if has_acceptance != any(row[name] is not None for name in acceptance):
+            raise ExperimentalBrokerIntegrityError(
+                "broker coordinator acceptance columns are inconsistent"
+            )
+        if has_acceptance != (configured and status == "acknowledged"):
+            raise ExperimentalBrokerIntegrityError(
+                "broker coordinator acceptance differs from acknowledgment stage"
             )
         result_columns = (
             "completion_digest",
@@ -1831,10 +2082,12 @@ class ExperimentalSQLiteResearchBroker:
             "submission_payload",
             "telemetry_payload",
             "check_result_payload",
-            "appliance_observation_digest",
-            "appliance_observation_payload",
-            "appliance_run_receipt_digest",
-            "appliance_run_receipt_payload",
+            "worker_environment_claim_digest",
+            "worker_environment_claim_payload",
+            "accepted_terminal_digest",
+            "accepted_terminal_payload",
+            "coordinator_acceptance_receipt_digest",
+            "coordinator_acceptance_receipt_payload",
             "completed_ns",
             "acknowledged_ns",
         )

@@ -1,7 +1,8 @@
 # Distributed Research Readiness
 
-Status: pre-transport contract ready; experimental local broker implemented on
-an isolated branch as of 2026-08-23.
+Status: pre-transport contract ready; experimental local broker and
+cross-platform verifier scaffolding implemented on an isolated branch as of
+2026-08-25.
 
 ProofGraph is ready to begin implementing distributed research-node transport,
 but it does not yet provide a tested multi-host runtime. The ready topology has
@@ -13,10 +14,10 @@ The experimental implementation and intended production mapping are specified
 in [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md).
 That work lives on an explicitly experimental branch and does not change this
 readiness claim: a local durable broker is not a tested multi-host runtime.
-The same limitation applies to the experimental Mac host and appliance-identity
-scaffolding in
-[`MAC_PRODUCTION_VERIFIER.md`](MAC_PRODUCTION_VERIFIER.md): it defines what a
-future deployment must prove, not a production-equivalence claim.
+The cross-platform verifier boundary and native-Darwin shadow executor are
+described in
+[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md). They define
+what a future verifier must prove; they do not qualify a host or deployment.
 
 ## Ready single-writer topology
 
@@ -79,19 +80,20 @@ mutation.
 The exchange verifies canonical checker-result fields and their exact bound
 identity, but those hashes are not an execution attestation. A consumer able to
 construct arbitrary process memory can construct structurally valid fields.
-For the first production-oriented topology, worker bytes therefore remain in
-quarantine and the exact checker is rerun inside the qualified, coordinator-side
-Linux appliance before derivation or promotion. A genuinely remote checker
-requires a separately versioned two-stage protocol or independently verified
-attestation; mTLS identity alone is insufficient.
+Worker bytes therefore remain in quarantine and the coordinator reruns the
+exact checker before derivation or promotion. The current configured
+verification boundary aggregates requirements; it does not establish where
+that replay ran. A genuinely remote authoritative checker requires an
+identity-bearing runner and a separately versioned two-stage protocol or
+independently verified attestation; mTLS identity alone is insufficient.
 
-The experimental coordinator implements that replay seam locally: it requires
-the checker at publication, resolves digest-checked broker inputs at import,
-reruns the checker, and requires the exact worker-side result before campaign
-acceptance. Rejection occurs before journal mutation and remains retryable. The
-runtime containing that coordinator is not yet a measured or qualified
-appliance, so this closes the software trust seam without changing the overall
-distributed-readiness status.
+The experimental coordinator implements the local replay seam: it requires an
+exact checker and configured verification boundary at publication, resolves
+digest-checked broker inputs at import, reruns the checker, and requires the
+exact worker-side result before campaign acceptance. Rejection occurs before
+journal mutation and remains retryable. The replay runner/runtime is not yet
+identity-bound, isolated, measured, or qualified, so the record is
+configuration provenance rather than execution evidence.
 
 ## Upgrade rule
 
@@ -134,13 +136,17 @@ construct and check those outputs.
 The experimental branch implements `ExperimentalSQLiteResearchBroker` around
 the existing canonical work boundary. It is a single-machine emulator for
 atomic leases, heartbeat, expiry, redelivery, restart-persistent idempotency,
-completion retention, acknowledgement, dead-letter behavior, and full durable
-state/CAS integrity checks. Worker output payloads are written and revalidated
-in quarantine. A private coordinator composition enforces broker-result
-reconstruction, journal acceptance, then non-authoritative acknowledgement in
-that order. It uses filesystem CAS and retains one statically exclusive
-coordinator. It does not add network transport or coordinator fencing, and the
-private APIs have no compatibility guarantee.
+completion retention, acknowledgement, dead-letter behavior, and integrity
+checks over SQLite, canonical broker components, ordinary work inputs, and
+quarantined submissions. Journal-owned terminal references remain a journal
+replay concern. Worker output payloads are written and revalidated in quarantine.
+The private version-4 coordinator composition separates an
+unauthenticated worker execution claim from the configured verification
+boundary, then enforces broker-result reconstruction, trusted checker
+replay, journal acceptance, post-acceptance receipt construction, and atomic
+acknowledgement in that order. It uses filesystem CAS and retains one
+statically exclusive coordinator. It does not add network transport or
+coordinator fencing, and the private APIs have no compatibility guarantee.
 
 The intended production mapping is PostgreSQL for broker/control state,
 S3/MinIO for digest-addressed ordinary and quarantine bytes, and pull-based
@@ -158,11 +164,12 @@ readiness:
   checker digest, transport encryption, and replay protection;
 - a remote CAS protocol or immutable blob distribution layer with digest and
   size verification before execution;
-- an immutable verifier-appliance build and fresh-boot qualification path that
-  binds image, kernel, sandbox, Python/libpython/loader, Lean,
-  compiler/interposer, solver/checker, and policy closures;
-- a trusted coordinator-side checker replay or a new attested two-stage checker
-  protocol before remote checked-result fields influence promotion;
+- independently qualified verifier environments that bind OS, architecture,
+  runtime, sandbox, Python/libpython/loader, Lean, compiler/interposer,
+  solver/checker, coordinator/checker-runner, and policy closures;
+- preservation of the trusted coordinator-side checker replay, or a new
+  attested two-stage checker protocol, before any remote checked-result fields
+  influence promotion;
 - bounded message sizes, admission control, rate limiting, backpressure, and
   per-tenant resource accounting;
 - version negotiation for canonical profiles and a migration policy that never
@@ -182,38 +189,38 @@ parallel action waves within one campaign are separate design problems and are
 not implied by this readiness milestone. Initial parallelism is across
 independent campaigns.
 
-## Mac-host readiness boundary
+## Cross-platform verifier readiness boundary
 
-Native Darwin is a controller/observation environment, not the current verifier
-environment. The reference verifier uses the versioned Linux x86-64
-Landlock/seccomp backend. A Mac becomes production-equivalent only by
-supervising an independently qualified Linux x86-64 appliance while authority,
-the journal, checker replay, derivation, and promotion remain inside that
-appliance.
+Linux x86-64 remains the historical locked certification reference. Darwin is
+currently a portable development environment plus an authority-ineligible
+native Seatbelt shadow executor. The native lane performs real
+isolation/adversarial tests, but
+the checked-in Linux/Darwin differential tests currently compare synthetic
+fingerprints rather than executing a joined cross-host corpus. Version 2 cannot
+enforce the current exact memory ceiling, cannot deny ordinary socket creation
+or local socket-pair IPC with Linux-equivalent semantics, uses a parent-monitored
+rather than kernel-atomic aggregate output cap, and relies on deprecated/private
+`sandbox-exec`/SBPL interfaces.
 
-The new experimental appliance records preserve the version-2 transport bytes:
-an authority-inert appliance identity binds the stable image/kernel/runtime and
-policy closure; an authority-inert work binding links that identity to one
-existing work order; an observation records one boot's exact capabilities; and
-a run receipt cross-links those records with the existing completion/attempt.
-None grants authority, signs an image, attests execution, or qualifies the
-current machine by itself.
+The distributed contract is now platform-neutral without pretending those
+gaps are solved. A stable worker execution environment is used only for
+routing; the worker's lease-bound environment claim is explicitly
+unauthenticated. A separate configured verification boundary is supplied by the
+coordinator, and a post-acceptance receipt binds that aggregate only after
+trusted replay and journal acceptance. The boundary does not establish where
+replay ran; an identity-bearing verifier runner is still absent. Those records
+remain structural and authority-inert and do not attest either machine.
 
-Intel Macs may eventually use a full hardware-virtualized x86-64 guest. Apple
-Silicon should initially supervise a remote native x86-64 appliance. Containers
-and user-mode `linux/amd64` emulation do not supply an identity-bound guest
-kernel and cannot be promoted into an appliance qualification. Full-system
-emulation remains shadow-only unless it passes unchanged budgets and the same
-fresh-boot, differential, recovery, and adversarial gates.
-
-The native macOS GitHub jobs test only Mac-controller role diagnostics and
-require the Linux-appliance/production-host profiles to remain unavailable.
-They are not an executor interlock. A real qualification lane still requires a
-dedicated physical Mac, a fresh appliance boot, no shared checkout or journal mount,
-sleep/wake and power-loss injection, clock-discontinuity handling, semantic
-parity against native x86-64 Linux, and upgrade/rollback drills. VM snapshots or
-clones are unsupported while state is open because the current coordinator has
-no epoch or fence.
+Fresh Linux qualification must replace the locked executor's pre-sandbox
+module launcher with an isolated absolute helper; the experimental branch does
+not rewrite approved historical source identities. Native Darwin reaches the
+intended Linux guarantee level only after a supported isolation design,
+exact resource enforcement, toolchain and OS manifests, adversarial and
+differential qualification, lifecycle testing, a versioned core executor
+successor, and fresh approvals. An immutable Linux VM hosted by a Mac remains a
+separate possible path; only that concrete packaging should be called an
+appliance. Containers and ordinary runtime probes are not appliance
+qualification. See `CROSS_PLATFORM_VERIFICATION.md` for the full gates.
 
 ## Verification evidence
 
@@ -236,12 +243,15 @@ Focused regression coverage exercises:
 - plan-bound reconstruction of long-running deterministic DFS work, including
   its separate wall-time budget.
 
-On the experimental branch, the durable-broker suite covers restart persistence,
-concurrent and deterministic claims, lease fencing at lock and CAS boundaries,
-redelivery/dead-letter behavior, canonical/CAS/schema integrity, and real
+On the experimental branch, the durable-broker suite covers restart
+persistence, concurrent and deterministic claims, lease fencing at lock and
+CAS boundaries, redelivery/dead-letter behavior, environment routing and claim
+separation, trusted replay rejection, canonical/CAS/schema integrity, and real
 coordinator accept/crash/replay/acknowledge recovery with exact local terminal
-and frontier parity. The broader research suite excluding host-specific Codex
-worker fixtures passes 122 tests.
+and frontier parity. On the current native ARM64 host, `make check-portable`
+passes 338 tests, including the platform-conditioned Darwin module; the
+dedicated Seatbelt target separately passes all 20 focused shadow-executor
+tests.
 
 The focused distributed/campaign suite and the core journal/Cubic integration
 suite pass with these invariants. Before the experimental broker was added, the

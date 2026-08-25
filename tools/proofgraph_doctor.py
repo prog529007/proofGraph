@@ -31,11 +31,10 @@ DOCTOR_TYPE = "proofgraph.development-doctor/1"
 LEAN_ROLE_RUNTIME_COMPILER_ENV = "PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER"
 SUPPORTED_PROFILES = (
     "browser",
+    "darwin-portable",
     "lean",
     "linux-sandbox",
-    "linux-verifier-appliance",
-    "mac-controller",
-    "mac-production-host",
+    "linux-x86-64-verifier-runtime",
     "portable",
 )
 _PROFILE_CHECKS = {
@@ -64,10 +63,10 @@ _PROFILE_CHECKS = {
         "resource-limits",
         "bubblewrap",
     ),
-    "linux-verifier-appliance": (
+    "linux-x86-64-verifier-runtime": (
         "python",
         "source-imports",
-        "appliance-runtime-prerequisites",
+        "linux-verifier-runtime-prerequisites",
         "linux-x86-64",
         "linux-execution-mode",
         "landlock",
@@ -78,27 +77,17 @@ _PROFILE_CHECKS = {
         "production-lean-layout",
         "lean-role-runtime-compiler",
     ),
-    "mac-controller": (
+    "darwin-portable": (
         "python",
         "source-imports",
         "web-ui-assets",
         "darwin-host",
-        "native-mac-process",
-        "native-verifier-disabled",
-    ),
-    "mac-production-host": (
-        "python",
-        "source-imports",
-        "web-ui-assets",
-        "darwin-host",
-        "native-mac-process",
-        "native-verifier-disabled",
-        "authenticated-verifier-appliance-bridge",
+        "native-darwin-process",
     ),
 }
 
 _LINUX_X86_64_MACHINES = frozenset({"amd64", "x86_64"})
-_MAC_MACHINES = frozenset({"aarch64", "amd64", "arm64", "x86_64"})
+_DARWIN_MACHINES = frozenset({"aarch64", "amd64", "arm64", "x86_64"})
 _QEMU_USER_ENVIRONMENT_KEYS = ("QEMU_CPU", "QEMU_LD_PREFIX")
 _QEMU_USER_MAP_MARKERS = (
     "qemu-x86_64",
@@ -263,14 +252,14 @@ def _linux_x86_64_platform() -> tuple[bool, str]:
     )
 
 
-def _appliance_runtime_prerequisites_check() -> DoctorCheck:
+def _linux_verifier_runtime_prerequisites_check() -> DoctorCheck:
     supported, platform_detail = _linux_x86_64_platform()
     return _check(
-        "appliance-runtime-prerequisites",
+        "linux-verifier-runtime-prerequisites",
         supported,
         (
-            "operational runtime prerequisites only; image, kernel, boot, and "
-            "host identities are not qualified"
+            "Linux x86-64 verifier runtime platform available; deployment "
+            "identity and host qualification are separate"
             if supported
             else f"runtime prerequisites unavailable: {platform_detail}"
         ),
@@ -424,13 +413,13 @@ def _darwin_sysctl_int(name: str) -> int | None:
         return None
 
 
-def _mac_checks() -> tuple[DoctorCheck, ...]:
+def _darwin_checks() -> tuple[DoctorCheck, ...]:
     machine = platform.machine().lower()
     system = platform.system()
     darwin = (
         sys.platform == "darwin"
         and system == "Darwin"
-        and machine in _MAC_MACHINES
+        and machine in _DARWIN_MACHINES
         and sys.maxsize > 2**32
     )
     detail = (
@@ -440,11 +429,10 @@ def _mac_checks() -> tuple[DoctorCheck, ...]:
     if not darwin:
         return (
             _check("darwin-host", False, detail),
-            _check("native-mac-process", False, "not probed outside native Darwin"),
             _check(
-                "native-verifier-disabled",
+                "native-darwin-process",
                 False,
-                "native verifier exclusion applies only to a Darwin controller",
+                "not probed outside native Darwin",
             ),
         )
 
@@ -463,20 +451,7 @@ def _mac_checks() -> tuple[DoctorCheck, ...]:
             native_detail = "cannot prove the x86-64 process is native"
     return (
         _check("darwin-host", True, detail),
-        _check("native-mac-process", native_process, native_detail),
-        _check(
-            "native-verifier-disabled",
-            True,
-            "native Darwin is controller-only; verifier authority remains disabled",
-        ),
-    )
-
-
-def _authenticated_verifier_appliance_bridge_check() -> DoctorCheck:
-    return _check(
-        "authenticated-verifier-appliance-bridge",
-        False,
-        "no authenticated verifier-appliance bridge is implemented",
+        _check("native-darwin-process", native_process, native_detail),
     )
 
 
@@ -638,10 +613,9 @@ def collect_checks(repository_root: Path = _REPOSITORY_ROOT) -> tuple[DoctorChec
         *_lean_checks(repository_root),
         _lean_role_runtime_compiler_check(),
         _production_lean_layout_check(repository_root),
-        _appliance_runtime_prerequisites_check(),
+        _linux_verifier_runtime_prerequisites_check(),
         *_linux_checks(),
-        *_mac_checks(),
-        _authenticated_verifier_appliance_bridge_check(),
+        *_darwin_checks(),
     )
     return tuple(sorted(checks, key=lambda item: item.name))
 

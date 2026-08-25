@@ -1,6 +1,6 @@
 # Experimental distributed research runtime
 
-Status: experimental design and local-emulator milestone as of 2026-08-23.
+Status: experimental design and local-emulator milestone as of 2026-08-25.
 
 This document defines the first distributed shape for ProofGraph. It extends
 the canonical pre-transport seam in `DISTRIBUTED_READINESS.md`; it does not
@@ -22,7 +22,7 @@ deployment.
 
 ```text
                         control plane
-  one coordinator  <->  durable broker  <->  worker/checker pool
+  one coordinator  <->  durable broker  <->  authority-inert execution pool
          |                    |                    |
          |                    +--- lease only ----+
          |
@@ -37,12 +37,13 @@ immutable order for a bounded time, but a lease has no mathematical authority.
 A worker never receives a `ResearchJournal`, never derives a graph delta, and
 never appends or promotes campaign state.
 
-The experimental Mac host contract keeps that coordinator authority inside a
-qualified Linux x86-64 appliance. Native macOS may supervise and observe it,
-but it may not open the journal or act as a verifier. See
-[`MAC_PRODUCTION_VERIFIER.md`](MAC_PRODUCTION_VERIFIER.md). The current branch
-defines role and identity scaffolding only; no qualified appliance or remote
-management service exists yet.
+The coordinator's configured verification boundary is distinct from a worker's
+execution environment, but the emulator does not yet bind that configuration to
+the process that performs replay. Linux x86-64 remains the historical locked
+certification reference; native Darwin currently has only an authority-ineligible
+shadow executor. See
+[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md). No host,
+image, VM, or remote management service is qualified by this branch.
 
 ## Implemented local milestone
 
@@ -50,30 +51,38 @@ The private `ExperimentalSQLiteResearchBroker` implements the single-machine
 control-plane emulator. It is deliberately not exported as a stable
 `proofgraph_research` API. It provides durable `publish`, atomic `claim`,
 conditional `heartbeat`, exact `complete`, coordinator `acknowledge`, result and
-state inspection, counts, and a full integrity check.
+state inspection, counts, and integrity checks over SQLite, canonical broker
+components, ordinary work inputs, and quarantined submissions. Journal-owned
+terminal ordinary/derived references remain the journal replay's
+responsibility.
 
 Its persisted lifecycle is
 `pending -> leased -> completed -> acknowledged`; an expired final delivery
-becomes `dead_letter`. Legacy claims route on the exact worker and checker
-identity; appliance-bound claims additionally require the exact appliance
-identity. Each delivery increments its generation and uses a random lease
-capability whose hash, rather than the capability itself, is stored in SQLite.
-Completion strictly reconstructs the canonical attempt, writes and revalidates
-worker output payloads in quarantine, and retains replayable completion
-components. Acknowledgement retains that material rather than deleting it.
-Acknowledgement is transport bookkeeping reported by the coordinator; the
-broker cannot independently prove that a journal terminal was appended, and
-the acknowledgement itself carries no mathematical authority.
+becomes `dead_letter`. Configured work routes on the exact worker, checker, and
+stable worker-environment identities. Each delivery increments its generation
+and uses a random lease capability whose hash, rather than the capability
+itself, is stored in SQLite. Completion requires a submitted, checked attempt
+and a worker-declared environment claim bound to the requirement, consumer, and
+lease generation. For configured work, telemetry must be explicitly unmeasured
+with null counters. It writes and revalidates worker output payloads in
+quarantine, but persists no post-replay acceptance material. Acknowledgement
+retains the completion rather than deleting it. The broker cannot independently
+prove that a journal terminal was appended, and its state carries no
+mathematical authority.
 
-The private `ExperimentalDistributedResearchCoordinator` is the supported
-local composition for publication and import. Its import path first asks the
-broker to reconstruct and revalidate the work, appliance companions,
-completion, attempt, and quarantine bytes. It then reruns the bound checker
-from its own exact component registry over broker-reconstructed ordinary inputs
-and requires byte-identical canonical check facts before calling the existing
-coordinator-owned journal acceptance seam. It acknowledges only after that
-call returns. A retry after a crash repeats those independently idempotent
-operations in the same order.
+The private version-4 `ExperimentalDistributedResearchCoordinator` is the
+supported local composition for publication and import. Construction requires
+a worker environment and a separate configured verification boundary. Import
+first asks the broker to reconstruct the work, worker claim, completion,
+attempt, inputs,
+and quarantine bytes. It then reruns the bound checker from its own exact
+component registry, requires byte-identical canonical check facts, and calls
+the coordinator-owned journal acceptance seam. The current emulator does not
+have an identity-bearing isolated verifier runner, so the configured boundary
+is not execution evidence. Only after that call returns does it construct a
+post-acceptance receipt and
+atomically acknowledge with the journal terminal and receipt. A crash retry
+repeats these independently idempotent operations in the same order.
 
 SQLite transactions arbitrate concurrent broker objects and local processes;
 the existing filesystem CAS supplies digest-verified input and quarantine
@@ -112,28 +121,33 @@ mathematical result is valid.
 The existing order/completion contract remains the semantic boundary:
 
 1. The coordinator appends a `ResearchStepDecision`, then publishes the exact
-   canonical `ResearchWorkOrder` and stripped persisted action.
-2. A worker claims an order only if it supports the bound worker identity. It
-   resolves every input by digest from ordinary CAS and verifies the received
-   bytes before execution.
+   canonical `ResearchWorkOrder` and stripped persisted action together with a
+   worker-environment requirement and configured verification boundary.
+2. A worker claims an order only if it supports the bound worker and stable
+   worker-environment identities. It resolves every input by digest from
+   ordinary CAS and verifies the received bytes before execution.
 3. Worker-produced output payload bytes enter the quarantine namespace. Upload
    success does not promote a blob and does not change the graph.
-4. The authority-inert checker produces the bound checked attempt and
-   completion. The broker retains the canonical completion components for
-   coordinator import; it does not interpret the result as a graph delta.
+4. The authority-inert worker/checker path produces the bound checked attempt,
+   completion, and explicitly unauthenticated lease-bound environment claim.
+   Configured completions report no trusted counters; later acceptance charges
+   the action's full reserved wall budget.
+   The broker retains those canonical components for coordinator import; it
+   does not interpret the result as a graph delta or create a receipt.
 5. The experimental coordinator import path reconstructs the broker result and
    quarantine bytes, reruns the exact locally registered checker over ordinary
    inputs, and requires the same canonical result. The campaign runner then
    reconstructs the expected order from its durable decision, rechecks all
    identities and component bytes, invokes coordinator-owned derivation,
    promotes only explicitly accepted bytes, and appends the step terminal.
-6. Only after coordinator acceptance returns does the coordinator composition
-   acknowledge the broker completion.
+6. Only after coordinator acceptance returns does the coordinator construct
+   the acceptance receipt and acknowledge the broker. The acknowledgement
+   atomically persists the returned terminal and receipt.
 
-Completion bytes therefore cross three gates: worker-side checker validation,
-broker reconstruction/quarantine validation, and coordinator-side checker
-replay plus derivation. Transport code, object storage, worker attestation, and
-broker state remain non-authoritative.
+Completion bytes therefore cross three gates: a worker-authored checked-attempt
+claim, broker reconstruction/quarantine validation, and coordinator-side
+checker replay plus derivation. Transport code, object storage, worker
+declarations, and broker state remain non-authoritative.
 
 ## Delivery and lease semantics
 
@@ -212,85 +226,94 @@ service boundary; it does not make worker code, model output, solver output, or
 checker output trusted.
 
 In particular, the current completion record proves exact structural binding;
-it is not cryptographic evidence that the named checker process executed. For
-the initial Mac-supervised topology, a checker inside the qualified Linux
-appliance must rerun the exact bound check over quarantined worker bytes before
-coordinator derivation or promotion. Splitting that checker outside the
-appliance requires a new two-stage protocol or independently verified execution
-attestation. It cannot be smuggled into the current completion profile as an
-optional transport flag.
+it is not cryptographic evidence that the named checker process executed. The
+coordinator must rerun the exact bound check over quarantined worker bytes
+before coordinator derivation or promotion. Moving
+that authoritative replay behind a genuinely remote boundary requires a new
+two-stage protocol or independently verified execution attestation. It cannot
+be smuggled into the current completion profile as an optional transport flag.
 
-The version-2 experimental coordinator now enforces the local form of this
-gate. Construction requires an exact component registry and appliance identity;
-publication refuses work unless the registered checker object declares the
-same canonical identity as the action; and import reconstructs the broker-owned
-inputs, reruns that checker, and requires an exact canonical match to the
-worker-side result before calling campaign acceptance. A mismatch leaves the
-work completed but unacknowledged and leaves the journal unchanged, so the
-trusted checker can be repaired and import retried. This is checker replay, not
-proof that the declared identity names the callable's actual source closure or
-that the supplied appliance observation came from a measured machine.
+The version-4 experimental coordinator enforces the local form of this gate.
+Construction requires an exact component registry, a worker environment, and a
+separate configured verification boundary. Publication refuses work unless the
+registered checker declares the same canonical identity as the action and the
+configuration binds that checker. Import reconstructs the broker-owned inputs,
+reruns the checker, and requires an exact canonical match to the worker-side
+result before campaign acceptance. A mismatch leaves the work completed but
+unacknowledged and the journal unchanged, so import can be retried after the
+trusted checker is repaired.
 
-## Mac controller and verifier-appliance boundary
+This is checker replay, not proof that the declarative configuration describes
+the running callable or host. An identity-bearing isolated verifier runner is
+still absent. Source/toolchain closure must eventually be bound by that runner
+and deployment configuration; the structural records do not prove either.
 
-The experimental appliance contract adds authority-inert identity, work
-binding, observation, and run-receipt records around the existing version-2
-work/completion exchange. It deliberately does not add fields to or reinterpret
-those existing canonical records. Appliance/component upgrades therefore obey
-the existing drain rule: an open decision remains bound to the implementation
-that created it.
+## Worker environment and configured verification boundary
 
-The experimental SQLite broker's schema version 2 can optionally publish an
-order with one exact appliance identity. Publication derives and persists the
-companion work binding. Appliance-bound and legacy orders occupy disjoint claim
-routes: an appliance consumer must name the exact appliance digest, while a
-legacy consumer cannot claim appliance-bound work. Completion of bound work
-requires the matching observation, deterministically constructs the run
-receipt, and persists all four canonical appliance components. Exact retries
-remain idempotent, conflicts fail, and result/integrity reads reconstruct and
-cross-check every indexed digest, lease consumer, and lease generation. The
-legacy no-appliance path remains available only as the existing local
-rehearsal; it is not silently upgraded.
+The experimental environment contract adds authority-inert companion records
+around the unchanged version-2 work/completion exchange:
 
-Appliance-bound execution/checker failures cannot be completed as research
-failures. They remain live transport failures until lease expiry/redelivery or
-dead-letter handling, so an authority-inert claimant cannot consume the
-campaign's failure or wall-time budget merely by asserting a failed attempt.
+- `WorkerExecutionEnvironmentIdentity` is a reusable routing identity over the
+  worker runtime and policies;
+- `WorkerExecutionEnvironmentRequirement` binds it to one order;
+- `DeclaredWorkerEnvironmentClaim` is the worker's unauthenticated statement
+  about one lease;
+- `ConfiguredVerificationBoundary` pins the coordinator and intended checker
+  runner identities together with the OS, runtime, toolchain, sandbox, checker
+  set, and policies; it does not establish that they executed; and
+- `CoordinatorAcceptanceReceipt` links the worker records, configured
+  verification boundary, trusted replay result, and journal terminal after
+  acceptance.
 
-These database checks prove record consistency, not image measurement, remote
-execution, or resistance to a coherent rewrite by a database writer. The
-caller currently supplies the consumer label, appliance identity, and
-capability-report digest; no authenticated principal binding, collector,
-signature, freshness challenge, attestation, or allowlist proves their origin.
-The current broker-created run receipt is only a structural completion link and
-is created before coordinator checker replay. A production successor needs a
-separate coordinator-owned post-replay acceptance record.
+The private SQLite schema/interface version 4 persists the worker requirement
+and configured verification boundary at publication. Configured and
+no-environment orders use disjoint claim routes. Completion of configured work
+requires the exact
+lease-bound worker claim, a submission/check result, and
+`unmeasured_external_import` telemetry with null counters. This makes campaign
+acceptance charge the full action wall-time reservation instead of a
+worker-authored duration. Completion stores no terminal or receipt. Configured
+acknowledgement requires the original configuration plus the terminal and
+receipt, and atomically stores the latter two. Exact retries remain idempotent; conflicts, partial
+acceptance, stale/cross-consumer claims, and tampered canonical payloads fail
+closed.
 
-Schema version 2 intentionally has no migration from the private version-1
-emulator. Drain and archive a version-1 database with its matching old code,
-then create a fresh version-2 database. Never backfill appliance provenance
-onto historical rows.
+Execution or checker setup failures remain transport failures until retry,
+lease expiry, or dead-letter handling. A submitted configured completion always
+spends its full reserved wall budget; worker-authored measured counters are
+rejected at broker ingress.
 
-The appliance identity binds the immutable Linux x86-64 execution environment,
-including image and kernel material, sandbox/runtime/toolchain manifests,
-executor authority, checker identities, and resource/network policies. A
-runtime observation says what a particular boot actually supplied. A run
-receipt cross-links those facts to one exact work/completion pair without
-granting authority. Volatile Mac, hypervisor, boot, timing, and resource facts
-remain run provenance rather than changing mathematical output identity.
+The no-environment mode remains only for direct local broker rehearsal. The
+version-4 coordinator cannot use it, an environment-bound worker cannot claim
+it, and it cannot carry a configured boundary, terminal, or acceptance
+provenance.
 
-An Intel Mac can eventually supervise the pinned x86-64 appliance through a
-full hardware-virtualized VM. Apple Silicon initially supervises a remote
-native x86-64 appliance; local x86 emulation is shadow-only until unchanged
-budgets and all differential/adversarial gates pass. Docker, Colima, and a
-pinned `linux/amd64` container are useful development tools but share a host or
-VM kernel and cannot issue appliance qualification.
+These database checks establish record consistency, not image measurement,
+remote execution, journal existence, or resistance to a coherent rewrite by a
+database writer. The acceptance receipt is created by the supported
+coordinator composition after replay and journal acceptance. Standalone
+validation rejects terminal outcome/promotion/quarantine/wall-charge facts that
+contradict the supplied attempt, but cannot prove adapter delta/frontier facts,
+journal existence, or execution location. No signature, authenticated
+principal binding, freshness challenge, measured boot, or attestation proves
+its origin.
 
-The native Mac controller has no direct journal, promotion, checker, or
-verifier role. It receives read-only observations through a future narrow
-management interface. The appliance receives no shared checkout or host-home
-mount. Its immutable root image, persistent journal/CAS state, and disposable
-attempt scratch are separate storage concerns.
+Schema version 4 intentionally has no migration from the private version-1,
+version-2, or version-3 emulators. Drain and archive an old database with its
+matching code, then create a fresh version-4 database. Never backfill
+environment or acceptance provenance onto historical rows.
+
+Linux x86-64 remains the historical locked verifier reference. Fresh Linux
+qualification must also replace the locked executor's pre-sandbox module
+launcher with an isolated absolute helper; this branch does not mutate approved
+source bytes. Native Darwin now has a real authority-ineligible Seatbelt shadow
+executor and differential-observation records, but it is not
+production-equivalent. The worker/verification-boundary contract is
+platform-neutral so
+Darwin can be qualified later without conflating it with a worker or relabelling
+Linux. See `CROSS_PLATFORM_VERIFICATION.md` for the exact gaps and qualification
+gates. Reserve “appliance” for a concrete immutable VM, not these roles or
+records.
 
 ## Rollout sequence
 
@@ -302,9 +325,11 @@ attempt scratch are separate storage concerns.
    experimental milestone.
 3. **Process split.** Run coordinator and workers as separate local processes
    with no shared journal access. Test crashes and restarts at every boundary.
-4. **Verifier-appliance rehearsal.** Build a reproducible, read-only x86-64
-   Linux VM image, bind its complete identity, and qualify it from a fresh boot
-   without shared host paths. Run only shadow/disposable work.
+4. **Verifier-environment qualification.** Keep Linux x86-64 as the locked
+   reference; run native Darwin only in shadow/differential mode while its
+   supported isolation, resource, toolchain, and lifecycle gaps are closed. A
+   reproducible read-only Linux VM is an optional packaging track, not the
+   verifier role itself.
 5. **Private multi-host canary.** Replace the emulator with PostgreSQL,
    S3/MinIO, and authenticated pull HTTPS. Run disposable campaigns only.
 6. **Operational hardening.** Add quotas, observability, backup/restore,
@@ -338,10 +363,10 @@ mathematical authority of workers or transport components.
 | schema or implementation identity changes in flight | old completion fails closed under the new coordinator build |
 | delivery budget is exhausted | order becomes `dead_letter`; no mathematical negative result is inferred |
 | two coordinators are started | unsupported configuration; no failover or fencing claim is made |
-| Mac or local VM sleeps | stop import on wake, requalify and integrity-check, then let ordinary generation-fenced lease expiry recover work |
+| verifier host or local VM sleeps | stop import on wake, requalify and integrity-check, then let ordinary generation-fenced lease expiry recover work |
 | wall clock jumps backward | future production broker must fail closed on regression; workers never extend authority by comparing local clocks |
 | VM snapshot is restored or cloned | unsupported while state is open; without a coordinator epoch/fence it could resurrect state or create two coordinators |
-| appliance identity or boot observation differs | refuse work/import; a successful boot or sandbox probe cannot downgrade an identity mismatch |
+| configured verification boundary differs | refuse publish/import; a successful sandbox probe cannot downgrade an identity mismatch |
 
 The current emulator suite covers durable publish and live-lease reopen,
 concurrent claims, deterministic routing order, heartbeat and expiry,
@@ -369,9 +394,9 @@ This experiment does not claim:
   lease;
 - compatibility guarantees for the experimental persistence or wire schema;
 - remote solver/toolchain interchangeability without a versioned,
-  toolchain-bound component identity; or
-- native macOS verifier authority, production equivalence from hosted macOS CI,
-  or appliance qualification from Docker/Colima;
+  toolchain-bound component identity;
+- native Darwin verifier authority, production equivalence from hosted CI, or
+  immutable-VM qualification from Docker/Colima;
 - proof that the named checker executed merely because a checked completion is
   canonically well formed; or
 - suitability of this branch as a base for mainline or other agents.

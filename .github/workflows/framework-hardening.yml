@@ -23,8 +23,8 @@ jobs:
           python-version: "3.14"
       - run: make check-portable
 
-  mac-controller:
-    name: Mac controller / ${{ matrix.architecture }}
+  darwin:
+    name: Darwin / ${{ matrix.architecture }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,7 +43,8 @@ jobs:
         shell: bash
         run: test "$(uname -m)" = "${{ matrix.architecture }}"
       - run: make check-portable
-      - run: make check-mac-controller
+      - run: make check-darwin-portable
+      - run: make check-darwin-seatbelt-experimental
 
   browser:
     name: Chromium UI
@@ -169,10 +170,10 @@ jobs:
           test -x "$compiler"
           test ! -L "$compiler"
           printf 'PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
-      - name: Require composed verifier-appliance runtime prerequisites
+      - name: Require composed Linux x86-64 verifier runtime
         run: >-
           PYTHONPATH=src python3 -B tools/proofgraph_doctor.py
-          --require linux-verifier-appliance
+          --require linux-x86-64-verifier-runtime
       - run: make check-lean-linux
 
   cubic3dc-solver:

@@ -7,21 +7,25 @@ passing test:
 - `make doctor` reports all detected profiles as JSON without requiring them.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
   compiles Python sources, and runs the platform-independent research suite.
-- `make check-mac-controller` requires a native Darwin ARM64 or x86-64 process,
-  rejects indeterminate/Rosetta-translated execution, and runs the focused
-  controller/doctor regression suite. The profile explicitly reports that
-  native verifier authority is disabled. It does not invoke Linux sandbox
-  syscalls or qualify a verifier appliance.
-- `tools/proofgraph_doctor.py --require linux-verifier-appliance` is a strict
+- `make check-darwin-portable` requires a native Darwin ARM64 or x86-64
+  process, rejects indeterminate/Rosetta-translated execution, and runs the
+  focused Darwin/doctor regression suite. It verifies portable development
+  capability only and never invokes Linux sandbox syscalls.
+- `make check-darwin-seatbelt-experimental` runs the real native-Darwin
+  Seatbelt capability probe and focused shadow-executor suite. It requires the
+  filesystem/network/process/signal observations and CPU/descriptor
+  `setrlimit` probes to pass, then runs adversarial launcher, timeout, capture,
+  output-quota, prepopulation, and executable-drift tests. It also requires the
+  version-2 report to remain authority-ineligible, non-production-equivalent,
+  and without an exact memory ceiling. The CPU/descriptor probe fields establish
+  that limits can be installed; they are not yet over-limit qualification tests.
+- `tools/proofgraph_doctor.py --require linux-x86-64-verifier-runtime` is a strict
   **runtime-prerequisite** profile: it requires Linux x86-64 execution, rejects
   known qemu-user indicators, and requires the sandbox probes plus production
   Lean/compiler layout. It does not detect or reject an ordinary native-x86
   container, and its execution-mode result explicitly says that it is not host
-  attestation. Passing it does not prove an immutable image or issue appliance
-  qualification.
-- `tools/proofgraph_doctor.py --require mac-production-host` is intentionally
-  red until an authenticated verifier-appliance bridge exists. This prevents a
-  native Mac-controller pass from silently becoming a production-host claim.
+  attestation. Passing it proves runtime prerequisites, not a qualified
+  deployment.
 - `make check-browser` requires the pinned Playwright package and its Chromium
   binary, then drives the real observer-backed UI in a headless browser.
 - `make check-linux` requires x86-64 Linux, Landlock, seccomp, resource limits,
@@ -57,23 +61,22 @@ Install the optional Cubic3DC solver lane with:
 python3 -m pip install -e '.[cubic3dc-solver]'
 ```
 
-The GitHub workflow runs portable, native macOS ARM64 controller, native macOS
-Intel controller, Chromium, Linux-isolation, pinned-Lean, combined Lean/Linux,
+The GitHub workflow runs portable, native Darwin ARM64, native Darwin Intel,
+Chromium, Linux-isolation, pinned-Lean, combined Lean/Linux,
 and Cubic3DC-solver jobs separately. The Mac jobs use the explicit
 `macos-15`/ARM64 and `macos-15-intel`/x86-64 labels and assert the reported
-machine architecture before invoking the controller gate. The doctor exits
+machine architecture before invoking the Darwin portable gate. The doctor exits
 nonzero when a requested profile is missing; it does not silently downgrade a
 required lane to skipped tests.
 
-The Mac lanes establish portable controller role diagnostics and prove that the
-Linux-appliance and production-host doctor profiles remain unavailable there.
-They do not change or wrap the locked core executor. Hosted CI does not boot the
-proposed immutable Linux verifier
-appliance, exercise a physical laptop's sleep/wake behavior, or grant native
-Darwin verifier authority. Likewise, a Docker/Colima or pinned
-`linux/amd64` container shares a host or VM kernel and cannot stand in for the
-fresh-boot appliance qualification defined in
-[`MAC_PRODUCTION_VERIFIER.md`](MAC_PRODUCTION_VERIFIER.md).
+The Darwin lanes establish native portable capability and exercise the
+authority-ineligible shadow executor. They do not change or wrap the locked
+core executor, qualify native Darwin verification, exercise a physical
+laptop's full sleep/wake lifecycle, or certify any deployment. A future
+immutable verifier VM may be called an appliance, but neither an ordinary
+Docker/Colima container nor these runtime checks establish that packaging or
+qualification. See
+[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md).
 
 The performance branch's pinned-Lean lane runs all Ramsey wire, semantic, CNF,
 canonicalization-differential, coverage, and boundary tests. It deliberately
