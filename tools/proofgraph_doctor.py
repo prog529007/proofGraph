@@ -12,7 +12,7 @@ import platform
 import shutil
 import subprocess
 import sys
-from typing import Callable
+from typing import Callable, Mapping
 
 if __package__ in (None, ""):
     _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +29,15 @@ from proofgraph_spider_research.lean_role_runtime import (
 
 DOCTOR_TYPE = "proofgraph.development-doctor/1"
 LEAN_ROLE_RUNTIME_COMPILER_ENV = "PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER"
-SUPPORTED_PROFILES = ("browser", "lean", "linux-sandbox", "portable")
+SUPPORTED_PROFILES = (
+    "browser",
+    "lean",
+    "linux-sandbox",
+    "linux-verifier-appliance",
+    "mac-controller",
+    "mac-production-host",
+    "portable",
+)
 _PROFILE_CHECKS = {
     "portable": ("python", "source-imports", "web-ui-assets"),
     "browser": (
@@ -56,7 +64,48 @@ _PROFILE_CHECKS = {
         "resource-limits",
         "bubblewrap",
     ),
+    "linux-verifier-appliance": (
+        "python",
+        "source-imports",
+        "appliance-runtime-prerequisites",
+        "linux-x86-64",
+        "linux-execution-mode",
+        "landlock",
+        "seccomp",
+        "resource-limits",
+        "bubblewrap",
+        "lean-toolchain-declaration",
+        "production-lean-layout",
+        "lean-role-runtime-compiler",
+    ),
+    "mac-controller": (
+        "python",
+        "source-imports",
+        "web-ui-assets",
+        "darwin-host",
+        "native-mac-process",
+        "native-verifier-disabled",
+    ),
+    "mac-production-host": (
+        "python",
+        "source-imports",
+        "web-ui-assets",
+        "darwin-host",
+        "native-mac-process",
+        "native-verifier-disabled",
+        "authenticated-verifier-appliance-bridge",
+    ),
 }
+
+_LINUX_X86_64_MACHINES = frozenset({"amd64", "x86_64"})
+_MAC_MACHINES = frozenset({"aarch64", "amd64", "arm64", "x86_64"})
+_QEMU_USER_ENVIRONMENT_KEYS = ("QEMU_CPU", "QEMU_LD_PREFIX")
+_QEMU_USER_MAP_MARKERS = (
+    "qemu-x86_64",
+    "qemu-x86_64-static",
+    "x86_64-binfmt-p",
+)
+_PROC_PROBE_LIMIT_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +247,239 @@ def _lean_checks(repository_root: Path) -> tuple[DoctorCheck, DoctorCheck, Docto
     )
 
 
+def _linux_x86_64_platform() -> tuple[bool, str]:
+    machine = platform.machine().lower()
+    system = platform.system()
+    available = (
+        sys.platform == "linux"
+        and system == "Linux"
+        and machine in _LINUX_X86_64_MACHINES
+        and sys.maxsize > 2**32
+    )
+    return (
+        available,
+        f"platform={sys.platform}; system={system}; machine={machine}; "
+        f"pointer_bits={64 if sys.maxsize > 2**32 else 32}",
+    )
+
+
+def _appliance_runtime_prerequisites_check() -> DoctorCheck:
+    supported, platform_detail = _linux_x86_64_platform()
+    return _check(
+        "appliance-runtime-prerequisites",
+        supported,
+        (
+            "operational runtime prerequisites only; image, kernel, boot, and "
+            "host identities are not qualified"
+            if supported
+            else f"runtime prerequisites unavailable: {platform_detail}"
+        ),
+    )
+
+
+def _bounded_proc_text(path: Path) -> str | None:
+    try:
+        with path.open("rb") as stream:
+            payload = stream.read(_PROC_PROBE_LIMIT_BYTES + 1)
+    except OSError:
+        return None
+    if len(payload) > _PROC_PROBE_LIMIT_BYTES:
+        return None
+    return payload.decode("utf-8", errors="replace")
+
+
+def _linux_execution_mode_check(
+    *,
+    proc_root: Path = Path("/proc"),
+    environment: Mapping[str, str] | None = None,
+) -> DoctorCheck:
+    supported, platform_detail = _linux_x86_64_platform()
+    if not supported:
+        return _check(
+            "linux-execution-mode",
+            False,
+            f"not probed outside Linux x86-64: {platform_detail}",
+        )
+
+    selected_environment = os.environ if environment is None else environment
+    environment_markers = tuple(
+        name for name in _QEMU_USER_ENVIRONMENT_KEYS if selected_environment.get(name)
+    )
+    if environment_markers:
+        return _check(
+            "linux-execution-mode",
+            False,
+            "known qemu-user environment marker: " + ", ".join(environment_markers),
+        )
+
+    maps = _bounded_proc_text(proc_root / "self" / "maps")
+    cpuinfo = _bounded_proc_text(proc_root / "cpuinfo")
+    if maps is None or cpuinfo is None:
+        return _check(
+            "linux-execution-mode",
+            False,
+            "cannot inspect bounded /proc execution-mode evidence",
+        )
+    lowered_maps = maps.lower()
+    map_markers = tuple(
+        marker for marker in _QEMU_USER_MAP_MARKERS if marker in lowered_maps
+    )
+    if map_markers:
+        return _check(
+            "linux-execution-mode",
+            False,
+            "known qemu-user process mapping: " + ", ".join(map_markers),
+        )
+    lowered_cpuinfo = cpuinfo.lower()
+    x86_cpu_shape = "vendor_id" in lowered_cpuinfo and "flags" in lowered_cpuinfo
+    arm_cpu_shape = (
+        "cpu architecture" in lowered_cpuinfo
+        or "aarch64" in lowered_cpuinfo
+        or "features\t" in lowered_cpuinfo
+    )
+    if arm_cpu_shape or not x86_cpu_shape:
+        return _check(
+            "linux-execution-mode",
+            False,
+            "kernel CPU inventory does not have the required x86-64 shape",
+        )
+    return _check(
+        "linux-execution-mode",
+        True,
+        "no known qemu-user translation indicator; this is not host attestation",
+    )
+
+
+def _production_lean_layout_check(
+    repository_root: Path,
+    *,
+    elan_root: Path = Path("/root/.elan"),
+    command_root: Path = Path("/usr/local/bin"),
+) -> DoctorCheck:
+    supported, platform_detail = _linux_x86_64_platform()
+    if not supported:
+        return _check(
+            "production-lean-layout",
+            False,
+            f"not inspected outside Linux x86-64: {platform_detail}",
+        )
+    identifier, _ambient_lean, _ambient_lake = _pinned_tool_paths(repository_root)
+    if identifier is None:
+        return _check(
+            "production-lean-layout",
+            False,
+            "Lean toolchain declaration is invalid",
+        )
+    encoded = identifier.replace("/", "--").replace(":", "---")
+    elan = elan_root / "bin" / "elan"
+    tool_root = elan_root / "toolchains" / encoded / "bin"
+    lean = tool_root / "lean"
+    lake = tool_root / "lake"
+    lean_shim = command_root / "lean"
+    lake_shim = command_root / "lake"
+    executable: Callable[[Path], bool] = lambda item: item.is_file() and os.access(
+        item, os.X_OK
+    )
+    try:
+        exact_shims = (
+            lean_shim.is_symlink()
+            and lake_shim.is_symlink()
+            and lean_shim.resolve(strict=True) == elan
+            and lake_shim.resolve(strict=True) == elan
+        )
+    except (OSError, RuntimeError):
+        exact_shims = False
+    available = all(executable(item) for item in (elan, lean, lake)) and exact_shims
+    return _check(
+        "production-lean-layout",
+        available,
+        (
+            f"exact production Lean layout for {identifier}"
+            if available
+            else f"production Lean layout unavailable for {identifier}"
+        ),
+    )
+
+
+def _darwin_sysctl_int(name: str) -> int | None:
+    try:
+        completed = subprocess.run(
+            ("/usr/sbin/sysctl", "-in", name),
+            cwd=Path("/"),
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        return int(completed.stdout.strip())
+    except ValueError:
+        return None
+
+
+def _mac_checks() -> tuple[DoctorCheck, ...]:
+    machine = platform.machine().lower()
+    system = platform.system()
+    darwin = (
+        sys.platform == "darwin"
+        and system == "Darwin"
+        and machine in _MAC_MACHINES
+        and sys.maxsize > 2**32
+    )
+    detail = (
+        f"platform={sys.platform}; system={system}; machine={machine}; "
+        f"pointer_bits={64 if sys.maxsize > 2**32 else 32}"
+    )
+    if not darwin:
+        return (
+            _check("darwin-host", False, detail),
+            _check("native-mac-process", False, "not probed outside native Darwin"),
+            _check(
+                "native-verifier-disabled",
+                False,
+                "native verifier exclusion applies only to a Darwin controller",
+            ),
+        )
+
+    if machine in {"arm64", "aarch64"}:
+        native_process = True
+        native_detail = "native Apple Silicon process"
+    else:
+        translated = _darwin_sysctl_int("sysctl.proc_translated")
+        arm64_capable = _darwin_sysctl_int("hw.optional.arm64")
+        native_process = translated in {None, 0} and arm64_capable == 0
+        if translated == 1 or arm64_capable == 1:
+            native_detail = "Rosetta-translated x86-64 process"
+        elif native_process:
+            native_detail = "native Intel x86-64 process"
+        else:
+            native_detail = "cannot prove the x86-64 process is native"
+    return (
+        _check("darwin-host", True, detail),
+        _check("native-mac-process", native_process, native_detail),
+        _check(
+            "native-verifier-disabled",
+            True,
+            "native Darwin is controller-only; verifier authority remains disabled",
+        ),
+    )
+
+
+def _authenticated_verifier_appliance_bridge_check() -> DoctorCheck:
+    return _check(
+        "authenticated-verifier-appliance-bridge",
+        False,
+        "no authenticated verifier-appliance bridge is implemented",
+    )
+
+
 def _lean_role_runtime_compiler_check() -> DoctorCheck:
     configured = os.environ.get(LEAN_ROLE_RUNTIME_COMPILER_ENV)
     compiler = (
@@ -293,20 +575,44 @@ def _bubblewrap_check() -> DoctorCheck:
 
 
 def _linux_checks() -> tuple[DoctorCheck, ...]:
-    machine = platform.machine().lower()
-    native = sys.platform.startswith("linux") and machine in {"x86_64", "amd64"}
+    supported, platform_detail = _linux_x86_64_platform()
+    execution_mode = _linux_execution_mode_check()
+    if not supported:
+        # The sandbox implementation uses Linux x86-64 syscall numbers. Never
+        # probe those primitives on Darwin (including Intel Darwin) or another
+        # Linux architecture merely to populate a development report.
+        return (
+            _check("linux-x86-64", False, platform_detail),
+            execution_mode,
+            _check("landlock", False, "not probed outside Linux x86-64"),
+            _check("seccomp", False, "not probed outside Linux x86-64"),
+            _check("resource-limits", False, "not probed outside Linux x86-64"),
+            _check("bubblewrap", False, "not probed outside Linux x86-64"),
+        )
+    if not execution_mode.available:
+        detail = "not probed when Linux execution mode is unverified"
+        return (
+            _check("linux-x86-64", True, platform_detail),
+            execution_mode,
+            _check("landlock", False, detail),
+            _check("seccomp", False, detail),
+            _check("resource-limits", False, detail),
+            _check("bubblewrap", False, detail),
+        )
     try:
         capabilities = sandbox_capabilities()
     except OSError as exc:
         return (
-            _check("linux-x86-64", native, f"platform={sys.platform}; machine={machine}"),
+            _check("linux-x86-64", True, platform_detail),
+            execution_mode,
             _check("landlock", False, f"probe failed: {type(exc).__name__}"),
             _check("seccomp", False, f"probe failed: {type(exc).__name__}"),
             _check("resource-limits", False, f"probe failed: {type(exc).__name__}"),
             _bubblewrap_check(),
         )
     return (
-        _check("linux-x86-64", native, f"platform={sys.platform}; machine={machine}"),
+        _check("linux-x86-64", True, platform_detail),
+        execution_mode,
         _check(
             "landlock",
             capabilities.filesystem_isolation,
@@ -331,7 +637,11 @@ def collect_checks(repository_root: Path = _REPOSITORY_ROOT) -> tuple[DoctorChec
         *_playwright_checks(),
         *_lean_checks(repository_root),
         _lean_role_runtime_compiler_check(),
+        _production_lean_layout_check(repository_root),
+        _appliance_runtime_prerequisites_check(),
         *_linux_checks(),
+        *_mac_checks(),
+        _authenticated_verifier_appliance_bridge_check(),
     )
     return tuple(sorted(checks, key=lambda item: item.name))
 

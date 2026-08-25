@@ -1,7 +1,7 @@
 .PHONY: \
 	test check calibration-registry bootstrap-spider-universal-fixtures \
 	doctor check-frozen-rounds check-lean-declarations check-portable \
-	check-browser check-linux check-lean check-lean-linux \
+	check-browser check-linux check-lean check-lean-linux check-mac-controller \
 	check-cubic3dc-solver
 
 PORTABLE_TEST_MODULES := \
@@ -24,6 +24,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_cubic3dc_problem_package \
 	tests.test_research_distributed_contract \
 	tests.test_research_experimental_sqlite_broker \
+	tests.test_research_verifier_appliance \
 	tests.test_research_runtime_activity \
 	tests.test_research_schema_cache \
 	tests.test_research_strategy \
@@ -117,6 +118,17 @@ check-browser:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require browser
 	PROOFGRAPH_REQUIRE_BROWSER=1 PYTHONPATH=src python3 -m unittest -v \
 		tests.test_research_web_ui_browser
+
+check-mac-controller:
+	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require mac-controller
+	PYTHONPATH=src python3 -c 'from tools.proofgraph_doctor import build_report; report = build_report(("mac-controller",)); checks = {item["name"]: item for item in report["checks"]}; assert report["ok"] and not checks["linux-x86-64"]["available"] and not checks["linux-execution-mode"]["available"]'
+	@status=0; PYTHONPATH=src python3 -B tools/proofgraph_doctor.py \
+		--require linux-verifier-appliance >/dev/null || status=$$?; \
+		test $$status -eq 2
+	@status=0; PYTHONPATH=src python3 -B tools/proofgraph_doctor.py \
+		--require mac-production-host >/dev/null || status=$$?; \
+		test $$status -eq 2
+	PYTHONPATH=src python3 -m unittest -v tests.test_development_doctor
 
 check-linux:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox

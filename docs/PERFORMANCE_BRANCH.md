@@ -7,12 +7,14 @@ merge the older local compatibility/calibration branches.
 
 After the measured performance work, this branch merged the newer
 distributed-ready research baseline and became the isolated home of an
-experimental distributed-runtime prototype. The branch name is therefore no
-longer a stability signal. Do not use it as a base for mainline, proof campaign,
-approval, release, or unrelated agent work. See the root
+experimental distributed-runtime prototype and Mac/verifier-appliance contract
+scaffolding. The branch name is therefore no longer a stability signal. Do not
+use it as a base for mainline, proof campaign, approval, release, or unrelated
+agent work. See the root
 `EXPERIMENTAL_DISTRIBUTED_BRANCH.md` marker and
-[`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) for
-the exact scope and nonclaims.
+[`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) and
+[`MAC_PRODUCTION_VERIFIER.md`](MAC_PRODUCTION_VERIFIER.md) for the exact scope
+and nonclaims.
 
 ## Non-negotiable boundaries
 
@@ -66,6 +68,20 @@ approved packages.
   identity.
 - Research peak-memory telemetry now converts `ru_maxrss` correctly on both
   Linux and Darwin.
+- Authority-inert experimental verifier-appliance records bind one immutable
+  Linux x86-64 appliance identity, an existing version-2 work order, one
+  declared runtime observation, and one completion/run receipt without changing
+  the existing work/completion bytes or granting authority. Native ARM64 and Intel
+  macOS CI exercise the controller-role diagnostics and require the Linux
+  appliance/production-host profiles to remain unavailable. This is contract
+  scaffolding, not an executor interlock, image, attestation, remote
+  service, or production-equivalence claim.
+- The version-2 experimental SQLite broker can route an order to an exact
+  appliance identity, requires a matching observation at completion, persists
+  and revalidates the appliance work binding and run receipt, and prevents
+  appliance-bound and legacy consumers from claiming each other's work. This
+  rotates only the private experimental broker schema/interface; the canonical
+  version-2 research order/completion profiles stay unchanged.
 - Research-only `StrictModel` classes resolve their postponed type annotations
   once at import.  The locked core decoder and every instance-level validation
   still run; only repeated schema reflection is avoided.  No parsed campaign
@@ -185,10 +201,16 @@ not be hidden by relocking approved packages.
    heartbeat/expiry/redelivery, and filesystem-CAS inputs and quarantine. The
    production target is PostgreSQL plus S3/MinIO and pull-based HTTPS with mTLS
    and authorization. Coordinator fencing and failover are not implemented.
-3. Version action-wave identities before parallelizing independent exploration
+3. Build a reproducible, read-only x86-64 Linux verifier appliance and
+   fresh-boot qualification harness around the experimental identity records.
+   Keep journal, trusted checker replay, derivation, and promotion inside it;
+   give native macOS only supervision and read-only observation. Test first on
+   a dedicated physical Mac in shadow mode. Containers and hosted macOS CI do
+   not qualify the appliance.
+4. Version action-wave identities before parallelizing independent exploration
    or Lean leaves.  Keep the skeptic, final audit, and independent Lean replay
    as quality barriers.
-4. Introduce fresh, versioned core successors for cached model schemas,
+5. Introduce fresh, versioned core successors for cached model schemas,
    one-pass canonical normalization, graph/closure indexes, bundle payload
    indexes, incremental semantic hashing, streamed LRAT parsing, and bounded
    executor output.  Fresh approvals must bind those successor sources.

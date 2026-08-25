@@ -37,6 +37,13 @@ immutable order for a bounded time, but a lease has no mathematical authority.
 A worker never receives a `ResearchJournal`, never derives a graph delta, and
 never appends or promotes campaign state.
 
+The experimental Mac host contract keeps that coordinator authority inside a
+qualified Linux x86-64 appliance. Native macOS may supervise and observe it,
+but it may not open the journal or act as a verifier. See
+[`MAC_PRODUCTION_VERIFIER.md`](MAC_PRODUCTION_VERIFIER.md). The current branch
+defines role and identity scaffolding only; no qualified appliance or remote
+management service exists yet.
+
 ## Implemented local milestone
 
 The private `ExperimentalSQLiteResearchBroker` implements the single-machine
@@ -47,7 +54,8 @@ state inspection, counts, and a full integrity check.
 
 Its persisted lifecycle is
 `pending -> leased -> completed -> acknowledged`; an expired final delivery
-becomes `dead_letter`. Claims route on both the exact worker and checker
+becomes `dead_letter`. Legacy claims route on the exact worker and checker
+identity; appliance-bound claims additionally require the exact appliance
 identity. Each delivery increments its generation and uses a random lease
 capability whose hash, rather than the capability itself, is stored in SQLite.
 Completion strictly reconstructs the canonical attempt, writes and revalidates
@@ -59,10 +67,13 @@ the acknowledgement itself carries no mathematical authority.
 
 The private `ExperimentalDistributedResearchCoordinator` is the supported
 local composition for publication and import. Its import path first asks the
-broker to reconstruct and revalidate the work, completion, attempt, and
-quarantine bytes; it then calls the existing coordinator-owned journal
-acceptance seam and acknowledges only after that call returns. A retry after a
-crash repeats those two independently idempotent operations in the same order.
+broker to reconstruct and revalidate the work, appliance companions,
+completion, attempt, and quarantine bytes. It then reruns the bound checker
+from its own exact component registry over broker-reconstructed ordinary inputs
+and requires byte-identical canonical check facts before calling the existing
+coordinator-owned journal acceptance seam. It acknowledges only after that
+call returns. A retry after a crash repeats those independently idempotent
+operations in the same order.
 
 SQLite transactions arbitrate concurrent broker objects and local processes;
 the existing filesystem CAS supplies digest-verified input and quarantine
@@ -111,16 +122,18 @@ The existing order/completion contract remains the semantic boundary:
    completion. The broker retains the canonical completion components for
    coordinator import; it does not interpret the result as a graph delta.
 5. The experimental coordinator import path reconstructs the broker result and
-   quarantine bytes. The campaign runner reconstructs the expected order from
-   its durable decision, rechecks all identities and component bytes, invokes
-   coordinator-owned derivation, promotes only explicitly accepted bytes, and
-   appends the step terminal.
+   quarantine bytes, reruns the exact locally registered checker over ordinary
+   inputs, and requires the same canonical result. The campaign runner then
+   reconstructs the expected order from its durable decision, rechecks all
+   identities and component bytes, invokes coordinator-owned derivation,
+   promotes only explicitly accepted bytes, and appends the step terminal.
 6. Only after coordinator acceptance returns does the coordinator composition
    acknowledge the broker completion.
 
-Completion bytes therefore cross two gates: worker/checker validation and
-coordinator reconstruction/derivation. Transport code, object storage, worker
-attestation, and broker state remain non-authoritative.
+Completion bytes therefore cross three gates: worker-side checker validation,
+broker reconstruction/quarantine validation, and coordinator-side checker
+replay plus derivation. Transport code, object storage, worker attestation, and
+broker state remain non-authoritative.
 
 ## Delivery and lease semantics
 
@@ -198,6 +211,87 @@ Worker sandboxing remains necessary. Network authentication protects the
 service boundary; it does not make worker code, model output, solver output, or
 checker output trusted.
 
+In particular, the current completion record proves exact structural binding;
+it is not cryptographic evidence that the named checker process executed. For
+the initial Mac-supervised topology, a checker inside the qualified Linux
+appliance must rerun the exact bound check over quarantined worker bytes before
+coordinator derivation or promotion. Splitting that checker outside the
+appliance requires a new two-stage protocol or independently verified execution
+attestation. It cannot be smuggled into the current completion profile as an
+optional transport flag.
+
+The version-2 experimental coordinator now enforces the local form of this
+gate. Construction requires an exact component registry and appliance identity;
+publication refuses work unless the registered checker object declares the
+same canonical identity as the action; and import reconstructs the broker-owned
+inputs, reruns that checker, and requires an exact canonical match to the
+worker-side result before calling campaign acceptance. A mismatch leaves the
+work completed but unacknowledged and leaves the journal unchanged, so the
+trusted checker can be repaired and import retried. This is checker replay, not
+proof that the declared identity names the callable's actual source closure or
+that the supplied appliance observation came from a measured machine.
+
+## Mac controller and verifier-appliance boundary
+
+The experimental appliance contract adds authority-inert identity, work
+binding, observation, and run-receipt records around the existing version-2
+work/completion exchange. It deliberately does not add fields to or reinterpret
+those existing canonical records. Appliance/component upgrades therefore obey
+the existing drain rule: an open decision remains bound to the implementation
+that created it.
+
+The experimental SQLite broker's schema version 2 can optionally publish an
+order with one exact appliance identity. Publication derives and persists the
+companion work binding. Appliance-bound and legacy orders occupy disjoint claim
+routes: an appliance consumer must name the exact appliance digest, while a
+legacy consumer cannot claim appliance-bound work. Completion of bound work
+requires the matching observation, deterministically constructs the run
+receipt, and persists all four canonical appliance components. Exact retries
+remain idempotent, conflicts fail, and result/integrity reads reconstruct and
+cross-check every indexed digest, lease consumer, and lease generation. The
+legacy no-appliance path remains available only as the existing local
+rehearsal; it is not silently upgraded.
+
+Appliance-bound execution/checker failures cannot be completed as research
+failures. They remain live transport failures until lease expiry/redelivery or
+dead-letter handling, so an authority-inert claimant cannot consume the
+campaign's failure or wall-time budget merely by asserting a failed attempt.
+
+These database checks prove record consistency, not image measurement, remote
+execution, or resistance to a coherent rewrite by a database writer. The
+caller currently supplies the consumer label, appliance identity, and
+capability-report digest; no authenticated principal binding, collector,
+signature, freshness challenge, attestation, or allowlist proves their origin.
+The current broker-created run receipt is only a structural completion link and
+is created before coordinator checker replay. A production successor needs a
+separate coordinator-owned post-replay acceptance record.
+
+Schema version 2 intentionally has no migration from the private version-1
+emulator. Drain and archive a version-1 database with its matching old code,
+then create a fresh version-2 database. Never backfill appliance provenance
+onto historical rows.
+
+The appliance identity binds the immutable Linux x86-64 execution environment,
+including image and kernel material, sandbox/runtime/toolchain manifests,
+executor authority, checker identities, and resource/network policies. A
+runtime observation says what a particular boot actually supplied. A run
+receipt cross-links those facts to one exact work/completion pair without
+granting authority. Volatile Mac, hypervisor, boot, timing, and resource facts
+remain run provenance rather than changing mathematical output identity.
+
+An Intel Mac can eventually supervise the pinned x86-64 appliance through a
+full hardware-virtualized VM. Apple Silicon initially supervises a remote
+native x86-64 appliance; local x86 emulation is shadow-only until unchanged
+budgets and all differential/adversarial gates pass. Docker, Colima, and a
+pinned `linux/amd64` container are useful development tools but share a host or
+VM kernel and cannot issue appliance qualification.
+
+The native Mac controller has no direct journal, promotion, checker, or
+verifier role. It receives read-only observations through a future narrow
+management interface. The appliance receives no shared checkout or host-home
+mount. Its immutable root image, persistent journal/CAS state, and disposable
+attempt scratch are separate storage concerns.
+
 ## Rollout sequence
 
 1. **Contract preservation.** Keep the existing canonical work/completion and
@@ -208,12 +302,15 @@ checker output trusted.
    experimental milestone.
 3. **Process split.** Run coordinator and workers as separate local processes
    with no shared journal access. Test crashes and restarts at every boundary.
-4. **Private multi-host canary.** Replace the emulator with PostgreSQL,
+4. **Verifier-appliance rehearsal.** Build a reproducible, read-only x86-64
+   Linux VM image, bind its complete identity, and qualify it from a fresh boot
+   without shared host paths. Run only shadow/disposable work.
+5. **Private multi-host canary.** Replace the emulator with PostgreSQL,
    S3/MinIO, and authenticated pull HTTPS. Run disposable campaigns only.
-5. **Operational hardening.** Add quotas, observability, backup/restore,
+6. **Operational hardening.** Add quotas, observability, backup/restore,
    rolling-version negotiation, and deliberate fault injection before longer
    campaigns.
-6. **Separate future protocol work.** Design coordinator fencing/failover and
+7. **Separate future protocol work.** Design coordinator fencing/failover and
    within-campaign action waves as versioned successors, not incremental flags
    on this prototype.
 
@@ -241,6 +338,10 @@ mathematical authority of workers or transport components.
 | schema or implementation identity changes in flight | old completion fails closed under the new coordinator build |
 | delivery budget is exhausted | order becomes `dead_letter`; no mathematical negative result is inferred |
 | two coordinators are started | unsupported configuration; no failover or fencing claim is made |
+| Mac or local VM sleeps | stop import on wake, requalify and integrity-check, then let ordinary generation-fenced lease expiry recover work |
+| wall clock jumps backward | future production broker must fail closed on regression; workers never extend authority by comparing local clocks |
+| VM snapshot is restored or cloned | unsupported while state is open; without a coordinator epoch/fence it could resurrect state or create two coordinators |
+| appliance identity or boot observation differs | refuse work/import; a successful boot or sandbox probe cannot downgrade an identity mismatch |
 
 The current emulator suite covers durable publish and live-lease reopen,
 concurrent claims, deterministic routing order, heartbeat and expiry,
@@ -269,6 +370,10 @@ This experiment does not claim:
 - compatibility guarantees for the experimental persistence or wire schema;
 - remote solver/toolchain interchangeability without a versioned,
   toolchain-bound component identity; or
+- native macOS verifier authority, production equivalence from hosted macOS CI,
+  or appliance qualification from Docker/Colima;
+- proof that the named checker executed merely because a checked completion is
+  canonically well formed; or
 - suitability of this branch as a base for mainline or other agents.
 
 The milestone is narrower: lock down a recoverable transport control plane

@@ -22,12 +22,15 @@ from proofgraph.research import (
 )
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.campaign import ResearchCampaignRunner
+from proofgraph_research.components import ResearchComponentRegistry
 from proofgraph_research._experimental_distributed_runtime import (
     ExperimentalDistributedResearchCoordinator,
 )
 from proofgraph_research._experimental_sqlite_broker import (
     EXPERIMENTAL_SQLITE_BROKER_INTERFACE,
+    EXPERIMENTAL_SQLITE_BROKER_SCHEMA_VERSION,
     ExperimentalBrokerConflict,
+    ExperimentalBrokerError,
     ExperimentalBrokerIntegrityError,
     ExperimentalBrokerLeaseLost,
     ExperimentalSQLiteResearchBroker,
@@ -53,6 +56,10 @@ from proofgraph_research.models import (
     ResearchCheckVerdict,
     ResearchGraphDelta,
     bind_check_outcome,
+)
+from proofgraph_research.verifier_appliance import (
+    VerifierApplianceIdentity,
+    VerifierApplianceObservation,
 )
 
 
@@ -103,6 +110,52 @@ class DurableFixtureAdapter:
             opaque_observation_digests=(),
         ).with_digest()
         return DerivedResearchDelta(delta)
+
+
+class DurableFixtureChecker:
+    interface_version = "research.checker/1"
+    capability = "durable-check"
+    checker_identity_digest = digest("durable-checker")
+
+    def __init__(self) -> None:
+        self.accept = True
+        self.call_count = 0
+
+    def check(self, envelope, submission, resolved_inputs):  # type: ignore[no-untyped-def]
+        self.call_count += 1
+        if set(resolved_inputs) != {
+            envelope.target_digest,
+            *envelope.context_digests,
+        }:
+            raise ValueError("durable fixture inputs differ")
+        if not self.accept:
+            return RawResearchCheckOutcome(
+                ResearchCheckVerdict.REJECTED,
+                (),
+                ("durable-trusted-rejection",),
+            )
+        return RawResearchCheckOutcome(
+            ResearchCheckVerdict.VALID_CANDIDATE,
+            (submission.outputs[0].payload_digest,),
+            ("durable-valid",),
+        )
+
+
+def verifier_appliance(checker_identity_digest: str) -> VerifierApplianceIdentity:
+    return VerifierApplianceIdentity(
+        system="linux",
+        machine="x86_64",
+        image_manifest_digest=digest("appliance-image-manifest"),
+        kernel_manifest_digest=digest("appliance-kernel-manifest"),
+        runtime_manifest_digest=digest("appliance-runtime-manifest"),
+        toolchain_manifest_digest=digest("appliance-toolchain-manifest"),
+        sandbox_manifest_digest=digest("appliance-sandbox-manifest"),
+        executor_authority_digest=digest("appliance-executor-authority"),
+        isolation_backend="linux-landlock-seccomp/1",
+        checker_identity_digests=(checker_identity_digest,),
+        resource_policy_digest=digest("appliance-resource-policy"),
+        network_policy_digest=digest("appliance-network-policy"),
+    ).with_digest()
 
 
 class UnusedAttemptExecutor:
@@ -455,6 +508,212 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
                 lease, self._attempt(lease.action, diagnostic="different")
             )
 
+    def test_appliance_bound_work_routes_exactly_and_persists_fenced_receipt(
+        self,
+    ) -> None:
+        appliance = verifier_appliance(self.action.binding.checker_identity_digest)
+        self.broker.publish(
+            self.work,
+            self.action,
+            appliance_identity=appliance,
+        )
+        self.assertIsNone(
+            self.broker.claim(
+                "legacy-worker",
+                self.action.binding.worker_identity_digest,
+                self.action.binding.checker_identity_digest,
+            )
+        )
+        self.assertIsNone(
+            self.broker.claim(
+                "wrong-appliance-worker",
+                self.action.binding.worker_identity_digest,
+                self.action.binding.checker_identity_digest,
+                appliance_identity_digest=digest("another-appliance"),
+            )
+        )
+        lease = self.broker.claim(
+            "exact-appliance-worker",
+            self.action.binding.worker_identity_digest,
+            self.action.binding.checker_identity_digest,
+            appliance_identity_digest=appliance.appliance_identity_digest,
+        )
+        self.assertIsNotNone(lease)
+        assert lease is not None
+        self.assertEqual(lease.appliance_identity, appliance)
+        self.assertIsNotNone(lease.appliance_work_binding)
+        attempt = self._attempt(lease.action)
+        observation = VerifierApplianceObservation.bind(
+            appliance,
+            capability_report_digest=digest("appliance-capability-report"),
+        )
+        completion = self.broker.complete(
+            lease,
+            attempt,
+            appliance_observation=observation,
+        )
+        self.assertEqual(
+            self.broker.complete(
+                lease,
+                attempt,
+                appliance_observation=observation,
+            ),
+            completion,
+        )
+        result = self.broker.result(self.work.work_digest)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.completion, completion)
+        self.assertEqual(result.appliance_identity, appliance)
+        self.assertEqual(result.appliance_observation, observation)
+        self.assertIsNotNone(result.appliance_run_receipt)
+        assert result.appliance_run_receipt is not None
+        self.assertEqual(
+            result.appliance_run_receipt.lease_consumer_id,
+            lease.consumer_id,
+        )
+        self.assertEqual(
+            result.appliance_run_receipt.lease_generation,
+            lease.generation,
+        )
+        state = self.broker.state(self.work.work_digest)
+        self.assertEqual(
+            state.appliance_run_receipt_digest,
+            result.appliance_run_receipt.run_receipt_digest,
+        )
+        self.broker.check_integrity()
+        self.broker.close()
+        self.broker = self._open()
+        self.assertEqual(
+            self.broker.result(self.work.work_digest),
+            result,
+        )
+
+    def test_appliance_claim_cannot_take_legacy_work(self) -> None:
+        appliance = verifier_appliance(self.action.binding.checker_identity_digest)
+        self._publish()
+        self.assertIsNone(
+            self.broker.claim(
+                "appliance-worker",
+                self.action.binding.worker_identity_digest,
+                self.action.binding.checker_identity_digest,
+                appliance_identity_digest=appliance.appliance_identity_digest,
+            )
+        )
+        self.assertEqual(
+            self.broker.state(self.work.work_digest).status,
+            "pending",
+        )
+
+    def test_appliance_completion_rejects_missing_or_different_observation(
+        self,
+    ) -> None:
+        appliance = verifier_appliance(self.action.binding.checker_identity_digest)
+        self.broker.publish(
+            self.work,
+            self.action,
+            appliance_identity=appliance,
+        )
+        lease = self.broker.claim(
+            "appliance-worker",
+            self.action.binding.worker_identity_digest,
+            self.action.binding.checker_identity_digest,
+            appliance_identity_digest=appliance.appliance_identity_digest,
+        )
+        assert lease is not None
+        attempt = self._attempt(lease.action)
+        with self.assertRaisesRegex(
+            ValueError,
+            "requires its exact observation",
+        ):
+            self.broker.complete(lease, attempt)
+
+        another_appliance = replace(
+            appliance,
+            appliance_identity_digest="",
+            image_manifest_digest=digest("different-appliance-image"),
+        ).with_digest()
+        wrong_observation = VerifierApplianceObservation.bind(
+            another_appliance,
+            capability_report_digest=digest("wrong-capability-report"),
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "not exactly bound",
+        ):
+            self.broker.complete(
+                lease,
+                attempt,
+                appliance_observation=wrong_observation,
+            )
+
+    def test_appliance_execution_or_checker_failure_stays_transport_only(
+        self,
+    ) -> None:
+        appliance = verifier_appliance(self.action.binding.checker_identity_digest)
+        self.broker.publish(
+            self.work,
+            self.action,
+            appliance_identity=appliance,
+        )
+        lease = self.broker.claim(
+            "appliance-worker",
+            self.action.binding.worker_identity_digest,
+            self.action.binding.checker_identity_digest,
+            appliance_identity_digest=appliance.appliance_identity_digest,
+        )
+        assert lease is not None
+        observation = VerifierApplianceObservation.bind(
+            appliance,
+            capability_report_digest=digest("failed-appliance-report"),
+        )
+        failed_telemetry = ResearchNodeTelemetry(
+            lease.action.envelope.payload_digest,
+            lease.action.binding.worker_identity_digest,
+            "failed",
+            None,
+            "worker-failed:RuntimeError",
+            "measured",
+            1,
+            1,
+            0,
+            0,
+        )
+        with self.assertRaisesRegex(
+            ExperimentalBrokerError,
+            "failures remain transport failures",
+        ):
+            self.broker.complete(
+                lease,
+                CheckedResearchAttempt(
+                    lease.action,
+                    None,
+                    failed_telemetry,
+                    None,
+                ),
+                appliance_observation=observation,
+            )
+
+        submitted = self._attempt(lease.action)
+        with self.assertRaisesRegex(
+            ExperimentalBrokerError,
+            "failures remain transport failures",
+        ):
+            self.broker.complete(
+                lease,
+                CheckedResearchAttempt(
+                    submitted.action,
+                    submitted.submission,
+                    submitted.telemetry,
+                    None,
+                ),
+                appliance_observation=observation,
+            )
+        self.assertEqual(
+            self.broker.state(self.work.work_digest).status,
+            "leased",
+        )
+
     def test_completion_rechecks_expiry_after_quarantine_write(self) -> None:
         self._publish()
         lease = self._claim()
@@ -523,6 +782,41 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
         )
         quarantine_path.unlink()
 
+        with self.assertRaises(ExperimentalBrokerIntegrityError):
+            self.broker.result(self.work.work_digest)
+        with self.assertRaises(ExperimentalBrokerIntegrityError):
+            self.broker.check_integrity()
+
+    def test_tampered_appliance_receipt_is_detected(self) -> None:
+        appliance = verifier_appliance(self.action.binding.checker_identity_digest)
+        self.broker.publish(
+            self.work,
+            self.action,
+            appliance_identity=appliance,
+        )
+        lease = self.broker.claim(
+            "appliance-worker",
+            self.action.binding.worker_identity_digest,
+            self.action.binding.checker_identity_digest,
+            appliance_identity_digest=appliance.appliance_identity_digest,
+        )
+        assert lease is not None
+        self.broker.complete(
+            lease,
+            self._attempt(lease.action),
+            appliance_observation=VerifierApplianceObservation.bind(
+                appliance,
+                capability_report_digest=digest("tamper-capability-report"),
+            ),
+        )
+        self.broker.close()
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute(
+                "UPDATE broker_work SET appliance_run_receipt_payload = ?",
+                (b"{}",),
+            )
+            connection.commit()
+        self.broker = self._open()
         with self.assertRaises(ExperimentalBrokerIntegrityError):
             self.broker.result(self.work.work_digest)
         with self.assertRaises(ExperimentalBrokerIntegrityError):
@@ -623,8 +917,21 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
             runner = ResearchCampaignRunner(
                 distributed_journal, UnusedAttemptExecutor()
             )
+            appliance = verifier_appliance(
+                proposed.binding.checker_identity_digest
+            )
+            trusted_checker = DurableFixtureChecker()
+            registry = ResearchComponentRegistry(
+                workers={},
+                checkers={
+                    proposed.binding.checker_identity_digest: trusted_checker
+                },
+            )
             coordinator = ExperimentalDistributedResearchCoordinator(
-                runner, self.broker
+                runner,
+                self.broker,
+                registry,
+                appliance,
             )
             local_runner = ResearchCampaignRunner(
                 local_journal, UnusedAttemptExecutor()
@@ -643,11 +950,20 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
                 "integration-worker",
                 action.binding.worker_identity_digest,
                 action.binding.checker_identity_digest,
+                appliance_identity_digest=appliance.appliance_identity_digest,
             )
             self.assertIsNotNone(lease)
             assert lease is not None
             attempt = self._attempt(lease.action)
-            completion = self.broker.complete(lease, attempt)
+            observation = VerifierApplianceObservation.bind(
+                appliance,
+                capability_report_digest=digest("qualified-appliance-boot"),
+            )
+            completion = self.broker.complete(
+                lease,
+                attempt,
+                appliance_observation=observation,
+            )
             self.assertEqual(
                 len(distributed_ledger.records()), records_before_transport
             )
@@ -684,6 +1000,35 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
                 output.payload,
                 expected_id=output.payload_digest,
             )
+
+            # A canonical worker-side check is still only a claim.  If the
+            # coordinator-local checker replay differs, import stops before
+            # derivation, journal append, or broker acknowledgment.  Retrying
+            # remains possible after the trusted checker is restored.
+            trusted_checker.accept = False
+            with self.assertRaisesRegex(
+                ExperimentalBrokerError,
+                "trusted coordinator checker replay rejected",
+            ):
+                coordinator.import_completed_work(
+                    spec.campaign_digest,
+                    adapter,
+                    work.work_digest,
+                )
+            self.assertEqual(trusted_checker.call_count, 1)
+            self.assertEqual(
+                len(distributed_ledger.records()),
+                records_before_transport,
+            )
+            self.assertEqual(
+                distributed_journal.resume(spec.campaign_digest).open_decision,
+                decision,
+            )
+            self.assertEqual(
+                self.broker.state(work.work_digest).status,
+                "completed",
+            )
+            trusted_checker.accept = True
 
             # Simulate a crash before the first journal import and reconstruct
             # every authority-inert completion component from durable storage.
@@ -725,7 +1070,10 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
                 reopened_journal, UnusedAttemptExecutor()
             )
             reopened_coordinator = ExperimentalDistributedResearchCoordinator(
-                reopened_runner, self.broker
+                reopened_runner,
+                self.broker,
+                registry,
+                appliance,
             )
             imported = reopened_coordinator.import_completed_work(
                 spec.campaign_digest,
@@ -734,6 +1082,7 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
             )
             self.assertEqual(imported.work, work)
             self.assertEqual(imported.completion, completion)
+            self.assertEqual(imported.attempt, attempt)
             self.assertEqual(imported.terminal, terminal)
             self.assertEqual(len(reopened_ledger.records()), records_after_accept)
             acknowledged = imported.broker_state
@@ -755,7 +1104,6 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
     def test_schema_and_profile_mismatch_fails_closed_on_reopen(self) -> None:
         self.broker.close()
         with closing(sqlite3.connect(self.database)) as connection:
-            connection.execute("PRAGMA user_version = 2")
             connection.execute(
                 "UPDATE broker_metadata SET interface_version = ? WHERE singleton = 1",
                 (EXPERIMENTAL_SQLITE_BROKER_INTERFACE + "-tampered",),
@@ -764,7 +1112,14 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
         with self.assertRaises(ExperimentalBrokerIntegrityError):
             self.broker = self._open()
         with closing(sqlite3.connect(self.database)) as connection:
-            connection.execute("PRAGMA user_version = 1")
+            connection.execute(
+                "UPDATE broker_metadata SET interface_version = ? WHERE singleton = 1",
+                (EXPERIMENTAL_SQLITE_BROKER_INTERFACE,),
+            )
+            connection.execute(
+                f"PRAGMA user_version = "
+                f"{EXPERIMENTAL_SQLITE_BROKER_SCHEMA_VERSION - 1}"
+            )
             connection.commit()
         with self.assertRaises(ExperimentalBrokerIntegrityError):
             self.broker = self._open()

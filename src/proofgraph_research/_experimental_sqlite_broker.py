@@ -45,12 +45,18 @@ from .models import (
     ResearchActionBinding,
     ResearchCheckResult,
 )
+from .verifier_appliance import (
+    VerifierApplianceIdentity,
+    VerifierApplianceObservation,
+    VerifierApplianceRunReceipt,
+    VerifierApplianceWorkBinding,
+)
 
 
 EXPERIMENTAL_SQLITE_BROKER_INTERFACE = (
-    "proofgraph.research.experimental-sqlite-broker/1"
+    "proofgraph.research.experimental-sqlite-broker/2"
 )
-EXPERIMENTAL_SQLITE_BROKER_SCHEMA_VERSION = 1
+EXPERIMENTAL_SQLITE_BROKER_SCHEMA_VERSION = 2
 DEFAULT_LEASE_DURATION_NS = 60 * 1_000_000_000
 DEFAULT_MAX_DELIVERIES = 3
 
@@ -141,6 +147,8 @@ class ExperimentalResearchLease:
     work: ResearchWorkOrder
     action: ProposedResearchAction
     input_blobs: tuple[tuple[str, bytes], ...]
+    appliance_identity: VerifierApplianceIdentity | None = None
+    appliance_work_binding: VerifierApplianceWorkBinding | None = None
 
     def __post_init__(self) -> None:
         _consumer_id(self.consumer_id)
@@ -171,6 +179,28 @@ class ExperimentalResearchLease:
             raise ExperimentalBrokerIntegrityError(
                 "lease inputs differ from the work order"
             )
+        appliance_components = (
+            self.appliance_identity,
+            self.appliance_work_binding,
+        )
+        if all(item is None for item in appliance_components):
+            return
+        if (
+            type(self.appliance_identity) is not VerifierApplianceIdentity
+            or type(self.appliance_work_binding) is not VerifierApplianceWorkBinding
+        ):
+            raise ExperimentalBrokerIntegrityError(
+                "lease appliance identity and work binding must be present together"
+            )
+        try:
+            self.appliance_work_binding.require_for(
+                self.work,
+                self.appliance_identity,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ExperimentalBrokerIntegrityError(
+                "lease appliance components are not exactly cross-bound"
+            ) from exc
 
     def resolved_inputs(self) -> dict[str, bytes]:
         return dict(self.input_blobs)
@@ -183,6 +213,10 @@ class ExperimentalBrokerResult:
     work: ResearchWorkOrder
     completion: ResearchWorkCompletion
     attempt: CheckedResearchAttempt
+    appliance_identity: VerifierApplianceIdentity | None = None
+    appliance_work_binding: VerifierApplianceWorkBinding | None = None
+    appliance_observation: VerifierApplianceObservation | None = None
+    appliance_run_receipt: VerifierApplianceRunReceipt | None = None
 
     def __post_init__(self) -> None:
         if type(self.work) is not ResearchWorkOrder:
@@ -196,6 +230,38 @@ class ExperimentalBrokerResult:
                 "broker result attempt has wrong type"
             )
         self.completion.require_for(self.work, self.attempt)
+        appliance_components = (
+            self.appliance_identity,
+            self.appliance_work_binding,
+            self.appliance_observation,
+            self.appliance_run_receipt,
+        )
+        if all(item is None for item in appliance_components):
+            return
+        if (
+            type(self.appliance_identity) is not VerifierApplianceIdentity
+            or type(self.appliance_work_binding) is not VerifierApplianceWorkBinding
+            or type(self.appliance_observation) is not VerifierApplianceObservation
+            or type(self.appliance_run_receipt) is not VerifierApplianceRunReceipt
+        ):
+            raise ExperimentalBrokerIntegrityError(
+                "broker result appliance components must be present together"
+            )
+        try:
+            self.appliance_run_receipt.require_for(
+                self.appliance_work_binding,
+                self.appliance_identity,
+                self.appliance_observation,
+                self.work,
+                self.completion,
+                self.attempt,
+                lease_consumer_id=self.appliance_run_receipt.lease_consumer_id,
+                lease_generation=self.appliance_run_receipt.lease_generation,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ExperimentalBrokerIntegrityError(
+                "broker result appliance components are not exactly cross-bound"
+            ) from exc
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -210,6 +276,10 @@ class ExperimentalBrokerWorkState:
     lease_consumer_id: str | None
     lease_expires_ns: int | None
     completion_digest: str | None
+    appliance_identity_digest: str | None
+    appliance_work_binding_digest: str | None
+    appliance_observation_digest: str | None
+    appliance_run_receipt_digest: str | None
     dead_letter_reason: str | None
 
 
@@ -249,6 +319,10 @@ CREATE TABLE broker_work (
     envelope_payload BLOB NOT NULL,
     worker_identity_digest TEXT NOT NULL,
     checker_identity_digest TEXT NOT NULL,
+    appliance_identity_digest TEXT,
+    appliance_identity_payload BLOB,
+    appliance_work_binding_digest TEXT UNIQUE,
+    appliance_work_binding_payload BLOB,
     status TEXT NOT NULL CHECK (
         status IN ('pending', 'leased', 'completed', 'acknowledged', 'dead_letter')
     ),
@@ -263,6 +337,10 @@ CREATE TABLE broker_work (
     submission_payload BLOB,
     telemetry_payload BLOB,
     check_result_payload BLOB,
+    appliance_observation_digest TEXT,
+    appliance_observation_payload BLOB,
+    appliance_run_receipt_digest TEXT UNIQUE,
+    appliance_run_receipt_payload BLOB,
     created_ns INTEGER NOT NULL,
     updated_ns INTEGER NOT NULL,
     completed_ns INTEGER,
@@ -272,7 +350,13 @@ CREATE TABLE broker_work (
 );
 
 CREATE INDEX broker_work_route
-ON broker_work(status, worker_identity_digest, checker_identity_digest, work_digest);
+ON broker_work(
+    status,
+    worker_identity_digest,
+    checker_identity_digest,
+    appliance_identity_digest,
+    work_digest
+);
 """
 
 
@@ -314,6 +398,10 @@ _EXPECTED_COLUMNS = {
         "envelope_payload",
         "worker_identity_digest",
         "checker_identity_digest",
+        "appliance_identity_digest",
+        "appliance_identity_payload",
+        "appliance_work_binding_digest",
+        "appliance_work_binding_payload",
         "status",
         "generation",
         "delivery_count",
@@ -326,6 +414,10 @@ _EXPECTED_COLUMNS = {
         "submission_payload",
         "telemetry_payload",
         "check_result_payload",
+        "appliance_observation_digest",
+        "appliance_observation_payload",
+        "appliance_run_receipt_digest",
+        "appliance_run_receipt_payload",
         "created_ns",
         "updated_ns",
         "completed_ns",
@@ -344,10 +436,13 @@ _EXPECTED_WORK_INDEXES = frozenset(
                 "status",
                 "worker_identity_digest",
                 "checker_identity_digest",
+                "appliance_identity_digest",
                 "work_digest",
             ),
         ),
         (1, "u", 0, ("work_digest",)),
+        (1, "u", 0, ("appliance_work_binding_digest",)),
+        (1, "u", 0, ("appliance_run_receipt_digest",)),
         (1, "u", 0, ("campaign_digest", "decision_digest")),
     }
 )
@@ -637,9 +732,15 @@ class ExperimentalSQLiteResearchBroker:
         work: ResearchWorkOrder,
         action: ProposedResearchAction,
         *,
+        appliance_identity: VerifierApplianceIdentity | None = None,
         max_deliveries: int | None = None,
     ) -> ResearchWorkOrder:
-        """Durably publish exact canonical components after CAS validation."""
+        """Durably publish exact canonical components after CAS validation.
+
+        Passing an appliance identity creates a versioned companion binding.
+        Such work can only be claimed by a consumer that names that exact
+        identity.  Omitting it retains the local legacy rehearsal path.
+        """
 
         if type(work) is not ResearchWorkOrder:
             raise ExperimentalBrokerError("published work has wrong type")
@@ -652,6 +753,21 @@ class ExperimentalSQLiteResearchBroker:
                 "coordinator construction blobs"
             )
         persisted_action = action
+        appliance_binding: VerifierApplianceWorkBinding | None = None
+        if appliance_identity is not None:
+            if type(appliance_identity) is not VerifierApplianceIdentity:
+                raise ExperimentalBrokerError(
+                    "published appliance identity has wrong type"
+                )
+            try:
+                appliance_binding = VerifierApplianceWorkBinding.bind(
+                    work,
+                    appliance_identity,
+                )
+            except (TypeError, ValueError) as exc:
+                raise ExperimentalBrokerError(
+                    "published appliance identity cannot execute this work"
+                ) from exc
         input_blobs = self._ordinary_inputs(work.input_blob_digests)
         if tuple(digest for digest, _ in input_blobs) != work.input_blob_digests:
             raise ExperimentalBrokerIntegrityError("published input order changed")
@@ -674,6 +790,26 @@ class ExperimentalSQLiteResearchBroker:
                 envelope_payload,
                 work.worker_identity_digest,
                 work.checker_identity_digest,
+                (
+                    None
+                    if appliance_identity is None
+                    else appliance_identity.appliance_identity_digest
+                ),
+                (
+                    None
+                    if appliance_identity is None
+                    else appliance_identity.to_bytes()
+                ),
+                (
+                    None
+                    if appliance_binding is None
+                    else appliance_binding.work_binding_digest
+                ),
+                (
+                    None
+                    if appliance_binding is None
+                    else appliance_binding.to_bytes()
+                ),
                 "pending",
                 deliveries,
                 now,
@@ -684,8 +820,11 @@ class ExperimentalSQLiteResearchBroker:
                     "INSERT INTO broker_work ("
                     "work_digest, campaign_digest, decision_digest, work_payload, "
                     "binding_payload, envelope_payload, worker_identity_digest, "
-                    "checker_identity_digest, status, max_deliveries, created_ns, "
-                    "updated_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "checker_identity_digest, appliance_identity_digest, "
+                    "appliance_identity_payload, appliance_work_binding_digest, "
+                    "appliance_work_binding_payload, status, max_deliveries, "
+                    "created_ns, updated_ns) VALUES ("
+                    "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     values,
                 )
             except sqlite3.IntegrityError:
@@ -697,10 +836,15 @@ class ExperimentalSQLiteResearchBroker:
                 if existing is None:
                     raise
                 existing_work, existing_action = self._pair_from_row(existing)
+                existing_appliance, existing_appliance_binding = (
+                    self._appliance_pair_from_row(existing, existing_work)
+                )
                 self._validate_row_lifecycle(existing)
                 if (
                     existing_work != work
                     or existing_action != persisted_action
+                    or existing_appliance != appliance_identity
+                    or existing_appliance_binding != appliance_binding
                     or existing["max_deliveries"] != deliveries
                 ):
                     raise ExperimentalBrokerConflict(
@@ -714,25 +858,55 @@ class ExperimentalSQLiteResearchBroker:
         consumer_id: str,
         worker_identity_digest: str,
         checker_identity_digest: str,
+        *,
+        appliance_identity_digest: str | None = None,
     ) -> ExperimentalResearchLease | None:
-        """Atomically lease the lowest-digest work matching both components."""
+        """Lease the lowest-digest work matching components and appliance.
+
+        Legacy calls without an appliance digest cannot claim appliance-bound
+        work.  Conversely, an appliance consumer cannot claim legacy work.
+        """
 
         consumer = _consumer_id(consumer_id)
         worker = _canonical_digest(worker_identity_digest, "worker identity")
         checker = _canonical_digest(checker_identity_digest, "checker identity")
+        appliance = (
+            None
+            if appliance_identity_digest is None
+            else _canonical_digest(
+                appliance_identity_digest,
+                "appliance identity",
+            )
+        )
         token, raw_token = self._next_token()
         with self._transaction() as connection:
             now = self._now()
             self._expire_leases(connection, now)
-            row = connection.execute(
-                "SELECT * FROM broker_work WHERE status = 'pending' "
-                "AND worker_identity_digest = ? AND checker_identity_digest = ? "
-                "ORDER BY work_digest LIMIT 1",
-                (worker, checker),
-            ).fetchone()
+            if appliance is None:
+                row = connection.execute(
+                    "SELECT * FROM broker_work WHERE status = 'pending' "
+                    "AND worker_identity_digest = ? "
+                    "AND checker_identity_digest = ? "
+                    "AND appliance_identity_digest IS NULL "
+                    "ORDER BY work_digest LIMIT 1",
+                    (worker, checker),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT * FROM broker_work WHERE status = 'pending' "
+                    "AND worker_identity_digest = ? "
+                    "AND checker_identity_digest = ? "
+                    "AND appliance_identity_digest = ? "
+                    "ORDER BY work_digest LIMIT 1",
+                    (worker, checker, appliance),
+                ).fetchone()
             if row is None:
                 return None
             work, action = self._pair_from_row(row)
+            appliance_identity, appliance_binding = self._appliance_pair_from_row(
+                row,
+                work,
+            )
             self._validate_row_lifecycle(row)
             inputs = self._ordinary_inputs(work.input_blob_digests)
             now = self._now()
@@ -767,6 +941,8 @@ class ExperimentalSQLiteResearchBroker:
                 work,
                 action,
                 inputs,
+                appliance_identity,
+                appliance_binding,
             )
 
     def heartbeat(
@@ -813,12 +989,16 @@ class ExperimentalSQLiteResearchBroker:
             lease.work,
             lease.action,
             lease.input_blobs,
+            lease.appliance_identity,
+            lease.appliance_work_binding,
         )
 
     def complete(
         self,
         lease: ExperimentalResearchLease,
         attempt: CheckedResearchAttempt,
+        *,
+        appliance_observation: VerifierApplianceObservation | None = None,
     ) -> ResearchWorkCompletion:
         """Persist one exact result; identical retries remain idempotent forever."""
 
@@ -832,7 +1012,44 @@ class ExperimentalSQLiteResearchBroker:
             raise ExperimentalBrokerError(
                 "completion attempt differs from the exact leased action"
             )
+        if lease.appliance_identity is not None and (
+            attempt.submission is None or attempt.check_result is None
+        ):
+            raise ExperimentalBrokerError(
+                "appliance-bound work requires a submitted, checked result; "
+                "execution/checker failures remain transport failures"
+            )
         completion = ResearchWorkCompletion.bind(lease.work, attempt)
+        appliance_receipt: VerifierApplianceRunReceipt | None = None
+        if lease.appliance_identity is None:
+            if appliance_observation is not None:
+                raise ExperimentalBrokerError(
+                    "legacy work cannot accept an appliance observation"
+                )
+        else:
+            if (
+                type(appliance_observation) is not VerifierApplianceObservation
+                or type(lease.appliance_work_binding)
+                is not VerifierApplianceWorkBinding
+            ):
+                raise ExperimentalBrokerError(
+                    "appliance-bound completion requires its exact observation"
+                )
+            try:
+                appliance_receipt = VerifierApplianceRunReceipt.bind(
+                    lease.appliance_work_binding,
+                    lease.appliance_identity,
+                    appliance_observation,
+                    lease.work,
+                    completion,
+                    attempt,
+                    lease_consumer_id=lease.consumer_id,
+                    lease_generation=lease.generation,
+                )
+            except (TypeError, ValueError) as exc:
+                raise ExperimentalBrokerError(
+                    "completion appliance observation is not exactly bound"
+                ) from exc
         component_payloads = self._attempt_payloads(
             lease.work,
             completion,
@@ -856,6 +1073,8 @@ class ExperimentalSQLiteResearchBroker:
                     lease,
                     completion,
                     component_payloads,
+                    appliance_observation,
+                    appliance_receipt,
                 )
             elif row["status"] == "leased" and int(row["lease_expires_ns"]) <= now:
                 self._expire_row(connection, row, now)
@@ -894,6 +1113,8 @@ class ExperimentalSQLiteResearchBroker:
                     lease,
                     completion,
                     component_payloads,
+                    appliance_observation,
+                    appliance_receipt,
                 )
             elif row["status"] == "leased" and int(row["lease_expires_ns"]) <= now:
                 self._expire_row(connection, row, now)
@@ -904,7 +1125,11 @@ class ExperimentalSQLiteResearchBroker:
                     "UPDATE broker_work SET status = 'completed', "
                     "completion_digest = ?, completion_payload = ?, "
                     "submission_payload = ?, telemetry_payload = ?, "
-                    "check_result_payload = ?, completed_ns = ?, updated_ns = ? "
+                    "check_result_payload = ?, appliance_observation_digest = ?, "
+                    "appliance_observation_payload = ?, "
+                    "appliance_run_receipt_digest = ?, "
+                    "appliance_run_receipt_payload = ?, completed_ns = ?, "
+                    "updated_ns = ? "
                     "WHERE sequence = ? AND status = 'leased'",
                     (
                         completion.completion_digest,
@@ -912,6 +1137,26 @@ class ExperimentalSQLiteResearchBroker:
                         submission_payload,
                         telemetry_payload,
                         check_payload,
+                        (
+                            None
+                            if appliance_observation is None
+                            else appliance_observation.observation_digest
+                        ),
+                        (
+                            None
+                            if appliance_observation is None
+                            else appliance_observation.to_bytes()
+                        ),
+                        (
+                            None
+                            if appliance_receipt is None
+                            else appliance_receipt.run_receipt_digest
+                        ),
+                        (
+                            None
+                            if appliance_receipt is None
+                            else appliance_receipt.to_bytes()
+                        ),
                         now,
                         now,
                         row["sequence"],
@@ -967,17 +1212,35 @@ class ExperimentalSQLiteResearchBroker:
             self._validate_row_lifecycle(row)
             return self._result_from_row(row)
 
+    def resolved_inputs(self, work: ResearchWorkOrder) -> dict[str, bytes]:
+        """Return exact ordinary inputs for coordinator-owned checker replay."""
+
+        if type(work) is not ResearchWorkOrder:
+            raise ExperimentalBrokerError("resolved-input work has wrong type")
+        work.require_valid_digest()
+        with self._read_transaction() as connection:
+            row = self._row_for_work(connection, work.work_digest)
+            durable_work, _ = self._pair_from_row(row)
+            self._validate_row_lifecycle(row)
+            if durable_work != work:
+                raise ExperimentalBrokerIntegrityError(
+                    "resolved-input work differs from durable broker work"
+                )
+            return dict(self._ordinary_inputs(work.input_blob_digests))
+
     def state(self, work_digest: str) -> ExperimentalBrokerWorkState:
         work_id = _canonical_digest(work_digest, "work_digest")
         with self._transaction() as connection:
             now = self._now()
             row = self._row_for_work(connection, work_id)
-            self._pair_from_row(row)
+            work, _ = self._pair_from_row(row)
+            self._appliance_pair_from_row(row, work)
             self._validate_row_lifecycle(row)
             if row["status"] == "leased" and int(row["lease_expires_ns"]) <= now:
                 self._expire_row(connection, row, now)
                 row = self._row_for_work(connection, work_id)
-            self._pair_from_row(row)
+            work, _ = self._pair_from_row(row)
+            self._appliance_pair_from_row(row, work)
             self._validate_row_lifecycle(row)
             return self._state_from_row(row)
 
@@ -1010,6 +1273,7 @@ class ExperimentalSQLiteResearchBroker:
             self._require_unique_identities(connection)
             for row in connection.execute("SELECT * FROM broker_work ORDER BY sequence"):
                 work, _ = self._pair_from_row(row)
+                self._appliance_pair_from_row(row, work)
                 self._ordinary_inputs(work.input_blob_digests)
                 self._validate_row_lifecycle(row)
                 if row["status"] in ("completed", "acknowledged"):
@@ -1039,6 +1303,8 @@ class ExperimentalSQLiteResearchBroker:
         lease: ExperimentalResearchLease,
         completion: ResearchWorkCompletion,
         component_payloads: tuple[bytes, bytes | None, bytes, bytes | None],
+        appliance_observation: VerifierApplianceObservation | None,
+        appliance_receipt: VerifierApplianceRunReceipt | None,
     ) -> ResearchWorkCompletion:
         self._require_current_lease(row, lease, completed=True)
         existing = self._result_from_row(row)
@@ -1051,6 +1317,8 @@ class ExperimentalSQLiteResearchBroker:
                 quarantine=False,
             )
             != component_payloads
+            or existing.appliance_observation != appliance_observation
+            or existing.appliance_run_receipt != appliance_receipt
         ):
             raise ExperimentalBrokerConflict(
                 "leased work already has a different completion"
@@ -1132,8 +1400,51 @@ class ExperimentalSQLiteResearchBroker:
             )
         return work, action
 
+    def _appliance_pair_from_row(
+        self,
+        row: sqlite3.Row,
+        work: ResearchWorkOrder,
+    ) -> tuple[
+        VerifierApplianceIdentity | None,
+        VerifierApplianceWorkBinding | None,
+    ]:
+        identity_payload = row["appliance_identity_payload"]
+        binding_payload = row["appliance_work_binding_payload"]
+        if identity_payload is None and binding_payload is None:
+            if (
+                row["appliance_identity_digest"] is not None
+                or row["appliance_work_binding_digest"] is not None
+            ):
+                raise ExperimentalBrokerIntegrityError(
+                    "broker appliance indexes exist without canonical payloads"
+                )
+            return None, None
+        if type(identity_payload) is not bytes or type(binding_payload) is not bytes:
+            raise ExperimentalBrokerIntegrityError(
+                "broker appliance payloads must be exact bytes"
+            )
+        try:
+            identity = VerifierApplianceIdentity.from_bytes(identity_payload)
+            binding = VerifierApplianceWorkBinding.from_bytes(binding_payload)
+            binding.require_for(work, identity)
+        except Exception as exc:
+            raise ExperimentalBrokerIntegrityError(
+                "broker appliance components failed strict reconstruction"
+            ) from exc
+        if (
+            row["appliance_identity_digest"]
+            != identity.appliance_identity_digest
+            or row["appliance_work_binding_digest"]
+            != binding.work_binding_digest
+        ):
+            raise ExperimentalBrokerIntegrityError(
+                "broker indexed appliance identities differ from canonical records"
+            )
+        return identity, binding
+
     def _result_from_row(self, row: sqlite3.Row) -> ExperimentalBrokerResult:
         work, action = self._pair_from_row(row)
+        appliance, appliance_binding = self._appliance_pair_from_row(row, work)
         try:
             completion = ResearchWorkCompletion.from_bytes(row["completion_payload"])
             submission = (
@@ -1166,13 +1477,55 @@ class ExperimentalSQLiteResearchBroker:
                         raise ExperimentalBrokerIntegrityError(
                             "quarantined output differs from persisted submission"
                         )
+            observation = None
+            receipt = None
+            if appliance is not None:
+                if type(appliance_binding) is not VerifierApplianceWorkBinding:
+                    raise ExperimentalBrokerIntegrityError(
+                        "broker result lacks its appliance work binding"
+                    )
+                observation = VerifierApplianceObservation.from_bytes(
+                    row["appliance_observation_payload"]
+                )
+                receipt = VerifierApplianceRunReceipt.from_bytes(
+                    row["appliance_run_receipt_payload"]
+                )
+                receipt.require_for(
+                    appliance_binding,
+                    appliance,
+                    observation,
+                    work,
+                    completion,
+                    attempt,
+                    lease_consumer_id=receipt.lease_consumer_id,
+                    lease_generation=receipt.lease_generation,
+                )
+                if (
+                    row["appliance_observation_digest"]
+                    != observation.observation_digest
+                    or row["appliance_run_receipt_digest"]
+                    != receipt.run_receipt_digest
+                    or row["lease_consumer_id"] != receipt.lease_consumer_id
+                    or row["generation"] != receipt.lease_generation
+                ):
+                    raise ExperimentalBrokerIntegrityError(
+                        "indexed appliance result differs from canonical receipt"
+                    )
         except ExperimentalBrokerIntegrityError:
             raise
         except Exception as exc:
             raise ExperimentalBrokerIntegrityError(
                 "broker completion components failed strict reconstruction"
             ) from exc
-        return ExperimentalBrokerResult(work, completion, attempt)
+        return ExperimentalBrokerResult(
+            work,
+            completion,
+            attempt,
+            appliance,
+            appliance_binding,
+            observation,
+            receipt,
+        )
 
     @staticmethod
     def _row_for_work(
@@ -1219,7 +1572,13 @@ class ExperimentalSQLiteResearchBroker:
                 "lease generation, consumer, or token is stale"
             )
         work, action = self._pair_from_row(row)
-        if work != lease.work or action != lease.action:
+        appliance, appliance_binding = self._appliance_pair_from_row(row, work)
+        if (
+            work != lease.work
+            or action != lease.action
+            or appliance != lease.appliance_identity
+            or appliance_binding != lease.appliance_work_binding
+        ):
             raise ExperimentalBrokerLeaseLost(
                 "lease material differs from durable broker work"
             )
@@ -1233,7 +1592,8 @@ class ExperimentalSQLiteResearchBroker:
             )
         )
         for row in rows:
-            self._pair_from_row(row)
+            work, _ = self._pair_from_row(row)
+            self._appliance_pair_from_row(row, work)
             self._validate_row_lifecycle(row)
             self._expire_row(connection, row, now)
 
@@ -1273,6 +1633,10 @@ class ExperimentalSQLiteResearchBroker:
             lease_consumer_id=row["lease_consumer_id"],
             lease_expires_ns=row["lease_expires_ns"],
             completion_digest=row["completion_digest"],
+            appliance_identity_digest=row["appliance_identity_digest"],
+            appliance_work_binding_digest=row["appliance_work_binding_digest"],
+            appliance_observation_digest=row["appliance_observation_digest"],
+            appliance_run_receipt_digest=row["appliance_run_receipt_digest"],
             dead_letter_reason=row["dead_letter_reason"],
         )
 
@@ -1352,6 +1716,10 @@ class ExperimentalSQLiteResearchBroker:
             "submission_payload",
             "telemetry_payload",
             "check_result_payload",
+            "appliance_identity_payload",
+            "appliance_work_binding_payload",
+            "appliance_observation_payload",
+            "appliance_run_receipt_payload",
         ):
             if row[name] is not None and type(row[name]) is not bytes:
                 raise ExperimentalBrokerIntegrityError(
@@ -1412,12 +1780,61 @@ class ExperimentalSQLiteResearchBroker:
                 raise ExperimentalBrokerIntegrityError(
                     "broker completion digest is malformed"
                 ) from exc
+        for name in (
+            "appliance_identity_digest",
+            "appliance_work_binding_digest",
+            "appliance_observation_digest",
+            "appliance_run_receipt_digest",
+        ):
+            if row[name] is not None:
+                try:
+                    validate_digest(row[name])
+                except (TypeError, ValueError) as exc:
+                    raise ExperimentalBrokerIntegrityError(
+                        f"broker {name} is malformed"
+                    ) from exc
+        appliance_definition = (
+            "appliance_identity_digest",
+            "appliance_identity_payload",
+            "appliance_work_binding_digest",
+            "appliance_work_binding_payload",
+        )
+        has_appliance = all(row[name] is not None for name in appliance_definition)
+        if has_appliance != any(
+            row[name] is not None for name in appliance_definition
+        ):
+            raise ExperimentalBrokerIntegrityError(
+                "broker appliance identity/binding columns are inconsistent"
+            )
+        appliance_result = (
+            "appliance_observation_digest",
+            "appliance_observation_payload",
+            "appliance_run_receipt_digest",
+            "appliance_run_receipt_payload",
+        )
+        has_appliance_result = all(
+            row[name] is not None for name in appliance_result
+        )
+        if has_appliance_result != any(
+            row[name] is not None for name in appliance_result
+        ):
+            raise ExperimentalBrokerIntegrityError(
+                "broker appliance observation/receipt columns are inconsistent"
+            )
+        if has_appliance_result != (has_appliance and completed):
+            raise ExperimentalBrokerIntegrityError(
+                "broker appliance result differs from work/completion lifecycle"
+            )
         result_columns = (
             "completion_digest",
             "completion_payload",
             "submission_payload",
             "telemetry_payload",
             "check_result_payload",
+            "appliance_observation_digest",
+            "appliance_observation_payload",
+            "appliance_run_receipt_digest",
+            "appliance_run_receipt_payload",
             "completed_ns",
             "acknowledged_ns",
         )

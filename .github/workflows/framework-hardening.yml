@@ -23,6 +23,28 @@ jobs:
           python-version: "3.14"
       - run: make check-portable
 
+  mac-controller:
+    name: Mac controller / ${{ matrix.architecture }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            architecture: arm64
+          - runner: macos-15-intel
+            architecture: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Require the advertised native architecture
+        shell: bash
+        run: test "$(uname -m)" = "${{ matrix.architecture }}"
+      - run: make check-portable
+      - run: make check-mac-controller
+
   browser:
     name: Chromium UI
     runs-on: ubuntu-24.04
@@ -147,6 +169,10 @@ jobs:
           test -x "$compiler"
           test ! -L "$compiler"
           printf 'PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
+      - name: Require composed verifier-appliance runtime prerequisites
+        run: >-
+          PYTHONPATH=src python3 -B tools/proofgraph_doctor.py
+          --require linux-verifier-appliance
       - run: make check-lean-linux
 
   cubic3dc-solver:

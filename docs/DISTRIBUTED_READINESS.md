@@ -13,6 +13,10 @@ The experimental implementation and intended production mapping are specified
 in [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md).
 That work lives on an explicitly experimental branch and does not change this
 readiness claim: a local durable broker is not a tested multi-host runtime.
+The same limitation applies to the experimental Mac host and appliance-identity
+scaffolding in
+[`MAC_PRODUCTION_VERIFIER.md`](MAC_PRODUCTION_VERIFIER.md): it defines what a
+future deployment must prove, not a production-equivalence claim.
 
 ## Ready single-writer topology
 
@@ -71,6 +75,23 @@ Completion acceptance is idempotent. An exact retry under the identity that
 opened the decision returns the already committed terminal. A retry under a
 different identity fails closed before coordinator derivation or journal
 mutation.
+
+The exchange verifies canonical checker-result fields and their exact bound
+identity, but those hashes are not an execution attestation. A consumer able to
+construct arbitrary process memory can construct structurally valid fields.
+For the first production-oriented topology, worker bytes therefore remain in
+quarantine and the exact checker is rerun inside the qualified, coordinator-side
+Linux appliance before derivation or promotion. A genuinely remote checker
+requires a separately versioned two-stage protocol or independently verified
+attestation; mTLS identity alone is insufficient.
+
+The experimental coordinator implements that replay seam locally: it requires
+the checker at publication, resolves digest-checked broker inputs at import,
+reruns the checker, and requires the exact worker-side result before campaign
+acceptance. Rejection occurs before journal mutation and remains retryable. The
+runtime containing that coordinator is not yet a measured or qualified
+appliance, so this closes the software trust seam without changing the overall
+distributed-readiness status.
 
 ## Upgrade rule
 
@@ -137,6 +158,11 @@ readiness:
   checker digest, transport encryption, and replay protection;
 - a remote CAS protocol or immutable blob distribution layer with digest and
   size verification before execution;
+- an immutable verifier-appliance build and fresh-boot qualification path that
+  binds image, kernel, sandbox, Python/libpython/loader, Lean,
+  compiler/interposer, solver/checker, and policy closures;
+- a trusted coordinator-side checker replay or a new attested two-stage checker
+  protocol before remote checked-result fields influence promotion;
 - bounded message sizes, admission control, rate limiting, backpressure, and
   per-tenant resource accounting;
 - version negotiation for canonical profiles and a migration policy that never
@@ -155,6 +181,39 @@ journals, coordinator failover, transport-level mathematical authority, and
 parallel action waves within one campaign are separate design problems and are
 not implied by this readiness milestone. Initial parallelism is across
 independent campaigns.
+
+## Mac-host readiness boundary
+
+Native Darwin is a controller/observation environment, not the current verifier
+environment. The reference verifier uses the versioned Linux x86-64
+Landlock/seccomp backend. A Mac becomes production-equivalent only by
+supervising an independently qualified Linux x86-64 appliance while authority,
+the journal, checker replay, derivation, and promotion remain inside that
+appliance.
+
+The new experimental appliance records preserve the version-2 transport bytes:
+an authority-inert appliance identity binds the stable image/kernel/runtime and
+policy closure; an authority-inert work binding links that identity to one
+existing work order; an observation records one boot's exact capabilities; and
+a run receipt cross-links those records with the existing completion/attempt.
+None grants authority, signs an image, attests execution, or qualifies the
+current machine by itself.
+
+Intel Macs may eventually use a full hardware-virtualized x86-64 guest. Apple
+Silicon should initially supervise a remote native x86-64 appliance. Containers
+and user-mode `linux/amd64` emulation do not supply an identity-bound guest
+kernel and cannot be promoted into an appliance qualification. Full-system
+emulation remains shadow-only unless it passes unchanged budgets and the same
+fresh-boot, differential, recovery, and adversarial gates.
+
+The native macOS GitHub jobs test only Mac-controller role diagnostics and
+require the Linux-appliance/production-host profiles to remain unavailable.
+They are not an executor interlock. A real qualification lane still requires a
+dedicated physical Mac, a fresh appliance boot, no shared checkout or journal mount,
+sleep/wake and power-loss injection, clock-discontinuity handling, semantic
+parity against native x86-64 Linux, and upgrade/rollback drills. VM snapshots or
+clones are unsupported while state is open because the current coordinator has
+no epoch or fence.
 
 ## Verification evidence
 
@@ -177,7 +236,7 @@ Focused regression coverage exercises:
 - plan-bound reconstruction of long-running deterministic DFS work, including
   its separate wall-time budget.
 
-On the experimental branch, 17 durable-broker tests cover restart persistence,
+On the experimental branch, the durable-broker suite covers restart persistence,
 concurrent and deterministic claims, lease fencing at lock and CAS boundaries,
 redelivery/dead-letter behavior, canonical/CAS/schema integrity, and real
 coordinator accept/crash/replay/acknowledge recovery with exact local terminal
