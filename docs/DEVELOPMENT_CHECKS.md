@@ -32,6 +32,19 @@ passing test:
   and an operational Bubblewrap namespace before running isolation tests. The
   doctor executes a bounded namespace probe; finding the binary alone is not
   sufficient.
+- `make check-linux-v2-experimental` is a strict gate for the additive,
+  authority-ineligible Linux executor-successor candidate. It requires a
+  Linux x86-64 process, rejects known qemu-user indicators, and requires
+  Landlock ABI 6, descriptor execution, and the required libseccomp surface.
+  Its kernel-boundary probe verifies installation and selected filesystem
+  read/write, metadata-mutation, network, IPC, process, signal, credential, and
+  architecture controls; the same module separately regression-tests startup,
+  policy validation, timeout, bounded capture, cleanup, and output harvesting.
+  Those latter tests do not by themselves qualify every declared resource
+  limit under over-limit load. Unlike the portable invocation of the module,
+  this target fails if the host cannot run the kernel-boundary probe. Passing
+  is regression evidence and qualification input, not authority or host
+  attestation.
 - `make check-lean` stages the reviewed portable universal-spider fixtures,
   requires the exact elan toolchain in `lean-toolchain`, builds every checked-in
   Lake project, and runs the Lean-focused Python tests. The Linux launcher tests
@@ -62,7 +75,8 @@ python3 -m pip install -e '.[cubic3dc-solver]'
 ```
 
 The GitHub workflow runs portable, native Darwin ARM64, native Darwin Intel,
-Chromium, Linux-isolation, pinned-Lean, combined Lean/Linux,
+Chromium, historical Linux-isolation, experimental Linux V2, pinned-Lean,
+combined Lean/Linux,
 and Cubic3DC-solver jobs separately. The Mac jobs use the explicit
 `macos-15`/ARM64 and `macos-15-intel`/x86-64 labels and assert the reported
 machine architecture before invoking the Darwin portable gate. The doctor exits

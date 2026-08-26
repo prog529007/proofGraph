@@ -213,8 +213,14 @@ remain structural and authority-inert and do not attest either machine.
 
 Fresh Linux qualification must replace the locked executor's pre-sandbox
 module launcher with an isolated absolute helper; the experimental branch does
-not rewrite approved historical source identities. Native Darwin reaches the
-intended Linux guarantee level only after a supported isolation design,
+not rewrite approved historical source identities. An additive,
+authority-ineligible Linux V2 candidate now implements descriptor-bound
+startup plus bounded parent capture/harvesting, but remains outside every
+validator, audit, reproduction, closure, and distributed authority route until
+the freeze, qualification, external review, approval, and activation gates in
+[`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md) are complete. Native
+Darwin reaches the intended Linux guarantee level only after a supported
+isolation design,
 exact resource enforcement, toolchain and OS manifests, adversarial and
 differential qualification, lifecycle testing, a versioned core executor
 successor, and fresh approvals. An immutable Linux VM hosted by a Mac remains a

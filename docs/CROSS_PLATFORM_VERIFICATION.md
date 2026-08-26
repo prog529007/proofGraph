@@ -1,9 +1,9 @@
 # Cross-platform verification
 
-Status: experimental architecture and native-Darwin shadow executor as of
-2026-08-25. Linux x86-64 remains the only locked certification runtime. This
-document does not qualify a Mac, VM, host, image, or deployment for production
-authority.
+Status: experimental architecture, native-Darwin shadow executor, and
+non-authorizing Linux executor-successor candidate as of 2026-08-26. Linux
+x86-64 V1 remains the only locked certification runtime. This document does
+not qualify a Mac, VM, host, image, or deployment for production authority.
 
 ## Decision
 
@@ -36,6 +36,7 @@ protocol role or a synonym for any verifier.
 | Environment | Implemented capability | Current authority status |
 | --- | --- | --- |
 | Linux x86-64 | locked `LocalExecutor`, Landlock/seccomp isolation, resource limits, and pinned production Lean/compiler layout | historical locked certification reference; fresh qualification must address the launcher caveat below |
+| Linux x86-64 V2 candidate | independent `LocalExecutorV2`; descriptor-bound isolated helper and initial executable launch; Landlock ABI 6 scopes; seccomp and explicit `RLIMIT_AS` semantics; bounded parent capture and descriptor-relative output harvest | experimental qualification target only; `authority_eligible` is false and no V1 authority path imports it |
 | Darwin ARM64/x86-64 portable lane | imports, assets, research contracts, and native/non-Rosetta process checks | development capability only |
 | Native Darwin Seatbelt experiment | real filesystem/network/process/signal probes; an isolated absolute launcher; bounded shadow execution; canonical differential records | permanently authority-ineligible in version 2 |
 | Mac hosting a Linux verifier VM | possible packaging direction for a separately qualified Linux environment | not implemented or qualified |
@@ -81,11 +82,22 @@ working directory before Landlock, seccomp, and resource limits are installed.
 That startup shape permits request-directory Python startup/module shadowing
 before the sandbox boundary. This branch preserves the approved source bytes
 rather than silently rewriting their identity, so it does not fix that issue in
-place. Any freshly qualified Linux executor successor must adopt an isolated,
-absolute, identity-checked helper launcher, bounded capture/output handling,
-and the corresponding adversarial tests. Historical package locks establish
-which bytes were approved; they are not evidence that this newly identified
-launcher risk is absent.
+place. The additive V2 candidate now adopts a descriptor-bound Python and
+initial target executable, an isolated stdlib-only helper, bounded diagnostic
+capture,
+descriptor-relative bounded output harvesting, and adversarial control probes.
+That closes the identified startup and unbounded-parent implementation shapes
+in the candidate; it does not qualify the candidate or alter historical
+authority. Its remaining gaps include post-execution rather than kernel-atomic
+aggregate output accounting, mutable-inode executable and read-tree races,
+non-recursive runtime-directory identity, no job-scoped task ceiling, the
+audit burden of a default-allow syscall policy, no immutable
+host/kernel/toolchain attestation, no namespace boundary, general Landlock
+rules that still permit post-launch execution of unbound allowed bytes, trusted
+caller-selected read paths that are not confined to immutable staging roots,
+and no validator/audit/reproduction authority integration. The exact additive
+migration and approval gates are in
+[`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md).
 
 ## Correct distributed acceptance sequence
 
@@ -206,6 +218,15 @@ experimental isolation probe/executor on ARM64 and x86-64 runners. Those jobs
 should fail when a required observed control regresses, while continuing to assert
 `authority_eligible == false`, `production_equivalent == false`, and
 `exact_memory_limit_enforced == false` for version 2.
+
+The separate `check-linux-v2-experimental` lane requires a Linux x86-64
+process with no known qemu-user indicators, Landlock ABI 6, descriptor
+execution, and the required libseccomp surface, then executes the real
+adversarial V2 probe. It fails instead of silently skipping when that
+explicitly selected host lacks those capabilities. Absence of known emulation
+markers is not hardware or host attestation.
+A green run is regression evidence and qualification input for that ephemeral
+CI run and environment; it is not host attestation, an approval, or activation.
 
 The checked-in differential unit tests validate canonical comparison semantics
 with synthetic fingerprints. CI does not yet run the same real verification

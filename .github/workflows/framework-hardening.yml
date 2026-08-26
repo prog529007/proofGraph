@@ -78,6 +78,19 @@ jobs:
             /etc/apparmor.d/bwrap-userns-restrict
       - run: make check-linux
 
+  linux-v2-experimental:
+    name: Linux executor V2 / experimental
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: sudo apt-get update
+      - name: Install Linux V2 runtime prerequisite
+        run: sudo apt-get install --yes libseccomp2
+      - run: make check-linux-v2-experimental
+
   lean:
     name: Pinned Lean
     runs-on: ubuntu-24.04

@@ -1,0 +1,325 @@
+# Executor V2 additive migration contract
+
+Status: pre-approval design contract as of 2026-08-26.
+
+This document records the audited migration boundary for a future
+`LocalExecutorV2`. It is intentionally non-authorizing. Source code, passing
+tests, capability probes, package locks, configuration records, and this
+document do not by themselves qualify an executor or permit it to create
+mathematical authority.
+
+The migration is additive. Historical V1 records keep their original meaning,
+and a V2 implementation must remain outside claim closure until a new evidence
+chain, package, external review, approval, and activation have all been
+completed.
+
+## Decision
+
+Build and qualify a new executor generation without modifying, widening, or
+reinterpreting the existing generation. Start with a Linux V2 implementation,
+because the historical Linux implementation exposes the concrete compatibility
+baseline and because its newly identified launcher caveat must be removed in a
+successor rather than patched under an old identity. Treat native Darwin as a
+separate environment qualification against the same verification-quality
+contract, not as a label added to a Linux approval.
+
+An authority-capable successor must have all of the following:
+
+- an exact executor implementation and isolation identity;
+- an identity-bearing, isolated verifier runner;
+- immutable execution evidence for validator, audit, and reproduction stages;
+- a distinct closure route and record generation;
+- a locked implementation, toolchain, policy, registry, and host-environment
+  closure;
+- externally issued approval over those exact identities; and
+- a separate activation record that is required by the new closure gate.
+
+Until every item exists and passes its gates, V2 execution is shadow evidence
+or qualification input only.
+
+## Historical V1 preservation boundary
+
+The following identities are historical facts and must remain exact:
+
+| Component | Interface / backend | Current exact identity |
+| --- | --- | --- |
+| `LocalExecutor` | `core.executor/1`; `linux-landlock-seccomp/1` | `sha256:3c18e7a4766b232d17966e0e83c554258e7e8123c8ab9dee06c70982439b6293` |
+| `BoundedLocalCampaignExecutor` | `core.campaign-executor/1`; `linux-landlock-seccomp/1` | `sha256:7c93ce8f99028d7fd7c157891640ebf1ecec2ae80e372a4bdfc89afda85f40a1` |
+| reproduction V1 issuer | `proofgraph.reproduction/1` implementation closure | `sha256:0006b0ad659a32e5c306d40ff74ea63bcc543900a8f04bc664376444c67c9785` |
+
+`tests/test_reproduction_v2.py` also freezes these V1 source bytes:
+
+| Historical file | SHA-256, without the `sha256:` prefix |
+| --- | --- |
+| `src/proofgraph/bundle.py` | `588517a9c0231f0958e706610382a23437bb451d9251e29fe235b3ca066ec879` |
+| `src/proofgraph/reproduction.py` | `ac4cae0dcc4c92172183a6b4dff10164332221339c2346caf484032a58a27c31` |
+| `src/proofgraph/models.py` | `7c901ee74c54e847c6952ae21f232518f302c56bcefcee0177682fe4823cc28f` |
+| `src/proofgraph/policy.py` | `3b1cff8f83cf5f56cff3f38e181b81cc204b1841af77f05df2ed32e6f24ee692` |
+| `src/proofgraph/closure.py` | `b5a4ef793ea6172b82ee44df94aabca74ed6507c8f3c724d3ba7e9d5638f8b94` |
+| `src/proofgraph/runtime.py` | `48384885b71c0ea8ea117318924b05ac8d280f6bb0f4362791b34c7e1446f975` |
+
+Preservation therefore means all of the following:
+
+1. Do not edit V1 source bytes under an existing identity or update the frozen
+   values to make an incompatible change appear compatible.
+2. Do not change the exact-type gates in `runtime.py`, `reproduction.py`, or
+   `closure.py` to accept `LocalExecutorV2`, a subclass, or a structural
+   implementation.
+3. Do not make a V2 parser or resolver issue an existing V1 record kind with a
+   new interpretation.
+4. Do not allow a V1 snapshot, `ClosureRepository`, `ClosureRecord`, package
+   approval, or claim-status query to consume V2 evidence.
+5. Do not relock a historical package against V2 source. A successor uses new
+   package, profile, version, implementation-closure, and lock identities.
+6. Do not export V2 through an import surface included in a historical
+   implementation closure. In particular, adding an export to a frozen
+   `__init__.py` or registering V2 in the frozen runtime is not an additive
+   change merely because the new implementation lives in another file.
+7. Keep old records replayable and retain their original authority status. A
+   newly discovered V1 weakness is documented and fixed in V2; it does not
+   silently rewrite historical evidence.
+
+The exact gates that enforce this boundary include the `LocalExecutor` check in
+`runtime.py::run_validator_stage`, the exact executor and receipt checks in
+`reproduction.py`, and the exact `ValidationExecutionSnapshot` and
+`ReproductionExecutionSnapshot` checks in `closure.py`.
+
+## Existing reproduction V2 is not this migration
+
+`src/proofgraph/reproduction_v2.py` is already an additive command and evidence
+experiment for bounded semantic nonzero exits. It requires the exact
+`BoundedLocalCampaignExecutor`, reuses the V1 `ReproductionRecord` and
+`ReproductionExecutionRecord` wire models, and explicitly states that its
+snapshot is not closure-authorizing.
+
+That meaning must be preserved. A future reproduction path that participates
+in an executor-successor closure must use generation 3 names and distinct wire
+records; it must not widen or reinterpret `reproduction_v2.py`.
+
+## Current safe implementation scope
+
+Before approval, work may implement and exercise the following on this
+experimental branch:
+
+- a new, additive `LocalExecutorV2` and private helper with new interface,
+  isolation, configuration, and implementation digests;
+- isolated absolute helper launch, pre-execution identity checks, bounded
+  diagnostic capture and output harvesting, fail-closed resource controls, and
+  adversarial capability probes;
+- canonical environment and qualification-evidence records that are explicitly
+  pre-approval and cannot activate themselves;
+- shadow validator, audit, and reproduction runs whose results cannot enter a
+  V1 or V2 closure repository;
+- differential replay against retained V1 fixtures, including valid, invalid,
+  malformed, timeout, crash, budget, and adversarial cases; and
+- negative tests demonstrating that every existing authority route rejects the
+  new executor and its records.
+
+This scope does not authorize any of the following:
+
+- changing claim status, closure eligibility, promotion, or journal authority;
+- treating a green CI job, host probe, declared platform, or configuration
+  digest as qualification;
+- treating `ConfiguredVerificationBoundary`, a worker environment claim, a
+  broker lease, or a coordinator receipt as execution attestation;
+- using a distributed worker result without a fresh, identity-bound verifier
+  execution at the coordinator authority boundary; or
+- issuing or activating an approval.
+
+The distributed runtime remains authority-inert at the worker and transport
+boundary. The single authority-owning coordinator and single-writer research
+journal boundary in `EXPERIMENTAL_DISTRIBUTED_RUNTIME.md` remains unchanged.
+
+The current executor candidate is lower-level than the future authority
+runner. It trusts the caller's working/input path allowlist and does not yet
+confine those paths to constructor-bound immutable staging roots. Descriptor
+binding applies to the helper and initial target launch; the general Landlock
+read/output rules still allow post-launch execution of bytes in allowed trees.
+Qualification must add authority-owned staging-path confinement and a bound
+executable/interpreter closure (or remove general execute permission) before a
+hostile request or successor evidence path can use this executor.
+
+## Proposed additive interfaces and records
+
+The names below are migration targets, not current authority claims. They
+should be introduced only in new modules so the V1 implementation closure is
+untouched.
+
+| Proposed module | Proposed exact surface | Purpose before activation |
+| --- | --- | --- |
+| `executor_v2.py` and `_executor_v2_worker.py` | `LocalExecutorV2`; `core.executor/2`; Linux backend `linux-landlock6-seccomp-rlimit/2` | Execute under the successor Linux boundary and emit raw run evidence. |
+| `validation_execution_v2.py` | `ValidatorExecutionRecordV2`; `ValidationExecutionSnapshotV2` | Bind an actual validator run to exact inputs, executable, executor, environment, outputs, and result. |
+| `audit_execution_v2.py` | `AuditExecutionRecordV2`; `AuditExecutionSnapshotV2` | Bind an `AuditRecord` to retained, replayable execution evidence. |
+| `reproduction_v3.py` | `BundleCommandV3`; `ReproductionExecutionRecordV3`; `ReproductionExecutionSnapshotV3`; issuer `proofgraph.reproduction/3` | Preserve existing reproduction generations while creating a distinct successor evidence path. |
+| `verification_authority.py` | `VerificationAuthorityPolicy`; `VerificationBoundaryQualification`; `VerificationAuthorityApproval`; `CertificationActivationRecordV2` | Represent a separately reviewed policy, evidence set, external approval, and explicit activation. |
+| `closure_v2.py` | `ClosureRouteSubjectV2`; `ClosureRecordV2`; `ClosureRepositoryV2`; `claim_status_v2` | Accept only the new evidence generations and an active, exact authority chain. |
+| `runtime_v2.py` | separate V2 parser, persistence registry, and layout | Prevent the frozen runtime parser and persistence map from acquiring new meanings. |
+
+Every V2 execution record should bind, at minimum, the subject and stage,
+canonical input digests, command and executable bytes, toolchain and
+implementation closure, executor authority/configuration/interface/backend,
+exact platform-environment identity, exit outcome, stdout/stderr/output/log
+digests, timestamp, and the record it supports. An immutable snapshot must
+reconstruct or replay these bindings from retained evidence; accepting a
+caller-authored record with a valid self-digest is insufficient.
+
+The authority policy and approval must name one exact platform-environment
+identity. A collection such as “Linux or Mac” is not an exact environment and
+must not be approved as one. Linux and Darwin therefore receive separate
+qualification, approval, and activation chains even if they implement the same
+logical verification contract.
+
+## Audit execution-evidence blocker
+
+The current `require_audit_eligible` path validates the digest and structural
+fields of an `AuditRecord`, resolves its auditor and toolchain through policy,
+and checks that its result and check maps are affirmative. It does not require
+an execution resolver, retained command inputs, executable bytes, output
+evidence, or a factory-sealed issuance. A caller can consequently construct a
+digest-valid, structurally passing `AuditRecord` without proving that the
+pinned auditor ran.
+
+This is a blocker for any new closure path, independent of executor
+performance. `ClosureRepositoryV2` must require the exact
+`AuditExecutionSnapshotV2`, and that snapshot must resolve each accepted audit
+to an `AuditExecutionRecordV2` created from an actual retained execution. The
+record and resolver must bind the audit record digest, subject, policy,
+registry/capability, auditor implementation, toolchain, input bytes, executable,
+executor and configuration identities, environment, process outcome, logs, and
+canonical audit-result bytes. Eligibility must either deterministically rerun
+the auditor or deeply reconstruct all of those facts from retained immutable
+evidence.
+
+No V2 closure integration is sound until this gap is closed and adversarial
+fabrication tests fail closed. The historical V1 audit behavior must not be
+changed or retroactively reinterpreted as part of that fix.
+
+## Approval-gated stages
+
+The migration should move through the following one-way stages:
+
+1. **Implement, non-authorizing.** Add the isolated executor and evidence
+   modules, capability probes, negative gates, and shadow replay. No closure or
+   claim-status path imports them.
+2. **Freeze a candidate.** Freeze exact source, helper, configuration, sandbox
+   policy, executable/toolchain, dependency, OS/platform, and fixture bytes.
+   Produce a successor implementation closure and new package/profile/version
+   locks without changing a historical lock.
+3. **Qualify the exact environment.** Collect reproducible isolation, resource,
+   startup, identity, lifecycle, recovery, semantic, and adversarial evidence
+   for one exact deployment environment. A qualification record reports this
+   evidence but cannot approve itself.
+4. **Request fresh review.** Run successor package preflight and obtain an
+   external semantic/security review over the exact locks, evidence, policy,
+   registry, executor authority, and environment. Existing
+   `SemanticLockApproval` does not bind an executor. An existing
+   `SemanticReviewApproval` binding a `BoundedLocalCampaignExecutor` identifies
+   the discovery producer, not the validator/reproducer authority, and must not
+   be reused for this purpose.
+5. **Issue a verifier approval.** An authorized owner issues a new
+   `VerificationAuthorityApproval` over one exact policy, candidate package,
+   qualification, executor, and platform-environment identity. Code or CI must
+   not synthesize this decision.
+6. **Activate explicitly.** Issue a distinct
+   `CertificationActivationRecordV2` referencing that unexpired approval. A
+   configured boundary or approval that lacks activation remains inert.
+7. **Generate fresh evidence.** Rerun validators, audits, and reproductions
+   through the activated executor. Do not translate or relabel historical V1
+   receipts, and do not use cached outcomes as V2 execution evidence.
+8. **Enable only V2 closure.** A separately reviewed `ClosureRepositoryV2` may
+   consume only exact V2/V3 snapshots plus the exact activation. Existing
+   `ClosureRepository` and `claim_status` remain unchanged.
+
+Approval, qualification, and activation records must be content-addressed,
+canonical, immutable, scope-limited, time-bounded where appropriate, and
+mutually bound. Mutation of the executor, configuration, platform, package,
+policy, registry, toolchain, qualification evidence, issuer, or validity window
+must fail closed.
+
+## Required test gates
+
+Implementation tests are necessary but do not themselves grant authority. The
+following gates must all pass before an approval request is considered:
+
+- the frozen V1 file hashes, executor identities, issuer identity, record
+  fixtures, and historical package locks remain byte-identical;
+- V1 exact-type gates reject V2 executors, records, snapshots, closures, and
+  activations, while V2 gates reject every V1 counterpart;
+- record kinds and schema generations are distinct and canonical; no parser
+  dispatches one generation as another;
+- neither a V1 child closure nor a V2 child closure can cross the generation
+  boundary;
+- no V2 evidence changes status through the existing `ClosureRepository` or
+  existing `claim_status` path;
+- missing, malformed, mutated, expired, revoked, wrong-scope, or wrong-issuer
+  qualification/approval/activation data fails closed;
+- mutations to executor authority, executor configuration, interface, backend,
+  helper, executable, toolchain, platform, OS build, policy, registry, or input
+  bytes fail resolution;
+- closure binds the exact validator, audit, and reproduction execution-record
+  digests, not merely their semantic result records;
+- a fabricated digest-valid passing audit is rejected without exact retained
+  execution evidence;
+- authority-path runs are fresh and cannot be satisfied by shadow-result or
+  memoization caches;
+- failed, timed-out, killed, over-budget, truncated, partially harvested, or
+  ambiguously encoded runs cannot issue passing evidence;
+- Linux and Darwin approval chains are separate and cannot be substituted for
+  each other; and
+- successor package locks introduce only new identities and never overwrite or
+  silently absorb a historical package.
+
+Before activation, repeat the gate suite from the clean, locked candidate
+artifact rather than from a mutable working checkout.
+
+## Linux-to-Mac qualification sequence
+
+Linux is the first successor qualification target, not an assumption that all
+Linux environments are already production-equivalent. The historical Linux V1
+runtime is the locked certification reference, but its helper starts through
+`python -m` from the request working directory before the sandbox and resource
+controls are installed. V2 must replace that startup shape with an isolated,
+absolute, identity-checked helper and must qualify the complete resulting
+boundary.
+
+The intended sequence is:
+
+1. Preserve Linux V1 and its records exactly.
+2. Implement Linux `LocalExecutorV2` and close the startup, capture, output,
+   resource, executable-identity, and lifecycle gaps under a new identity.
+3. Run the full Linux adversarial and semantic corpus, freeze one exact Linux
+   host/image/toolchain candidate, and obtain fresh Linux-specific review,
+   approval, and activation.
+4. Only after that activation, allow fresh Linux V2 evidence into
+   `ClosureRepositoryV2`; keep V1 and V2 histories independently replayable.
+5. Continue native Darwin as a shadow lane. Replace deprecated/private Seatbelt
+   interfaces with a supported reviewed boundary; enforce exact memory and the
+   other declared limits; close residual socket/socketpair, filesystem,
+   process, IPC, signal, device, output, toolchain, and immutable-host
+   attestation gaps; and exercise boot, sleep/wake, update, rollback, power-loss,
+   and storage-failure recovery.
+6. Run the same real verification corpus through the activated Linux V2
+   candidate and the exact Darwin candidate. Require identical mathematical
+   decisions and document every allowed raw-process difference.
+7. Freeze Darwin as its own package/profile/environment, then obtain a separate
+   review, `VerificationAuthorityApproval`, and activation. Never widen or
+   replace the Linux approval with a multi-platform label.
+8. Only then may fresh Darwin evidence enter `ClosureRepositoryV2`, subject to
+   the same evidence and closure gates as Linux.
+
+A Mac that hosts an immutable Linux verifier VM follows the Linux qualification
+path for the guest plus a separate qualification of image identity, measured
+startup, host-to-guest management, storage isolation, resource enforcement, and
+lifecycle behavior. It is not equivalent merely because the guest reports
+Linux. The term “appliance” should be used only for such a concrete, immutable,
+identity-bound VM image and deployment, never as a protocol role.
+
+## Nonclaims
+
+This contract does not state that `LocalExecutorV2` is approved, activated, or
+closure-authorizing; that Linux V2 has completed qualification; that native
+Darwin is equivalent to Linux; that a distributed worker can mint evidence; or
+that any historical approval covers a successor executor. It defines the
+conditions under which those conclusions could later be reviewed and made by
+the appropriate owner without weakening ProofGraph's existing discovery or
+verification semantics.

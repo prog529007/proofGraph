@@ -2,7 +2,7 @@
 	test check calibration-registry bootstrap-spider-universal-fixtures \
 	doctor check-frozen-rounds check-lean-declarations check-portable \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
-	check-darwin-seatbelt-experimental \
+	check-darwin-seatbelt-experimental check-linux-v2-experimental \
 	check-cubic3dc-solver
 
 PORTABLE_TEST_MODULES := \
@@ -25,6 +25,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_cubic3dc_problem_package \
 	tests.test_research_distributed_contract \
 	tests.test_research_experimental_darwin_verifier \
+	tests.test_executor_v2 \
 	tests.test_research_experimental_sqlite_broker \
 	tests.test_research_verification_environment \
 	tests.test_research_runtime_activity \
@@ -137,6 +138,10 @@ check-linux:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox
 	PYTHONPATH=src python3 -m proofgraph.cli sandbox check
 	PYTHONPATH=src python3 -m unittest -v $(LINUX_TEST_MODULES)
+
+check-linux-v2-experimental:
+	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2; report = LocalExecutorV2.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
+	PYTHONPATH=src python3 -m unittest -v tests.test_executor_v2
 
 check-lean: bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require lean

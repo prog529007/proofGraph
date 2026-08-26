@@ -91,6 +91,15 @@ approved packages.
   records deprecated/private sandbox interfaces, socket/socketpair,
   dynamic-library, memory, output-quota, TOCTOU, and attestation gaps; neither a
   green probe nor matching Linux behavior grants certification authority.
+- An independent, authority-ineligible Linux V2 executor candidate removes the
+  historical launcher's request-working-directory import shape without
+  changing its frozen bytes. It descriptor-binds the isolated helper and
+  initial target launch, requires Landlock ABI 6 plus seccomp and explicit
+  `RLIMIT_AS` semantics, bounds parent diagnostic capture, and harvests outputs
+  through a bounded descriptor-relative walk. Its strict Linux CI lane and
+  adversarial tests produce regression evidence and pre-approval qualification
+  input only; authority migration remains gated by
+  [`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md).
 - Research-only `StrictModel` classes resolve their postponed type annotations
   once at import.  The locked core decoder and every instance-level validation
   still run; only repeated schema reflection is avoided.  No parsed campaign

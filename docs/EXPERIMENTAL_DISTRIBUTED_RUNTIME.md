@@ -306,9 +306,13 @@ environment or acceptance provenance onto historical rows.
 Linux x86-64 remains the historical locked verifier reference. Fresh Linux
 qualification must also replace the locked executor's pre-sandbox module
 launcher with an isolated absolute helper; this branch does not mutate approved
-source bytes. Native Darwin now has a real authority-ineligible Seatbelt shadow
-executor and differential-observation records, but it is not
-production-equivalent. The worker/verification-boundary contract is
+source bytes. The additive Linux V2 candidate implements that startup boundary
+and bounded parent handling, but is explicitly non-authorizing and still needs
+the independent evidence, qualification, approval, and activation chain in
+[`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md). Native Darwin now has a
+real authority-ineligible Seatbelt shadow executor and
+differential-observation records, but it is not production-equivalent. The
+worker/verification-boundary contract is
 platform-neutral so
 Darwin can be qualified later without conflating it with a worker or relabelling
 Linux. See `CROSS_PLATFORM_VERIFICATION.md` for the exact gaps and qualification
