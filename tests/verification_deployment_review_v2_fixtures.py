@@ -43,6 +43,7 @@ from proofgraph.verification_deployment_review_v2 import (
     MacHostRuntimeClosureBasisV2,
     NativeRuntimeClosureBasisEvidenceV2,
     NativeRuntimeClosureBasisV2,
+    NativePreControlRuntimeClosureReviewV2,
     ReviewedVerifierDeploymentV2,
     qualify_reviewed_verifier_deployment_v2,
     review_native_pre_control_runtime_closure_v2,
@@ -71,6 +72,10 @@ from proofgraph.verification_operational_qualification_v2 import (
     import_operational_qualification_archive_v2,
     review_operational_qualification_bundle_v2,
     run_operational_qualification_v2,
+)
+from proofgraph.verification_native_linux_operator_v2 import (
+    NativeLinuxQualificationOutputArtifactV2,
+    NativeLinuxQualificationOutputManifestV2,
 )
 from proofgraph.verification_qualification_archive_v2 import (
     LINUX_QUALIFICATION_BUNDLE_KIND_V2,
@@ -104,6 +109,86 @@ from proofgraph.verifier_vm_image_build_v2 import (
 
 def fixture_digest(label: str) -> str:
     return sha256_digest(label.encode("utf-8"))
+
+
+def make_native_qualification_output_manifest_v2(
+    *,
+    candidate: NativeLinuxVerifierCandidateV2,
+    runtime_closure_review: NativePreControlRuntimeClosureReviewV2,
+    qualification_archive_digest: str,
+    qualification_archive_manifest_digest: str,
+    qualification_report_digest: str,
+    operational_corpus_digest: str,
+    label: str,
+) -> NativeLinuxQualificationOutputManifestV2:
+    """Build one internally bound synthetic completion manifest for fixtures."""
+
+    candidate_payload = canonical_json_bytes(candidate.to_dict())
+    closure_payload = canonical_json_bytes(runtime_closure_review.to_dict())
+    request_payload = f"fixture request:{label}".encode("utf-8")
+    corpus_payload = f"fixture corpus:{label}".encode("utf-8")
+    corpus_archive_digest = sha256_digest(corpus_payload)
+    roots = tuple(
+        sorted(
+            item["path"]
+            for item in candidate.deployment_configuration.configuration[
+                "execution_roots"
+            ]
+        )
+    )
+    qualification_root = roots[0].rstrip("/") + "/qualification-review-fixture"
+    artifacts = (
+        NativeLinuxQualificationOutputArtifactV2(
+            relative_path="candidate.json",
+            role="candidate",
+            payload_digest=sha256_digest(candidate_payload),
+            size_bytes=len(candidate_payload),
+        ),
+        NativeLinuxQualificationOutputArtifactV2(
+            relative_path="operational-corpus-input-v2.json",
+            role="operational-corpus-input",
+            payload_digest=corpus_archive_digest,
+            size_bytes=len(corpus_payload),
+        ),
+        NativeLinuxQualificationOutputArtifactV2(
+            relative_path="qualification.tar",
+            role="qualification-archive",
+            payload_digest=qualification_archive_digest,
+            size_bytes=1,
+        ),
+        NativeLinuxQualificationOutputArtifactV2(
+            relative_path="request.json",
+            role="request",
+            payload_digest=sha256_digest(request_payload),
+            size_bytes=len(request_payload),
+        ),
+        NativeLinuxQualificationOutputArtifactV2(
+            relative_path="runtime-closure-review.json",
+            role="runtime-closure-review",
+            payload_digest=sha256_digest(closure_payload),
+            size_bytes=len(closure_payload),
+        ),
+    )
+    return NativeLinuxQualificationOutputManifestV2(
+        request_digest=fixture_digest(f"{label}-qualification-request"),
+        candidate_digest=candidate.candidate_digest,
+        operator_implementation_digest=fixture_digest(
+            f"{label}-qualification-operator"
+        ),
+        runtime_closure_review_digest=(
+            runtime_closure_review.runtime_closure_review_digest
+        ),
+        operational_corpus_input_archive_digest=corpus_archive_digest,
+        operational_corpus_digest=operational_corpus_digest,
+        qualification_archive_digest=qualification_archive_digest,
+        qualification_archive_manifest_digest=(
+            qualification_archive_manifest_digest
+        ),
+        qualification_report_digest=qualification_report_digest,
+        execution_roots=roots,
+        qualification_root=qualification_root,
+        artifacts=artifacts,
+    ).with_digest()
 
 
 _FIXTURE_OPERATIONAL_ARCHIVES: dict[str, object] = {}
@@ -985,6 +1070,21 @@ def make_reviewed_native_deployment_v2(
         reviewed_at=reviewed_at,
         reviewer_statement="Independent declarative closure review completed for this fixture.",
     )
+    qualification_archive_digest = fixture_digest(f"{label}-archive")
+    qualification_archive_manifest_digest = fixture_digest(
+        f"{label}-archive-manifest"
+    )
+    output_manifest = make_native_qualification_output_manifest_v2(
+        candidate=candidate,
+        runtime_closure_review=closure,
+        qualification_archive_digest=qualification_archive_digest,
+        qualification_archive_manifest_digest=(
+            qualification_archive_manifest_digest
+        ),
+        qualification_report_digest=report.report_digest,
+        operational_corpus_digest=report.operational_corpus_digest,
+        label=label,
+    )
     return ReviewedVerifierDeploymentV2(
         candidate=candidate,
         candidate_digest=candidate.candidate_digest,
@@ -999,10 +1099,8 @@ def make_reviewed_native_deployment_v2(
             candidate.environment_manifest.environment_manifest_digest
         ),
         toolchain_manifest_digest=candidate.environment_manifest.toolchain_manifest_digest,
-        qualification_archive_digest=fixture_digest(f"{label}-archive"),
-        qualification_archive_manifest_digest=fixture_digest(
-            f"{label}-archive-manifest"
-        ),
+        qualification_archive_digest=qualification_archive_digest,
+        qualification_archive_manifest_digest=qualification_archive_manifest_digest,
         qualification_archive_kind=LINUX_QUALIFICATION_BUNDLE_KIND_V2,
         qualification_report=report,
         qualification_report_digest=report.report_digest,
@@ -1031,6 +1129,7 @@ def make_reviewed_native_deployment_v2(
         reviewed_by=reviewed_by,
         reviewed_at=reviewed_at,
         reviewer_statement="Independent deployment review completed for this fixture.",
+        native_qualification_output_manifest=output_manifest.to_dict(),
         native_runtime_closure_review=closure,
     ).with_digest()
 

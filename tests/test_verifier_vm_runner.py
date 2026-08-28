@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from dataclasses import replace
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -514,6 +515,44 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
         )
         with self.assertRaises(VerifierVMRunnerError):
             self.adapter(paths=linked_paths)
+
+    def test_rejects_hardlinked_runner_and_every_vm_artifact(self) -> None:
+        cases = (
+            ("runner", self.runner_path, "runner executable"),
+            ("kernel", self.kernel_path, "VM kernel"),
+            ("initial-ramdisk", self.ramdisk_path, "initial ramdisk"),
+            ("root-filesystem", self.rootfs_path, "root filesystem"),
+        )
+        for role, source, label in cases:
+            alias = self.root / f"{role}-hardlink"
+            os.link(source, alias)
+            try:
+                with self.subTest(role=role), self.assertRaisesRegex(
+                    VerifierVMRunnerError,
+                    f"{label}.*exactly one filesystem link",
+                ):
+                    self.adapter()
+            finally:
+                alias.unlink()
+
+    def test_rejects_link_count_drift_after_adapter_construction(self) -> None:
+        for role, source in (
+            ("runner", self.runner_path),
+            ("kernel", self.kernel_path),
+            ("initial-ramdisk", self.ramdisk_path),
+            ("root-filesystem", self.rootfs_path),
+        ):
+            adapter = self.adapter()
+            alias = self.root / f"drift-{role}-hardlink"
+            os.link(source, alias)
+            try:
+                with self.subTest(role=role), self.assertRaisesRegex(
+                    VerifierVMArtifactDrift,
+                    "bound VM artifact identity drifted",
+                ):
+                    adapter.run(self.request(image=adapter.image_manifest))
+            finally:
+                alias.unlink()
 
     def test_rejects_artifact_mutation_after_execution(self) -> None:
         adapter = self.adapter("mutate-kernel")

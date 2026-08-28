@@ -3,7 +3,9 @@ from __future__ import annotations
 import copy
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
+import stat
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -34,10 +36,14 @@ from proofgraph.verification_qualification_archive_v2 import (
     MAC_VM_QUALIFICATION_BUNDLE_KIND_V2,
     QualificationBundleArchiveV2,
 )
+from proofgraph.verification_native_linux_operator_v2 import (
+    NativeLinuxQualificationOutputManifestV2,
+)
 from proofgraph.verification_qualification_v2 import QualificationEvidenceBlobV2
 from tests.verification_deployment_review_v2_fixtures import (
     fixture_digest,
     make_fixture_native_candidate_v2,
+    make_native_qualification_output_manifest_v2,
     make_reviewed_native_deployment_v2,
     synthetic_mac_build_chain_for_candidate_v2,
 )
@@ -160,6 +166,17 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
             "import_linux_qualification_bundle_archive_v2",
             return_value=imported,
         ):
+            output_manifest = make_native_qualification_output_manifest_v2(
+                candidate=self.candidate,
+                runtime_closure_review=closure,
+                qualification_archive_digest=archive.archive_digest,
+                qualification_archive_manifest_digest=archive.manifest_digest,
+                qualification_report_digest=imported.report.report_digest,
+                operational_corpus_digest=(
+                    imported.report.operational_corpus_digest
+                ),
+                label="strict-archive-import",
+            )
             reviewed = review_verifier_deployment_v2(
                 candidate=self.candidate,
                 qualification_archive=archive,
@@ -169,6 +186,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 reviewed_by="independent-reviewer",
                 reviewed_at="2026-08-27T00:00:00Z",
                 reviewer_statement="Exact archive and deployment reviewed.",
+                native_qualification_output_manifest=output_manifest.to_dict(),
                 native_runtime_closure_review=closure,
             )
         self.assertEqual(reviewed.qualification_archive_digest, archive.archive_digest)
@@ -246,6 +264,141 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 reviewed_at="2026-08-27T00:00:00Z",
                 reviewer_statement="Exact archive and deployment reviewed.",
                 native_runtime_closure_review=closure,
+            )
+
+    def test_native_completion_manifest_is_required_and_strictly_bound(self) -> None:
+        raw = self.review.native_qualification_output_manifest
+        assert raw is not None
+        manifest = NativeLinuxQualificationOutputManifestV2.from_dict(raw)
+
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "native_qualification_output_manifest",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                native_qualification_output_manifest=None,
+            )
+
+        substitutions = {
+            "candidate_digest": fixture_digest("manifest-other-candidate"),
+            "runtime_closure_review_digest": fixture_digest(
+                "manifest-other-runtime-closure"
+            ),
+            "operational_corpus_digest": fixture_digest(
+                "manifest-other-operational-corpus"
+            ),
+            "qualification_archive_digest": fixture_digest(
+                "manifest-other-qualification-archive"
+            ),
+            "qualification_archive_manifest_digest": fixture_digest(
+                "manifest-other-qualification-archive-manifest"
+            ),
+            "qualification_report_digest": fixture_digest(
+                "manifest-other-qualification-report"
+            ),
+            "execution_roots": ("/different-execution-root",),
+            "qualification_root": manifest.execution_roots[0],
+        }
+        for field, value in substitutions.items():
+            changed = replace(
+                manifest,
+                output_manifest_digest="",
+                **{field: value},
+            ).with_digest()
+            with self.subTest(field=field), self.assertRaisesRegex(
+                SchemaValidationError,
+                f"native_qualification_output_manifest.{field}",
+            ):
+                replace(
+                    self.review,
+                    deployment_review_digest="",
+                    native_qualification_output_manifest=changed.to_dict(),
+                )
+
+        for attribute, value in (
+            ("payload_digest", fixture_digest("manifest-other-candidate-bytes")),
+            ("size_bytes", 1),
+        ):
+            artifacts = tuple(
+                replace(item, **{attribute: value})
+                if item.role == "candidate"
+                else item
+                for item in manifest.artifacts
+            )
+            changed = replace(
+                manifest,
+                output_manifest_digest="",
+                artifacts=artifacts,
+            ).with_digest()
+            with self.subTest(attribute=attribute), self.assertRaisesRegex(
+                SchemaValidationError,
+                "native_qualification_output_manifest.artifacts",
+            ):
+                replace(
+                    self.review,
+                    deployment_review_digest="",
+                    native_qualification_output_manifest=changed.to_dict(),
+                )
+
+        corpus_artifacts = tuple(
+            replace(
+                item,
+                payload_digest=fixture_digest("manifest-other-corpus-archive"),
+            )
+            if item.role == "operational-corpus-input"
+            else item
+            for item in manifest.artifacts
+        )
+        changed_corpus = replace(
+            manifest,
+            output_manifest_digest="",
+            artifacts=corpus_artifacts,
+        ).with_digest()
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "native_qualification_output_manifest.artifacts",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                native_qualification_output_manifest=changed_corpus.to_dict(),
+            )
+
+        swapped_roles = tuple(
+            replace(item, role="request")
+            if item.role == "candidate"
+            else replace(item, role="candidate")
+            if item.role == "request"
+            else item
+            for item in manifest.artifacts
+        )
+        changed_roles = replace(
+            manifest,
+            output_manifest_digest="",
+            artifacts=swapped_roles,
+        ).with_digest()
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "native_qualification_output_manifest.artifacts",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                native_qualification_output_manifest=changed_roles.to_dict(),
+            )
+
+        inexact = manifest.to_dict()
+        inexact["unrecognized_field"] = True
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "native_qualification_output_manifest",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                native_qualification_output_manifest=inexact,
             )
 
     def test_native_suite_alias_cross_pair_is_rejected(self) -> None:
@@ -411,6 +564,198 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
             with self.assertRaises(VerificationDeploymentReviewV2Error):
                 read_reviewed_verifier_deployment_v2(path)
 
+    def test_writer_readback_retracts_equal_length_interposition(self) -> None:
+        payload = reviewed_verifier_deployment_v2_bytes(self.review)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary).resolve() / "interposed-review.json"
+            real_fchmod = os.fchmod
+            interposed = False
+
+            def mutate_after_mode_change(descriptor: int, mode: int) -> None:
+                nonlocal interposed
+                real_fchmod(descriptor, mode)
+                if mode == 0o400 and not interposed:
+                    interposed = True
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    self.assertEqual(os.write(descriptor, b"x"), 1)
+                    os.fsync(descriptor)
+
+            with mock.patch(
+                "proofgraph.verification_deployment_review_v2.os.fchmod",
+                side_effect=mutate_after_mode_change,
+            ), self.assertRaisesRegex(
+                VerificationDeploymentReviewV2Error,
+                "payload readback",
+            ):
+                write_reviewed_verifier_deployment_v2(path, self.review)
+            self.assertTrue(interposed)
+            self.assertFalse(path.exists())
+            self.assertGreater(len(payload), 1)
+
+    def test_writer_recovers_identity_after_initial_fstat_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            path = parent / "initial-fstat-failure.json"
+            real_fstat = os.fstat
+            failed_initial_identity = False
+
+            def fail_first_regular_fstat(descriptor: int):
+                nonlocal failed_initial_identity
+                metadata = real_fstat(descriptor)
+                if stat.S_ISREG(metadata.st_mode) and not failed_initial_identity:
+                    failed_initial_identity = True
+                    raise OSError("interposed initial identity failure")
+                return metadata
+
+            with mock.patch(
+                "proofgraph.verification_deployment_review_v2.os.fstat",
+                side_effect=fail_first_regular_fstat,
+            ), self.assertRaisesRegex(
+                VerificationDeploymentReviewV2Error,
+                "durably",
+            ):
+                write_reviewed_verifier_deployment_v2(path, self.review)
+            self.assertTrue(failed_initial_identity)
+            self.assertEqual(tuple(parent.iterdir()), ())
+
+    def test_writer_atomically_publishes_one_read_only_link(self) -> None:
+        payload = reviewed_verifier_deployment_v2_bytes(self.review)
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            path = parent / "review.json"
+            real_link = os.link
+            observed_staging = False
+
+            def inspect_then_link(
+                source,
+                destination,
+                *,
+                src_dir_fd=None,
+                dst_dir_fd=None,
+                follow_symlinks=True,
+            ):
+                nonlocal observed_staging
+                self.assertEqual(destination, path.name)
+                self.assertFalse(path.exists())
+                staging = parent / source
+                metadata = staging.stat(follow_symlinks=False)
+                self.assertEqual(stat.S_IMODE(metadata.st_mode), 0o400)
+                self.assertEqual(metadata.st_nlink, 1)
+                self.assertEqual(staging.read_bytes(), payload)
+                observed_staging = True
+                return real_link(
+                    source,
+                    destination,
+                    src_dir_fd=src_dir_fd,
+                    dst_dir_fd=dst_dir_fd,
+                    follow_symlinks=follow_symlinks,
+                )
+
+            with mock.patch(
+                "proofgraph.verification_deployment_review_v2.os.link",
+                side_effect=inspect_then_link,
+            ):
+                write_reviewed_verifier_deployment_v2(path, self.review)
+            self.assertTrue(observed_staging)
+            self.assertEqual({item.name for item in parent.iterdir()}, {path.name})
+            metadata = path.stat(follow_symlinks=False)
+            self.assertEqual(stat.S_IMODE(metadata.st_mode), 0o400)
+            self.assertEqual(metadata.st_nlink, 1)
+            self.assertEqual(path.read_bytes(), payload)
+
+    def test_writer_retracts_link_then_raise_with_transient_unlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            path = parent / "interposed-link.json"
+            real_link = os.link
+            real_unlink = os.unlink
+            transient_unlinks = 0
+
+            def link_then_raise(*args, **kwargs):
+                real_link(*args, **kwargs)
+                raise OSError("interposed failure after link publication")
+
+            def fail_first_final_unlink(
+                target,
+                *,
+                dir_fd=None,
+            ):
+                nonlocal transient_unlinks
+                if target == path.name and transient_unlinks == 0:
+                    transient_unlinks += 1
+                    raise OSError("transient rollback failure")
+                return real_unlink(target, dir_fd=dir_fd)
+
+            with (
+                mock.patch(
+                    "proofgraph.verification_deployment_review_v2.os.link",
+                    side_effect=link_then_raise,
+                ),
+                mock.patch(
+                    "proofgraph.verification_deployment_review_v2.os.unlink",
+                    side_effect=fail_first_final_unlink,
+                ),
+                self.assertRaisesRegex(
+                    VerificationDeploymentReviewV2Error,
+                    "durably",
+                ),
+            ):
+                write_reviewed_verifier_deployment_v2(path, self.review)
+            self.assertEqual(transient_unlinks, 1)
+            self.assertEqual(tuple(parent.iterdir()), ())
+
+    def test_writer_never_retracts_a_substituted_final_target(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            path = parent / "substituted-final.json"
+            real_link = os.link
+            substitute = b"independently substituted target"
+
+            def link_substitute_then_raise(*args, **kwargs):
+                real_link(*args, **kwargs)
+                path.unlink()
+                path.write_bytes(substitute)
+                raise OSError("interposed substitution after publication")
+
+            with mock.patch(
+                "proofgraph.verification_deployment_review_v2.os.link",
+                side_effect=link_substitute_then_raise,
+            ), self.assertRaisesRegex(
+                VerificationDeploymentReviewV2Error,
+                "could not be retracted safely",
+            ):
+                write_reviewed_verifier_deployment_v2(path, self.review)
+            self.assertEqual(path.read_bytes(), substitute)
+            self.assertEqual({item.name for item in parent.iterdir()}, {path.name})
+
+    def test_writer_close_failure_retracts_instead_of_reporting_success(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            path = parent / "close-failure.json"
+            real_close = os.close
+            failed_regular_close = False
+
+            def close_then_raise_once(descriptor: int) -> None:
+                nonlocal failed_regular_close
+                metadata = os.fstat(descriptor)
+                real_close(descriptor)
+                if stat.S_ISREG(metadata.st_mode) and not failed_regular_close:
+                    failed_regular_close = True
+                    raise OSError("interposed regular-file close failure")
+
+            with mock.patch(
+                "proofgraph.verification_deployment_review_v2.os.close",
+                side_effect=close_then_raise_once,
+            ), self.assertRaisesRegex(
+                VerificationDeploymentReviewV2Error,
+                "durably",
+            ):
+                write_reviewed_verifier_deployment_v2(path, self.review)
+            self.assertTrue(failed_regular_close)
+            self.assertEqual(tuple(parent.iterdir()), ())
+
 
 class MacDeploymentReviewV2Tests(unittest.TestCase):
     def setUp(self) -> None:
@@ -430,6 +775,21 @@ class MacDeploymentReviewV2Tests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.fixture.tearDown()
+
+    def test_mac_review_forbids_native_completion_manifest(self) -> None:
+        with mock.patch(
+            "proofgraph.verification_deployment_review_v2."
+            "_reviewed_mac_build_chain",
+            return_value=self.chain,
+        ), self.assertRaisesRegex(
+            SchemaValidationError,
+            "native_qualification_output_manifest",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                native_qualification_output_manifest={"unexpected": True},
+            )
 
     def _runtime_digest(
         self,

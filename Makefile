@@ -21,6 +21,7 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_execution_journal_v2 \
 	tests.test_verification_operational_qualification_v2 \
 	tests.test_verification_live_linux_qualification_v2 \
+	tests.test_verification_native_linux_deployment_review_v2 \
 	tests.test_verification_native_linux_operator_v2 \
 	tests.test_verification_operator_v2 \
 	tests.test_verification_qualification_v2 \
@@ -183,6 +184,14 @@ check-macos-verifier-vm-runner:
 		-Xswiftc -strict-concurrency=complete
 	swift build --package-path tools/macos_verifier_vm -c release \
 		-Xswiftc -strict-concurrency=complete
+	@set -e; \
+		runner="tools/macos_verifier_vm/.build/release/proofgraph-verifier-vm"; \
+		/usr/bin/codesign --force --sign - \
+			--entitlements tools/macos_verifier_vm/VerifierVM.entitlements \
+			"$$runner"; \
+		/usr/bin/codesign --verify --strict --verbose=2 "$$runner"; \
+		/usr/bin/codesign --display --entitlements - --xml "$$runner" 2>/dev/null | \
+			python3 -c 'import plistlib, sys; observed = plistlib.loads(sys.stdin.buffer.read()); expected = {"com.apple.security.virtualization": True}; sys.exit(0 if observed == expected else f"unexpected runner entitlements: {observed!r}")'
 	PYTHONPATH=src python3 -m unittest -v \
 		tests.test_verifier_vm tests.test_verifier_vm_enrollment_v2 \
 		tests.test_verifier_vm_image_build_v2 \

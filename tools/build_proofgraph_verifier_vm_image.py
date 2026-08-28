@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import argparse
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import secrets
 import stat
 import sys
 
@@ -178,6 +179,8 @@ class _CreatedPrivateOutput:
     descriptor: int
     identity: tuple[int, int]
     payload: bytes
+    current_name: str
+    published: bool
 
 
 def _open_pinned_private_parent(path: Path) -> _PinnedPrivateParent:
@@ -255,13 +258,50 @@ def _create_private_output(
     path: Path,
     payload: bytes,
     parent: _PinnedPrivateParent,
+    *,
+    stage_before_publish: bool = False,
 ) -> _CreatedPrivateOutput:
     _require_pinned_private_parent_stable(parent)
     flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
     flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     descriptor = -1
+    current_name = path.name
+    output: _CreatedPrivateOutput | None = None
     try:
-        descriptor = os.open(path.name, flags, 0o600, dir_fd=parent.descriptor)
+        if stage_before_publish:
+            try:
+                os.stat(path.name, dir_fd=parent.descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise FileExistsError(path.name)
+            for _attempt in range(32):
+                current_name = (
+                    ".proofgraph-vm-output-" + secrets.token_hex(16) + ".tmp"
+                )
+                if current_name == path.name:
+                    continue
+                try:
+                    descriptor = os.open(
+                        current_name,
+                        flags,
+                        0o600,
+                        dir_fd=parent.descriptor,
+                    )
+                except FileExistsError:
+                    continue
+                break
+            if descriptor < 0:
+                raise VerifierVMImageBuildV2Error(
+                    "cannot allocate a private completion staging name"
+                )
+        else:
+            descriptor = os.open(
+                current_name,
+                flags,
+                0o600,
+                dir_fd=parent.descriptor,
+            )
         initial = os.fstat(descriptor)
         if (
             not stat.S_ISREG(initial.st_mode)
@@ -273,6 +313,15 @@ def _create_private_output(
                 "new output has an unsafe filesystem identity"
             )
         identity = (initial.st_dev, initial.st_ino)
+        output = _CreatedPrivateOutput(
+            path=path,
+            parent=parent,
+            descriptor=descriptor,
+            identity=identity,
+            payload=payload,
+            current_name=current_name,
+            published=not stage_before_publish,
+        )
         os.fchmod(descriptor, 0o400)
         view = memoryview(payload)
         while view:
@@ -281,38 +330,53 @@ def _create_private_output(
                 raise VerifierVMImageBuildV2Error("short write while creating output")
             view = view[written:]
         os.fsync(descriptor)
-        output = _CreatedPrivateOutput(
-            path=path,
-            parent=parent,
-            descriptor=descriptor,
-            identity=identity,
-            payload=payload,
-        )
         _require_created_private_output_stable(output)
         os.fsync(parent.descriptor)
         return output
-    except BaseException:
+    except BaseException as exc:
+        cleanup_complete = descriptor < 0
         if descriptor >= 0:
-            try:
-                observed = os.stat(
-                    path.name,
-                    dir_fd=parent.descriptor,
-                    follow_symlinks=False,
+            if output is None:
+                # If the initial fstat itself failed, make one bounded attempt
+                # to recover the opened inode identity.  Without that identity
+                # it is unsafe to delete whatever now occupies the staging
+                # pathname.
+                try:
+                    opened = os.fstat(descriptor)
+                    output = _CreatedPrivateOutput(
+                        path=path,
+                        parent=parent,
+                        descriptor=descriptor,
+                        identity=(opened.st_dev, opened.st_ino),
+                        payload=payload,
+                        current_name=current_name,
+                        published=not stage_before_publish,
+                    )
+                except OSError:
+                    output = None
+            if output is not None:
+                cleanup_complete = _retract_created_private_outputs(
+                    [output],
+                    use_rollback_descriptors=False,
                 )
-                opened = os.fstat(descriptor)
-                if (
-                    stat.S_ISREG(observed.st_mode)
-                    and (observed.st_dev, observed.st_ino)
-                    == (opened.st_dev, opened.st_ino)
-                ):
-                    os.unlink(path.name, dir_fd=parent.descriptor)
-                    os.fsync(parent.descriptor)
-            except OSError:
-                pass
+                if not cleanup_complete:
+                    cleanup_complete = _retract_created_private_outputs(
+                        [output],
+                        use_rollback_descriptors=True,
+                    )
+                if not cleanup_complete:
+                    cleanup_complete = _retract_created_private_outputs(
+                        [output],
+                        use_rollback_descriptors=True,
+                    )
             try:
                 os.close(descriptor)
             except OSError:
                 pass
+        if not cleanup_complete:
+            raise VerifierVMImageBuildV2Error(
+                "failed staged output could not be retracted safely"
+            ) from exc
         raise
 
 
@@ -321,7 +385,7 @@ def _require_created_private_output_stable(output: _CreatedPrivateOutput) -> Non
     try:
         before = os.fstat(output.descriptor)
         named = os.stat(
-            output.path.name,
+            output.current_name,
             dir_fd=output.parent.descriptor,
             follow_symlinks=False,
         )
@@ -354,7 +418,7 @@ def _require_created_private_output_stable(output: _CreatedPrivateOutput) -> Non
         raise VerifierVMImageBuildV2Error("output grew during readback")
     after = os.fstat(output.descriptor)
     final_named = os.stat(
-        output.path.name,
+        output.current_name,
         dir_fd=output.parent.descriptor,
         follow_symlinks=False,
     )
@@ -367,33 +431,129 @@ def _require_created_private_output_stable(output: _CreatedPrivateOutput) -> Non
     _require_pinned_private_parent_stable(output.parent)
 
 
+def _publish_staged_private_output(
+    output: _CreatedPrivateOutput,
+) -> _CreatedPrivateOutput:
+    """Atomically expose one fully durable staged output."""
+
+    if output.published or output.current_name == output.path.name:
+        raise VerifierVMImageBuildV2Error(
+            "output was not held under a staging name"
+        )
+    _require_created_private_output_stable(output)
+    parent = output.parent
+    try:
+        os.link(
+            output.current_name,
+            output.path.name,
+            src_dir_fd=parent.descriptor,
+            dst_dir_fd=parent.descriptor,
+            follow_symlinks=False,
+        )
+        descriptor_metadata = os.fstat(output.descriptor)
+        staged = os.stat(
+            output.current_name,
+            dir_fd=parent.descriptor,
+            follow_symlinks=False,
+        )
+        published = os.stat(
+            output.path.name,
+            dir_fd=parent.descriptor,
+            follow_symlinks=False,
+        )
+        if (
+            descriptor_metadata.st_nlink != 2
+            or _stable_file_identity(staged)
+            != _stable_file_identity(descriptor_metadata)
+            or _stable_file_identity(published)
+            != _stable_file_identity(descriptor_metadata)
+        ):
+            raise VerifierVMImageBuildV2Error(
+                "output link did not preserve its exact staged inode"
+            )
+        os.unlink(output.current_name, dir_fd=parent.descriptor)
+        os.fsync(parent.descriptor)
+        result = replace(
+            output,
+            current_name=output.path.name,
+            published=True,
+        )
+        _require_created_private_output_stable(result)
+        return result
+    except FileExistsError as exc:
+        raise VerifierVMImageBuildV2Error(
+            "output target already exists"
+        ) from exc
+    except VerifierVMImageBuildV2Error:
+        raise
+    except OSError as exc:
+        raise VerifierVMImageBuildV2Error(
+            "output could not be published atomically"
+        ) from exc
+
+
 def _retract_created_private_outputs(
     created: list[_CreatedPrivateOutput],
     *,
     use_rollback_descriptors: bool,
-) -> None:
+) -> bool:
     """Retract in reverse order, so the completion record disappears first."""
 
+    complete = True
     for output in reversed(created):
         parent_descriptor = (
             output.parent.rollback_descriptor
             if use_rollback_descriptors
             else output.parent.descriptor
         )
-        try:
-            observed = os.stat(
-                output.path.name,
-                dir_fd=parent_descriptor,
-                follow_symlinks=False,
-            )
+        names = [output.path.name]
+        if output.current_name != output.path.name:
+            names.append(output.current_name)
+        for name in names:
+            try:
+                observed = os.stat(
+                    name,
+                    dir_fd=parent_descriptor,
+                    follow_symlinks=False,
+                )
+            except FileNotFoundError:
+                try:
+                    os.fsync(parent_descriptor)
+                except OSError:
+                    complete = False
+                continue
+            except OSError:
+                complete = False
+                continue
             if (
-                stat.S_ISREG(observed.st_mode)
-                and (observed.st_dev, observed.st_ino) == output.identity
+                not stat.S_ISREG(observed.st_mode)
+                or (observed.st_dev, observed.st_ino) != output.identity
             ):
-                os.unlink(output.path.name, dir_fd=parent_descriptor)
+                # Never delete a pathname that no longer names our inode.
+                complete = False
+                continue
+            try:
+                os.unlink(name, dir_fd=parent_descriptor)
                 os.fsync(parent_descriptor)
-        except OSError:
-            pass
+            except OSError:
+                complete = False
+                continue
+            try:
+                remaining = os.stat(
+                    name,
+                    dir_fd=parent_descriptor,
+                    follow_symlinks=False,
+                )
+            except FileNotFoundError:
+                continue
+            except OSError:
+                complete = False
+                continue
+            # A same-user process may install a substitute immediately after
+            # our unlink.  Preserve it, but never claim that rollback restored
+            # an absent completion namespace.
+            complete = False
+    return complete
 
 
 def _write_new_private(
@@ -462,10 +622,27 @@ def _write_new_private_set(
         for path, _payload in outputs:
             parents.append(_open_pinned_private_parent(path.parent))
         for (path, payload), parent in zip(outputs, parents, strict=True):
-            created.append(_create_private_output(path, payload, parent))
+            created.append(
+                _create_private_output(
+                    path,
+                    payload,
+                    parent,
+                    stage_before_publish=True,
+                )
+            )
 
-        # The last create above publishes the completion-record name.  Only
-        # after it is durable do we validate the entire set as one snapshot.
+        # Every support member and the full staged completion bytes must be
+        # durable and stable before the completion pathname becomes visible.
+        for output in created:
+            _require_created_private_output_stable(output)
+        for parent in parents:
+            _require_pinned_private_parent_stable(parent)
+        for index in range(len(created) - 1):
+            created[index] = _publish_staged_private_output(created[index])
+        created[-1] = _publish_staged_private_output(created[-1])
+
+        # The atomic link above publishes the completion-record name only
+        # after all bytes are durable.  Validate the complete named set again.
         for parent in parents:
             os.fsync(parent.descriptor)
         for output in created:
@@ -476,11 +653,10 @@ def _write_new_private_set(
         failure = exc
 
     if failure is not None:
-        _retract_created_private_outputs(
+        retracted = _retract_created_private_outputs(
             created,
             use_rollback_descriptors=False,
         )
-        retracted = True
 
     # Member close failures are publication failures.  Parent descriptors are
     # deliberately still live here, so the named set can still be retracted.
@@ -491,11 +667,10 @@ def _write_new_private_set(
             if close_cause is None:
                 close_cause = exc
     if failure is None and close_cause is not None:
-        _retract_created_private_outputs(
+        retracted = _retract_created_private_outputs(
             created,
             use_rollback_descriptors=False,
         )
-        retracted = True
         failure = VerifierVMImageBuildV2Error(
             "output member could not be closed after durable publication"
         )
@@ -511,19 +686,31 @@ def _write_new_private_set(
             if parent_close_cause is None:
                 parent_close_cause = exc
     if failure is None and parent_close_cause is not None:
-        _retract_created_private_outputs(
+        retracted = _retract_created_private_outputs(
             created,
             use_rollback_descriptors=True,
         )
-        retracted = True
         failure = VerifierVMImageBuildV2Error(
             "output parent could not be closed after durable publication"
         )
         close_cause = parent_close_cause
     elif failure is not None and not retracted:
-        _retract_created_private_outputs(
+        retracted = _retract_created_private_outputs(
             created,
             use_rollback_descriptors=True,
+        )
+
+    # A transient unlink/fsync failure must not suppress the rollback-descriptor
+    # retry and leave a completion record behind after this API reports failure.
+    if failure is not None and not retracted:
+        retracted = _retract_created_private_outputs(
+            created,
+            use_rollback_descriptors=True,
+        )
+
+    if failure is not None and not retracted:
+        failure = VerifierVMImageBuildV2Error(
+            "output publication failed and rollback could not be completed safely"
         )
 
     # These descriptors exist only to make rollback possible after the primary
@@ -816,12 +1003,18 @@ def main(argv: tuple[str, ...] | None = None) -> int:
             provisional_spec=spec,
             candidate_artifacts=verification,
         )
-        _write_new_private(
-            arguments.artifact_verification_output,
-            verification.to_bytes(),
+        _write_new_private_set(
+            (
+                (
+                    arguments.artifact_verification_output,
+                    verification.to_bytes(),
+                ),
+                (arguments.enrollment_output, enrollment.to_bytes()),
+                # The request binds both support records and is the completion
+                # record for this three-member candidate-enrollment set.
+                (arguments.request_output, request.to_bytes()),
+            )
         )
-        _write_new_private(arguments.enrollment_output, enrollment.to_bytes())
-        _write_new_private(arguments.request_output, request.to_bytes())
         _print_json(
             {
                 "artifact_verification": verification.to_dict(),
@@ -993,9 +1186,15 @@ def main(argv: tuple[str, ...] | None = None) -> int:
             observation=observation,
             final_spec=final_spec,
         )
-        _write_new_private(arguments.final_spec_output, final_spec.to_bytes())
-        _write_new_private(arguments.final_initramfs_output, final_initramfs)
-        _write_new_private(arguments.final_binding_output, final_binding.to_bytes())
+        _write_new_private_set(
+            (
+                (arguments.final_spec_output, final_spec.to_bytes()),
+                (arguments.final_initramfs_output, final_initramfs),
+                # The binding closes over the final recipe and is published
+                # last as this three-member finalization set's completion record.
+                (arguments.final_binding_output, final_binding.to_bytes()),
+            )
+        )
         _print_json(
             {
                 "authority_effect": "none",

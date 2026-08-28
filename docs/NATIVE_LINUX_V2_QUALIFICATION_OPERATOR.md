@@ -66,7 +66,22 @@ python3.14 -I -m proofgraph.verification_native_linux_operator_cli_v2 \
 
 python3.14 -I -m proofgraph.verification_native_linux_operator_cli_v2 \
   verify-output /secure/evidence/native-linux-run-0001
+
+python3.14 -I \
+  -m proofgraph.verification_native_linux_deployment_review_cli_v2 \
+  review-output /secure/evidence/native-linux-run-0001 \
+  --reviewer-conclusion complete-for-baseline \
+  --reviewed-by independent-native-reviewer \
+  --reviewed-at 2026-08-28T00:00:00Z \
+  --reviewer-statement 'Reviewed the exact completed publication.' \
+  --review-output /secure/reviews/native-linux-run-0001-review.json
 ```
+
+The installed reviewer command is
+`proofgraph-native-linux-deployment-review-v2`. It is deliberately separate
+from `proofgraph-native-linux-qualification-v2`: the evidence producer cannot
+make or default the external reviewer's conclusion, identity, time, or
+statement.
 
 The repository-local
 `tools/run_native_linux_verifier_qualification_v2.py` launcher is retained for
@@ -133,6 +148,62 @@ lifecycle attestation. This verification is evidence review only; a separate
 trusted reviewer and authority workflow remain necessary before any verifier
 can authorize claim upgrades.
 
+## Authority-inert deployment-review handoff
+
+`verification_native_linux_deployment_review_v2` is the reviewer-side bridge
+from one completed six-member publication to
+`ReviewedVerifierDeploymentV2`. It replays the exact publication before and
+after independently acquiring every member, strictly reimports the retained
+corpus and qualification archive, checks every available candidate, report,
+closure, corpus, root, role, digest, size, and mode binding, and replays the
+publication once more after constructing the review. The reviewed deployment
+stores the complete canonical `NativeLinuxQualificationOutputManifestV2`, not
+only the candidate and qualification-archive identities. That preserves the
+producer-request, implementation, input-custody, execution-root, and completion
+identities and assertions under the deployment-review digest.
+
+The API returns only `ReviewedVerifierDeploymentV2`. It does not issue a
+`VerifierQualificationV2`, approval, activation, authority state, claim-status
+change, or journal entry. The public acquisition snapshot is likewise
+explicitly authority-inert and is not accepted as review input; callers must
+use the publication path so the package is replayed again.
+
+The CLI exclusively creates one mode-`0400` review file. Its resolved output
+path must be disjoint from the publication in both directions, its parent must
+be a current-user-owned mode-`0700` directory, and one pinned parent directory
+descriptor is held and rechecked throughout review and publication. The writer
+first freezes, fsyncs, and exactly reads back an unpredictable private staging
+file; closes its writable descriptor; reopens it read-only; then publishes the
+final name with an atomic no-overwrite link. It removes the staging name,
+fsyncs the parent, and revalidates exact bytes, mode, identity, and final link
+count `1`. Failure retracts only the inode it created through an independent
+rollback descriptor. In particular, a review can never be written into the
+six-member publication and corrupt its exact inventory.
+
+The review-output filesystem must provide reliable same-directory hard links
+and durable file/directory `fsync` semantics (for example, ext4 or APFS).
+FAT/exFAT and network filesystems without those guarantees are unsupported. If
+a same-user process substitutes a staging or final name during rollback, the
+writer preserves the foreign inode and reports that safe retraction was
+impossible; the directory must then be treated as compromised.
+
+### Experimental identity rotation
+
+Requiring the complete output manifest in native
+`ReviewedVerifierDeploymentV2` intentionally rotates new native deployment
+review digests. Pre-change experimental native review records that omit it are
+not accepted by the new schema and must not be relocked as historical
+authority. No production authority evidence existed under those identities.
+
+`verification_deployment_review_v2.py` is also a member of the qualification
+operator's defined implementation source set. Consequently this schema change
+rotates `native_linux_qualification_operator_v2_implementation_digest()` and
+new request digests even though the live producer module and its artifact set
+were not changed. Regenerate unexecuted experimental requests against the new
+source-set identity. Already completed historical publications remain
+replayable and reviewable because output verification validates their retained
+producer digest rather than substituting the reviewer's current checkout.
+
 ## Deliberate remaining external gates
 
 This module makes durable, exclusive publication possible at an
@@ -147,7 +218,8 @@ still needs:
   review bound to the exact candidate;
 - reviewed nonvolatile storage plus host/operator implementation attestation;
   and
-- separate deployment review, qualification issuance, approval, activation,
+- the explicit deployment-review handoff described above, qualification
+  issuance, approval, activation,
   rollback-independent authority state, lifecycle/recovery evidence, and
   operational monitoring.
 
@@ -170,3 +242,7 @@ parents with no symlinked path component. The publication parent must be
 current-user-owned and non-shared-writable, the publication path must not yet
 exist, and all external-input and publication paths must be outside every
 execution root.
+
+The deployment-review CLI additionally requires a current-user-owned
+mode-`0700` review-output parent. The review-output path must not exist and must
+be neither inside, equal to, nor an ancestor of the completed publication.

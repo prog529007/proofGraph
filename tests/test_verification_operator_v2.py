@@ -76,7 +76,7 @@ class VerificationOperatorV2Tests(unittest.TestCase):
         summary = json.loads(completed.stdout.decode("utf-8"))
         self.assertEqual(
             summary["artifact"],
-            "proofgraph.reviewed-verifier-deployment-inspection/1",
+            "proofgraph.reviewed-verifier-deployment-inspection/2",
         )
         self.assertEqual(
             summary["deployment_review_digest"], review.deployment_review_digest
@@ -84,6 +84,10 @@ class VerificationOperatorV2Tests(unittest.TestCase):
         self.assertEqual(summary["candidate_digest"], candidate.candidate_digest)
         self.assertEqual(summary["assurance_tier"], "baseline")
         self.assertEqual(summary["reviewer_conclusion"], "complete-for-baseline")
+        self.assertEqual(
+            summary["native_qualification_output_manifest_digest"],
+            review.native_qualification_output_manifest["output_manifest_digest"],
+        )
         self.assertEqual(summary["authority_effect"], "none")
         self.assertFalse(summary["qualification_created"])
         self.assertFalse(summary["approval_created"])

@@ -33,6 +33,12 @@ An ad-hoc signature is appropriate only for development. A production runner
 must use an operator-reviewed signing identity and bind the signed executable's
 exact bytes into its verifier profile.
 
+`make check-macos-verifier-vm-runner` ad-hoc-signs the release test artifact,
+verifies that signature, and requires its entitlement dictionary to contain
+exactly `com.apple.security.virtualization = true`. This exercises development
+packaging in both native Mac CI lanes; it is not production signing evidence
+and does not substitute for the reviewed signing identity above.
+
 The launch manifest is a per-run deployment binding, not the stable verifier
 profile. It names exact absolute kernel, initial-ramdisk, and raw root-disk
 paths with `sha256:` digests; a fresh scratch path and byte limit; an explicit
@@ -40,6 +46,19 @@ native Darwin-host/Linux-guest architecture pair (`arm64`/`aarch64` on Apple
 Silicon); CPU and memory allocation; a fixed kernel command line and guest
 port; private request/response paths; a wall timeout; and a response byte cap.
 The guest image and agent are intentionally separate deliverables.
+
+The runner opens every bound kernel, initramfs, and root-disk path with
+`O_NOFOLLOW|O_CLOEXEC`, requires a single-link bounded regular file with a
+trusted owner, hashes that same descriptor, and compares stable descriptor and
+final named metadata. The Python adapter enforces the same single-link rule and
+detects link-count drift without changing the existing deployment identity
+schema. These checks close the descriptor-hash versus named-inode and
+hardlink-alias boundary at identity capture. Virtualization.framework still
+accepts file URLs rather than the descriptors
+used for identity capture, so a production deployment must keep those URLs
+under independently reviewed, immutable/root-controlled artifact custody.
+Pre/post revalidation is not a claim that mutable same-user storage has become
+immutable.
 
 ## Lifecycle guarantees and qualification tiers
 

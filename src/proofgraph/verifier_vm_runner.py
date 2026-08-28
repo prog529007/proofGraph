@@ -92,6 +92,7 @@ class _FileIdentity:
     inode: int
     mode: int
     owner: int
+    link_count: int
     size: int
     mtime_ns: int
     ctime_ns: int
@@ -244,6 +245,10 @@ def _file_identity(
             raise VerifierVMRunnerError(f"{label} must be a regular file")
         if before.st_uid not in {0, os.geteuid()}:
             raise VerifierVMRunnerError(f"{label} has an untrusted owner")
+        if before.st_nlink != 1:
+            raise VerifierVMRunnerError(
+                f"{label} must have exactly one filesystem link"
+            )
         if before.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise VerifierVMRunnerError(
                 f"{label} must not be group/world writable"
@@ -263,6 +268,7 @@ def _file_identity(
             "st_ino",
             "st_mode",
             "st_uid",
+            "st_nlink",
             "st_size",
             "st_mtime_ns",
             "st_ctime_ns",
@@ -288,6 +294,7 @@ def _file_identity(
             inode=after.st_ino,
             mode=after.st_mode,
             owner=after.st_uid,
+            link_count=after.st_nlink,
             size=after.st_size,
             mtime_ns=after.st_mtime_ns,
             ctime_ns=after.st_ctime_ns,
@@ -767,7 +774,12 @@ class MacOSLinuxVerifierVMHostAdapter:
         )
 
     def _require_stable_bound_files(self) -> None:
-        observed = self._observe_bound_files()
+        try:
+            observed = self._observe_bound_files()
+        except VerifierVMRunnerError as exc:
+            raise VerifierVMArtifactDrift(
+                "bound VM artifact identity drifted"
+            ) from exc
         labels = (
             "VM runner executable",
             "VM kernel",

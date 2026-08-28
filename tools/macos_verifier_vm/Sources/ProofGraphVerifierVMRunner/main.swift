@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import ProofGraphVerifierVMFileIntegrity
 import ProofGraphVerifierVMLifecycle
 // Virtualization.framework is queue-confined rather than Swift-Sendable. The
 // runner enforces that confinement explicitly through VirtualMachineSession.
@@ -16,6 +17,7 @@ private let maximumResponseBytes = 416 * 1024 * 1024
 private let maximumTimeoutSeconds = 24 * 60 * 60
 private let minimumScratchBytes: UInt64 = 64 * 1024 * 1024
 private let maximumScratchBytes: UInt64 = 512 * 1024 * 1024 * 1024
+private let maximumBoundArtifactBytes: UInt64 = 1024 * 1024 * 1024 * 1024
 
 private struct RunnerFailure: Error, CustomStringConvertible {
     let description: String
@@ -96,15 +98,6 @@ private struct LaunchManifest: Decodable {
     }
 }
 
-private struct FileIdentity: Equatable {
-    let path: String
-    let digest: String
-    let device: UInt64
-    let inode: UInt64
-    let size: UInt64
-    let mode: mode_t
-}
-
 private func nativeHostArchitecture() -> String {
 #if arch(arm64)
     return "arm64"
@@ -115,77 +108,21 @@ private func nativeHostArchitecture() -> String {
 #endif
 }
 
-private func exactSHA256(path: String, maximumBytes: UInt64? = nil) throws -> String {
-    let handle: FileHandle
+private func boundFileIdentity(
+    _ binding: BoundFile
+) throws -> BoundRegularFileIdentity {
     do {
-        handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        return try captureBoundRegularFileIdentity(
+            path: binding.path,
+            expectedDigest: binding.digest,
+            maximumBytes: maximumBoundArtifactBytes
+        )
     } catch {
-        throw RunnerFailure("cannot open bound file")
+        throw RunnerFailure("bound VM artifact identity failed: \(error)")
     }
-    defer {
-        try? handle.close()
-    }
-    var hasher = SHA256()
-    var total: UInt64 = 0
-    while true {
-        let chunk: Data
-        do {
-            chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
-        } catch {
-            throw RunnerFailure("cannot read bound file")
-        }
-        if chunk.isEmpty {
-            break
-        }
-        total += UInt64(chunk.count)
-        if let maximumBytes, total > maximumBytes {
-            throw RunnerFailure("bound file exceeds its byte cap")
-        }
-        hasher.update(data: chunk)
-    }
-    return "sha256:" + hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }
 
-private func boundFileIdentity(_ binding: BoundFile) throws -> FileIdentity {
-    guard binding.path.hasPrefix("/"),
-          !binding.path.contains("\0"),
-          binding.path.canBeConverted(to: .ascii) else {
-        throw RunnerFailure("bound file path must be absolute ASCII and NUL-free")
-    }
-    guard binding.digest.range(
-        of: #"\Asha256:[0-9a-f]{64}\z"#,
-        options: .regularExpression
-    ) != nil else {
-        throw RunnerFailure("bound file digest is malformed")
-    }
-    var metadata = stat()
-    guard lstat(binding.path, &metadata) == 0 else {
-        throw RunnerFailure("cannot stat bound file")
-    }
-    guard (metadata.st_mode & S_IFMT) == S_IFREG else {
-        throw RunnerFailure("bound file must be a regular file, not a link")
-    }
-    guard metadata.st_uid == 0 || metadata.st_uid == geteuid() else {
-        throw RunnerFailure("bound file has an untrusted owner")
-    }
-    guard metadata.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
-        throw RunnerFailure("bound file must not be group/world writable")
-    }
-    let digest = try exactSHA256(path: binding.path)
-    guard digest == binding.digest else {
-        throw RunnerFailure("bound file differs from its declared digest")
-    }
-    return FileIdentity(
-        path: binding.path,
-        digest: digest,
-        device: UInt64(metadata.st_dev),
-        inode: UInt64(metadata.st_ino),
-        size: UInt64(metadata.st_size),
-        mode: metadata.st_mode
-    )
-}
-
-private func requireStable(_ expected: FileIdentity) throws {
+private func requireStable(_ expected: BoundRegularFileIdentity) throws {
     let observed = try boundFileIdentity(
         BoundFile(path: expected.path, digest: expected.digest)
     )
@@ -569,9 +506,9 @@ private final class VirtualMachineSession: NSObject, VZVirtualMachineDelegate {
 @available(macOS 13.0, *)
 private func buildConfiguration(
     manifest: LaunchManifest,
-    kernel: FileIdentity,
-    ramdisk: FileIdentity,
-    rootDisk: FileIdentity
+    kernel: BoundRegularFileIdentity,
+    ramdisk: BoundRegularFileIdentity,
+    rootDisk: BoundRegularFileIdentity
 ) throws -> VZVirtualMachineConfiguration {
     let configuration = VZVirtualMachineConfiguration()
     configuration.platform = VZGenericPlatformConfiguration()
@@ -759,9 +696,9 @@ private func stopVM(
 private func executeVM(
     manifest: LaunchManifest,
     request: Data,
-    kernel: FileIdentity,
-    ramdisk: FileIdentity,
-    rootDisk: FileIdentity,
+    kernel: BoundRegularFileIdentity,
+    ramdisk: BoundRegularFileIdentity,
+    rootDisk: BoundRegularFileIdentity,
     startupDeadline: MonotonicDeadline
 ) throws -> Data {
     let configuration = try buildConfiguration(

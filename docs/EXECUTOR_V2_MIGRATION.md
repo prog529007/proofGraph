@@ -169,6 +169,8 @@ implementation closure is untouched.
 | `closure_v2.py` | `ClosureRouteSubjectV2`; `ClosureRecordV2`; `ClosureRepositoryV2`; `claim_status_v2` | Accept only the new evidence generations and an active, exact authority chain. |
 | `verification_runtime_v2.py` | coordinator-owned staging and sealed raw execution evidence | Prevent request-controlled paths and caller-authored results from crossing the authority boundary. |
 | `verification_execution_archive_v2.py` | deterministic live-only export, authority-inert parse, external-journal-gated historical review, and distinct durable V2/V3 snapshots | Preserve execution resolution across coordinator restart without promoting structural records or weakening live factories. |
+| `verification_native_linux_operator_v2.py` | manifest-last six-member native Linux qualification publication and strict replay | Produce durable, content-addressed, authority-inert native qualification evidence without making a review or authority decision. |
+| `verification_native_linux_deployment_review_v2.py` | exact publication acquisition and explicit `ReviewedVerifierDeploymentV2` handoff | Preserve the complete producer/custody manifest under an external deployment-review digest without issuing qualification, approval, activation, authority state, or journal effects. |
 
 Every V2 execution record should bind, at minimum, the subject and stage,
 canonical input digests, command and executable bytes, toolchain and
@@ -221,7 +223,8 @@ The migration should move through the following one-way stages:
    policy, executable/critical-toolchain, declared platform facts, and fixture bytes.
    Produce a successor implementation closure and new package/profile/version
    locks without changing a historical lock.
-3. **Qualify each deployment — harness implemented, live records absent.** Collect reproducible isolation, resource,
+3. **Qualify each deployment — publication and review handoff implemented,
+   live records absent.** Collect reproducible isolation, resource,
    startup, identity, semantic, and adversarial evidence for each exact
    deployment environment. High-assurance candidates additionally collect
    immutable-host and lifecycle/recovery evidence. A qualification record
@@ -294,6 +297,15 @@ following gates must all pass before an approval request is considered:
 
 Before activation, repeat the gate suite from the clean, locked candidate
 artifact rather than from a mutable working checkout.
+
+The native Linux handoff now requires each new reviewed deployment to retain
+the complete canonical qualification output manifest. This intentionally
+rotates experimental native deployment-review identities. Because
+`verification_deployment_review_v2.py` belongs to the native operator's
+defined implementation source set, it also rotates the producer implementation
+identity and newly created request digests; unexecuted experimental requests
+must be regenerated. This is a fail-closed pre-production rotation, not a
+reinterpretation of production evidence.
 
 ## Linux-to-Mac qualification sequence
 

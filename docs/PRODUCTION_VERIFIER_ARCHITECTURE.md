@@ -115,6 +115,17 @@ semantic consistency of the retained bytes, not that an untrusted archive
 author physically performed the run; deployment review remains an independent
 trust decision.
 
+For native Linux, the live qualification operator ends at an exact,
+manifest-last six-member publication. The separate reviewer handoff replays
+that package around member acquisition, requires explicit reviewer identity,
+time, statement, and conclusion, and produces only a
+`ReviewedVerifierDeploymentV2`. The review retains the complete canonical
+output manifest, so its digest covers the producer request and implementation,
+corpus-input custody, candidate and closure, qualification archive/report,
+execution roots, and completion assertions. Neither the operator nor the
+handoff issues a qualification, approval, activation, authority-state change,
+claim-status change, or journal entry.
+
 ## Mac profiles
 
 The existing native-Darwin Seatbelt executor remains a shadow and differential

@@ -349,9 +349,14 @@ def _review_set_summary(
 
 def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
     review = read_reviewed_verifier_deployment_v2(path)
+    native_output_manifest_digest = (
+        None
+        if review.native_qualification_output_manifest is None
+        else review.native_qualification_output_manifest["output_manifest_digest"]
+    )
     return {
         "schema_version": 1,
-        "artifact": "proofgraph.reviewed-verifier-deployment-inspection/1",
+        "artifact": "proofgraph.reviewed-verifier-deployment-inspection/2",
         "authority_effect": review.authority_effect,
         "deployment_review_digest": review.deployment_review_digest,
         "candidate_digest": review.candidate_digest,
@@ -398,6 +403,9 @@ def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
         "reviewed_at": review.reviewed_at,
         "reviewer_statement": review.reviewer_statement,
         "host_attestation_digest": review.host_attestation_digest,
+        "native_qualification_output_manifest_digest": (
+            native_output_manifest_digest
+        ),
         "mac_build_review_bundle_digest": (
             None
             if review.mac_build_review_bundle is None

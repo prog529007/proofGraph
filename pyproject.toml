@@ -18,6 +18,7 @@ cubic3dc-solver = ["numpy==2.4.4", "scipy==1.17.1"]
 [project.scripts]
 proofgraph = "proofgraph.cli:main"
 proofgraph-native-linux-qualification-v2 = "proofgraph.verification_native_linux_operator_cli_v2:main"
+proofgraph-native-linux-deployment-review-v2 = "proofgraph.verification_native_linux_deployment_review_cli_v2:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

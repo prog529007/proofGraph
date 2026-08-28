@@ -31,10 +31,11 @@ from datetime import datetime, timezone
 from enum import Enum
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import secrets
 import stat
-from typing import Any, ClassVar, Final
+from typing import Any, Callable, ClassVar, Final
 
 from .canonical import (
     SCHEMA_VERSION,
@@ -1139,6 +1140,7 @@ class ReviewedVerifierDeploymentV2(StrictModel):
     reviewed_by: str
     reviewed_at: str
     reviewer_statement: str
+    native_qualification_output_manifest: Mapping[str, Any] | None = None
     native_runtime_closure_review: NativePreControlRuntimeClosureReviewV2 | None = None
     mac_build_review_bundle: LinuxVerifierVMBuildReviewBundleV2 | None = None
     mac_host_runtime_closure_basis_evidence: tuple[
@@ -1354,7 +1356,10 @@ class ReviewedVerifierDeploymentV2(StrictModel):
                 "must be present for a native candidate",
             )
         closure.require_valid_digest()
-        if closure.candidate != candidate or closure.candidate_digest != candidate.candidate_digest:
+        if (
+            closure.candidate != candidate
+            or closure.candidate_digest != candidate.candidate_digest
+        ):
             raise _schema_error(
                 f"{name}.native_runtime_closure_review",
                 "names a different exact candidate",
@@ -1370,6 +1375,120 @@ class ReviewedVerifierDeploymentV2(StrictModel):
             raise _schema_error(
                 f"{name}.retained_external_evidence_digests",
                 "differs from the retained native closure evidence",
+            )
+        raw_output_manifest = self.native_qualification_output_manifest
+        if not isinstance(raw_output_manifest, Mapping):
+            raise _schema_error(
+                f"{name}.native_qualification_output_manifest",
+                "must retain the exact completed native qualification publication",
+            )
+        try:
+            # This import must remain local: the live native qualification
+            # operator imports this module for the pre-control closure-review
+            # record.  The output manifest is reviewed only after both modules
+            # have finished loading.
+            from .verification_native_linux_operator_v2 import (
+                NativeLinuxQualificationOutputManifestV2,
+            )
+
+            output_manifest = NativeLinuxQualificationOutputManifestV2.from_dict(
+                raw_output_manifest
+            )
+            output_manifest.require_valid_digest()
+            if canonical_json_bytes(output_manifest.to_dict()) != canonical_json_bytes(
+                raw_output_manifest
+            ):
+                raise ValueError("native qualification output manifest is noncanonical")
+        except Exception as exc:
+            raise _schema_error(
+                f"{name}.native_qualification_output_manifest",
+                "is not an exact canonical completed-output manifest",
+            ) from exc
+        manifest_expected = {
+            "candidate_digest": candidate.candidate_digest,
+            "runtime_closure_review_digest": closure.runtime_closure_review_digest,
+            "operational_corpus_digest": self.operational_corpus_digest,
+            "qualification_archive_digest": self.qualification_archive_digest,
+            "qualification_archive_manifest_digest": (
+                self.qualification_archive_manifest_digest
+            ),
+            "qualification_report_digest": self.qualification_report_digest,
+        }
+        for field, expected in manifest_expected.items():
+            if getattr(output_manifest, field) != expected:
+                raise _schema_error(
+                    f"{name}.native_qualification_output_manifest.{field}",
+                    "differs from the exact reviewed deployment",
+                )
+        configured_roots = tuple(
+            sorted(
+                item["path"]
+                for item in candidate.deployment_configuration.configuration[
+                    "execution_roots"
+                ]
+            )
+        )
+        if output_manifest.execution_roots != configured_roots:
+            raise _schema_error(
+                f"{name}.native_qualification_output_manifest.execution_roots",
+                "differs from the exact candidate configuration",
+            )
+        qualification_root = PurePosixPath(output_manifest.qualification_root)
+        if not any(
+            PurePosixPath(root) in qualification_root.parents
+            for root in configured_roots
+        ):
+            raise _schema_error(
+                f"{name}.native_qualification_output_manifest.qualification_root",
+                "is not a strict descendant of a configured execution root",
+            )
+        artifacts_by_role = {item.role: item for item in output_manifest.artifacts}
+        expected_role_paths = {
+            "candidate": "candidate.json",
+            "operational-corpus-input": "operational-corpus-input-v2.json",
+            "qualification-archive": "qualification.tar",
+            "request": "request.json",
+            "runtime-closure-review": "runtime-closure-review.json",
+        }
+        if any(
+            artifacts_by_role[role].relative_path != path
+            for role, path in expected_role_paths.items()
+        ):
+            raise _schema_error(
+                f"{name}.native_qualification_output_manifest.artifacts",
+                "has a role-to-path substitution",
+            )
+        candidate_payload = verifier_candidate_v2_bytes(candidate)
+        closure_payload = canonical_json_bytes(closure.to_dict())
+        artifact_expected = {
+            "candidate": (
+                sha256_digest(candidate_payload),
+                len(candidate_payload),
+            ),
+            "runtime-closure-review": (
+                sha256_digest(closure_payload),
+                len(closure_payload),
+            ),
+        }
+        for role, (expected_digest, expected_size) in artifact_expected.items():
+            artifact = artifacts_by_role[role]
+            if (
+                artifact.payload_digest != expected_digest
+                or artifact.size_bytes != expected_size
+            ):
+                raise _schema_error(
+                    f"{name}.native_qualification_output_manifest.artifacts",
+                    f"{role!r} payload differs from the exact reviewed evidence",
+                )
+        if (
+            artifacts_by_role["qualification-archive"].payload_digest
+            != self.qualification_archive_digest
+            or artifacts_by_role["operational-corpus-input"].payload_digest
+            != output_manifest.operational_corpus_input_archive_digest
+        ):
+            raise _schema_error(
+                f"{name}.native_qualification_output_manifest.artifacts",
+                "archive payload differs from its exact reviewed identity",
             )
         if self.qualification_archive_kind != LINUX_QUALIFICATION_BUNDLE_KIND_V2:
             raise _schema_error(
@@ -1403,6 +1522,11 @@ class ReviewedVerifierDeploymentV2(StrictModel):
         if self.native_runtime_closure_review is not None:
             raise _schema_error(
                 f"{name}.native_runtime_closure_review",
+                "cannot be present for a Mac candidate",
+            )
+        if self.native_qualification_output_manifest is not None:
+            raise _schema_error(
+                f"{name}.native_qualification_output_manifest",
                 "cannot be present for a Mac candidate",
             )
         if self.qualification_archive_kind != MAC_VM_QUALIFICATION_BUNDLE_KIND_V2:
@@ -1623,6 +1747,7 @@ def review_verifier_deployment_v2(
     reviewed_by: str,
     reviewed_at: str,
     reviewer_statement: str,
+    native_qualification_output_manifest: Mapping[str, Any] | None = None,
     native_runtime_closure_review: NativePreControlRuntimeClosureReviewV2 | None = None,
     mac_build_review_bundle: LinuxVerifierVMBuildReviewBundleV2 | None = None,
     mac_host_runtime_closure_basis_evidence: tuple[
@@ -1741,6 +1866,9 @@ def review_verifier_deployment_v2(
                 "retained_external_evidence_digests": (
                     closure.external_closure_evidence_digests
                 ),
+                "native_qualification_output_manifest": (
+                    native_qualification_output_manifest
+                ),
                 "native_runtime_closure_review": closure,
             }
         )
@@ -1748,6 +1876,10 @@ def review_verifier_deployment_v2(
         if native_runtime_closure_review is not None:
             raise VerificationDeploymentReviewV2Error(
                 "Mac deployment review cannot use a native closure review"
+            )
+        if native_qualification_output_manifest is not None:
+            raise VerificationDeploymentReviewV2Error(
+                "Mac deployment review cannot use a native qualification-output manifest"
             )
         reviewed, root_plan, artifacts, image = _reviewed_mac_build_chain(
             mac_build_review_bundle  # type: ignore[arg-type]
@@ -2062,20 +2194,119 @@ def _review_stat_identity(metadata: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def write_reviewed_verifier_deployment_v2(
-    path: Path, review: ReviewedVerifierDeploymentV2
-) -> Path:
-    """Exclusively persist one canonical mode-0400 reviewed deployment."""
+def _require_reviewed_deployment_payload_at_v2(
+    parent_descriptor: int,
+    name: str,
+    descriptor: int,
+    payload: bytes,
+    *,
+    expected_link_count: int,
+) -> None:
+    before_readback = os.fstat(descriptor)
+    named_before_readback = os.stat(
+        name,
+        dir_fd=parent_descriptor,
+        follow_symlinks=False,
+    )
+    if (
+        not stat.S_ISREG(before_readback.st_mode)
+        or before_readback.st_nlink != expected_link_count
+        or before_readback.st_size != len(payload)
+        or stat.S_IMODE(before_readback.st_mode) != 0o400
+        or _review_stat_identity(named_before_readback)
+        != _review_stat_identity(before_readback)
+    ):
+        raise VerificationDeploymentReviewV2Error(
+            "written reviewed-deployment target has an unsafe identity"
+        )
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    offset = 0
+    while offset < len(payload):
+        chunk = os.read(
+            descriptor,
+            min(len(payload) - offset, _REVIEW_READ_CHUNK_BYTES),
+        )
+        if not chunk or chunk != payload[offset : offset + len(chunk)]:
+            raise VerificationDeploymentReviewV2Error(
+                "reviewed-deployment payload readback differs from input"
+            )
+        offset += len(chunk)
+    if os.read(descriptor, 1):
+        raise VerificationDeploymentReviewV2Error(
+            "reviewed-deployment payload grew during readback"
+        )
+    after_readback = os.fstat(descriptor)
+    named_after_readback = os.stat(
+        name,
+        dir_fd=parent_descriptor,
+        follow_symlinks=False,
+    )
+    if (
+        _review_stat_identity(after_readback)
+        != _review_stat_identity(before_readback)
+        or _review_stat_identity(named_after_readback)
+        != _review_stat_identity(after_readback)
+    ):
+        raise VerificationDeploymentReviewV2Error(
+            "reviewed-deployment target changed during payload readback"
+        )
 
-    payload = reviewed_verifier_deployment_v2_bytes(review)
-    parent, name, parent_fd = _review_file_path(path)
+
+def _write_reviewed_verifier_deployment_at_v2(
+    parent_descriptor: int,
+    name: str,
+    payload: bytes,
+    *,
+    require_parent_stable: Callable[[], None] | None = None,
+) -> None:
+    """Write relative to one already-open parent and retract on any failure."""
+
     descriptor: int | None = None
+    rollback_parent_descriptor: int | None = None
     created: tuple[int, int] | None = None
-    completed = False
+    staging_name: str | None = None
+    staging_identity_unavailable = False
+    primary: BaseException | None = None
     try:
+        # Keep an independently held capability for cleanup.  In particular,
+        # pathname substitution cannot redirect rollback, and a transient
+        # failure on the working descriptor does not strand our inode.
+        rollback_parent_descriptor = os.dup(parent_descriptor)
+        if require_parent_stable is not None:
+            require_parent_stable()
+        try:
+            os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            # The later link remains the authoritative no-overwrite operation;
+            # this early observation distinguishes an ordinary pre-existing
+            # target from a target substituted during our publication window.
+            raise FileExistsError("reviewed-deployment target already exists")
         flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(name, flags, 0o600, dir_fd=parent_fd)
+        for _attempt in range(16):
+            candidate = (
+                ".proofgraph-reviewed-deployment-"
+                f"{secrets.token_hex(16)}.tmp"
+            )
+            if candidate == name:
+                continue
+            try:
+                descriptor = os.open(
+                    candidate,
+                    flags,
+                    0o600,
+                    dir_fd=parent_descriptor,
+                )
+            except FileExistsError:
+                continue
+            staging_name = candidate
+            break
+        if descriptor is None or staging_name is None:
+            raise VerificationDeploymentReviewV2Error(
+                "reviewed-deployment staging name could not be reserved"
+            )
         initial = os.fstat(descriptor)
         if not stat.S_ISREG(initial.st_mode) or initial.st_nlink != 1:
             raise VerificationDeploymentReviewV2Error(
@@ -2091,42 +2322,327 @@ def write_reviewed_verifier_deployment_v2(
         os.fsync(descriptor)
         os.fchmod(descriptor, 0o400)
         os.fsync(descriptor)
-        written = os.fstat(descriptor)
-        named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        _require_reviewed_deployment_payload_at_v2(
+            parent_descriptor,
+            staging_name,
+            descriptor,
+            payload,
+            expected_link_count=1,
+        )
+        os.fsync(parent_descriptor)
+        # Retire the writable descriptor before the inode receives its public
+        # name.  Publication and its final readback use a fresh read-only
+        # descriptor for the already-frozen staging inode.
+        os.close(descriptor)
+        descriptor = None
+        read_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        read_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(
+            os, "O_NONBLOCK", 0
+        )
+        descriptor = os.open(
+            staging_name,
+            read_flags,
+            dir_fd=parent_descriptor,
+        )
+        reopened = os.fstat(descriptor)
+        if (reopened.st_dev, reopened.st_ino) != created:
+            raise VerificationDeploymentReviewV2Error(
+                "reviewed-deployment staging inode changed before publication"
+            )
+        _require_reviewed_deployment_payload_at_v2(
+            parent_descriptor,
+            staging_name,
+            descriptor,
+            payload,
+            expected_link_count=1,
+        )
+        if require_parent_stable is not None:
+            require_parent_stable()
+        os.link(
+            staging_name,
+            name,
+            src_dir_fd=parent_descriptor,
+            dst_dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        linked = os.fstat(descriptor)
+        named_staging = os.stat(
+            staging_name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        named_final = os.stat(
+            name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
         if (
-            not stat.S_ISREG(written.st_mode)
-            or written.st_nlink != 1
-            or written.st_size != len(payload)
-            or stat.S_IMODE(written.st_mode) != 0o400
-            or _review_stat_identity(named) != _review_stat_identity(written)
+            linked.st_nlink != 2
+            or _review_stat_identity(named_staging)
+            != _review_stat_identity(linked)
+            or _review_stat_identity(named_final)
+            != _review_stat_identity(linked)
         ):
             raise VerificationDeploymentReviewV2Error(
-                "written reviewed-deployment target has an unsafe identity"
+                "reviewed-deployment final link has an unsafe identity"
             )
-        os.fsync(parent_fd)
-        completed = True
-    except FileExistsError as exc:
-        raise VerificationDeploymentReviewV2Error(
-            "reviewed-deployment target already exists"
-        ) from exc
-    except VerificationDeploymentReviewV2Error:
-        raise
-    except OSError as exc:
-        raise VerificationDeploymentReviewV2Error(
-            "reviewed deployment could not be written durably"
-        ) from exc
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
-        if not completed and created is not None:
+        os.fsync(parent_descriptor)
+        os.unlink(staging_name, dir_fd=parent_descriptor)
+        os.fsync(parent_descriptor)
+        _require_reviewed_deployment_payload_at_v2(
+            parent_descriptor,
+            name,
+            descriptor,
+            payload,
+            expected_link_count=1,
+        )
+        if require_parent_stable is not None:
+            require_parent_stable()
+    except BaseException as exc:
+        primary = exc
+        if descriptor is not None and staging_name is not None and created is None:
+            # The exclusive create succeeded, but its first identity read may
+            # itself have failed.  Make one bounded recovery attempt while the
+            # opened file capability is still live.  Without an inode identity
+            # it is unsafe to unlink whatever may now occupy the staging name.
             try:
-                observed = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-                if (observed.st_dev, observed.st_ino) == created:
-                    os.unlink(name, dir_fd=parent_fd)
-                    os.fsync(parent_fd)
+                recovered = os.fstat(descriptor)
+            except OSError:
+                staging_identity_unavailable = True
+            else:
+                created = recovered.st_dev, recovered.st_ino
+    if descriptor is not None:
+        try:
+            os.close(descriptor)
+        except OSError as exc:
+            if primary is None:
+                primary = exc
+    if primary is None and require_parent_stable is not None:
+        try:
+            require_parent_stable()
+        except BaseException as exc:
+            primary = exc
+    if primary is None:
+        if rollback_parent_descriptor is not None:
+            # This is a read-only directory capability after all publication
+            # checks and fsyncs have completed.  A close error cannot make the
+            # already-published record less durable; process teardown remains
+            # the fallback resource cleanup.
+            try:
+                os.close(rollback_parent_descriptor)
             except OSError:
                 pass
-        os.close(parent_fd)
+        return
+
+    cleanup_error: OSError | None = (
+        OSError("reviewed-deployment staging identity could not be recovered")
+        if staging_identity_unavailable
+        else None
+    )
+    cleaned_any = False
+    if created is not None:
+        cleanup_descriptor = rollback_parent_descriptor
+        assert cleanup_descriptor is not None
+        # Always inspect the final name.  A link syscall (or an interposed
+        # equivalent) can publish the inode and then raise before returning.
+        # Inode matching keeps this from deleting a pre-existing or substituted
+        # target.  The staging name is likewise harmless to inspect after a
+        # successful unlink.
+        cleanup_names = [name]
+        if staging_name is not None:
+            cleanup_names.append(staging_name)
+        for cleanup_name in cleanup_names:
+            for attempt in range(2):
+                try:
+                    observed = os.stat(
+                        cleanup_name,
+                        dir_fd=cleanup_descriptor,
+                        follow_symlinks=False,
+                    )
+                except FileNotFoundError:
+                    break
+                except OSError as exc:
+                    if attempt == 0:
+                        continue
+                    cleanup_error = exc
+                    break
+                if (observed.st_dev, observed.st_ino) != created:
+                    # Never retract a pre-existing or substituted object.
+                    cleanup_error = OSError(
+                        "reviewed-deployment target changed before retraction"
+                    )
+                    break
+                try:
+                    os.unlink(cleanup_name, dir_fd=cleanup_descriptor)
+                    cleaned_any = True
+                except FileNotFoundError:
+                    break
+                except OSError as exc:
+                    if attempt == 0:
+                        continue
+                    cleanup_error = exc
+                    break
+                # Verify absence.  If an interposition retained and restored
+                # the same inode, the second iteration gets one more chance to
+                # retract it.  A different replacement is never removed.
+                try:
+                    remaining = os.stat(
+                        cleanup_name,
+                        dir_fd=cleanup_descriptor,
+                        follow_symlinks=False,
+                    )
+                except FileNotFoundError:
+                    break
+                except OSError as exc:
+                    if attempt == 0:
+                        continue
+                    cleanup_error = exc
+                    break
+                if (remaining.st_dev, remaining.st_ino) != created:
+                    cleanup_error = OSError(
+                        "reviewed-deployment target changed during retraction"
+                    )
+                    break
+                if attempt == 1:
+                    cleanup_error = OSError(
+                        "reviewed-deployment inode remained after retraction"
+                    )
+        if cleaned_any:
+            for attempt in range(2):
+                try:
+                    os.fsync(cleanup_descriptor)
+                except OSError as exc:
+                    if attempt == 0:
+                        continue
+                    cleanup_error = exc
+                break
+    if rollback_parent_descriptor is not None:
+        try:
+            os.close(rollback_parent_descriptor)
+        except OSError:
+            # The duplicated directory capability has no pending data.  Once
+            # rollback and its fsync have completed, close failure is only a
+            # process-local resource-cleanup concern.
+            pass
+    if cleanup_error is not None:
+        raise VerificationDeploymentReviewV2Error(
+            "failed reviewed-deployment output could not be retracted safely"
+        ) from primary
+    if isinstance(primary, FileExistsError):
+        raise VerificationDeploymentReviewV2Error(
+            "reviewed-deployment target already exists"
+        ) from primary
+    if isinstance(primary, VerificationDeploymentReviewV2Error):
+        raise primary
+    if isinstance(primary, OSError):
+        raise VerificationDeploymentReviewV2Error(
+            "reviewed deployment could not be written durably"
+        ) from primary
+    raise primary
+
+
+def _private_review_parent_identity_v2(
+    metadata: os.stat_result,
+) -> tuple[int, int, int, int, int]:
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid != os.geteuid()
+        or stat.S_IMODE(metadata.st_mode) != 0o700
+    ):
+        raise VerificationDeploymentReviewV2Error(
+            "pinned reviewed-deployment parent must be current-user-owned "
+            "mode-0700"
+        )
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_uid,
+        metadata.st_gid,
+        stat.S_IMODE(metadata.st_mode),
+    )
+
+
+def write_reviewed_verifier_deployment_to_pinned_parent_v2(
+    *,
+    parent: Path,
+    parent_descriptor: int,
+    name: str,
+    review: ReviewedVerifierDeploymentV2,
+) -> Path:
+    """Exclusively write through a caller-held, path-bound private parent FD."""
+
+    if (
+        type(parent) is not type(Path())
+        or not parent.is_absolute()
+        or type(parent_descriptor) is not int
+        or parent_descriptor < 0
+        or type(name) is not str
+        or not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\x00" in name
+    ):
+        raise VerificationDeploymentReviewV2Error(
+            "pinned reviewed-deployment output boundary is inexact"
+        )
+    payload = reviewed_verifier_deployment_v2_bytes(review)
+    try:
+        expected = _private_review_parent_identity_v2(
+            os.fstat(parent_descriptor)
+        )
+    except OSError as exc:
+        raise VerificationDeploymentReviewV2Error(
+            "pinned reviewed-deployment parent is unavailable"
+        ) from exc
+
+    def require_parent_stable() -> None:
+        try:
+            named = _private_review_parent_identity_v2(
+                parent.stat(follow_symlinks=False)
+            )
+            observed = _private_review_parent_identity_v2(
+                os.fstat(parent_descriptor)
+            )
+        except OSError as exc:
+            raise VerificationDeploymentReviewV2Error(
+                "pinned reviewed-deployment parent became unavailable"
+            ) from exc
+        if named != expected or observed != expected:
+            raise VerificationDeploymentReviewV2Error(
+                "pinned reviewed-deployment parent was substituted"
+            )
+
+    _write_reviewed_verifier_deployment_at_v2(
+        parent_descriptor,
+        name,
+        payload,
+        require_parent_stable=require_parent_stable,
+    )
+    return parent / name
+
+
+def write_reviewed_verifier_deployment_v2(
+    path: Path, review: ReviewedVerifierDeploymentV2
+) -> Path:
+    """Exclusively persist one canonical mode-0400 reviewed deployment."""
+
+    payload = reviewed_verifier_deployment_v2_bytes(review)
+    parent, name, parent_descriptor = _review_file_path(path)
+    try:
+        _write_reviewed_verifier_deployment_at_v2(
+            parent_descriptor,
+            name,
+            payload,
+        )
+    finally:
+        try:
+            os.close(parent_descriptor)
+        except OSError:
+            # This read-only parent capability has no pending data.  The
+            # internal writer has already either completed all durability
+            # checks or retracted its inode through an independent rollback
+            # descriptor, so close failure must not replace that outcome.
+            pass
     return parent / name
 
 
@@ -2287,4 +2803,5 @@ __all__ = [
     "reviewed_verifier_deployment_v2_bytes",
     "read_reviewed_verifier_deployment_v2",
     "write_reviewed_verifier_deployment_v2",
+    "write_reviewed_verifier_deployment_to_pinned_parent_v2",
 ]
