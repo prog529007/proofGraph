@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from proofgraph import _verification_mode_gated_publication_v2 as publication
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.verification_authority import (
     VerifierActivationV2,
@@ -197,6 +198,377 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
                 verifier_authority_record_v2_bytes(self.profile),
                 expected_type=VerifierApprovalV2,
             )
+
+    def test_writer_uses_mode_0600_final_name_until_writer_closes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            target = root / "profile.json"
+            payload = verifier_authority_record_v2_bytes(self.profile)
+            real_open = os.open
+            real_close = os.close
+            real_write = os.write
+            real_fchmod = os.fchmod
+            writable_descriptor: int | None = None
+            writable_closed = False
+            observed_precommit_target = False
+
+            def tracked_open(path, flags, mode=0o777, *, dir_fd=None):
+                nonlocal writable_descriptor
+                descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+                if path == target.name and flags & os.O_RDWR:
+                    writable_descriptor = descriptor
+                return descriptor
+
+            def tracked_close(descriptor):
+                nonlocal writable_closed
+                if descriptor == writable_descriptor:
+                    writable_closed = True
+                return real_close(descriptor)
+
+            def checked_write(descriptor, chunk):
+                nonlocal observed_precommit_target
+                if descriptor == writable_descriptor:
+                    metadata = target.stat(follow_symlinks=False)
+                    self.assertEqual(stat.S_IMODE(metadata.st_mode), 0o600)
+                    self.assertEqual(metadata.st_nlink, 1)
+                    with self.assertRaises(VerificationAuthorityIngestionV2Error):
+                        read_verifier_authority_record_v2(target)
+                    observed_precommit_target = True
+                return real_write(descriptor, chunk)
+
+            def checked_fchmod(descriptor, mode):
+                if mode == 0o400:
+                    self.assertTrue(writable_closed)
+                    self.assertNotEqual(descriptor, writable_descriptor)
+                    self.assertEqual(
+                        stat.S_IMODE(target.stat(follow_symlinks=False).st_mode),
+                        0o600,
+                    )
+                return real_fchmod(descriptor, mode)
+
+            with (
+                mock.patch.object(ingestion.os, "open", side_effect=tracked_open),
+                mock.patch.object(ingestion.os, "close", side_effect=tracked_close),
+                mock.patch.object(ingestion.os, "write", side_effect=checked_write),
+                mock.patch.object(
+                    ingestion.os,
+                    "fchmod",
+                    side_effect=checked_fchmod,
+                ),
+            ):
+                self.assertEqual(
+                    write_verifier_authority_record_v2(target, self.profile),
+                    target,
+                )
+
+            self.assertTrue(observed_precommit_target)
+            self.assertTrue(writable_closed)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o400)
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertEqual(
+                read_verifier_authority_record_v2(target),
+                self.profile,
+            )
+
+    def test_writer_preserves_and_rejects_mode_0600_precommit_residue(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            target = root / "profile.json"
+            payload = verifier_authority_record_v2_bytes(self.profile)
+            real_sync = publication.durable_sync_v2
+            sync_calls = 0
+
+            def fail_first_sync(descriptor):
+                nonlocal sync_calls
+                sync_calls += 1
+                if sync_calls == 1:
+                    raise OSError("injected precommit sync failure")
+                return real_sync(descriptor)
+
+            with (
+                mock.patch.object(
+                    publication,
+                    "durable_sync_v2",
+                    side_effect=fail_first_sync,
+                ),
+                mock.patch.object(
+                    publication.os,
+                    "unlink",
+                    side_effect=AssertionError("publication must never unlink"),
+                ) as unlink,
+                self.assertRaisesRegex(
+                    VerificationAuthorityIngestionV2Error,
+                    "mode-0600 incomplete target was preserved",
+                ),
+            ):
+                write_verifier_authority_record_v2(target, self.profile)
+
+            unlink.assert_not_called()
+            self.assertEqual(sync_calls, 1)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(target.read_bytes(), payload)
+            with self.assertRaises(VerificationAuthorityIngestionV2Error):
+                read_verifier_authority_record_v2(target)
+            with self.assertRaisesRegex(
+                VerificationAuthorityIngestionV2Error,
+                "already exists",
+            ):
+                write_verifier_authority_record_v2(target, self.profile)
+
+    def test_postcommit_failure_is_ambiguous_preserved_and_replayable(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            target = root / "profile.json"
+            payload = verifier_authority_record_v2_bytes(self.profile)
+            real_fchmod = os.fchmod
+            real_sync = publication.durable_sync_v2
+            commit_started = False
+            injected = False
+
+            def tracked_fchmod(descriptor, mode):
+                nonlocal commit_started
+                result = real_fchmod(descriptor, mode)
+                if mode == 0o400:
+                    commit_started = True
+                return result
+
+            def fail_first_postcommit_sync(descriptor):
+                nonlocal injected
+                if commit_started and not injected:
+                    injected = True
+                    raise OSError("injected postcommit sync failure")
+                return real_sync(descriptor)
+
+            with (
+                mock.patch.object(
+                    publication.os,
+                    "fchmod",
+                    side_effect=tracked_fchmod,
+                ),
+                mock.patch.object(
+                    publication,
+                    "durable_sync_v2",
+                    side_effect=fail_first_postcommit_sync,
+                ),
+                mock.patch.object(
+                    publication.os,
+                    "unlink",
+                    side_effect=AssertionError("publication must never unlink"),
+                ) as unlink,
+                self.assertRaisesRegex(
+                    VerificationAuthorityIngestionV2Error,
+                    "commit outcome is ambiguous",
+                ),
+            ):
+                write_verifier_authority_record_v2(target, self.profile)
+
+            unlink.assert_not_called()
+            self.assertTrue(injected)
+            committed = target.stat(follow_symlinks=False)
+            self.assertEqual(stat.S_IMODE(committed.st_mode), 0o400)
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertEqual(
+                read_verifier_authority_record_v2(target),
+                self.profile,
+            )
+            with self.assertRaisesRegex(
+                VerificationAuthorityIngestionV2Error,
+                "already exists",
+            ):
+                write_verifier_authority_record_v2(target, self.profile)
+            replayed = target.stat(follow_symlinks=False)
+            self.assertEqual(
+                (replayed.st_dev, replayed.st_ino, target.read_bytes()),
+                (committed.st_dev, committed.st_ino, payload),
+            )
+
+    def test_writer_close_failures_preserve_the_commit_gate(self) -> None:
+        for phase in ("writable", "committed-reader"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                target = root / "profile.json"
+                real_open = os.open
+                real_close = os.close
+                writable_descriptor: int | None = None
+                reader_descriptor: int | None = None
+                injected = False
+
+                def tracked_open(path, flags, mode=0o777, *, dir_fd=None):
+                    nonlocal writable_descriptor, reader_descriptor
+                    descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+                    if path == target.name:
+                        if flags & os.O_RDWR:
+                            writable_descriptor = descriptor
+                        else:
+                            reader_descriptor = descriptor
+                    return descriptor
+
+                def close_then_raise(descriptor):
+                    nonlocal injected
+                    selected = (
+                        phase == "writable"
+                        and descriptor == writable_descriptor
+                    ) or (
+                        phase == "committed-reader"
+                        and descriptor == reader_descriptor
+                    )
+                    if selected and not injected:
+                        injected = True
+                        real_close(descriptor)
+                        raise OSError(f"injected {phase} close failure")
+                    return real_close(descriptor)
+
+                with (
+                    mock.patch.object(
+                        ingestion.os,
+                        "open",
+                        side_effect=tracked_open,
+                    ),
+                    mock.patch.object(
+                        ingestion.os,
+                        "close",
+                        side_effect=close_then_raise,
+                    ),
+                    self.assertRaises(VerificationAuthorityIngestionV2Error),
+                ):
+                    write_verifier_authority_record_v2(target, self.profile)
+
+                self.assertTrue(injected)
+                expected_mode = 0o600 if phase == "writable" else 0o400
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), expected_mode)
+                if phase == "writable":
+                    with self.assertRaises(
+                        VerificationAuthorityIngestionV2Error
+                    ):
+                        read_verifier_authority_record_v2(target)
+                else:
+                    self.assertEqual(
+                        read_verifier_authority_record_v2(target),
+                        self.profile,
+                    )
+
+    def test_writer_never_overwrites_or_deletes_an_existing_target(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            target = root / "profile.json"
+            foreign = b"foreign-authority-record"
+            target.write_bytes(foreign)
+            target.chmod(0o400)
+            before = target.stat(follow_symlinks=False)
+
+            with (
+                mock.patch.object(
+                    publication.os,
+                    "unlink",
+                    side_effect=AssertionError("publication must never unlink"),
+                ) as unlink,
+                self.assertRaisesRegex(
+                    VerificationAuthorityIngestionV2Error,
+                    "already exists",
+                ),
+            ):
+                write_verifier_authority_record_v2(target, self.profile)
+
+            unlink.assert_not_called()
+            after = target.stat(follow_symlinks=False)
+            self.assertEqual(
+                (after.st_dev, after.st_ino, target.read_bytes()),
+                (before.st_dev, before.st_ino, foreign),
+            )
+
+    def test_parent_substitution_preserves_residue_in_pinned_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            container = Path(temporary).resolve()
+            parent = container / "authority"
+            parent.mkdir(mode=0o700)
+            displaced = container / "displaced-authority"
+            target = parent / "profile.json"
+            real_require_parent_stable = ingestion._require_parent_stable
+            checks = 0
+
+            def swap_after_initial_check(*args, **kwargs):
+                nonlocal checks
+                real_require_parent_stable(*args, **kwargs)
+                checks += 1
+                if checks == 1:
+                    parent.rename(displaced)
+                    parent.mkdir(mode=0o700)
+
+            with (
+                mock.patch.object(
+                    ingestion,
+                    "_require_parent_stable",
+                    side_effect=swap_after_initial_check,
+                ),
+                mock.patch.object(
+                    publication.os,
+                    "unlink",
+                    side_effect=AssertionError("publication must never unlink"),
+                ) as unlink,
+                self.assertRaisesRegex(
+                    VerificationAuthorityIngestionV2Error,
+                    "mode-0600 incomplete target was preserved",
+                ),
+            ):
+                write_verifier_authority_record_v2(target, self.profile)
+
+            unlink.assert_not_called()
+            self.assertGreaterEqual(checks, 1)
+            self.assertFalse(target.exists())
+            residue = displaced / target.name
+            self.assertTrue(residue.is_file())
+            self.assertEqual(stat.S_IMODE(residue.stat().st_mode), 0o600)
+            with self.assertRaises(VerificationAuthorityIngestionV2Error):
+                read_verifier_authority_record_v2(residue)
+
+    def test_writer_normalizes_a_restrictive_umask(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary).resolve() / "profile.json"
+            previous_umask = os.umask(0o777)
+            try:
+                self.assertEqual(
+                    write_verifier_authority_record_v2(target, self.profile),
+                    target,
+                )
+            finally:
+                os.umask(previous_umask)
+
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o400)
+            self.assertEqual(
+                read_verifier_authority_record_v2(target),
+                self.profile,
+            )
+
+    def test_reader_cleanup_failure_does_not_mask_custody_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary).resolve() / "incomplete-profile.json"
+            write_verifier_authority_record_v2(target, self.profile)
+            real_close = os.close
+
+            def close_then_report(descriptor: int) -> None:
+                real_close(descriptor)
+                raise OSError("injected read-only close failure")
+
+            with mock.patch.object(
+                ingestion.os,
+                "close",
+                side_effect=close_then_report,
+            ):
+                self.assertEqual(
+                    read_verifier_authority_record_v2(target),
+                    self.profile,
+                )
+
+            target.chmod(0o600)
+            with mock.patch.object(
+                ingestion.os,
+                "close",
+                side_effect=close_then_report,
+            ), self.assertRaisesRegex(
+                VerificationAuthorityIngestionV2Error,
+                "trusted-owner 0400 regular inode",
+            ):
+                read_verifier_authority_record_v2(target)
 
     def test_parser_rejects_noncanonical_ambiguous_and_resource_abuse(self) -> None:
         payload = verifier_authority_record_v2_bytes(self.profile)

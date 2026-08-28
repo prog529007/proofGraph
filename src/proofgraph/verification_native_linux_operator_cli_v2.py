@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path, PurePosixPath
 import sys
 
@@ -27,6 +28,7 @@ def _absolute_path(value: str) -> Path:
     if (
         not candidate.is_absolute()
         or candidate.as_posix() != value
+        or value.startswith("//")
         or value == "/"
         or "\x00" in value
         or any(part in {"", ".", ".."} for part in candidate.parts[1:])
@@ -79,7 +81,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "create-request":
@@ -117,6 +119,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     sys.stdout.buffer.write(canonical_json_bytes(record.to_dict()) + b"\n")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the single-threaded CLI under an owner-private creation mask."""
+
+    previous_umask = os.umask(0o077)
+    try:
+        return _main(argv)
+    finally:
+        os.umask(previous_umask)
 
 
 if __name__ == "__main__":

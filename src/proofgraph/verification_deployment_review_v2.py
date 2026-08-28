@@ -16,11 +16,12 @@ trace is not evidence that a dependency is unreachable.
 For Darwin-hosted Linux VMs, the build-review bundle is only a structurally
 consistent collection of records.  Its candidate receipt is unauthenticated and
 its compile/root-assembly records are plans.  Baseline review therefore also
-requires either independent build replay or reviewed signed-vendor provenance
-plus direct binary/recipe review, the qualification archive's live boot and
-lifecycle evidence, and an explicit reviewer conclusion.  A separate
-independent boot replay and independent build replay are mandatory only for the
-high-assurance tier.
+requires exact external VM-runner signing and entitlement evidence, either
+independent build replay or reviewed signed-vendor provenance plus direct
+binary/recipe review, the qualification archive's live boot and lifecycle
+evidence, and an explicit reviewer conclusion.  A separate independent boot
+replay and independent build replay are mandatory only for the high-assurance
+tier.
 """
 
 from __future__ import annotations
@@ -47,6 +48,13 @@ from .canonical import (
 from .executor_v2 import LocalExecutorV2Policy
 from .errors import IntegrityError
 from .models import StrictModel
+from ._verification_filesystem_safety_v2 import (
+    require_no_extended_darwin_acl_v2,
+)
+from ._verification_mode_gated_publication_v2 import (
+    ModeGatedPublicationV2Error,
+    publish_mode_gated_file_v2,
+)
 from .verification_authority import (
     VerifierAssuranceTier,
     VerifierOperatingSystem,
@@ -94,14 +102,14 @@ from .verifier_vm_image_build_v2 import (
 NATIVE_PRE_CONTROL_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE: Final = (
     "proofgraph.native-pre-control-runtime-closure-review/2"
 )
-REVIEWED_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE: Final = (
-    "proofgraph.reviewed-verifier-deployment/2"
+REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE: Final = (
+    "proofgraph.reviewed-verifier-deployment/3"
 )
 NATIVE_LINUX_LAUNCH_CONTRACT_V2_PROFILE: Final = (
     "proofgraph.native-linux-launch-contract/2"
 )
-MAC_VM_RUNTIME_CLOSURE_REVIEW_V2_PROFILE: Final = (
-    "proofgraph.mac-hosted-linux-vm-runtime-closure-review/2"
+MAC_VM_RUNTIME_CLOSURE_REVIEW_V3_PROFILE: Final = (
+    "proofgraph.mac-hosted-linux-vm-runtime-closure-review/3"
 )
 DEPLOYMENT_REVIEW_V2_AUTHORITY_EFFECT: Final = "none"
 
@@ -110,7 +118,7 @@ _TIMESTAMP_RE = re.compile(
     r"(?:\.[0-9]{1,6})?Z\Z"
 )
 _MAX_REVIEW_TEXT_BYTES: Final = 4096
-MAX_REVIEWED_VERIFIER_DEPLOYMENT_V2_BYTES: Final = (
+MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES: Final = (
     MAX_VERIFIER_CANDIDATE_V2_BYTES + MAX_BUILD_REVIEW_BUNDLE_BYTES + 16 * 1024 * 1024
 )
 _MAX_REVIEW_JSON_DEPTH: Final = 64
@@ -455,6 +463,43 @@ class MacHostRuntimeClosureBasisEvidenceV2(StrictModel):
             self.closure_manifest_digest,
             field=f"{type(self).__name__}.closure_manifest_digest",
         )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MacRunnerSigningEvidenceV2(StrictModel):
+    """External signing assessment for one exact Mac VM runner executable.
+
+    The assessment evidence is expected to cover accepted signature validity,
+    the designated requirement, signing identity/team, and hardened-runtime or
+    notarization status where applicable.  Entitlements remain a separate exact
+    manifest so neither external artifact can silently stand in for the other.
+    """
+
+    vm_runner_executable_digest: str
+    code_signature_assessment_evidence_digest: str
+    entitlement_manifest_digest: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        name = type(self).__name__
+        for field in (
+            "vm_runner_executable_digest",
+            "code_signature_assessment_evidence_digest",
+            "entitlement_manifest_digest",
+        ):
+            _require_digest(getattr(self, field), field=f"{name}.{field}")
+        if len(
+            {
+                self.vm_runner_executable_digest,
+                self.code_signature_assessment_evidence_digest,
+                self.entitlement_manifest_digest,
+            }
+        ) != 3:
+            raise _schema_error(
+                name,
+                "must bind distinct runner, signature-assessment, and "
+                "entitlement-manifest artifacts",
+            )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1032,7 +1077,7 @@ def _reviewed_mac_build_chain(
     return reviewed, root_plan, artifacts, image
 
 
-def mac_vm_runtime_closure_digest_v2(
+def mac_vm_runtime_closure_digest_v3(
     *,
     candidate_digest: str,
     build_review_bundle_digest: str,
@@ -1048,6 +1093,7 @@ def mac_vm_runtime_closure_digest_v2(
         MacHostRuntimeClosureBasisEvidenceV2, ...
     ],
     host_runtime_closure_evidence_digests: tuple[str, ...],
+    runner_signing_evidence: MacRunnerSigningEvidenceV2,
     build_provenance_basis_evidence: tuple[
         MacBuildProvenanceBasisEvidenceV2, ...
     ],
@@ -1063,7 +1109,7 @@ def mac_vm_runtime_closure_digest_v2(
 
     payload: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
-        "profile": MAC_VM_RUNTIME_CLOSURE_REVIEW_V2_PROFILE,
+        "profile": MAC_VM_RUNTIME_CLOSURE_REVIEW_V3_PROFILE,
         "candidate_digest": candidate_digest,
         "build_review_bundle_digest": build_review_bundle_digest,
         "image_manifest_digest": image_manifest_digest,
@@ -1080,6 +1126,7 @@ def mac_vm_runtime_closure_digest_v2(
         "host_runtime_closure_evidence_digests": list(
             host_runtime_closure_evidence_digests
         ),
+        "runner_signing_evidence": runner_signing_evidence.to_dict(),
         "build_provenance_basis_evidence": [
             item.to_dict() for item in build_provenance_basis_evidence
         ],
@@ -1101,14 +1148,14 @@ def mac_vm_runtime_closure_digest_v2(
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReviewedVerifierDeploymentV2(StrictModel):
+class ReviewedVerifierDeploymentV3(StrictModel):
     """Exact candidate + archive + external closure review; no authority grant."""
 
     IDENTITY_FIELD: ClassVar[str] = "deployment_review_digest"
 
     schema_version: int = SCHEMA_VERSION
     deployment_review_digest: str = ""
-    record_type: str = REVIEWED_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE
+    record_type: str = REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE
     candidate: VerifierCandidateV2
     candidate_digest: str
     candidate_kind: VerifierCandidateKindV2
@@ -1141,12 +1188,14 @@ class ReviewedVerifierDeploymentV2(StrictModel):
     reviewed_at: str
     reviewer_statement: str
     native_qualification_output_manifest: Mapping[str, Any] | None = None
+    mac_qualification_output_manifest: Mapping[str, Any] | None = None
     native_runtime_closure_review: NativePreControlRuntimeClosureReviewV2 | None = None
     mac_build_review_bundle: LinuxVerifierVMBuildReviewBundleV2 | None = None
     mac_host_runtime_closure_basis_evidence: tuple[
         MacHostRuntimeClosureBasisEvidenceV2, ...
     ] = ()
     mac_host_runtime_closure_evidence_digests: tuple[str, ...] = ()
+    mac_runner_signing_evidence: MacRunnerSigningEvidenceV2 | None = None
     mac_build_provenance_basis_evidence: tuple[
         MacBuildProvenanceBasisEvidenceV2, ...
     ] = ()
@@ -1171,8 +1220,8 @@ class ReviewedVerifierDeploymentV2(StrictModel):
     def __post_init__(self) -> None:
         super().__post_init__()
         name = type(self).__name__
-        if self.record_type != REVIEWED_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE:
-            raise _schema_error(f"{name}.record_type", "is not the exact V2 type")
+        if self.record_type != REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE:
+            raise _schema_error(f"{name}.record_type", "is not the exact V3 type")
         for field in (
             "deployment_review_digest",
             "candidate_digest",
@@ -1349,6 +1398,11 @@ class ReviewedVerifierDeploymentV2(StrictModel):
 
     def _require_native(self, candidate: NativeLinuxVerifierCandidateV2) -> None:
         name = type(self).__name__
+        if self.mac_qualification_output_manifest is not None:
+            raise _schema_error(
+                f"{name}.mac_qualification_output_manifest",
+                "cannot be present for a native candidate",
+            )
         closure = self.native_runtime_closure_review
         if type(closure) is not NativePreControlRuntimeClosureReviewV2:
             raise _schema_error(
@@ -1511,6 +1565,7 @@ class ReviewedVerifierDeploymentV2(StrictModel):
         if (
             self.mac_host_runtime_closure_basis_evidence
             or self.mac_host_runtime_closure_evidence_digests
+            or self.mac_runner_signing_evidence is not None
             or self.mac_build_provenance_basis_evidence
             or self.mac_independent_build_replay_evidence_digests
             or self.mac_independent_boot_replay_evidence_digests
@@ -1529,6 +1584,32 @@ class ReviewedVerifierDeploymentV2(StrictModel):
                 f"{name}.native_qualification_output_manifest",
                 "cannot be present for a Mac candidate",
             )
+        raw_output_manifest = self.mac_qualification_output_manifest
+        if not isinstance(raw_output_manifest, Mapping):
+            raise _schema_error(
+                f"{name}.mac_qualification_output_manifest",
+                "must retain the exact completed Mac VM qualification publication",
+            )
+        try:
+            # This import remains local because the live producer imports the
+            # candidate and qualification modules that feed this review path.
+            # Parsing canonical bytes here prevents a caller from supplying a
+            # permissively decoded or post-construction-mutated mapping.
+            from .verification_macos_vm_operator_v2 import (
+                parse_macos_vm_qualification_output_manifest_v2,
+            )
+
+            output_manifest_payload = canonical_json_bytes(raw_output_manifest)
+            output_manifest = parse_macos_vm_qualification_output_manifest_v2(
+                output_manifest_payload
+            )
+            if output_manifest.to_bytes() != output_manifest_payload:
+                raise ValueError("Mac qualification output manifest is noncanonical")
+        except Exception as exc:
+            raise _schema_error(
+                f"{name}.mac_qualification_output_manifest",
+                "is not an exact canonical completed-output manifest",
+            ) from exc
         if self.qualification_archive_kind != MAC_VM_QUALIFICATION_BUNDLE_KIND_V2:
             raise _schema_error(
                 f"{name}.qualification_archive_kind", "must be Mac/Linux-VM"
@@ -1551,6 +1632,84 @@ class ReviewedVerifierDeploymentV2(StrictModel):
             raise _schema_error(
                 f"{name}.mac_build_review_bundle",
                 "differs from the candidate's exact bundle/image",
+            )
+        report = self.qualification_report
+        if type(report) is not MacHostedLinuxVMQualificationReportV2:
+            raise _schema_error(
+                f"{name}.qualification_report",
+                "must be the exact Mac/Linux-VM qualification report",
+            )
+        if report.lifecycle_report_digest is None:
+            raise _schema_error(
+                f"{name}.qualification_report.lifecycle_report_digest",
+                "must retain live lifecycle evidence for a Mac deployment review",
+            )
+        manifest_expected = {
+            "candidate_digest": candidate.candidate_digest,
+            "operational_corpus_digest": self.operational_corpus_digest,
+            "build_review_bundle_digest": reviewed.bundle_digest,
+            "image_manifest_digest": image.manifest_digest,
+            "host_configuration_digest": candidate.host_configuration_digest,
+            "qualification_archive_digest": self.qualification_archive_digest,
+            "qualification_archive_manifest_digest": (
+                self.qualification_archive_manifest_digest
+            ),
+            "qualification_report_digest": self.qualification_report_digest,
+            "lifecycle_report_digest": report.lifecycle_report_digest,
+        }
+        for field, expected_value in manifest_expected.items():
+            if getattr(output_manifest, field) != expected_value:
+                raise _schema_error(
+                    f"{name}.mac_qualification_output_manifest.{field}",
+                    "differs from the exact reviewed deployment",
+                )
+        artifacts_by_role = {item.role: item for item in output_manifest.artifacts}
+        expected_role_paths = {
+            "build-review-bundle": "build-review.json",
+            "candidate": "candidate.json",
+            "operational-corpus-input": "operational-corpus-input-v2.json",
+            "qualification-archive": "qualification.tar",
+            "request": "request.json",
+        }
+        if (
+            set(artifacts_by_role) != set(expected_role_paths)
+            or any(
+                artifacts_by_role[role].relative_path != path
+                for role, path in expected_role_paths.items()
+            )
+        ):
+            raise _schema_error(
+                f"{name}.mac_qualification_output_manifest.artifacts",
+                "has a role-to-path substitution",
+            )
+        candidate_payload = verifier_candidate_v2_bytes(candidate)
+        build_review_payload = reviewed.to_bytes()
+        artifact_expected = {
+            "candidate": (sha256_digest(candidate_payload), len(candidate_payload)),
+            "build-review-bundle": (
+                sha256_digest(build_review_payload),
+                len(build_review_payload),
+            ),
+        }
+        for role, (expected_digest, expected_size) in artifact_expected.items():
+            artifact = artifacts_by_role[role]
+            if (
+                artifact.payload_digest != expected_digest
+                or artifact.size_bytes != expected_size
+            ):
+                raise _schema_error(
+                    f"{name}.mac_qualification_output_manifest.artifacts",
+                    f"{role!r} payload differs from the exact reviewed evidence",
+                )
+        if (
+            artifacts_by_role["qualification-archive"].payload_digest
+            != self.qualification_archive_digest
+            or artifacts_by_role["operational-corpus-input"].payload_digest
+            != output_manifest.operational_corpus_input_archive_digest
+        ):
+            raise _schema_error(
+                f"{name}.mac_qualification_output_manifest.artifacts",
+                "archive payload differs from its exact retained identity",
             )
         _require_digest_tuple(
             self.mac_host_runtime_closure_evidence_digests,
@@ -1588,6 +1747,17 @@ class ReviewedVerifierDeploymentV2(StrictModel):
             raise _schema_error(
                 f"{name}.mac_host_runtime_closure_basis_evidence",
                 "must be basis-sorted without duplicates",
+            )
+        signing = self.mac_runner_signing_evidence
+        if type(signing) is not MacRunnerSigningEvidenceV2:
+            raise _schema_error(
+                f"{name}.mac_runner_signing_evidence",
+                "must retain exact external signing and entitlement evidence",
+            )
+        if signing.vm_runner_executable_digest != image.vm_runner_executable_digest:
+            raise _schema_error(
+                f"{name}.mac_runner_signing_evidence.vm_runner_executable_digest",
+                "differs from the exact VM runner executable",
             )
         if (
             type(self.mac_build_provenance_basis_evidence) is not tuple
@@ -1645,6 +1815,15 @@ class ReviewedVerifierDeploymentV2(StrictModel):
             )
         evidence_groups = (
             set(self.mac_host_runtime_closure_evidence_digests),
+            (
+                {self.host_attestation_digest}
+                if self.host_attestation_digest is not None
+                else set()
+            ),
+            {
+                signing.code_signature_assessment_evidence_digest,
+                signing.entitlement_manifest_digest,
+            },
             provenance_evidence,
             set(self.mac_independent_build_replay_evidence_digests),
             set(self.mac_independent_boot_replay_evidence_digests),
@@ -1656,13 +1835,20 @@ class ReviewedVerifierDeploymentV2(StrictModel):
         ):
             raise _schema_error(
                 name,
-                "host closure, build provenance/replay, and boot replay evidence "
-                "must use distinct artifacts",
+                "host closure/attestation, runner signing/entitlements, build "
+                "provenance/replay, and boot replay evidence must use distinct artifacts",
             )
         combined = tuple(
             sorted(
                 {
                     *self.mac_host_runtime_closure_evidence_digests,
+                    *(
+                        (self.host_attestation_digest,)
+                        if self.host_attestation_digest is not None
+                        else ()
+                    ),
+                    signing.code_signature_assessment_evidence_digest,
+                    signing.entitlement_manifest_digest,
                     *provenance_evidence,
                     *self.mac_independent_build_replay_evidence_digests,
                     *self.mac_independent_boot_replay_evidence_digests,
@@ -1672,7 +1858,8 @@ class ReviewedVerifierDeploymentV2(StrictModel):
         if self.retained_external_evidence_digests != combined:
             raise _schema_error(
                 f"{name}.retained_external_evidence_digests",
-                "differs from the exact retained host/build/boot review evidence",
+                "differs from the exact retained host/signing/build/boot review "
+                "evidence",
             )
         expected = {
             "mac_image_manifest_digest": image.manifest_digest,
@@ -1698,7 +1885,7 @@ class ReviewedVerifierDeploymentV2(StrictModel):
             or image.initial_ramdisk_digest != artifacts.initial_ramdisk_digest
         ):
             raise _schema_error(name, "Mac final image/artifact chain is inconsistent")
-        expected_runtime_closure = mac_vm_runtime_closure_digest_v2(
+        expected_runtime_closure = mac_vm_runtime_closure_digest_v3(
             candidate_digest=candidate.candidate_digest,
             build_review_bundle_digest=reviewed.bundle_digest,
             image_manifest_digest=image.manifest_digest,
@@ -1717,6 +1904,7 @@ class ReviewedVerifierDeploymentV2(StrictModel):
             host_runtime_closure_evidence_digests=(
                 self.mac_host_runtime_closure_evidence_digests
             ),
+            runner_signing_evidence=signing,
             build_provenance_basis_evidence=(
                 self.mac_build_provenance_basis_evidence
             ),
@@ -1739,7 +1927,7 @@ class ReviewedVerifierDeploymentV2(StrictModel):
             )
 
 
-def review_verifier_deployment_v2(
+def review_verifier_deployment_v3(
     *,
     candidate: VerifierCandidateV2,
     qualification_archive: QualificationBundleArchiveV2,
@@ -1748,19 +1936,21 @@ def review_verifier_deployment_v2(
     reviewed_at: str,
     reviewer_statement: str,
     native_qualification_output_manifest: Mapping[str, Any] | None = None,
+    mac_qualification_output_manifest: Mapping[str, Any] | None = None,
     native_runtime_closure_review: NativePreControlRuntimeClosureReviewV2 | None = None,
     mac_build_review_bundle: LinuxVerifierVMBuildReviewBundleV2 | None = None,
     mac_host_runtime_closure_basis_evidence: tuple[
         MacHostRuntimeClosureBasisEvidenceV2, ...
     ] = (),
     mac_host_runtime_closure_evidence_digests: tuple[str, ...] = (),
+    mac_runner_signing_evidence: MacRunnerSigningEvidenceV2 | None = None,
     mac_build_provenance_basis_evidence: tuple[
         MacBuildProvenanceBasisEvidenceV2, ...
     ] = (),
     mac_independent_build_replay_evidence_digests: tuple[str, ...] = (),
     mac_independent_boot_replay_evidence_digests: tuple[str, ...] = (),
     host_attestation_digest: str | None = None,
-) -> ReviewedVerifierDeploymentV2:
+) -> ReviewedVerifierDeploymentV3:
     """Strictly import qualification evidence and record external review."""
 
     exact = _exact_candidate(candidate)
@@ -1846,6 +2036,14 @@ def review_verifier_deployment_v2(
         "host_attestation_digest": host_attestation_digest,
     }
     if type(exact) is NativeLinuxVerifierCandidateV2:
+        if mac_qualification_output_manifest is not None:
+            raise VerificationDeploymentReviewV2Error(
+                "native deployment review cannot use a Mac qualification-output manifest"
+            )
+        if mac_runner_signing_evidence is not None:
+            raise VerificationDeploymentReviewV2Error(
+                "native deployment review cannot use Mac runner signing evidence"
+            )
         closure = native_runtime_closure_review
         if type(closure) is not NativePreControlRuntimeClosureReviewV2:
             raise VerificationDeploymentReviewV2Error(
@@ -1881,13 +2079,47 @@ def review_verifier_deployment_v2(
             raise VerificationDeploymentReviewV2Error(
                 "Mac deployment review cannot use a native qualification-output manifest"
             )
+        if mac_qualification_output_manifest is None:
+            raise VerificationDeploymentReviewV2Error(
+                "Mac deployment review requires an exact qualification-output manifest"
+            )
+        if type(mac_runner_signing_evidence) is not MacRunnerSigningEvidenceV2:
+            raise VerificationDeploymentReviewV2Error(
+                "Mac deployment review requires exact VM runner signing evidence"
+            )
+        runner_signing_evidence_digests = (
+            mac_runner_signing_evidence.code_signature_assessment_evidence_digest,
+            mac_runner_signing_evidence.entitlement_manifest_digest,
+        )
         reviewed, root_plan, artifacts, image = _reviewed_mac_build_chain(
             mac_build_review_bundle  # type: ignore[arg-type]
         )
+        try:
+            from .verification_macos_vm_operator_v2 import (
+                parse_macos_vm_qualification_output_manifest_v2,
+            )
+
+            output_manifest = parse_macos_vm_qualification_output_manifest_v2(
+                canonical_json_bytes(mac_qualification_output_manifest)
+            )
+            qualification_artifact = next(
+                item
+                for item in output_manifest.artifacts
+                if item.role == "qualification-archive"
+            )
+        except Exception as exc:
+            raise VerificationDeploymentReviewV2Error(
+                "Mac qualification-output manifest is malformed or inexact"
+            ) from exc
+        if qualification_artifact.size_bytes != archive.size_bytes:
+            raise VerificationDeploymentReviewV2Error(
+                "Mac qualification-output manifest archive size differs from "
+                "the exact qualification archive"
+            )
         build_evidence = tuple(mac_independent_build_replay_evidence_digests)
         boot_evidence = tuple(mac_independent_boot_replay_evidence_digests)
         host_closure_evidence = tuple(mac_host_runtime_closure_evidence_digests)
-        runtime_closure = mac_vm_runtime_closure_digest_v2(
+        runtime_closure = mac_vm_runtime_closure_digest_v3(
             candidate_digest=exact.candidate_digest,
             build_review_bundle_digest=reviewed.bundle_digest,
             image_manifest_digest=image.manifest_digest,
@@ -1904,6 +2136,7 @@ def review_verifier_deployment_v2(
                 mac_host_runtime_closure_basis_evidence
             ),
             host_runtime_closure_evidence_digests=host_closure_evidence,
+            runner_signing_evidence=mac_runner_signing_evidence,
             build_provenance_basis_evidence=(
                 mac_build_provenance_basis_evidence
             ),
@@ -1930,6 +2163,12 @@ def review_verifier_deployment_v2(
                         {
                             *host_closure_evidence,
                             *(
+                                (host_attestation_digest,)
+                                if host_attestation_digest is not None
+                                else ()
+                            ),
+                            *runner_signing_evidence_digests,
+                            *(
                                 digest
                                 for item in mac_build_provenance_basis_evidence
                                 for digest in (
@@ -1942,6 +2181,9 @@ def review_verifier_deployment_v2(
                         }
                     )
                 ),
+                "mac_qualification_output_manifest": (
+                    mac_qualification_output_manifest
+                ),
                 "mac_build_review_bundle": reviewed,
                 "mac_host_runtime_closure_basis_evidence": (
                     mac_host_runtime_closure_basis_evidence
@@ -1949,6 +2191,7 @@ def review_verifier_deployment_v2(
                 "mac_host_runtime_closure_evidence_digests": (
                     host_closure_evidence
                 ),
+                "mac_runner_signing_evidence": mac_runner_signing_evidence,
                 "mac_build_provenance_basis_evidence": (
                     mac_build_provenance_basis_evidence
                 ),
@@ -1969,8 +2212,8 @@ def review_verifier_deployment_v2(
             }
         )
     try:
-        review = ReviewedVerifierDeploymentV2(**common).with_digest()
-        reparsed = ReviewedVerifierDeploymentV2.from_dict(review.to_dict())
+        review = ReviewedVerifierDeploymentV3(**common).with_digest()
+        reparsed = ReviewedVerifierDeploymentV3.from_dict(review.to_dict())
     except Exception as exc:
         if isinstance(exc, VerificationDeploymentReviewV2Error):
             raise
@@ -2074,12 +2317,12 @@ def _require_review_json_bounds(value: object) -> None:
     visit(value, 0)
 
 
-def reviewed_verifier_deployment_v2_bytes(
-    review: ReviewedVerifierDeploymentV2,
+def reviewed_verifier_deployment_v3_bytes(
+    review: ReviewedVerifierDeploymentV3,
 ) -> bytes:
     """Serialize one exact authority-inert review to bounded canonical JSON."""
 
-    if type(review) is not ReviewedVerifierDeploymentV2:
+    if type(review) is not ReviewedVerifierDeploymentV3:
         raise VerificationDeploymentReviewV2Error(
             "review serialization requires an exact reviewed deployment"
         )
@@ -2095,22 +2338,22 @@ def reviewed_verifier_deployment_v2_bytes(
         raise VerificationDeploymentReviewV2Error(
             "reviewed deployment cannot be serialized safely"
         ) from exc
-    if not payload or len(payload) > MAX_REVIEWED_VERIFIER_DEPLOYMENT_V2_BYTES:
+    if not payload or len(payload) > MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES:
         raise VerificationDeploymentReviewV2Error(
             "reviewed-deployment serialization exceeds its byte boundary"
         )
     return payload
 
 
-def parse_reviewed_verifier_deployment_v2(
+def parse_reviewed_verifier_deployment_v3(
     payload: bytes,
-) -> ReviewedVerifierDeploymentV2:
+) -> ReviewedVerifierDeploymentV3:
     """Strictly parse one bounded canonical reviewed-deployment record."""
 
     if (
         type(payload) is not bytes
         or not payload
-        or len(payload) > MAX_REVIEWED_VERIFIER_DEPLOYMENT_V2_BYTES
+        or len(payload) > MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES
     ):
         raise VerificationDeploymentReviewV2Error(
             "reviewed-deployment payload is absent or excessive"
@@ -2142,7 +2385,7 @@ def parse_reviewed_verifier_deployment_v2(
             "reviewed-deployment payload is not one canonical JSON object"
         )
     try:
-        review = ReviewedVerifierDeploymentV2.from_dict(decoded)
+        review = ReviewedVerifierDeploymentV3.from_dict(decoded)
         _exact_candidate(review.candidate)
     except Exception as exc:
         if isinstance(exc, VerificationDeploymentReviewV2Error):
@@ -2153,31 +2396,134 @@ def parse_reviewed_verifier_deployment_v2(
     return review
 
 
-def _review_file_path(path: object) -> tuple[Path, str, int]:
-    if type(path) is not type(Path()) or not path.is_absolute() or path.name in {
-        "",
-        ".",
-        "..",
-    }:
+def _review_parent_identity(metadata: os.stat_result) -> tuple[int, ...]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+    )
+
+
+def _require_safe_review_parent(
+    metadata: os.stat_result,
+    *,
+    require_current_owner: bool,
+) -> None:
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid not in {0, os.geteuid()}
+        or metadata.st_mode & 0o022
+        or (require_current_owner and metadata.st_uid != os.geteuid())
+    ):
+        owner = (
+            "current-user-owned and "
+            if require_current_owner
+            else "trusted and "
+        )
+        raise VerificationDeploymentReviewV2Error(
+            f"reviewed-deployment parent must be {owner}not shared-writable"
+        )
+
+
+def _review_file_path(
+    path: object,
+    *,
+    require_current_owner: bool,
+) -> tuple[Path, str, int, tuple[int, ...]]:
+    if (
+        type(path) is not type(Path())
+        or not path.is_absolute()
+        or path.as_posix().startswith("//")
+        or path.name in {"", ".", ".."}
+    ):
         raise VerificationDeploymentReviewV2Error(
             "reviewed-deployment path must be one exact absolute pathlib.Path"
         )
     try:
         parent = path.parent.resolve(strict=True)
-        metadata = parent.stat(follow_symlinks=False)
-        if not stat.S_ISDIR(metadata.st_mode):
-            raise OSError("parent is not a directory")
+        expected = parent.stat(follow_symlinks=False)
+        _require_safe_review_parent(
+            expected,
+            require_current_owner=require_current_owner,
+        )
         descriptor = os.open(
             parent,
             os.O_RDONLY
             | getattr(os, "O_DIRECTORY", 0)
-            | getattr(os, "O_CLOEXEC", 0),
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0),
         )
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="reviewed-deployment parent",
+        )
+        observed = os.fstat(descriptor)
+        _require_safe_review_parent(
+            observed,
+            require_current_owner=require_current_owner,
+        )
+        if _review_parent_identity(observed) != _review_parent_identity(
+            expected
+        ):
+            raise VerificationDeploymentReviewV2Error(
+                "reviewed-deployment parent identity changed while opening"
+            )
+    except VerificationDeploymentReviewV2Error:
+        if "descriptor" in locals():
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        raise
     except OSError as exc:
+        if "descriptor" in locals():
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         raise VerificationDeploymentReviewV2Error(
             "reviewed-deployment parent directory is unavailable"
         ) from exc
-    return parent, path.name, descriptor
+    return parent, path.name, descriptor, _review_parent_identity(observed)
+
+
+def _require_review_parent_stable(
+    parent: Path,
+    descriptor: int,
+    expected_identity: tuple[int, ...],
+    *,
+    require_current_owner: bool,
+) -> None:
+    try:
+        named = parent.stat(follow_symlinks=False)
+        opened = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="reviewed-deployment parent",
+        )
+        _require_safe_review_parent(
+            named,
+            require_current_owner=require_current_owner,
+        )
+        _require_safe_review_parent(
+            opened,
+            require_current_owner=require_current_owner,
+        )
+    except VerificationDeploymentReviewV2Error:
+        raise
+    except OSError as exc:
+        raise VerificationDeploymentReviewV2Error(
+            "reviewed-deployment parent identity became unavailable"
+        ) from exc
+    if (
+        _review_parent_identity(named) != expected_identity
+        or _review_parent_identity(opened) != expected_identity
+    ):
+        raise VerificationDeploymentReviewV2Error(
+            "reviewed-deployment parent path was substituted"
+        )
 
 
 def _review_stat_identity(metadata: os.stat_result) -> tuple[int, ...]:
@@ -2259,286 +2605,35 @@ def _write_reviewed_verifier_deployment_at_v2(
     *,
     require_parent_stable: Callable[[], None] | None = None,
 ) -> None:
-    """Write relative to one already-open parent and retract on any failure."""
+    """Publish one review through a non-destructive mode-gated commit."""
 
-    descriptor: int | None = None
-    rollback_parent_descriptor: int | None = None
-    created: tuple[int, int] | None = None
-    staging_name: str | None = None
-    staging_identity_unavailable = False
-    primary: BaseException | None = None
     try:
-        # Keep an independently held capability for cleanup.  In particular,
-        # pathname substitution cannot redirect rollback, and a transient
-        # failure on the working descriptor does not strand our inode.
-        rollback_parent_descriptor = os.dup(parent_descriptor)
-        if require_parent_stable is not None:
-            require_parent_stable()
-        try:
-            os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            # The later link remains the authoritative no-overwrite operation;
-            # this early observation distinguishes an ordinary pre-existing
-            # target from a target substituted during our publication window.
-            raise FileExistsError("reviewed-deployment target already exists")
-        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        for _attempt in range(16):
-            candidate = (
-                ".proofgraph-reviewed-deployment-"
-                f"{secrets.token_hex(16)}.tmp"
-            )
-            if candidate == name:
-                continue
-            try:
-                descriptor = os.open(
-                    candidate,
-                    flags,
-                    0o600,
-                    dir_fd=parent_descriptor,
-                )
-            except FileExistsError:
-                continue
-            staging_name = candidate
-            break
-        if descriptor is None or staging_name is None:
+        publish_mode_gated_file_v2(
+            parent_descriptor=parent_descriptor,
+            name=name,
+            payload=payload,
+            maximum_bytes=MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES,
+            label="reviewed deployment",
+            require_parent_stable=require_parent_stable,
+        )
+    except ModeGatedPublicationV2Error as exc:
+        if isinstance(exc.__cause__, FileExistsError):
             raise VerificationDeploymentReviewV2Error(
-                "reviewed-deployment staging name could not be reserved"
-            )
-        initial = os.fstat(descriptor)
-        if not stat.S_ISREG(initial.st_mode) or initial.st_nlink != 1:
+                "reviewed-deployment target already exists"
+            ) from exc
+        if exc.commit_may_be_visible:
             raise VerificationDeploymentReviewV2Error(
-                "new reviewed-deployment target has an unsafe identity"
-            )
-        created = initial.st_dev, initial.st_ino
-        view = memoryview(payload)
-        while view:
-            written = os.write(descriptor, view)
-            if written <= 0:
-                raise OSError("reviewed-deployment write made no progress")
-            view = view[written:]
-        os.fsync(descriptor)
-        os.fchmod(descriptor, 0o400)
-        os.fsync(descriptor)
-        _require_reviewed_deployment_payload_at_v2(
-            parent_descriptor,
-            staging_name,
-            descriptor,
-            payload,
-            expected_link_count=1,
-        )
-        os.fsync(parent_descriptor)
-        # Retire the writable descriptor before the inode receives its public
-        # name.  Publication and its final readback use a fresh read-only
-        # descriptor for the already-frozen staging inode.
-        os.close(descriptor)
-        descriptor = None
-        read_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-        read_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(
-            os, "O_NONBLOCK", 0
-        )
-        descriptor = os.open(
-            staging_name,
-            read_flags,
-            dir_fd=parent_descriptor,
-        )
-        reopened = os.fstat(descriptor)
-        if (reopened.st_dev, reopened.st_ino) != created:
+                "reviewed-deployment commit outcome is ambiguous; the final "
+                "target was preserved and requires independent verification"
+            ) from exc
+        if exc.target_created:
             raise VerificationDeploymentReviewV2Error(
-                "reviewed-deployment staging inode changed before publication"
-            )
-        _require_reviewed_deployment_payload_at_v2(
-            parent_descriptor,
-            staging_name,
-            descriptor,
-            payload,
-            expected_link_count=1,
-        )
-        if require_parent_stable is not None:
-            require_parent_stable()
-        os.link(
-            staging_name,
-            name,
-            src_dir_fd=parent_descriptor,
-            dst_dir_fd=parent_descriptor,
-            follow_symlinks=False,
-        )
-        linked = os.fstat(descriptor)
-        named_staging = os.stat(
-            staging_name,
-            dir_fd=parent_descriptor,
-            follow_symlinks=False,
-        )
-        named_final = os.stat(
-            name,
-            dir_fd=parent_descriptor,
-            follow_symlinks=False,
-        )
-        if (
-            linked.st_nlink != 2
-            or _review_stat_identity(named_staging)
-            != _review_stat_identity(linked)
-            or _review_stat_identity(named_final)
-            != _review_stat_identity(linked)
-        ):
-            raise VerificationDeploymentReviewV2Error(
-                "reviewed-deployment final link has an unsafe identity"
-            )
-        os.fsync(parent_descriptor)
-        os.unlink(staging_name, dir_fd=parent_descriptor)
-        os.fsync(parent_descriptor)
-        _require_reviewed_deployment_payload_at_v2(
-            parent_descriptor,
-            name,
-            descriptor,
-            payload,
-            expected_link_count=1,
-        )
-        if require_parent_stable is not None:
-            require_parent_stable()
-    except BaseException as exc:
-        primary = exc
-        if descriptor is not None and staging_name is not None and created is None:
-            # The exclusive create succeeded, but its first identity read may
-            # itself have failed.  Make one bounded recovery attempt while the
-            # opened file capability is still live.  Without an inode identity
-            # it is unsafe to unlink whatever may now occupy the staging name.
-            try:
-                recovered = os.fstat(descriptor)
-            except OSError:
-                staging_identity_unavailable = True
-            else:
-                created = recovered.st_dev, recovered.st_ino
-    if descriptor is not None:
-        try:
-            os.close(descriptor)
-        except OSError as exc:
-            if primary is None:
-                primary = exc
-    if primary is None and require_parent_stable is not None:
-        try:
-            require_parent_stable()
-        except BaseException as exc:
-            primary = exc
-    if primary is None:
-        if rollback_parent_descriptor is not None:
-            # This is a read-only directory capability after all publication
-            # checks and fsyncs have completed.  A close error cannot make the
-            # already-published record less durable; process teardown remains
-            # the fallback resource cleanup.
-            try:
-                os.close(rollback_parent_descriptor)
-            except OSError:
-                pass
-        return
-
-    cleanup_error: OSError | None = (
-        OSError("reviewed-deployment staging identity could not be recovered")
-        if staging_identity_unavailable
-        else None
-    )
-    cleaned_any = False
-    if created is not None:
-        cleanup_descriptor = rollback_parent_descriptor
-        assert cleanup_descriptor is not None
-        # Always inspect the final name.  A link syscall (or an interposed
-        # equivalent) can publish the inode and then raise before returning.
-        # Inode matching keeps this from deleting a pre-existing or substituted
-        # target.  The staging name is likewise harmless to inspect after a
-        # successful unlink.
-        cleanup_names = [name]
-        if staging_name is not None:
-            cleanup_names.append(staging_name)
-        for cleanup_name in cleanup_names:
-            for attempt in range(2):
-                try:
-                    observed = os.stat(
-                        cleanup_name,
-                        dir_fd=cleanup_descriptor,
-                        follow_symlinks=False,
-                    )
-                except FileNotFoundError:
-                    break
-                except OSError as exc:
-                    if attempt == 0:
-                        continue
-                    cleanup_error = exc
-                    break
-                if (observed.st_dev, observed.st_ino) != created:
-                    # Never retract a pre-existing or substituted object.
-                    cleanup_error = OSError(
-                        "reviewed-deployment target changed before retraction"
-                    )
-                    break
-                try:
-                    os.unlink(cleanup_name, dir_fd=cleanup_descriptor)
-                    cleaned_any = True
-                except FileNotFoundError:
-                    break
-                except OSError as exc:
-                    if attempt == 0:
-                        continue
-                    cleanup_error = exc
-                    break
-                # Verify absence.  If an interposition retained and restored
-                # the same inode, the second iteration gets one more chance to
-                # retract it.  A different replacement is never removed.
-                try:
-                    remaining = os.stat(
-                        cleanup_name,
-                        dir_fd=cleanup_descriptor,
-                        follow_symlinks=False,
-                    )
-                except FileNotFoundError:
-                    break
-                except OSError as exc:
-                    if attempt == 0:
-                        continue
-                    cleanup_error = exc
-                    break
-                if (remaining.st_dev, remaining.st_ino) != created:
-                    cleanup_error = OSError(
-                        "reviewed-deployment target changed during retraction"
-                    )
-                    break
-                if attempt == 1:
-                    cleanup_error = OSError(
-                        "reviewed-deployment inode remained after retraction"
-                    )
-        if cleaned_any:
-            for attempt in range(2):
-                try:
-                    os.fsync(cleanup_descriptor)
-                except OSError as exc:
-                    if attempt == 0:
-                        continue
-                    cleanup_error = exc
-                break
-    if rollback_parent_descriptor is not None:
-        try:
-            os.close(rollback_parent_descriptor)
-        except OSError:
-            # The duplicated directory capability has no pending data.  Once
-            # rollback and its fsync have completed, close failure is only a
-            # process-local resource-cleanup concern.
-            pass
-    if cleanup_error is not None:
+                "reviewed-deployment publication failed before commit; its "
+                "mode-0600 incomplete target was preserved"
+            ) from exc
         raise VerificationDeploymentReviewV2Error(
-            "failed reviewed-deployment output could not be retracted safely"
-        ) from primary
-    if isinstance(primary, FileExistsError):
-        raise VerificationDeploymentReviewV2Error(
-            "reviewed-deployment target already exists"
-        ) from primary
-    if isinstance(primary, VerificationDeploymentReviewV2Error):
-        raise primary
-    if isinstance(primary, OSError):
-        raise VerificationDeploymentReviewV2Error(
-            "reviewed deployment could not be written durably"
-        ) from primary
-    raise primary
+            "reviewed-deployment target could not be written safely"
+        ) from exc
 
 
 def _private_review_parent_identity_v2(
@@ -2562,18 +2657,19 @@ def _private_review_parent_identity_v2(
     )
 
 
-def write_reviewed_verifier_deployment_to_pinned_parent_v2(
+def write_reviewed_verifier_deployment_to_pinned_parent_v3(
     *,
     parent: Path,
     parent_descriptor: int,
     name: str,
-    review: ReviewedVerifierDeploymentV2,
+    review: ReviewedVerifierDeploymentV3,
 ) -> Path:
     """Exclusively write through a caller-held, path-bound private parent FD."""
 
     if (
         type(parent) is not type(Path())
         or not parent.is_absolute()
+        or parent.as_posix().startswith("//")
         or type(parent_descriptor) is not int
         or parent_descriptor < 0
         or type(name) is not str
@@ -2585,7 +2681,7 @@ def write_reviewed_verifier_deployment_to_pinned_parent_v2(
         raise VerificationDeploymentReviewV2Error(
             "pinned reviewed-deployment output boundary is inexact"
         )
-    payload = reviewed_verifier_deployment_v2_bytes(review)
+    payload = reviewed_verifier_deployment_v3_bytes(review)
     try:
         expected = _private_review_parent_identity_v2(
             os.fstat(parent_descriptor)
@@ -2621,51 +2717,76 @@ def write_reviewed_verifier_deployment_to_pinned_parent_v2(
     return parent / name
 
 
-def write_reviewed_verifier_deployment_v2(
-    path: Path, review: ReviewedVerifierDeploymentV2
+
+
+def write_reviewed_verifier_deployment_v3(
+    path: Path, review: ReviewedVerifierDeploymentV3
 ) -> Path:
     """Exclusively persist one canonical mode-0400 reviewed deployment."""
 
-    payload = reviewed_verifier_deployment_v2_bytes(review)
-    parent, name, parent_descriptor = _review_file_path(path)
+    payload = reviewed_verifier_deployment_v3_bytes(review)
+    parent, name, parent_descriptor, parent_identity = _review_file_path(
+        path,
+        require_current_owner=True,
+    )
     try:
         _write_reviewed_verifier_deployment_at_v2(
             parent_descriptor,
             name,
             payload,
+            require_parent_stable=lambda: _require_review_parent_stable(
+                parent,
+                parent_descriptor,
+                parent_identity,
+                require_current_owner=True,
+            ),
         )
     finally:
         try:
             os.close(parent_descriptor)
         except OSError:
-            # This read-only parent capability has no pending data.  The
-            # internal writer has already either completed all durability
-            # checks or retracted its inode through an independent rollback
-            # descriptor, so close failure must not replace that outcome.
+            # This read-only parent capability has no pending data. The
+            # internal writer has already completed its durability checks or
+            # preserved an explicitly incomplete/ambiguous final target, so a
+            # cleanup-only close failure must not replace that outcome.
             pass
     return parent / name
 
 
-def read_reviewed_verifier_deployment_v2(path: Path) -> ReviewedVerifierDeploymentV2:
+def read_reviewed_verifier_deployment_v3(path: Path) -> ReviewedVerifierDeploymentV3:
     """Boundedly read, stability-check, and parse one review file."""
 
-    _parent, name, parent_fd = _review_file_path(path)
+    parent, name, parent_fd, parent_identity = _review_file_path(
+        path,
+        require_current_owner=False,
+    )
     descriptor: int | None = None
     try:
         named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        if not stat.S_ISREG(named.st_mode):
+        if (
+            not stat.S_ISREG(named.st_mode)
+            or named.st_uid != os.geteuid()
+            or named.st_nlink != 1
+            or stat.S_IMODE(named.st_mode) != 0o400
+        ):
             raise VerificationDeploymentReviewV2Error(
-                "reviewed-deployment path is not a regular file"
+                "reviewed-deployment path is not a committed private file"
             )
         flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(name, flags, dir_fd=parent_fd)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="reviewed deployment",
+        )
         before = os.fstat(descriptor)
         if (
             not stat.S_ISREG(before.st_mode)
+            or before.st_uid != os.geteuid()
             or before.st_nlink != 1
+            or stat.S_IMODE(before.st_mode) != 0o400
             or (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino)
-            or not 0 < before.st_size <= MAX_REVIEWED_VERIFIER_DEPLOYMENT_V2_BYTES
+            or not 0 < before.st_size <= MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES
         ):
             raise VerificationDeploymentReviewV2Error(
                 "reviewed-deployment file identity or size is unsafe"
@@ -2685,16 +2806,31 @@ def read_reviewed_verifier_deployment_v2(path: Path) -> ReviewedVerifierDeployme
                 "reviewed-deployment file grew while being read"
             )
         after = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="reviewed deployment",
+        )
         if _review_stat_identity(before) != _review_stat_identity(after):
             raise VerificationDeploymentReviewV2Error(
                 "reviewed-deployment file changed while being read"
             )
-        review = parse_reviewed_verifier_deployment_v2(b"".join(chunks))
+        review = parse_reviewed_verifier_deployment_v3(b"".join(chunks))
         final_named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        if _review_stat_identity(final_named) != _review_stat_identity(after):
+        if (
+            final_named.st_uid != os.geteuid()
+            or final_named.st_nlink != 1
+            or stat.S_IMODE(final_named.st_mode) != 0o400
+            or _review_stat_identity(final_named) != _review_stat_identity(after)
+        ):
             raise VerificationDeploymentReviewV2Error(
                 "reviewed-deployment path changed while being parsed"
             )
+        _require_review_parent_stable(
+            parent,
+            parent_fd,
+            parent_identity,
+            require_current_owner=False,
+        )
         return review
     except VerificationDeploymentReviewV2Error:
         raise
@@ -2704,12 +2840,18 @@ def read_reviewed_verifier_deployment_v2(path: Path) -> ReviewedVerifierDeployme
         ) from exc
     finally:
         if descriptor is not None:
-            os.close(descriptor)
-        os.close(parent_fd)
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        try:
+            os.close(parent_fd)
+        except OSError:
+            pass
 
 
-def qualify_reviewed_verifier_deployment_v2(
-    review: ReviewedVerifierDeploymentV2,
+def qualify_reviewed_verifier_deployment_v3(
+    review: ReviewedVerifierDeploymentV3,
     *,
     qualified_by: str,
     qualified_at: str,
@@ -2721,13 +2863,13 @@ def qualify_reviewed_verifier_deployment_v2(
     before the resolver can issue an ``ActiveVerifierV2`` capability.
     """
 
-    if type(review) is not ReviewedVerifierDeploymentV2:
+    if type(review) is not ReviewedVerifierDeploymentV3:
         raise VerificationDeploymentReviewV2Error(
             "qualification requires an exact reviewed deployment"
         )
     try:
         review.require_valid_digest()
-        reparsed = ReviewedVerifierDeploymentV2.from_dict(review.to_dict())
+        reparsed = ReviewedVerifierDeploymentV3.from_dict(review.to_dict())
         if reparsed != review:
             raise VerificationDeploymentReviewV2Error(
                 "reviewed deployment is not its canonical exact record"
@@ -2779,29 +2921,30 @@ def qualify_reviewed_verifier_deployment_v2(
 __all__ = [
     "DEPLOYMENT_REVIEW_V2_AUTHORITY_EFFECT",
     "DeploymentReviewConclusionV2",
-    "MAC_VM_RUNTIME_CLOSURE_REVIEW_V2_PROFILE",
-    "MAX_REVIEWED_VERIFIER_DEPLOYMENT_V2_BYTES",
+    "MAC_VM_RUNTIME_CLOSURE_REVIEW_V3_PROFILE",
+    "MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES",
     "MacBuildProvenanceBasisEvidenceV2",
     "MacBuildProvenanceBasisV2",
     "MacHostRuntimeClosureBasisEvidenceV2",
     "MacHostRuntimeClosureBasisV2",
+    "MacRunnerSigningEvidenceV2",
     "NATIVE_LINUX_FIXED_LAUNCHER_ENVIRONMENT_V2",
     "NATIVE_LINUX_LAUNCH_CONTRACT_V2_PROFILE",
     "NATIVE_PRE_CONTROL_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE",
     "NativePreControlRuntimeClosureReviewV2",
     "NativeRuntimeClosureBasisEvidenceV2",
     "NativeRuntimeClosureBasisV2",
-    "REVIEWED_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE",
-    "ReviewedVerifierDeploymentV2",
+    "REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE",
+    "ReviewedVerifierDeploymentV3",
     "VerificationDeploymentReviewV2Error",
     "VerifierCandidateKindV2",
-    "mac_vm_runtime_closure_digest_v2",
-    "parse_reviewed_verifier_deployment_v2",
-    "qualify_reviewed_verifier_deployment_v2",
+    "mac_vm_runtime_closure_digest_v3",
+    "parse_reviewed_verifier_deployment_v3",
+    "qualify_reviewed_verifier_deployment_v3",
     "review_native_pre_control_runtime_closure_v2",
-    "review_verifier_deployment_v2",
-    "reviewed_verifier_deployment_v2_bytes",
-    "read_reviewed_verifier_deployment_v2",
-    "write_reviewed_verifier_deployment_v2",
-    "write_reviewed_verifier_deployment_to_pinned_parent_v2",
+    "review_verifier_deployment_v3",
+    "reviewed_verifier_deployment_v3_bytes",
+    "read_reviewed_verifier_deployment_v3",
+    "write_reviewed_verifier_deployment_v3",
+    "write_reviewed_verifier_deployment_to_pinned_parent_v3",
 ]

@@ -113,6 +113,7 @@ from .verifier_vm_protocol import (
 from .verifier_vm_runner import (
     MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS,
+    MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT,
     MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS,
     MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS,
     MacOSLinuxVerifierVMHostAdapter,
@@ -2370,6 +2371,8 @@ def review_mac_hosted_linux_vm_qualification_bundle_v2(
         != MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS
         or host_configuration.get("runner_cleanup_grace_seconds")
         != MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS
+        or host_configuration.get("runner_process_containment")
+        != MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT
         or sha256_digest(canonical_json_bytes(suite_manifest))
         != report.qualification_suite_digest
     ):

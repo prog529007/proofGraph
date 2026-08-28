@@ -13,6 +13,7 @@ from tools import proofgraph_doctor
 from tools.proofgraph_doctor import (
     DOCTOR_TYPE,
     LEAN_ROLE_RUNTIME_COMPILER_ENV,
+    MINIMUM_PYTHON_VERSION,
     SUPPORTED_PROFILES,
     _PROFILE_CHECKS,
     _bubblewrap_check,
@@ -27,6 +28,12 @@ from tools.proofgraph_doctor import (
 
 
 class DevelopmentDoctorTests(unittest.TestCase):
+    def test_python_floor_matches_packaging_and_current_runtime_contract(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(MINIMUM_PYTHON_VERSION, (3, 14))
+        self.assertEqual(metadata["project"]["requires-python"], ">=3.14")
+
     def test_check_names_are_unique_and_profile_references_are_closed(self) -> None:
         checks = collect_checks()
         names = tuple(item.name for item in checks)
@@ -262,6 +269,7 @@ class DevelopmentDoctorTests(unittest.TestCase):
             "  browser:\n",
             maxsplit=1,
         )[0]
+        self.assertIn("Darwin regression (no live VM)", mac_job)
         self.assertIn(
             "runner: macos-15\n            architecture: arm64",
             mac_job,
@@ -310,6 +318,11 @@ class DevelopmentDoctorTests(unittest.TestCase):
         live_make = makefile.split(
             "check-linux-v2-live-qualification:", maxsplit=1
         )[1].split("\ncheck-lean:", maxsplit=1)[0]
+        strace_make = makefile.split(
+            "check-strace-runtime-trace:", maxsplit=1
+        )[1].split("\ncheck-linux:", maxsplit=1)[0]
+        self.assertIn("_parse_strace_version_output", strace_make)
+        self.assertNotIn("re.search", strace_make)
         self.assertIn(
             "PROOFGRAPH_REQUIRE_LINUX_V2_LIVE_QUALIFICATION=1", live_make
         )
@@ -336,6 +349,7 @@ class DevelopmentDoctorTests(unittest.TestCase):
         linux_v2_arm64 = workflow.split(
             "  linux-v2-arm64-experimental:\n", maxsplit=1
         )[1].split("  lean:\n", maxsplit=1)[0]
+        self.assertIn('test "$(uname -m)" = x86_64', linux_v2_x86_64)
         self.assertIn("runs-on: ubuntu-24.04", linux_v2_x86_64)
         self.assertIn("libseccomp2", linux_v2_x86_64)
         self.assertIn("strace", linux_v2_x86_64)

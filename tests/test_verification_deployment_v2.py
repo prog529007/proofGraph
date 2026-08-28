@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from proofgraph import _verification_mode_gated_publication_v2 as publication_v2
+import proofgraph.verification_deployment_v2 as deployment_v2
 from proofgraph.canonical import SchemaValidationError, canonical_json_bytes, sha256_digest
 from proofgraph.executor_v2 import (
     ExecutableBindingV2,
@@ -532,6 +534,105 @@ class NativeLinuxCandidateTests(unittest.TestCase):
         ):
             write_verifier_candidate_v2(target, candidate)
 
+    def test_precommit_failure_preserves_unreadable_mode_0600_residue(self) -> None:
+        candidate = self.compose()
+        target = (self.root / "incomplete-candidate.json").absolute()
+
+        with (
+            mock.patch.object(
+                publication_v2,
+                "durable_sync_v2",
+                side_effect=OSError("injected precommit sync failure"),
+            ),
+            mock.patch.object(
+                publication_v2.os,
+                "unlink",
+                side_effect=AssertionError("candidate publication must never unlink"),
+                create=True,
+            ),
+            self.assertRaisesRegex(
+                VerificationDeploymentV2Error,
+                "failed before commit.*mode-0600 incomplete target was preserved",
+            ),
+        ):
+            write_verifier_candidate_v2(target, candidate)
+
+        self.assertTrue(target.exists())
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(target.read_bytes(), verifier_candidate_v2_bytes(candidate))
+        with self.assertRaisesRegex(
+            VerificationDeploymentV2Error,
+            "trusted-owner mode-0400 single-link",
+        ):
+            read_verifier_candidate_v2(target)
+
+    def test_postcommit_failure_is_ambiguous_and_target_is_preserved(self) -> None:
+        candidate = self.compose()
+        target = (self.root / "ambiguous-candidate.json").absolute()
+        real_fchmod = publication_v2.os.fchmod
+        real_sync = publication_v2.durable_sync_v2
+        commit_started = False
+
+        def tracked_fchmod(descriptor: int, mode: int) -> None:
+            nonlocal commit_started
+            real_fchmod(descriptor, mode)
+            if mode == 0o400:
+                commit_started = True
+
+        def fail_postcommit_sync(descriptor: int) -> None:
+            if commit_started:
+                raise OSError("injected postcommit sync failure")
+            real_sync(descriptor)
+
+        with (
+            mock.patch.object(
+                publication_v2.os,
+                "fchmod",
+                side_effect=tracked_fchmod,
+            ),
+            mock.patch.object(
+                publication_v2,
+                "durable_sync_v2",
+                side_effect=fail_postcommit_sync,
+            ),
+            mock.patch.object(
+                publication_v2.os,
+                "unlink",
+                side_effect=AssertionError("candidate publication must never unlink"),
+                create=True,
+            ),
+            self.assertRaisesRegex(
+                VerificationDeploymentV2Error,
+                "commit outcome is ambiguous.*requires independent verification",
+            ),
+        ):
+            write_verifier_candidate_v2(target, candidate)
+
+        self.assertTrue(target.exists())
+        self.assertEqual(target.stat().st_mode & 0o777, 0o400)
+        self.assertEqual(target.read_bytes(), verifier_candidate_v2_bytes(candidate))
+
+    def test_reader_accepts_only_committed_single_link_candidates(self) -> None:
+        candidate = self.compose()
+        target = (self.root / "committed-candidate.json").absolute()
+        alias = self.root / "candidate-hardlink.json"
+        write_verifier_candidate_v2(target, candidate)
+        os.link(target, alias)
+
+        with self.assertRaisesRegex(
+            VerificationDeploymentV2Error,
+            "trusted-owner mode-0400 single-link",
+        ):
+            read_verifier_candidate_v2(target)
+        alias.unlink()
+
+        target.chmod(0o600)
+        with self.assertRaisesRegex(
+            VerificationDeploymentV2Error,
+            "trusted-owner mode-0400 single-link",
+        ):
+            read_verifier_candidate_v2(target)
+
     def test_parser_rejects_noncanonical_and_authority_mutation(self) -> None:
         candidate = self.compose()
         decoded = candidate.to_dict()
@@ -606,10 +707,91 @@ class NativeLinuxCandidateTests(unittest.TestCase):
             side_effect=racing_fsync,
         ):
             with self.assertRaisesRegex(
-                VerificationDeploymentV2Error, "durable publication"
+                VerificationDeploymentV2Error, "commit outcome is ambiguous"
             ):
                 write_verifier_candidate_v2(target, candidate)
         self.assertEqual(target.read_bytes(), b"replacement")
+
+    def test_parent_substitution_preserves_incomplete_candidate(self) -> None:
+        candidate = self.compose()
+        publication_parent = self.root / "publication-parent"
+        publication_parent.mkdir(mode=0o700)
+        moved_parent = self.root / "original-publication-parent"
+        target = (publication_parent / "candidate.json").absolute()
+        real_sync = publication_v2.durable_sync_v2
+        calls = 0
+
+        def substitute_after_initial_sync(descriptor: int) -> None:
+            nonlocal calls
+            real_sync(descriptor)
+            calls += 1
+            if calls == 1:
+                publication_parent.rename(moved_parent)
+                publication_parent.mkdir(mode=0o700)
+
+        with mock.patch.object(
+            publication_v2,
+            "durable_sync_v2",
+            side_effect=substitute_after_initial_sync,
+        ):
+            with self.assertRaisesRegex(
+                VerificationDeploymentV2Error,
+                "failed before commit.*mode-0600 incomplete target was preserved",
+            ):
+                write_verifier_candidate_v2(target, candidate)
+
+        residue = moved_parent / target.name
+        self.assertTrue(residue.exists())
+        self.assertEqual(residue.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(target.exists())
+
+    def test_reader_rejects_extended_acl_custody_failure(self) -> None:
+        candidate = self.compose()
+        target = (self.root / "acl-candidate.json").absolute()
+        write_verifier_candidate_v2(target, candidate)
+
+        def reject_file_acl(_descriptor: int, *, label: str) -> None:
+            if label == "verifier candidate":
+                raise OSError("injected extended ACL")
+
+        with mock.patch(
+            "proofgraph.verification_deployment_v2."
+            "require_no_extended_darwin_acl_v2",
+            side_effect=reject_file_acl,
+        ):
+            with self.assertRaisesRegex(
+                VerificationDeploymentV2Error,
+                "cannot be read safely",
+            ):
+                read_verifier_candidate_v2(target)
+
+    def test_reader_cleanup_failure_does_not_mask_custody_error(self) -> None:
+        candidate = self.compose()
+        target = (self.root / "incomplete-candidate.json").absolute()
+        write_verifier_candidate_v2(target, candidate)
+        real_close = os.close
+
+        def close_then_report(descriptor: int) -> None:
+            real_close(descriptor)
+            raise OSError("injected read-only close failure")
+
+        with mock.patch.object(
+            deployment_v2.os,
+            "close",
+            side_effect=close_then_report,
+        ):
+            self.assertEqual(read_verifier_candidate_v2(target), candidate)
+
+        target.chmod(0o600)
+        with mock.patch.object(
+            deployment_v2.os,
+            "close",
+            side_effect=close_then_report,
+        ), self.assertRaisesRegex(
+            VerificationDeploymentV2Error,
+            "mode-0400",
+        ):
+            read_verifier_candidate_v2(target)
 
     def test_reader_rejects_name_substitution_during_parse(self) -> None:
         candidate = self.compose()
@@ -986,6 +1168,7 @@ class MacHostedLinuxVMCandidateTests(unittest.TestCase):
             "runner_cleanup_grace_seconds": (
                 MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS
             ),
+            "runner_process_containment": "hard-rlimit-nproc-zero",
             "runner_profile": MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
         }
         self.adapter.configuration_bytes = canonical_json_bytes(host_configuration)

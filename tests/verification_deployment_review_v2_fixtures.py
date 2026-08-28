@@ -41,17 +41,19 @@ from proofgraph.verification_deployment_review_v2 import (
     MacBuildProvenanceBasisV2,
     MacHostRuntimeClosureBasisEvidenceV2,
     MacHostRuntimeClosureBasisV2,
+    MacRunnerSigningEvidenceV2,
     NativeRuntimeClosureBasisEvidenceV2,
     NativeRuntimeClosureBasisV2,
     NativePreControlRuntimeClosureReviewV2,
-    ReviewedVerifierDeploymentV2,
-    qualify_reviewed_verifier_deployment_v2,
+    ReviewedVerifierDeploymentV3,
+    qualify_reviewed_verifier_deployment_v3,
     review_native_pre_control_runtime_closure_v2,
 )
 from proofgraph.verification_deployment_v2 import (
     MacHostedLinuxVMVerifierCandidateV2,
     NativeLinuxVerifierCandidateV2,
     compose_native_linux_verifier_candidate_v2,
+    verifier_candidate_v2_bytes,
 )
 from proofgraph.verification_environment_v2 import (
     CriticalToolchainFileV2,
@@ -76,6 +78,12 @@ from proofgraph.verification_operational_qualification_v2 import (
 from proofgraph.verification_native_linux_operator_v2 import (
     NativeLinuxQualificationOutputArtifactV2,
     NativeLinuxQualificationOutputManifestV2,
+)
+from proofgraph.verification_macos_vm_operator_v2 import (
+    MacHostedLinuxVMQualificationOutputManifestV2,
+    MacHostedLinuxVMQualificationRequestV2,
+    MacOSVMQualificationHostArtifactV2,
+    MacOSVMQualificationOutputArtifactV2,
 )
 from proofgraph.verification_qualification_archive_v2 import (
     LINUX_QUALIFICATION_BUNDLE_KIND_V2,
@@ -187,6 +195,117 @@ def make_native_qualification_output_manifest_v2(
         qualification_report_digest=qualification_report_digest,
         execution_roots=roots,
         qualification_root=qualification_root,
+        artifacts=artifacts,
+    ).with_digest()
+
+
+def make_macos_vm_qualification_output_manifest_v2(
+    *,
+    candidate: MacHostedLinuxVMVerifierCandidateV2,
+    build_review_bundle: LinuxVerifierVMBuildReviewBundleV2,
+    qualification_archive_digest: str,
+    qualification_archive_manifest_digest: str,
+    qualification_report_digest: str,
+    lifecycle_report_digest: str,
+    operational_corpus_digest: str,
+    label: str,
+) -> MacHostedLinuxVMQualificationOutputManifestV2:
+    """Build one structurally exact, explicitly synthetic Mac completion record.
+
+    Product review never calls this helper.  The synthetic request and corpus
+    bytes let authority-chain unit tests exercise exact role/path/payload
+    binding without claiming that a VM was booted or that an external review
+    occurred.  The resulting producer record remains authority-inert.
+    """
+
+    candidate_payload = verifier_candidate_v2_bytes(candidate)
+    build_payload = build_review_bundle.to_bytes()
+    corpus_payload = f"synthetic Mac corpus input:{label}".encode("utf-8")
+    corpus_archive_digest = sha256_digest(corpus_payload)
+    host = candidate.host_configuration
+    role_keys = {
+        "initial-ramdisk": "initial_ramdisk",
+        "kernel": "kernel",
+        "root-filesystem": "root_filesystem",
+        "runner": "runner",
+    }
+    host_artifacts = tuple(
+        MacOSVMQualificationHostArtifactV2(
+            role=role,
+            absolute_path=host[key]["path"],
+            content_digest=host[key]["digest"],
+        )
+        for role, key in sorted(role_keys.items())
+    )
+    fixture_root = "/proofgraph-test-fixtures/macos-vm-review"
+    request = MacHostedLinuxVMQualificationRequestV2(
+        profile_id=candidate.profile.profile_id,
+        profile_version=candidate.profile.profile_version,
+        operator_implementation_digest=fixture_digest(f"{label}-Mac-operator"),
+        expected_candidate_digest=candidate.candidate_digest,
+        candidate_path=f"{fixture_root}/candidate.json",
+        operational_corpus_input_archive_path=f"{fixture_root}/corpus.json",
+        operational_corpus_input_archive_digest=corpus_archive_digest,
+        operational_corpus_digest=operational_corpus_digest,
+        build_review_bundle_path=f"{fixture_root}/build-review.json",
+        build_review_bundle_digest=build_review_bundle.bundle_digest,
+        image_manifest_digest=candidate.image_manifest.manifest_digest,
+        host_configuration_digest=candidate.host_configuration_digest,
+        host_artifacts=host_artifacts,
+        temporary_parent=host["temporary_parent"]["path"],
+        publication_directory=f"{fixture_root}/publication",
+    ).with_digest()
+    request_payload = request.to_bytes()
+    artifacts = tuple(
+        sorted(
+            (
+                MacOSVMQualificationOutputArtifactV2(
+                    relative_path="build-review.json",
+                    role="build-review-bundle",
+                    payload_digest=sha256_digest(build_payload),
+                    size_bytes=len(build_payload),
+                ),
+                MacOSVMQualificationOutputArtifactV2(
+                    relative_path="candidate.json",
+                    role="candidate",
+                    payload_digest=sha256_digest(candidate_payload),
+                    size_bytes=len(candidate_payload),
+                ),
+                MacOSVMQualificationOutputArtifactV2(
+                    relative_path="operational-corpus-input-v2.json",
+                    role="operational-corpus-input",
+                    payload_digest=corpus_archive_digest,
+                    size_bytes=len(corpus_payload),
+                ),
+                MacOSVMQualificationOutputArtifactV2(
+                    relative_path="qualification.tar",
+                    role="qualification-archive",
+                    payload_digest=qualification_archive_digest,
+                    size_bytes=1,
+                ),
+                MacOSVMQualificationOutputArtifactV2(
+                    relative_path="request.json",
+                    role="request",
+                    payload_digest=sha256_digest(request_payload),
+                    size_bytes=len(request_payload),
+                ),
+            ),
+            key=lambda item: item.relative_path,
+        )
+    )
+    return MacHostedLinuxVMQualificationOutputManifestV2(
+        request_digest=request.request_digest,
+        candidate_digest=candidate.candidate_digest,
+        operator_implementation_digest=request.operator_implementation_digest,
+        operational_corpus_input_archive_digest=corpus_archive_digest,
+        operational_corpus_digest=operational_corpus_digest,
+        build_review_bundle_digest=build_review_bundle.bundle_digest,
+        image_manifest_digest=candidate.image_manifest.manifest_digest,
+        host_configuration_digest=candidate.host_configuration_digest,
+        qualification_archive_digest=qualification_archive_digest,
+        qualification_archive_manifest_digest=qualification_archive_manifest_digest,
+        qualification_report_digest=qualification_report_digest,
+        lifecycle_report_digest=lifecycle_report_digest,
         artifacts=artifacts,
     ).with_digest()
 
@@ -1005,7 +1124,7 @@ def make_reviewed_native_deployment_v2(
     label: str = "fixture",
     reviewed_by: str = "independent-deployment-reviewer",
     reviewed_at: str = "2025-12-31T00:00:00Z",
-) -> ReviewedVerifierDeploymentV2:
+) -> ReviewedVerifierDeploymentV3:
     try:
         operational_archive = _FIXTURE_OPERATIONAL_ARCHIVES[
             candidate.candidate_digest
@@ -1085,7 +1204,7 @@ def make_reviewed_native_deployment_v2(
         operational_corpus_digest=report.operational_corpus_digest,
         label=label,
     )
-    return ReviewedVerifierDeploymentV2(
+    return ReviewedVerifierDeploymentV3(
         candidate=candidate,
         candidate_digest=candidate.candidate_digest,
         candidate_kind="native-linux",
@@ -1135,12 +1254,12 @@ def make_reviewed_native_deployment_v2(
 
 
 def make_qualification_for_review_v2(
-    review: ReviewedVerifierDeploymentV2,
+    review: ReviewedVerifierDeploymentV3,
     *,
     qualified_by: str = "qualification-service",
     qualified_at: str = "2026-01-01T00:00:00Z",
 ) -> VerifierQualificationV2:
-    return qualify_reviewed_verifier_deployment_v2(
+    return qualify_reviewed_verifier_deployment_v3(
         review,
         qualified_by=qualified_by,
         qualified_at=qualified_at,
@@ -1235,7 +1354,7 @@ def make_reviewed_mac_deployment_v2(
     label: str = "mac-fixture",
     reviewed_by: str = "independent-mac-deployment-reviewer",
     reviewed_at: str = "2025-12-31T00:00:00Z",
-) -> tuple[ReviewedVerifierDeploymentV2, tuple[object, ...]]:
+) -> tuple[ReviewedVerifierDeploymentV3, tuple[object, ...]]:
     """Create an authority-inert Mac review for a runtime-only test image.
 
     The returned chain must be supplied through a temporary patch of
@@ -1266,6 +1385,7 @@ def make_reviewed_mac_deployment_v2(
             }
         )
     )
+    lifecycle_report_digest = fixture_digest(f"{label}-synthetic-lifecycle-report")
     report = MacHostedLinuxVMQualificationReportV2(
         profile_digest=candidate.profile.profile_digest,
         assurance_tier=candidate.profile.assurance_tier,
@@ -1317,6 +1437,7 @@ def make_reviewed_mac_deployment_v2(
             )
             for capability in BASELINE_VERIFIER_CAPABILITIES
         ),
+        lifecycle_report_digest=lifecycle_report_digest,
     ).with_digest()
     host_basis = (
         MacHostRuntimeClosureBasisEvidenceV2(
@@ -1325,6 +1446,15 @@ def make_reviewed_mac_deployment_v2(
         ),
     )
     host_evidence = (fixture_digest(f"{label}-host-runtime-review"),)
+    runner_signing_evidence = MacRunnerSigningEvidenceV2(
+        vm_runner_executable_digest=image.vm_runner_executable_digest,
+        code_signature_assessment_evidence_digest=fixture_digest(
+            f"{label}-runner-code-signature-assessment"
+        ),
+        entitlement_manifest_digest=fixture_digest(
+            f"{label}-runner-entitlement-manifest"
+        ),
+    )
     build_evidence = (fixture_digest(f"{label}-build-replay"),)
     boot_evidence = (fixture_digest(f"{label}-boot-replay"),)
     build_basis = (
@@ -1341,10 +1471,10 @@ def make_reviewed_mac_deployment_v2(
         ),
     )
     from proofgraph.verification_deployment_review_v2 import (
-        mac_vm_runtime_closure_digest_v2,
+        mac_vm_runtime_closure_digest_v3,
     )
 
-    runtime_closure = mac_vm_runtime_closure_digest_v2(
+    runtime_closure = mac_vm_runtime_closure_digest_v3(
         candidate_digest=candidate.candidate_digest,
         build_review_bundle_digest=reviewed.bundle_digest,
         image_manifest_digest=image.manifest_digest,
@@ -1357,6 +1487,7 @@ def make_reviewed_mac_deployment_v2(
         final_root_filesystem_digest=artifacts.root_filesystem_digest,
         host_runtime_closure_basis_evidence=host_basis,
         host_runtime_closure_evidence_digests=host_evidence,
+        runner_signing_evidence=runner_signing_evidence,
         build_provenance_basis_evidence=build_basis,
         independent_build_replay_evidence_digests=build_evidence,
         independent_boot_replay_evidence_digests=boot_evidence,
@@ -1366,11 +1497,25 @@ def make_reviewed_mac_deployment_v2(
         reviewer_statement="Independent Mac host, build, and boot closure review completed.",
         host_attestation_digest=None,
     )
+    qualification_archive_digest = fixture_digest(f"{label}-archive")
+    qualification_archive_manifest_digest = fixture_digest(
+        f"{label}-archive-manifest"
+    )
+    output_manifest = make_macos_vm_qualification_output_manifest_v2(
+        candidate=candidate,
+        build_review_bundle=reviewed,
+        qualification_archive_digest=qualification_archive_digest,
+        qualification_archive_manifest_digest=qualification_archive_manifest_digest,
+        qualification_report_digest=report.report_digest,
+        lifecycle_report_digest=lifecycle_report_digest,
+        operational_corpus_digest=report.operational_corpus_digest,
+        label=label,
+    )
     with mock.patch(
         "proofgraph.verification_deployment_review_v2._reviewed_mac_build_chain",
         return_value=chain,
     ):
-        review = ReviewedVerifierDeploymentV2(
+        review = ReviewedVerifierDeploymentV3(
             candidate=candidate,
             candidate_digest=candidate.candidate_digest,
             candidate_kind="mac-hosted-linux-vm",
@@ -1382,9 +1527,9 @@ def make_reviewed_mac_deployment_v2(
             deployment_configuration_digest=candidate.host_configuration_digest,
             environment_manifest_digest=image.environment_manifest_digest,
             toolchain_manifest_digest=image.toolchain_manifest_digest,
-            qualification_archive_digest=fixture_digest(f"{label}-archive"),
-            qualification_archive_manifest_digest=fixture_digest(
-                f"{label}-archive-manifest"
+            qualification_archive_digest=qualification_archive_digest,
+            qualification_archive_manifest_digest=(
+                qualification_archive_manifest_digest
             ),
             qualification_archive_kind=MAC_VM_QUALIFICATION_BUNDLE_KIND_V2,
             qualification_report=report,
@@ -1411,6 +1556,11 @@ def make_reviewed_mac_deployment_v2(
                 sorted(
                     {
                         *host_evidence,
+                        (
+                            runner_signing_evidence
+                            .code_signature_assessment_evidence_digest
+                        ),
+                        runner_signing_evidence.entitlement_manifest_digest,
                         *build_evidence,
                         *boot_evidence,
                         *(item.provenance_manifest_digest for item in build_basis),
@@ -1425,9 +1575,11 @@ def make_reviewed_mac_deployment_v2(
             reviewed_by=reviewed_by,
             reviewed_at=reviewed_at,
             reviewer_statement="Independent Mac host, build, and boot closure review completed.",
+            mac_qualification_output_manifest=output_manifest.to_dict(),
             mac_build_review_bundle=reviewed,
             mac_host_runtime_closure_basis_evidence=host_basis,
             mac_host_runtime_closure_evidence_digests=host_evidence,
+            mac_runner_signing_evidence=runner_signing_evidence,
             mac_build_provenance_basis_evidence=build_basis,
             mac_independent_build_replay_evidence_digests=build_evidence,
             mac_independent_boot_replay_evidence_digests=boot_evidence,

@@ -333,17 +333,36 @@ class VerificationQualificationArchiveV2Tests(unittest.TestCase):
 
             excessive = directory / "excessive.tar"
             excessive.write_bytes(b"x" * 65)
+            excessive.chmod(0o400)
             with mock.patch.object(
                 archive_v2,
                 "MAX_QUALIFICATION_BUNDLE_ARCHIVE_V2_BYTES",
                 64,
             ):
                 with self.assertRaisesRegex(
-                    VerificationQualificationArchiveV2Error, "size is unsafe"
+                    VerificationQualificationArchiveV2Error, "within bounds"
                 ):
                     read_qualification_bundle_archive_v2(excessive)
 
-    def test_failed_file_write_cleans_only_its_new_target(self) -> None:
+            hardlink = directory / "qualification-hardlink.tar"
+            hardlink.hardlink_to(target)
+            with self.assertRaisesRegex(
+                VerificationQualificationArchiveV2Error,
+                "one trusted-owner 0400 regular inode",
+            ):
+                read_qualification_bundle_archive_v2(target)
+            hardlink.unlink()
+
+            target.chmod(0o600)
+            with self.assertRaisesRegex(
+                VerificationQualificationArchiveV2Error,
+                "one trusted-owner 0400 regular inode",
+            ):
+                read_qualification_bundle_archive_v2(target)
+
+    def test_failed_file_write_preserves_invalid_residue_and_existing_target(
+        self,
+    ) -> None:
         archive = export_qualification_bundle_archive_v2(self.linux_bundle)
         with tempfile.TemporaryDirectory(prefix="pg-qualification-archive-") as root:
             target = Path(root) / "qualification.tar"
@@ -354,10 +373,16 @@ class VerificationQualificationArchiveV2Tests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(
                     VerificationQualificationArchiveV2Error,
-                    "could not be written",
+                    "failed before commit",
                 ):
                     write_qualification_bundle_archive_v2(target, archive)
-            self.assertFalse(target.exists())
+            self.assertTrue(target.exists())
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            with self.assertRaisesRegex(
+                VerificationQualificationArchiveV2Error,
+                "one trusted-owner 0400 regular inode",
+            ):
+                read_qualification_bundle_archive_v2(target)
 
             existing = Path(root) / "existing.tar"
             existing.write_bytes(b"owner data")
@@ -366,6 +391,21 @@ class VerificationQualificationArchiveV2Tests(unittest.TestCase):
             ):
                 write_qualification_bundle_archive_v2(existing, archive)
             self.assertEqual(existing.read_bytes(), b"owner data")
+
+    def test_file_helpers_reject_unsafe_parent(self) -> None:
+        archive = export_qualification_bundle_archive_v2(self.linux_bundle)
+        with tempfile.TemporaryDirectory(prefix="pg-qualification-archive-") as root:
+            shared_parent = Path(root) / "shared"
+            shared_parent.mkdir(mode=0o700)
+            shared_parent.chmod(0o777)
+            with self.assertRaisesRegex(
+                VerificationQualificationArchiveV2Error,
+                "not shared-writable",
+            ):
+                write_qualification_bundle_archive_v2(
+                    shared_parent / "qualification.tar",
+                    archive,
+                )
 
     def test_stable_reader_detects_descriptor_identity_drift(self) -> None:
         archive = export_qualification_bundle_archive_v2(self.linux_bundle)
@@ -380,6 +420,33 @@ class VerificationQualificationArchiveV2Tests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     VerificationQualificationArchiveV2Error,
                     "changed while being read",
+                ):
+                    read_qualification_bundle_archive_v2(target)
+
+    def test_stable_reader_detects_named_leaf_substitution_while_parsing(
+        self,
+    ) -> None:
+        archive = export_qualification_bundle_archive_v2(self.linux_bundle)
+        with tempfile.TemporaryDirectory(prefix="pg-qualification-archive-") as root:
+            target = Path(root) / "qualification.tar"
+            write_qualification_bundle_archive_v2(target, archive)
+            original_import = archive_v2._import_archive_bytes
+
+            def import_then_substitute(*arguments, **keywords):
+                imported = original_import(*arguments, **keywords)
+                target.unlink()
+                target.write_bytes(archive.archive_bytes)
+                target.chmod(0o400)
+                return imported
+
+            with mock.patch.object(
+                archive_v2,
+                "_import_archive_bytes",
+                side_effect=import_then_substitute,
+            ):
+                with self.assertRaisesRegex(
+                    VerificationQualificationArchiveV2Error,
+                    "path changed while being parsed",
                 ):
                     read_qualification_bundle_archive_v2(target)
 

@@ -44,11 +44,16 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 import threading
 from types import MappingProxyType
 from typing import Any, Final
 import weakref
 
+from ._verification_filesystem_safety_v2 import (
+    durable_sync_v2,
+    require_no_extended_darwin_acl_v2,
+)
 from .canonical import (
     CanonicalizationError,
     SCHEMA_VERSION,
@@ -789,11 +794,13 @@ def _exact_absolute_path(value: object) -> Path:
     path = value
     if (
         not path.is_absolute()
+        or path.as_posix().startswith("//")
         or path.name in {"", ".", ".."}
         or any(part in {"", ".", ".."} for part in path.parts[1:])
     ):
         raise VerificationExecutionJournalV2Error(
-            "execution-evidence journal path must be normalized, absolute, and name one file"
+            "execution-evidence journal path must be normalized, absolute, "
+            "and name one file"
         )
     try:
         encoded = os.fsencode(path)
@@ -866,7 +873,8 @@ def _require_private_parent(metadata: os.stat_result) -> None:
         or stat.S_IMODE(metadata.st_mode) != 0o700
     ):
         raise VerificationExecutionJournalV2Error(
-            "journal parent must be a current-user-owned directory with exact mode 0700"
+            "journal parent must be a current-user-owned directory with exact "
+            "mode 0700"
         )
 
 
@@ -884,10 +892,17 @@ def _open_private_parent(path_value: object) -> tuple[Path, str, int, tuple[int,
     descriptor: int | None = None
     try:
         descriptor = os.open(path.parent, flags)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="execution-evidence journal parent",
+        )
         observed = os.fstat(descriptor)
     except OSError as exc:
         if descriptor is not None:
-            os.close(descriptor)
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         raise VerificationExecutionJournalV2Error(
             "journal parent cannot be opened safely"
         ) from exc
@@ -898,7 +913,10 @@ def _open_private_parent(path_value: object) -> tuple[Path, str, int, tuple[int,
                 "journal parent identity changed while opening"
             )
     except BaseException:
-        os.close(descriptor)
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
         raise
     return path, path.name, descriptor, _parent_identity(observed)
 
@@ -909,6 +927,10 @@ def _require_parent_path_identity(
     try:
         by_path = _require_no_symlink_components(path.parent)
         by_descriptor = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="execution-evidence journal parent",
+        )
     except OSError as exc:
         raise VerificationExecutionJournalV2Error(
             "journal parent identity became unavailable"
@@ -932,11 +954,13 @@ def _require_safe_journal_file(
         or metadata.st_uid != os.geteuid()
         or metadata.st_nlink != 1
         or stat.S_IMODE(metadata.st_mode) != 0o600
-        or metadata.st_size < (0 if allow_empty else len(EXECUTION_EVIDENCE_JOURNAL_V2_MAGIC))
+        or metadata.st_size
+        < (0 if allow_empty else len(EXECUTION_EVIDENCE_JOURNAL_V2_MAGIC))
         or metadata.st_size > MAX_EXECUTION_EVIDENCE_JOURNAL_V2_BYTES
     ):
         raise VerificationExecutionJournalV2Error(
-            "journal file must be one current-user-owned 0600 regular inode within bounds"
+            "journal file must be one current-user-owned 0600 regular inode "
+            "within bounds"
         )
 
 
@@ -959,6 +983,10 @@ def _require_leaf_identity(
     by_path = _stat_leaf(parent_descriptor, name)
     try:
         by_descriptor = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="execution-evidence journal",
+        )
     except OSError as exc:
         raise VerificationExecutionJournalV2Error(
             "journal descriptor identity is unavailable"
@@ -966,7 +994,8 @@ def _require_leaf_identity(
     _require_safe_journal_file(by_path)
     _require_safe_journal_file(by_descriptor)
     if (
-        (by_path.st_dev, by_path.st_ino) != (by_descriptor.st_dev, by_descriptor.st_ino)
+        (by_path.st_dev, by_path.st_ino)
+        != (by_descriptor.st_dev, by_descriptor.st_ino)
         or (expected_size is not None and by_descriptor.st_size != expected_size)
     ):
         raise VerificationExecutionJournalV2Error(
@@ -996,6 +1025,19 @@ def _unlock(descriptor: int) -> None:
         pass
 
 
+def _close_journal_descriptors(*descriptors: int | None) -> BaseException | None:
+    first: BaseException | None = None
+    for descriptor in descriptors:
+        if descriptor is None:
+            continue
+        try:
+            os.close(descriptor)
+        except BaseException as exc:
+            if first is None:
+                first = exc
+    return first
+
+
 def _open_existing_journal(
     path_value: object, *, writable: bool
 ) -> tuple[Path, str, int, tuple[int, ...], int]:
@@ -1023,8 +1065,7 @@ def _open_existing_journal(
     except BaseException:
         if descriptor is not None:
             _unlock(descriptor)
-            os.close(descriptor)
-        os.close(parent_descriptor)
+        _close_journal_descriptors(descriptor, parent_descriptor)
         raise
     return path, name, parent_descriptor, parent_identity, descriptor
 
@@ -1453,21 +1494,6 @@ def _new_header(path: Path, key: bytes) -> ExecutionEvidenceJournalHeaderV2:
     )
 
 
-def _unlink_created_journal(
-    parent_descriptor: int, name: str, created_identity: tuple[int, int]
-) -> None:
-    try:
-        observed = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        if (
-            stat.S_ISREG(observed.st_mode)
-            and (observed.st_dev, observed.st_ino) == created_identity
-        ):
-            os.unlink(name, dir_fd=parent_descriptor)
-            os.fsync(parent_descriptor)
-    except OSError:
-        pass
-
-
 def create_execution_evidence_journal_v2(
     path: Path,
     *,
@@ -1484,9 +1510,11 @@ def create_execution_evidence_journal_v2(
     key = _authentication_key(authentication_key)
     selected, name, parent_descriptor, parent_identity = _open_private_parent(path)
     descriptor: int | None = None
-    created_identity: tuple[int, int] | None = None
     checkpoint: ExecutionEvidenceJournalCheckpointV2 | None = None
+    target_created = False
+    journal_bytes_synchronized = False
     completed = False
+    primary: BaseException | None = None
     try:
         flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -1496,15 +1524,19 @@ def create_execution_evidence_journal_v2(
             raise VerificationExecutionJournalV2Error(
                 "journal target already exists"
             ) from exc
+        target_created = True
         _lock(descriptor, exclusive=True)
         os.fchmod(descriptor, 0o600)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="execution-evidence journal",
+        )
         initial = os.fstat(descriptor)
         _require_safe_journal_file(initial, allow_empty=True)
         if initial.st_size != 0:
             raise VerificationExecutionJournalV2Error(
                 "new journal target was not empty"
             )
-        created_identity = (initial.st_dev, initial.st_ino)
         header = _new_header(selected, key)
         journal_bytes = (
             EXECUTION_EVIDENCE_JOURNAL_V2_MAGIC
@@ -1516,7 +1548,8 @@ def create_execution_evidence_journal_v2(
                 "initial journal exceeds its hard byte boundary"
             )
         _write_all(descriptor, journal_bytes)
-        os.fsync(descriptor)
+        durable_sync_v2(descriptor)
+        journal_bytes_synchronized = True
         checkpoint = _checkpoint_from_values(
             key=key,
             journal_id=header.journal_id,
@@ -1532,7 +1565,7 @@ def create_execution_evidence_journal_v2(
             expected_size=len(journal_bytes),
         )
         _require_parent_path_identity(selected, parent_descriptor, parent_identity)
-        os.fsync(parent_descriptor)
+        durable_sync_v2(parent_descriptor)
         _verify_open_journal(
             descriptor,
             path=selected,
@@ -1540,25 +1573,46 @@ def create_execution_evidence_journal_v2(
             checkpoint=checkpoint,
         )
         completed = True
-    except VerificationExecutionJournalV2Error:
-        raise
-    except OSError as exc:
-        raise VerificationExecutionJournalV2Error(
-            "journal could not be initialized durably"
-        ) from exc
-    finally:
-        if descriptor is not None:
-            _unlock(descriptor)
-            try:
-                os.close(descriptor)
-            except OSError:
-                completed = False
-        if not completed and created_identity is not None:
-            _unlink_created_journal(parent_descriptor, name, created_identity)
+    except BaseException as exc:
+        primary = exc
+
+    close_error: BaseException | None = None
+    if descriptor is not None:
+        _unlock(descriptor)
         try:
-            os.close(parent_descriptor)
-        except OSError:
-            completed = False
+            os.close(descriptor)
+        except BaseException as exc:
+            close_error = exc
+    try:
+        os.close(parent_descriptor)
+    except BaseException as exc:
+        if close_error is None:
+            close_error = exc
+
+    if primary is not None:
+        if target_created:
+            state = (
+                "outcome is ambiguous"
+                if journal_bytes_synchronized
+                else "failed before durable completion"
+            )
+            raise VerificationExecutionJournalV2Error(
+                f"journal initialization {state}; the reserved target was "
+                "preserved and requires independent inspection"
+            ) from primary
+        if isinstance(primary, VerificationExecutionJournalV2Error):
+            raise primary
+        if isinstance(primary, OSError):
+            raise VerificationExecutionJournalV2Error(
+                "journal could not be initialized durably"
+            ) from primary
+        raise primary
+    if close_error is not None:
+        raise VerificationExecutionJournalV2Error(
+            "journal initialization completed but its descriptor-close outcome "
+            "is ambiguous; the reserved target was preserved and requires "
+            "independent inspection"
+        ) from close_error
     if not completed or checkpoint is None:
         raise VerificationExecutionJournalV2Error(
             "journal initialization did not close its filesystem boundary safely"
@@ -1742,7 +1796,7 @@ def append_execution_evidence_archive_to_journal_v2(
             ) from exc
         _write_all(descriptor, entry_bytes)
         try:
-            os.fsync(descriptor)
+            durable_sync_v2(descriptor)
         except OSError as exc:
             raise VerificationExecutionJournalV2Error(
                 "journal append could not be synchronized"
@@ -1763,7 +1817,7 @@ def append_execution_evidence_archive_to_journal_v2(
         )
         _require_parent_path_identity(selected, parent_descriptor, parent_identity)
         try:
-            os.fsync(parent_descriptor)
+            durable_sync_v2(parent_descriptor)
         except OSError as exc:
             raise VerificationExecutionJournalV2Error(
                 "journal parent update could not be synchronized"
@@ -1790,8 +1844,12 @@ def append_execution_evidence_archive_to_journal_v2(
         ) from exc
     finally:
         _unlock(descriptor)
-        os.close(descriptor)
-        os.close(parent_descriptor)
+        close_error = _close_journal_descriptors(descriptor, parent_descriptor)
+        if close_error is not None and sys.exception() is None:
+            raise VerificationExecutionJournalV2Error(
+                "journal append completed but descriptor cleanup failed; its "
+                "durable outcome requires forward recovery"
+            ) from close_error
 
 
 _TRUSTED_STATE_FACTORY_TOKEN = object()
@@ -2072,8 +2130,11 @@ def verify_execution_evidence_journal_v2(
         ) from exc
     finally:
         _unlock(descriptor)
-        os.close(descriptor)
-        os.close(parent_descriptor)
+        close_error = _close_journal_descriptors(descriptor, parent_descriptor)
+        if close_error is not None and sys.exception() is None:
+            raise VerificationExecutionJournalV2Error(
+                "journal verification descriptor cleanup failed"
+            ) from close_error
 
 
 def recover_execution_evidence_journal_v2(
@@ -2124,8 +2185,8 @@ def recover_execution_evidence_journal_v2(
         )
         _require_parent_path_identity(selected, parent_descriptor, parent_identity)
         try:
-            os.fsync(descriptor)
-            os.fsync(parent_descriptor)
+            durable_sync_v2(descriptor)
+            durable_sync_v2(parent_descriptor)
         except OSError as exc:
             raise VerificationExecutionJournalV2Error(
                 "recovered journal tail could not be synchronized"
@@ -2169,8 +2230,12 @@ def recover_execution_evidence_journal_v2(
         ) from exc
     finally:
         _unlock(descriptor)
-        os.close(descriptor)
-        os.close(parent_descriptor)
+        close_error = _close_journal_descriptors(descriptor, parent_descriptor)
+        if close_error is not None and sys.exception() is None:
+            raise VerificationExecutionJournalV2Error(
+                "journal recovery completed but descriptor cleanup failed; its "
+                "durable outcome requires independent verification"
+            ) from close_error
 
 
 __all__ = [

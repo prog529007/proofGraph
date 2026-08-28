@@ -49,7 +49,7 @@ from .verification_authority_state_v2 import (
 )
 
 if TYPE_CHECKING:
-    from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV2
+    from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV3
 
 
 VERIFIER_PROFILE_V2_RECORD_TYPE = "proofgraph.verifier-profile/2"
@@ -608,7 +608,7 @@ class ActiveVerifierV2:
     """Factory-sealed context proving an exact verifier chain was resolved."""
 
     profile: VerifierProfileV2
-    deployment_review: ReviewedVerifierDeploymentV2
+    deployment_review: ReviewedVerifierDeploymentV3
     qualification: VerifierQualificationV2
     approval: VerifierApprovalV2
     activation: VerifierActivationV2
@@ -620,7 +620,7 @@ class ActiveVerifierV2:
         *,
         _factory_token: object,
         profile: VerifierProfileV2,
-        deployment_review: ReviewedVerifierDeploymentV2,
+        deployment_review: ReviewedVerifierDeploymentV3,
         qualification: VerifierQualificationV2,
         approval: VerifierApprovalV2,
         activation: VerifierActivationV2,
@@ -692,7 +692,7 @@ class _ActiveVerifierIdentitySeal:
 
     reference: weakref.ReferenceType[ActiveVerifierV2]
     profile: VerifierProfileV2
-    deployment_review: ReviewedVerifierDeploymentV2
+    deployment_review: ReviewedVerifierDeploymentV3
     qualification: VerifierQualificationV2
     approval: VerifierApprovalV2
     activation: VerifierActivationV2
@@ -1011,7 +1011,7 @@ class VerifierAuthorityResolverV2:
         self,
         *,
         profiles: Iterable[VerifierProfileV2],
-        deployment_reviews: Iterable[ReviewedVerifierDeploymentV2],
+        deployment_reviews: Iterable[ReviewedVerifierDeploymentV3],
         qualifications: Iterable[VerifierQualificationV2],
         approvals: Iterable[VerifierApprovalV2],
         activations: Iterable[VerifierActivationV2],
@@ -1020,14 +1020,14 @@ class VerifierAuthorityResolverV2:
     ) -> None:
         # Local import avoids a module cycle: reviewed deployments use the
         # authority enums and construct the qualification record defined here.
-        from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV2
+        from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV3
 
         self._profiles = _index_records(
             profiles, VerifierProfileV2, "profile_digest"
         )
         self._deployment_reviews = _index_records(
             deployment_reviews,
-            ReviewedVerifierDeploymentV2,
+            ReviewedVerifierDeploymentV3,
             "deployment_review_digest",
         )
         self._qualifications = _index_records(

@@ -55,6 +55,15 @@ does not authenticate that identity. Its manifest records
 producer assertions and the operator's defined implementation source-set
 digest; neither is a host attestation or an authority decision.
 
+The corresponding Mac-hosted Linux VM producer and reviewer flow is described
+in
+[`MACOS_VM_V2_QUALIFICATION_OPERATOR.md`](MACOS_VM_V2_QUALIFICATION_OPERATOR.md).
+It retains the exact candidate, corpus input, build-review bundle, live VM
+qualification archive, and manifest-last completion record. The independent
+deployment review stores that exact manifest inside
+`ReviewedVerifierDeploymentV3`; it is not a detachable wrapper that later
+authority records could discard.
+
 Archive import does more than recheck hashes: it reconstructs the fixed suite
 and replays retained requests, aliases, nonces, resource limits, input/output
 trees, exact channel outcomes, and structural observations. Deployment review
@@ -76,11 +85,16 @@ authority-inert.
 
 `verification_deployment_review_v2` now provides the bounded canonical
 reviewed-deployment record and its exclusive persistence APIs. A separate
-reviewer uses it to bind the exact candidate, qualification archive, runtime
-closure evidence, and reviewer conclusion. The named qualification issuer can
-then issue the corresponding `VerifierQualificationV2`; this still creates no
-approval or activation. `verification_authority_ingestion_v2` provides bounded canonical
-persistence and loading for the five authority-record types. Its resolver
+reviewer uses it to bind the exact candidate, qualification archive,
+platform-specific completion manifest, runtime closure evidence, and reviewer
+conclusion. The named qualification issuer can then issue the corresponding
+`VerifierQualificationV2`; this still creates no approval or activation.
+`verification_authority_ingestion_v2` provides bounded canonical persistence
+and loading for the five authority-record types. Its writer freezes and exactly
+reads a final-name mode-`0600` inode reserved with `O_EXCL`, closes write access,
+and uses the same one-way mode-`0400` commit gate. It never deletes a name on
+failure: incomplete mode-`0600` residues are rejected, while post-gate errors
+are preserved and require independent replay. Its resolver
 assembly API requires an exact process-sealed
 `TrustedVerifierAuthorityStateStoreV2` and never derives trust from loaded
 files or caller-provided naked digest sets.
@@ -93,6 +107,24 @@ it with coordinator-only key material, verify the matching snapshot bytes, and
 then create the process store. File presence, a self-digest, successful parsing,
 or a checkpoint copied from the same rollbackable directory is not that trust
 decision.
+
+## Execution-journal custody
+
+Place each execution-evidence journal under an exact current-user-owned
+mode-`0700` directory and retain its returned authenticated checkpoint in a
+rollback-independent store before treating the journal as trusted state. On
+Darwin, both the parent and journal must be free of extended ACLs. Journal
+creation, append, and forward recovery synchronize the file and parent with
+`fsync` and, on Darwin, `F_FULLFSYNC`.
+
+Once creation reserves its final mode-`0600` pathname, failure never removes
+that inode. A failure before durable initialization leaves an untrusted
+incomplete residue; failure after the journal bytes synchronize is ambiguous.
+Retain and independently inspect that residue, never delete or reuse the name
+as an apparently fresh attempt, and create a new journal at a fresh path. For
+an ambiguous append or recovery, use the independently retained prior
+checkpoint and the explicit forward-recovery path; successful parsing alone
+does not establish the newest trusted state.
 
 ## Native Linux sequence
 
@@ -127,7 +159,21 @@ contract.
 1. Complete the two-phase guest-image observation/final-build process and
    independently review the image-build evidence. The final image manifest and
    bootstrap must bind one another's exact environment/toolchain identities.
-2. Construct `MacOSLinuxVerifierVMHostAdapter` from the final Swift runner,
+2. Provision a dedicated non-root verifier OS account with matching
+   real/effective UIDs and no unrelated same-UID process, run the operator
+   single-threaded, and provide an
+   extended-ACL-free private APFS temporary parent. The adapter installs an
+   inherited hard `RLIMIT_NPROC=0` before runner `exec`. That boundary does not
+   contain the launchd-managed Virtualization.framework XPC service, so cleanup
+   also requires the exact success status emitted after VM stop acknowledgment,
+   VM-reference release, scratch removal, and response publication. An
+   indeterminate/forced launch, nonzero or invalid result, or failure to
+   establish process-group absence preserves workspace residue and fails.
+   Never delete or reuse that residue until an operator independently proves
+   both complete runner-process absence and release by the VZ XPC service, or
+   safely quiesces/reboots the dedicated host; subsequent runs must use fresh
+   workspaces.
+   Construct `MacOSLinuxVerifierVMHostAdapter` from the final Swift runner,
    kernel, initial ramdisk, read-only root filesystem, and private temporary
    parent on the intended Mac.
 3. Call `compose_mac_hosted_linux_vm_verifier_candidate_v2` with the exact
@@ -136,38 +182,51 @@ contract.
    image manifest. Composition performs no VM boot; retain the build-review
    package separately because it can be substantially larger than the
    candidate lock.
-4. Independently inspect the candidate and image-build evidence.
-5. Call `run_and_export_mac_hosted_linux_vm_qualification_evidence_v2`. This is
-   the first step in this sequence that boots the VM; it runs a fresh VM for
-   every qualification probe and writes only retained evidence. The exact live
-   adapter automatically derives the baseline lifecycle bundle from the
+4. Independently inspect the candidate and image-build evidence, then follow
+   [`MACOS_VM_V2_QUALIFICATION_OPERATOR.md`](MACOS_VM_V2_QUALIFICATION_OPERATOR.md)
+   to create and preflight one exact run request.
+5. Run the installed Mac VM qualification operator. This is the first step in
+   this sequence that boots the VM; it runs a fresh VM for every qualification
+   probe. The exact live adapter derives the baseline lifecycle bundle from the
    successful semantic probe, ordinary nonzero verifier-process probe, and
-   target wall-timeout probe. The process-failure case is not validator-level
-   semantic accepted-false evidence. The archive retains each exact request/response,
+   target wall-timeout probe. The archive retains each exact request/response,
    case record, and lifecycle report, not only their digests. Patched adapters
    and synthetic fixtures cannot set the live lifecycle fields.
-6. Transfer the candidate, image-build evidence, and qualification archive for
-   independent review.
+6. Transfer the exact six-member manifest-last publication into an independent
+   reviewer-controlled evidence store, then run `verify-output` against that
+   copy and inspect it with the external Darwin closure, signing,
+   build-provenance, and custody evidence. Host attestation and a second
+   independent boot replay are optional baseline inputs; high assurance
+   requires both of them plus independent reproducible-build replay evidence.
+7. Have the independent reviewer author one private canonical review-input
+   record and run the separate deployment-review command against the reviewer
+   copy. The resulting
+   `ReviewedVerifierDeploymentV3` must retain the exact Mac completion manifest
+   and remains authority-inert.
 
-Before the Mac candidate can become a `ReviewedVerifierDeploymentV2`, the
+Before the Mac candidate can become a `ReviewedVerifierDeploymentV3`, the
 reviewer must also retain the concrete evidence named by
 `MacHostRuntimeClosureBasisEvidenceV2` and
-`MacBuildProvenanceBasisEvidenceV2`. The first covers the exact Darwin
-dependencies loaded before VM control (the coordinator Python/runtime plus the
+`MacBuildProvenanceBasisEvidenceV2`, plus one
+`MacRunnerSigningEvidenceV2`. The first covers the exact Darwin dependencies
+loaded before VM control (the coordinator Python/runtime plus the
 Swift/Foundation/Virtualization runner closure); the second covers the exact
 guest kernel, initramfs, root image, compiler/packager, and build recipe supply
-chain. These records bind evidence digests and a reviewer conclusion—they do
-not discover that closure or make a caller-supplied digest true. The evidence
-artifacts must be produced, retained, and reviewed outside this schema before
-passing `complete-for-baseline`.
+chain. The signing record binds the exact runner executable to distinct
+external code-signature-assessment and entitlement-manifest evidence. These
+records bind evidence digests and a reviewer conclusion—they do not discover
+that closure or make a caller-supplied digest true. The evidence artifacts
+must be produced, retained, and reviewed outside this schema before passing
+`complete-for-baseline`.
 
 The baseline does not require mutating a healthy production image to force
 startup, connection, guest-crash, or response-corruption failures. Keep those
 as portable runner regressions or run them with a separately reviewed fault
-image/helper for optional high assurance. A second independent boot replay,
-sleep/wake, update/rollback, and power-loss exercises are likewise optional
-high assurance. Do not represent any of these as live merely from caller
-booleans or a synthetic test transcript.
+image/helper for optional high assurance. Every high-assurance review does
+require host attestation, independent reproducible-build replay evidence, and
+a second independent boot replay; sleep/wake, update/rollback, and power-loss
+exercises remain optional strengthening. Do not represent any of these as live
+merely from caller booleans or a synthetic test transcript.
 
 ## Concrete critical-closure readiness gap
 
@@ -191,19 +250,24 @@ critical_closure_completeness_proven: false
 critical_closure_review_required: true
 ```
 
-The current repository has a private `strace` liveness helper in
-`tests/_linux_runtime_trace_support.py`; it uses bounded full pathname capture,
-observes `open`, `openat`, and `openat2`, and fails on truncated, unparseable,
-or unresolved successful paths. It is useful discovery input but is not an
-operator contract and is not authority evidence. Before calling a deployment
-production-ready, the project should adopt one of the following reviewed
-procedures, and the independent qualification review must cover the actual
-constrained semantics/corpora:
+The repository now provides the canonical, installed discovery workflow in
+[`NATIVE_LINUX_V2_RUNTIME_CLOSURE_TRACE_EVIDENCE.md`](NATIVE_LINUX_V2_RUNTIME_CLOSURE_TRACE_EVIDENCE.md).
+It retains bounded raw `strace -ff -yy` bootstrap and target streams, validates
+the descriptor-clean target handoff, derives successful, failed, and unresolved
+observations only from that boundary onward, and retains post-trace file
+identities. Its schema permanently records
+`closure_completeness: not-established`, rejects use as a closure basis, and
+has no authority effect. The Linux live lanes retain this third artifact next
+to the candidate and qualification archive. Trace launch uncertainty preserves
+the private trace directory: do not delete or reuse it until complete
+tracer/tracee absence and release of its directory capability are independently
+proven, or the capture host is safely quiesced/rebooted; retry with a fresh
+trace directory. Before calling a deployment production-ready, the independent
+review must still use one of these closed bases and cover the actual constrained
+semantics/corpora:
 
-- promote a bounded, content-addressed trace/discovery format that covers the
-  fixed qualification corpus and every operational checker corpus, retains
-  unresolved trace observations, and remains explicitly incomplete until
-  reviewed; or
+- derive and review a package/build dependency closure, using the canonical
+  trace only to locate omissions; or
 - build a closed, declarative runtime filesystem whose complete inventory is
   mechanically derived from the image/build graph rather than runtime
   observation.
@@ -225,7 +289,7 @@ the deployment reviewer and the named qualification issuer:
 1. review the declared critical closure, constrained corpus coverage, and the
    exact candidate/profile;
 2. review the retained semantic/adversarial qualification evidence;
-3. persist a canonical `ReviewedVerifierDeploymentV2`, then issue the
+3. persist a canonical `ReviewedVerifierDeploymentV3`, then issue the
    transitively bound `VerifierQualificationV2` with its actual qualification
    issuer identity;
 4. issue a separate scope- and time-bounded `VerifierApprovalV2`;

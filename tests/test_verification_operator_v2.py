@@ -17,7 +17,7 @@ from proofgraph.verification_authority_ingestion_v2 import (
     write_verifier_authority_record_v2,
 )
 from proofgraph.verification_deployment_review_v2 import (
-    write_reviewed_verifier_deployment_v2,
+    write_reviewed_verifier_deployment_v3,
 )
 from tests.verification_deployment_review_v2_fixtures import (
     fixture_digest,
@@ -55,7 +55,7 @@ class VerificationOperatorV2Tests(unittest.TestCase):
         repository = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temporary:
             target = (Path(temporary) / "reviewed-deployment.json").absolute()
-            write_reviewed_verifier_deployment_v2(target, review)
+            write_reviewed_verifier_deployment_v3(target, review)
             completed = subprocess.run(
                 (
                     sys.executable,
@@ -76,7 +76,7 @@ class VerificationOperatorV2Tests(unittest.TestCase):
         summary = json.loads(completed.stdout.decode("utf-8"))
         self.assertEqual(
             summary["artifact"],
-            "proofgraph.reviewed-verifier-deployment-inspection/2",
+            "proofgraph.reviewed-verifier-deployment-inspection/3",
         )
         self.assertEqual(
             summary["deployment_review_digest"], review.deployment_review_digest
@@ -88,6 +88,7 @@ class VerificationOperatorV2Tests(unittest.TestCase):
             summary["native_qualification_output_manifest_digest"],
             review.native_qualification_output_manifest["output_manifest_digest"],
         )
+        self.assertIsNone(summary["mac_qualification_output_manifest_digest"])
         self.assertEqual(summary["authority_effect"], "none")
         self.assertFalse(summary["qualification_created"])
         self.assertFalse(summary["approval_created"])

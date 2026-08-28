@@ -201,9 +201,11 @@ The cached observer snapshot and complete 63-event exact-16 feed are byte-for-
 byte identical to the base implementation on the same retained ledger, while
 fresh returned objects cannot mutate cache-owned state.
 
-## Verification state
+## Historical performance-pass verification snapshot
 
-Focused research, observer/UI, campaign/journal, optional-import, Codex event,
+The counts below record the original performance-pass environment and are not
+the current verifier-hardening branch test status. Focused research,
+observer/UI, campaign/journal, optional-import, Codex event,
 Ramsey differential, and complete cubic adapter state-machine suites pass.  A
 repository-wide run with disposable NumPy/SciPy dependencies executed 1,569
 tests: 1,200 passed, 103 skipped, 94 failed, and 172 errored.  All ten tests
@@ -229,10 +231,10 @@ not be hidden by relocking approved packages.
    the historical locked reference; the additive Linux V2 executor, authority
    runtime, evidence generations, and closure successor now provide the
    isolated path to qualify. Native Darwin remains a Seatbelt differential
-   shadow. The first production-Mac candidate is the separately bound
-   Mac-hosted Linux verifier VM, with exact image/toolchain identities and the
-   same adversarial and resource-budget gates. “Appliance” is not a ProofGraph
-   role or authority term.
+   shadow. The intended first production-Mac candidate would be a separately
+   qualified and bound Mac-hosted Linux verifier VM, with exact
+   image/toolchain identities and the same adversarial and resource-budget
+   gates. “Appliance” is not a ProofGraph role or authority term.
 4. Version action-wave identities before parallelizing independent exploration
    or Lean leaves.  Keep the skeptic, final audit, and independent Lean replay
    as quality barriers.

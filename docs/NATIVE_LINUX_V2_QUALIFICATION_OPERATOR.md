@@ -34,6 +34,14 @@ and the six-file operator publication does not copy that external evidence.
 Custody and reviewer authentication therefore remain separate operational
 requirements.
 
+The separate
+[`NATIVE_LINUX_V2_RUNTIME_CLOSURE_TRACE_EVIDENCE.md`](NATIVE_LINUX_V2_RUNTIME_CLOSURE_TRACE_EVIDENCE.md)
+workflow can produce bounded, content-addressed `strace` discovery evidence
+for that investigation. It permanently records that completeness is not
+established and is unrepresentable as an accepted closure basis. A reviewer
+may use it to find omissions, but must still retain a declarative image or
+package-dependency closure before authoring the pre-control review used here.
+
 `write_native_runtime_closure_review_v2` can exclusively persist an
 already-created review record as a private mode-`0400` file. It does not call
 the review constructor or make the external conclusion it stores.
@@ -46,8 +54,11 @@ review, discover a closure, select a corpus, or make a reviewer conclusion.
 ## Commands
 
 Use the exact installed ProofGraph package with isolated Python startup and
-provide normalized absolute paths. The package also installs the equivalent
-`proofgraph-native-linux-qualification-v2` console command.
+provide normalized absolute paths. The package also installs a convenient
+`proofgraph-native-linux-qualification-v2` console command for development and
+inspection. A generated console wrapper does not supply Python `-I`; it is not
+equivalent to the production invocation below and is not the qualification
+startup boundary.
 
 ```console
 python3.14 -I -m proofgraph.verification_native_linux_operator_cli_v2 \
@@ -78,7 +89,7 @@ python3.14 -I \
 ```
 
 The installed reviewer command is
-`proofgraph-native-linux-deployment-review-v2`. It is deliberately separate
+`proofgraph-native-linux-deployment-review-v3`. It is deliberately separate
 from `proofgraph-native-linux-qualification-v2`: the evidence producer cannot
 make or default the external reviewer's conclusion, identity, time, or
 statement.
@@ -152,7 +163,7 @@ can authorize claim upgrades.
 
 `verification_native_linux_deployment_review_v2` is the reviewer-side bridge
 from one completed six-member publication to
-`ReviewedVerifierDeploymentV2`. It replays the exact publication before and
+`ReviewedVerifierDeploymentV3`. It replays the exact publication before and
 after independently acquiring every member, strictly reimports the retained
 corpus and qualification archive, checks every available candidate, report,
 closure, corpus, root, role, digest, size, and mode binding, and replays the
@@ -162,7 +173,7 @@ only the candidate and qualification-archive identities. That preserves the
 producer-request, implementation, input-custody, execution-root, and completion
 identities and assertions under the deployment-review digest.
 
-The API returns only `ReviewedVerifierDeploymentV2`. It does not issue a
+The API returns only `ReviewedVerifierDeploymentV3`. It does not issue a
 `VerifierQualificationV2`, approval, activation, authority state, claim-status
 change, or journal entry. The public acquisition snapshot is likewise
 explicitly authority-inert and is not accepted as review input; callers must
@@ -172,28 +183,32 @@ The CLI exclusively creates one mode-`0400` review file. Its resolved output
 path must be disjoint from the publication in both directions, its parent must
 be a current-user-owned mode-`0700` directory, and one pinned parent directory
 descriptor is held and rechecked throughout review and publication. The writer
-first freezes, fsyncs, and exactly reads back an unpredictable private staging
-file; closes its writable descriptor; reopens it read-only; then publishes the
-final name with an atomic no-overwrite link. It removes the staging name,
-fsyncs the parent, and revalidates exact bytes, mode, identity, and final link
-count `1`. Failure retracts only the inode it created through an independent
-rollback descriptor. In particular, a review can never be written into the
-six-member publication and corrupt its exact inventory.
+reserves the final name with `O_EXCL` at mode `0600`, writes and durably syncs
+the complete bytes, performs repeated descriptor-bound readback, and closes
+the writable descriptor. All acceptance-critical input, source-set, inventory,
+and parent checks run again before `fchmod` changes the same pinned inode to
+mode `0400`; that one-way mode transition is the logical commit. The writer
+then syncs and revalidates the file and parent. On Darwin, the shared primitive
+also rejects extended ACLs and requires `F_FULLFSYNC` after `fsync`.
 
-The review-output filesystem must provide reliable same-directory hard links
-and durable file/directory `fsync` semantics (for example, ext4 or APFS).
-FAT/exFAT and network filesystems without those guarantees are unsupported. If
-a same-user process substitutes a staging or final name during rollback, the
-writer preserves the foreign inode and reports that safe retraction was
-impossible; the directory must then be treated as compromised.
+No failure path deletes a pathname. A precommit failure preserves an
+unreadable-by-contract mode-`0600` residue; a failure at or after the commit
+gate preserves a potentially valid mode-`0400` record and reports an ambiguous
+outcome that must be independently reopened. Official readers accept only an
+exact current-user-owned, single-link mode-`0400` file. Never retry at the same
+name: retain the residue and use a fresh private output path. The filesystem
+must provide exclusive create plus durable file and directory sync semantics
+(for example, ext4 or APFS); unsupported network/FAT-style stores are not a
+production evidence boundary.
 
 ### Experimental identity rotation
 
-Requiring the complete output manifest in native
-`ReviewedVerifierDeploymentV2` intentionally rotates new native deployment
-review digests. Pre-change experimental native review records that omit it are
-not accepted by the new schema and must not be relocked as historical
-authority. No production authority evidence existed under those identities.
+Requiring the complete output manifest, distinct Mac host-attestation evidence,
+and the corrected Mac runtime-closure identity in
+`ReviewedVerifierDeploymentV3` intentionally rotates new deployment-review
+digests. Experimental `/2` reviewed-deployment and Mac closure records are
+retired and are not accepted or reinterpreted by the `/3` parser. No production
+authority evidence existed under those identities.
 
 `verification_deployment_review_v2.py` is also a member of the qualification
 operator's defined implementation source set. Consequently this schema change

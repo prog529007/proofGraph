@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import tempfile
@@ -45,6 +46,12 @@ from proofgraph.verification_operational_qualification_v2 import (
     OperationalQualificationInputV2,
     OperationalSemanticOutcomeV2,
     review_operational_qualification_corpus_v2,
+)
+from proofgraph.verification_native_linux_runtime_closure_v2 import (
+    capture_native_linux_runtime_closure_trace_evidence_v2,
+    read_native_linux_runtime_closure_trace_evidence_v2,
+    recheck_native_linux_runtime_closure_trace_evidence_v2,
+    write_native_linux_runtime_closure_trace_evidence_v2,
 )
 from proofgraph.verification_qualification_archive_v2 import (
     import_linux_qualification_bundle_archive_v2,
@@ -545,9 +552,88 @@ class LiveLinuxQualificationV2Tests(unittest.TestCase):
             output = retained_output if retained_output is not None else root
             candidate_path = output / "native-linux-verifier-candidate-v2.json"
             archive_path = output / "native-linux-qualification-input-v2.tar"
+            trace_evidence_path = (
+                output / "native-linux-runtime-closure-trace-evidence-v2.json"
+            )
             write_verifier_candidate_v2(candidate_path, candidate)
             retained_candidate = read_verifier_candidate_v2(candidate_path)
             self.assertEqual(retained_candidate, candidate)
+
+            # Retain the new canonical discovery record while the exact live
+            # candidate and executable still exist.  This remains sampled
+            # trace evidence: it is never passed to the declarative closure,
+            # deployment-review, qualification, or authority constructors.
+            tracer_name = shutil.which("strace")
+            self.assertIsNotNone(tracer_name, "live qualification requires strace")
+            # This root deliberately does not belong to the auto-cleaned test
+            # tree.  If Popen is interrupted before returning a tracer PID,
+            # producer-preserved residue must survive test-stack unwinding.
+            trace_scratch = Path(
+                tempfile.mkdtemp(prefix="proofgraph-live-linux-v2-trace-")
+            ).resolve(strict=True)
+            os.chmod(trace_scratch, 0o700)
+            trace_evidence = capture_native_linux_runtime_closure_trace_evidence_v2(
+                candidate=retained_candidate,
+                tracer_path=Path(tracer_name).resolve(strict=True),
+                command=(
+                    executable.as_posix(),
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-c",
+                    _RUNTIME_IMPORT_PROBE,
+                ),
+                trace_cwd=root,
+                scratch_root=trace_scratch,
+                timeout_seconds=60,
+            )
+            # A successful producer call has already proven process-group
+            # absence and removed its unpredictable child directory.  Only
+            # that state authorizes removal of this now-empty harness root.
+            trace_scratch.rmdir()
+            self.assertTrue(trace_evidence.trace_execution_succeeded)
+            self.assertTrue(trace_evidence.trace_only_evidence)
+            self.assertEqual(
+                trace_evidence.trace_capture_profile,
+                "proofgraph-descriptor-clean-handoff/2",
+            )
+            self.assertIsNotNone(trace_evidence.launcher_file)
+            self.assertIsNotNone(trace_evidence.launcher_descriptor)
+            self.assertIsNotNone(trace_evidence.target_handoff_stream_id)
+            self.assertIsNotNone(trace_evidence.target_handoff_line_number)
+            assert trace_evidence.launcher_file is not None
+            self.assertEqual(
+                trace_evidence.launcher_file.absolute_path,
+                candidate.deployment_configuration.configuration[
+                    "launcher_python"
+                ]["path"],
+            )
+            self.assertEqual(trace_evidence.closure_completeness, "not-established")
+            self.assertFalse(
+                trace_evidence.accepted_as_native_runtime_closure_basis
+            )
+            self.assertEqual(trace_evidence.authority_effect, "none")
+            self.assertFalse(trace_evidence.independent_review_created)
+            self.assertFalse(trace_evidence.qualification_created)
+            self.assertFalse(trace_evidence.deployment_review_created)
+            self.assertFalse(trace_evidence.approval_created)
+            self.assertFalse(trace_evidence.activation_created)
+            write_native_linux_runtime_closure_trace_evidence_v2(
+                trace_evidence_path,
+                trace_evidence,
+            )
+            retained_trace_evidence = (
+                read_native_linux_runtime_closure_trace_evidence_v2(
+                    trace_evidence_path
+                )
+            )
+            self.assertEqual(retained_trace_evidence, trace_evidence)
+            self.assertIs(
+                recheck_native_linux_runtime_closure_trace_evidence_v2(
+                    retained_trace_evidence
+                ),
+                retained_trace_evidence,
+            )
 
             # Omitting executor forces reconstruction from the exact persisted
             # deployment configuration before any live case or probe runs.
@@ -560,6 +646,10 @@ class LiveLinuxQualificationV2Tests(unittest.TestCase):
             )
             self.assertEqual(stat.S_IMODE(candidate_path.stat().st_mode), 0o400)
             self.assertEqual(stat.S_IMODE(archive_path.stat().st_mode), 0o400)
+            self.assertEqual(
+                stat.S_IMODE(trace_evidence_path.stat().st_mode),
+                0o400,
+            )
             self.assertEqual(archive_path.read_bytes(), archive.archive_bytes)
             self.assertEqual(
                 sha256_digest(archive.archive_bytes), archive.archive_digest
@@ -598,7 +688,11 @@ class LiveLinuxQualificationV2Tests(unittest.TestCase):
             if retained_output is not None:
                 self.assertEqual(
                     {item.name for item in retained_output.iterdir()},
-                    {candidate_path.name, archive_path.name},
+                    {
+                        candidate_path.name,
+                        archive_path.name,
+                        trace_evidence_path.name,
+                    },
                 )
 
 

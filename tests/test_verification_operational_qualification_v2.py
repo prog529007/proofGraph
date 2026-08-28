@@ -875,13 +875,19 @@ class OperationalQualificationV2Tests(OperationalQualificationV2Fixture):
         ):
             with self.assertRaisesRegex(
                 OperationalQualificationV2Error,
-                "could not be written",
+                "failed before commit",
             ):
                 write_operational_qualification_corpus_archive_v2(
                     failed,
                     archive,
                 )
-        self.assertFalse(failed.exists())
+        self.assertTrue(failed.exists())
+        self.assertEqual(stat.S_IMODE(failed.stat().st_mode), 0o600)
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "one trusted-owner 0400 regular inode",
+        ):
+            read_operational_qualification_corpus_archive_v2(failed)
 
         with patch.object(
             operational_module,
@@ -909,6 +915,23 @@ class OperationalQualificationV2Tests(OperationalQualificationV2Fixture):
         archive = export_operational_qualification_corpus_archive_v2(
             self.corpus_bundle
         )
+        double_slash = Path(
+            "//" + (self.root / "double-slash.json").as_posix().lstrip("/")
+        )
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "exact absolute Path",
+        ):
+            write_operational_qualification_corpus_archive_v2(
+                double_slash,
+                archive,
+            )
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "exact absolute Path",
+        ):
+            read_operational_qualification_corpus_archive_v2(double_slash)
+
         shared_parent = self.root / "shared-parent"
         shared_parent.mkdir(mode=0o700)
         shared_parent.chmod(0o777)
@@ -964,7 +987,7 @@ class OperationalQualificationV2Tests(OperationalQualificationV2Fixture):
 
         def substitute_then_check(*arguments):
             nonlocal substituted
-            if not substituted:
+            if not substituted and target.exists():
                 substituted = True
                 target.unlink()
                 target.write_bytes(b"same-user-substitution")
@@ -978,7 +1001,7 @@ class OperationalQualificationV2Tests(OperationalQualificationV2Fixture):
         ):
             with self.assertRaisesRegex(
                 OperationalQualificationV2Error,
-                "changed during durable publication",
+                "failed before commit",
             ):
                 write_operational_qualification_corpus_archive_v2(target, archive)
         self.assertEqual(target.read_bytes(), b"same-user-substitution")

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +30,13 @@ from .canonical import (
     canonical_json_bytes,
     sha256_digest,
     validate_digest,
+)
+from ._verification_filesystem_safety_v2 import (
+    require_no_extended_darwin_acl_v2,
+)
+from ._verification_mode_gated_publication_v2 import (
+    ModeGatedPublicationV2Error,
+    publish_mode_gated_file_v2,
 )
 from .errors import IntegrityError
 from .executor_v2 import (
@@ -106,6 +112,7 @@ from .verifier_vm_protocol import (
 from .verifier_vm_runner import (
     MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS,
+    MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT,
     MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS,
     MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS,
@@ -1202,6 +1209,7 @@ class MacHostedLinuxVMVerifierCandidateV2(StrictModel):
                 "runner_startup_timeout_seconds",
                 "runner_response_grace_seconds",
                 "runner_cleanup_grace_seconds",
+                "runner_process_containment",
                 "runner_profile",
             },
         )
@@ -1228,6 +1236,9 @@ class MacHostedLinuxVMVerifierCandidateV2(StrictModel):
             ),
             "runner_cleanup_grace_seconds": (
                 MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS
+            ),
+            "runner_process_containment": (
+                MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT
             ),
             "runner_profile": MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
         }
@@ -2372,7 +2383,12 @@ def parse_verifier_candidate_v2(payload: bytes) -> VerifierCandidateV2:
 
 
 def _candidate_path(path: object) -> tuple[Path, str, os.stat_result]:
-    if type(path) is not type(Path()) or not path.is_absolute() or path.name in {"", ".", ".."}:
+    if (
+        type(path) is not type(Path())
+        or not path.is_absolute()
+        or path.as_posix().startswith("//")
+        or path.name in {"", ".", ".."}
+    ):
         raise VerificationDeploymentV2Error(
             "verifier-candidate path must be one exact absolute pathlib.Path"
         )
@@ -2390,43 +2406,109 @@ def _candidate_path(path: object) -> tuple[Path, str, os.stat_result]:
     return parent, path.name, metadata
 
 
-def _open_parent(
-    path: object,
+def _candidate_parent_identity(metadata: os.stat_result) -> tuple[int, ...]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+    )
+
+
+def _require_safe_candidate_parent(
+    metadata: os.stat_result,
     *,
-    require_current_owner: bool = False,
-) -> tuple[Path, str, int]:
-    parent, name, expected = _candidate_path(path)
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-    flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(parent, flags)
-    except OSError as exc:
-        raise VerificationDeploymentV2Error(
-            "verifier-candidate parent cannot be opened safely"
-        ) from exc
-    observed = os.fstat(descriptor)
+    require_current_owner: bool,
+) -> None:
     if (
-        not stat.S_ISDIR(observed.st_mode)
-        or (observed.st_dev, observed.st_ino) != (expected.st_dev, expected.st_ino)
-        or observed.st_uid != expected.st_uid
-        or observed.st_gid != expected.st_gid
-        or observed.st_mode != expected.st_mode
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid not in {0, os.geteuid()}
+        or metadata.st_mode & 0o022
+        or (require_current_owner and metadata.st_uid != os.geteuid())
     ):
-        os.close(descriptor)
-        raise VerificationDeploymentV2Error(
-            "verifier-candidate parent identity changed while it was opened"
-        )
-    if (
-        observed.st_uid not in {0, os.geteuid()}
-        or observed.st_mode & 0o022
-        or (require_current_owner and observed.st_uid != os.geteuid())
-    ):
-        os.close(descriptor)
         owner = "current-user-owned and " if require_current_owner else "trusted and "
         raise VerificationDeploymentV2Error(
             f"verifier-candidate parent must be {owner}not shared-writable"
         )
-    return parent, name, descriptor
+
+
+def _open_parent(
+    path: object,
+    *,
+    require_current_owner: bool = False,
+) -> tuple[Path, str, int, tuple[int, ...]]:
+    parent, name, expected = _candidate_path(path)
+    _require_safe_candidate_parent(
+        expected,
+        require_current_owner=require_current_owner,
+    )
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor: int | None = None
+    try:
+        descriptor = os.open(parent, flags)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="verifier-candidate parent",
+        )
+        observed = os.fstat(descriptor)
+        _require_safe_candidate_parent(
+            observed,
+            require_current_owner=require_current_owner,
+        )
+        if _candidate_parent_identity(observed) != _candidate_parent_identity(
+            expected
+        ):
+            raise VerificationDeploymentV2Error(
+                "verifier-candidate parent identity changed while it was opened"
+            )
+    except VerificationDeploymentV2Error:
+        if descriptor is not None:
+            os.close(descriptor)
+        raise
+    except OSError as exc:
+        if descriptor is not None:
+            os.close(descriptor)
+        raise VerificationDeploymentV2Error(
+            "verifier-candidate parent cannot be opened safely"
+        ) from exc
+    return parent, name, descriptor, _candidate_parent_identity(observed)
+
+
+def _require_candidate_parent_stable(
+    parent: Path,
+    descriptor: int,
+    expected_identity: tuple[int, ...],
+    *,
+    require_current_owner: bool,
+) -> None:
+    try:
+        by_path = parent.stat(follow_symlinks=False)
+        by_descriptor = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="verifier-candidate parent",
+        )
+    except OSError as exc:
+        raise VerificationDeploymentV2Error(
+            "verifier-candidate parent identity became unavailable"
+        ) from exc
+    _require_safe_candidate_parent(
+        by_path,
+        require_current_owner=require_current_owner,
+    )
+    _require_safe_candidate_parent(
+        by_descriptor,
+        require_current_owner=require_current_owner,
+    )
+    if (
+        _candidate_parent_identity(by_path) != expected_identity
+        or _candidate_parent_identity(by_descriptor) != expected_identity
+    ):
+        raise VerificationDeploymentV2Error(
+            "verifier-candidate parent path was substituted"
+        )
 
 
 def _stable_identity(metadata: os.stat_result) -> tuple[int, ...]:
@@ -2443,123 +2525,77 @@ def _stable_identity(metadata: os.stat_result) -> tuple[int, ...]:
     )
 
 
+def _require_safe_candidate_file(metadata: os.stat_result) -> None:
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_uid not in {0, os.geteuid()}
+        or metadata.st_nlink != 1
+        or stat.S_IMODE(metadata.st_mode) != 0o400
+        or not 0 < metadata.st_size <= MAX_VERIFIER_CANDIDATE_V2_BYTES
+    ):
+        raise VerificationDeploymentV2Error(
+            "verifier-candidate file must be one trusted-owner mode-0400 "
+            "single-link regular inode within bounds"
+        )
+
+
 def write_verifier_candidate_v2(path: Path, candidate: VerifierCandidateV2) -> Path:
-    """Exclusively publish a mode-0400 canonical candidate without overwrite."""
+    """Commit one candidate through a non-destructive mode-0400 gate."""
 
     payload = verifier_candidate_v2_bytes(candidate)
-    parent, name, parent_fd = _open_parent(path, require_current_owner=True)
-    descriptor: int | None = None
-    created: tuple[int, int] | None = None
-    completed = False
+    parent, name, parent_fd, parent_identity = _open_parent(
+        path,
+        require_current_owner=True,
+    )
     try:
-        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(name, flags, 0o600, dir_fd=parent_fd)
-        initial = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(initial.st_mode)
-            or initial.st_nlink != 1
-            or initial.st_uid != os.getuid()
-            or initial.st_size != 0
-        ):
+        publish_mode_gated_file_v2(
+            parent_descriptor=parent_fd,
+            name=name,
+            payload=payload,
+            maximum_bytes=MAX_VERIFIER_CANDIDATE_V2_BYTES,
+            label="verifier-candidate",
+            require_parent_stable=lambda: _require_candidate_parent_stable(
+                parent,
+                parent_fd,
+                parent_identity,
+                require_current_owner=True,
+            ),
+        )
+    except ModeGatedPublicationV2Error as exc:
+        if isinstance(exc.__cause__, FileExistsError):
             raise VerificationDeploymentV2Error(
-                "new verifier-candidate target has an unsafe identity"
-            )
-        created = (initial.st_dev, initial.st_ino)
-        view = memoryview(payload)
-        while view:
-            written = os.write(descriptor, view)
-            if written <= 0:
-                raise OSError("verifier-candidate write made no progress")
-            view = view[written:]
-        os.fsync(descriptor)
-        os.fchmod(descriptor, 0o400)
-        os.fsync(descriptor)
-        before = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(before.st_mode)
-            or before.st_nlink != 1
-            or before.st_uid != os.getuid()
-            or before.st_size != len(payload)
-            or stat.S_IMODE(before.st_mode) != 0o400
-        ):
+                "verifier-candidate target already exists"
+            ) from exc
+        if exc.commit_may_be_visible:
             raise VerificationDeploymentV2Error(
-                "written verifier-candidate target has an unsafe identity"
-            )
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        remaining = len(payload)
-        digest = hashlib.sha256()
-        while remaining:
-            chunk = os.read(descriptor, min(remaining, _READ_CHUNK_BYTES))
-            if not chunk:
-                raise VerificationDeploymentV2Error(
-                    "verifier-candidate readback ended early"
-                )
-            digest.update(chunk)
-            remaining -= len(chunk)
-        if os.read(descriptor, 1):
+                "verifier-candidate commit outcome is ambiguous; the final "
+                "target was preserved and requires independent verification"
+            ) from exc
+        if exc.target_created:
             raise VerificationDeploymentV2Error(
-                "verifier-candidate grew during readback"
-            )
-        after = os.fstat(descriptor)
-        if (
-            _stable_identity(before) != _stable_identity(after)
-            or f"sha256:{digest.hexdigest()}" != sha256_digest(payload)
-        ):
-            raise VerificationDeploymentV2Error(
-                "verifier-candidate changed during readback"
-            )
-        named_before_sync = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        if _stable_identity(named_before_sync) != _stable_identity(after):
-            raise VerificationDeploymentV2Error(
-                "verifier-candidate path no longer names the written file"
-            )
-        os.fsync(parent_fd)
-        named_after_sync = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        if _stable_identity(named_after_sync) != _stable_identity(after):
-            raise VerificationDeploymentV2Error(
-                "verifier-candidate path changed during durable publication"
-            )
-        completed = True
-    except FileExistsError as exc:
+                "verifier-candidate publication failed before commit; its "
+                "mode-0600 incomplete target was preserved"
+            ) from exc
+        if isinstance(exc.__cause__, VerificationDeploymentV2Error):
+            raise exc.__cause__ from exc
         raise VerificationDeploymentV2Error(
-            "verifier-candidate target already exists"
-        ) from exc
-    except VerificationDeploymentV2Error:
-        raise
-    except OSError as exc:
-        raise VerificationDeploymentV2Error(
-            "verifier-candidate could not be written durably"
+            "verifier-candidate target could not be written safely"
         ) from exc
     finally:
-        if descriptor is not None:
-            try:
-                os.close(descriptor)
-            except OSError:
-                completed = False
-        if not completed and created is not None:
-            try:
-                observed = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-                if (
-                    stat.S_ISREG(observed.st_mode)
-                    and (observed.st_dev, observed.st_ino) == created
-                ):
-                    os.unlink(name, dir_fd=parent_fd)
-                    os.fsync(parent_fd)
-            except OSError:
-                pass
-        os.close(parent_fd)
-    if not completed:
-        raise VerificationDeploymentV2Error(
-            "verifier-candidate descriptor could not be closed safely"
-        )
+        try:
+            os.close(parent_fd)
+        except OSError:
+            # Publication has either committed or retained an explicit
+            # incomplete/ambiguous final name.  Closing this read-only parent
+            # capability cannot safely change that outcome.
+            pass
     return parent / name
 
 
 def read_verifier_candidate_v2(path: Path) -> VerifierCandidateV2:
-    """Boundedly read, stability-check, and parse one candidate file."""
+    """Read one committed, trusted-owner candidate under pinned custody."""
 
-    _parent, name, parent_fd = _open_parent(path)
+    parent, name, parent_fd, parent_identity = _open_parent(path)
     descriptor: int | None = None
     try:
         try:
@@ -2568,23 +2604,21 @@ def read_verifier_candidate_v2(path: Path) -> VerifierCandidateV2:
             raise VerificationDeploymentV2Error(
                 "verifier-candidate file is unavailable"
             ) from exc
-        if not stat.S_ISREG(named.st_mode):
-            raise VerificationDeploymentV2Error(
-                "verifier-candidate path is not a regular file"
-            )
+        _require_safe_candidate_file(named)
         flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(name, flags, dir_fd=parent_fd)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="verifier candidate",
+        )
         before = os.fstat(descriptor)
+        _require_safe_candidate_file(before)
         if (
-            not stat.S_ISREG(before.st_mode)
-            or before.st_nlink != 1
-            or (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino)
-            or before.st_size <= 0
-            or before.st_size > MAX_VERIFIER_CANDIDATE_V2_BYTES
+            (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino)
         ):
             raise VerificationDeploymentV2Error(
-                "verifier-candidate file identity or size is unsafe"
+                "verifier-candidate path changed while opening"
             )
         chunks: list[bytes] = []
         remaining = before.st_size
@@ -2601,16 +2635,35 @@ def read_verifier_candidate_v2(path: Path) -> VerifierCandidateV2:
                 "verifier-candidate file grew while being read"
             )
         after = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="verifier candidate",
+        )
         if _stable_identity(before) != _stable_identity(after):
             raise VerificationDeploymentV2Error(
                 "verifier-candidate file changed while being read"
             )
         candidate = parse_verifier_candidate_v2(b"".join(chunks))
+        final_descriptor = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="verifier candidate",
+        )
         final_named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        if _stable_identity(final_named) != _stable_identity(after):
+        _require_safe_candidate_file(final_named)
+        if (
+            _stable_identity(final_descriptor) != _stable_identity(after)
+            or _stable_identity(final_named) != _stable_identity(final_descriptor)
+        ):
             raise VerificationDeploymentV2Error(
                 "verifier-candidate path changed while being parsed"
             )
+        _require_candidate_parent_stable(
+            parent,
+            parent_fd,
+            parent_identity,
+            require_current_owner=False,
+        )
         return candidate
     except VerificationDeploymentV2Error:
         raise
@@ -2620,8 +2673,16 @@ def read_verifier_candidate_v2(path: Path) -> VerifierCandidateV2:
         ) from exc
     finally:
         if descriptor is not None:
-            os.close(descriptor)
-        os.close(parent_fd)
+            try:
+                os.close(descriptor)
+            except OSError:
+                # Both capabilities are read-only. A cleanup-only close error
+                # must not replace the established parse/custody result.
+                pass
+        try:
+            os.close(parent_fd)
+        except OSError:
+            pass
 
 
 __all__ = [

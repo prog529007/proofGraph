@@ -17,7 +17,6 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from enum import Enum
-import hashlib
 import json
 import math
 import os
@@ -31,6 +30,13 @@ import threading
 from typing import Any, ClassVar, Final, Mapping
 import weakref
 
+from ._verification_filesystem_safety_v2 import (
+    require_no_extended_darwin_acl_v2,
+)
+from ._verification_mode_gated_publication_v2 import (
+    ModeGatedPublicationV2Error,
+    publish_mode_gated_file_v2,
+)
 from .canonical import (
     SCHEMA_VERSION,
     SchemaValidationError,
@@ -4270,6 +4276,7 @@ def _operational_corpus_archive_path(
     if (
         type(path) is not type(Path())
         or not path.is_absolute()
+        or path.as_posix().startswith("//")
         or ".." in path.parts
     ):
         raise OperationalQualificationV2Error(
@@ -4318,6 +4325,10 @@ def _open_operational_corpus_archive_parent(
     descriptor: int | None = None
     try:
         descriptor = os.open(parent, flags)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="operational corpus archive parent",
+        )
         observed = os.fstat(descriptor)
         _require_safe_operational_corpus_archive_parent(
             observed,
@@ -4360,6 +4371,10 @@ def _require_operational_corpus_archive_parent_stable(
     _parent, _name, by_path = _operational_corpus_archive_path(parent / "check")
     try:
         by_descriptor = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="operational corpus archive parent",
+        )
     except OSError as exc:
         raise OperationalQualificationV2Error(
             "operational corpus archive parent became unavailable"
@@ -4421,31 +4436,16 @@ def _require_safe_operational_corpus_archive_file(
         )
 
 
-def _unlink_created_operational_corpus_archive(
-    parent_descriptor: int,
-    name: str,
-    identity: tuple[int, int],
-) -> None:
-    try:
-        observed = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        if (
-            stat.S_ISREG(observed.st_mode)
-            and (observed.st_dev, observed.st_ino) == identity
-        ):
-            os.unlink(name, dir_fd=parent_descriptor)
-            os.fsync(parent_descriptor)
-    except OSError:
-        pass
-
-
 def write_operational_qualification_corpus_input_archive_v2(
     path: Path,
     archive: OperationalQualificationCorpusInputArchiveV2,
 ) -> Path:
-    """Exclusively and durably persist one fully reviewed corpus input archive.
+    """Exclusively and durably publish one reviewed corpus input archive.
 
-    The resulting file is mode ``0400``.  Persistence remains authority-inert:
-    it cannot create qualification, approval, activation, or claim authority.
+    Mode ``0400`` is the commit gate.  A failure never retracts the reserved
+    final pathname: pre-commit mode-``0600`` residue is intentionally invalid
+    to readers, while a post-commit failure is reported as ambiguous.
+    Persistence remains authority-inert and cannot create authority records.
     """
 
     if type(archive) is not OperationalQualificationCorpusInputArchiveV2:
@@ -4459,124 +4459,52 @@ def write_operational_qualification_corpus_input_archive_v2(
             require_current_owner=True,
         )
     )
-    descriptor: int | None = None
-    created_identity: tuple[int, int] | None = None
-    completed = False
     try:
-        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(name, flags, 0o600, dir_fd=parent_descriptor)
-        initial = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(initial.st_mode)
-            or initial.st_nlink != 1
-            or initial.st_uid != os.geteuid()
-            or initial.st_size != 0
-        ):
-            raise OperationalQualificationV2Error(
-                "new operational corpus archive target has an unsafe identity"
-            )
-        created_identity = (initial.st_dev, initial.st_ino)
-        view = memoryview(archive.archive_bytes)
-        offset = 0
-        while offset < len(view):
-            written = os.write(descriptor, view[offset:])
-            if written <= 0:
-                raise OSError("operational corpus archive write made no progress")
-            offset += written
-        os.fsync(descriptor)
-        os.fchmod(descriptor, 0o400)
-        os.fsync(descriptor)
-        before_readback = os.fstat(descriptor)
-        _require_safe_operational_corpus_archive_file(
-            before_readback,
-            expected_size=archive.size_bytes,
-        )
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        remaining = archive.size_bytes
-        digest = hashlib.sha256()
-        while remaining:
-            chunk = os.read(descriptor, min(remaining, 1024 * 1024))
-            if not chunk:
-                raise OperationalQualificationV2Error(
-                    "operational corpus archive readback ended early"
+        publish_mode_gated_file_v2(
+            parent_descriptor=parent_descriptor,
+            name=name,
+            payload=archive.archive_bytes,
+            maximum_bytes=(
+                MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES
+            ),
+            label="operational corpus archive",
+            require_parent_stable=lambda: (
+                _require_operational_corpus_archive_parent_stable(
+                    parent,
+                    parent_descriptor,
+                    parent_identity,
                 )
-            digest.update(chunk)
-            remaining -= len(chunk)
-        if os.read(descriptor, 1):
+            ),
+        )
+    except ModeGatedPublicationV2Error as exc:
+        if isinstance(exc.__cause__, FileExistsError):
             raise OperationalQualificationV2Error(
-                "operational corpus archive grew during readback"
-            )
-        after_readback = os.fstat(descriptor)
-        named_before_sync = os.stat(
-            name,
-            dir_fd=parent_descriptor,
-            follow_symlinks=False,
-        )
-        if (
-            _operational_corpus_archive_file_identity(before_readback)
-            != _operational_corpus_archive_file_identity(after_readback)
-            or _operational_corpus_archive_file_identity(named_before_sync)
-            != _operational_corpus_archive_file_identity(after_readback)
-            or f"sha256:{digest.hexdigest()}" != archive.archive_digest
-        ):
+                "operational corpus archive target already exists"
+            ) from exc
+        if exc.commit_may_be_visible:
             raise OperationalQualificationV2Error(
-                "operational corpus archive changed or was substituted during readback"
-            )
-        _require_operational_corpus_archive_parent_stable(
-            parent,
-            parent_descriptor,
-            parent_identity,
-        )
-        os.fsync(parent_descriptor)
-        named_after_sync = os.stat(
-            name,
-            dir_fd=parent_descriptor,
-            follow_symlinks=False,
-        )
-        if (
-            _operational_corpus_archive_file_identity(named_after_sync)
-            != _operational_corpus_archive_file_identity(after_readback)
-        ):
+                "operational corpus archive commit outcome is ambiguous; the "
+                "final target was preserved and requires independent review"
+            ) from exc
+        if exc.target_created:
             raise OperationalQualificationV2Error(
-                "operational corpus archive path changed during durable publication"
-            )
-        _require_operational_corpus_archive_parent_stable(
-            parent,
-            parent_descriptor,
-            parent_identity,
-        )
-        completed = True
-    except FileExistsError as exc:
+                "operational corpus archive publication failed before commit; "
+                "its mode-0600 incomplete target was preserved"
+            ) from exc
         raise OperationalQualificationV2Error(
-            "operational corpus archive target already exists"
+            "operational corpus archive target could not be published safely"
         ) from exc
-    except OperationalQualificationV2Error:
-        raise
-    except OSError as exc:
+    except (TypeError, ValueError) as exc:
         raise OperationalQualificationV2Error(
-            "operational corpus archive could not be written durably"
+            "operational corpus archive publication arguments are invalid"
         ) from exc
     finally:
-        if descriptor is not None:
-            try:
-                os.close(descriptor)
-            except OSError:
-                completed = False
-        if not completed and created_identity is not None:
-            _unlink_created_operational_corpus_archive(
-                parent_descriptor,
-                name,
-                created_identity,
-            )
         try:
             os.close(parent_descriptor)
         except OSError:
-            completed = False
-    if not completed:
-        raise OperationalQualificationV2Error(
-            "operational corpus archive descriptor could not be closed safely"
-        )
+            # The pinned read-only parent descriptor cannot retract or alter a
+            # completed (or explicitly preserved incomplete) publication.
+            pass
     return parent / name
 
 
@@ -4607,6 +4535,10 @@ def read_operational_qualification_corpus_input_archive_v2(
         flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(name, flags, dir_fd=parent_descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="operational corpus archive",
+        )
         before = os.fstat(descriptor)
         _require_safe_operational_corpus_archive_file(before)
         if (
@@ -4631,6 +4563,10 @@ def read_operational_qualification_corpus_input_archive_v2(
                 "operational corpus archive file grew while being read"
             )
         after = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="operational corpus archive",
+        )
         if (
             _operational_corpus_archive_file_identity(before)
             != _operational_corpus_archive_file_identity(after)
@@ -4668,8 +4604,14 @@ def read_operational_qualification_corpus_input_archive_v2(
         ) from exc
     finally:
         if descriptor is not None:
-            os.close(descriptor)
-        os.close(parent_descriptor)
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        try:
+            os.close(parent_descriptor)
+        except OSError:
+            pass
 
 
 __all__ = [

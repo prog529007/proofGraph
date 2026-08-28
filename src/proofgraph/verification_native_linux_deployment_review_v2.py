@@ -22,8 +22,8 @@ from .errors import IntegrityError
 from .verification_deployment_review_v2 import (
     DeploymentReviewConclusionV2,
     NativePreControlRuntimeClosureReviewV2,
-    ReviewedVerifierDeploymentV2,
-    review_verifier_deployment_v2,
+    ReviewedVerifierDeploymentV3,
+    review_verifier_deployment_v3,
 )
 from .verification_deployment_v2 import (
     NativeLinuxVerifierCandidateV2,
@@ -340,14 +340,14 @@ def review_native_linux_qualification_publication_v2(
     reviewed_by: str,
     reviewed_at: str,
     reviewer_statement: str,
-) -> ReviewedVerifierDeploymentV2:
+) -> ReviewedVerifierDeploymentV3:
     """Record an explicit external review of one exact completed publication."""
 
     acquired = acquire_native_linux_qualification_publication_v2(
         publication_directory
     )
     try:
-        review = review_verifier_deployment_v2(
+        review = review_verifier_deployment_v3(
             candidate=acquired.candidate,
             qualification_archive=acquired.qualification_archive,
             reviewer_conclusion=reviewer_conclusion,

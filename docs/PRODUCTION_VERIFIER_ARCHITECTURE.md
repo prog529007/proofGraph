@@ -11,17 +11,26 @@ assurance. A verifier becomes authoritative only through this chain:
 1. a versioned verifier profile binds the exact checker, critical toolchain
    components, executor implementation, isolation policy, resource semantics,
    and required runtime capabilities;
-2. retained conformance evidence qualifies that profile for one platform and
-   architecture;
-3. an external reviewer approves the exact profile and qualification for an
-   explicit scope;
-4. an operator explicitly activates an exact deployment under that approval;
-5. the trusted coordinator performs a fresh, identity-bound execution and
+2. an authority-inert operator publication retains the exact candidate,
+   conformance evidence, custody boundary, and platform-specific completion
+   manifest;
+3. an external deployment reviewer records a
+   `ReviewedVerifierDeploymentV3` conclusion over that exact publication and
+   closure evidence without approving it;
+4. a named qualification issuer creates the transitively bound
+   `VerifierQualificationV2`;
+5. a distinct approval certifier issues a scope- and time-bounded
+   `VerifierApprovalV2`, and a separate activation operation names the exact
+   deployment and run configuration;
+6. authenticated complete-replacement authority state selects that approval
+   and activation, while retaining cumulative revocations and ever-enabled
+   history;
+7. the trusted coordinator performs a fresh, identity-bound execution and
    retains its inputs, outputs, diagnostics, and environment observation; and
-6. while the live factory seals still exist, the single-writer coordinator
+8. while the live factory seals still exist, the single-writer coordinator
    commits the exact deterministic execution-evidence archive digest to an
    independently authenticated durable journal; and
-7. only the V2 closure path may consume either the live snapshots or a fully
+9. only the V2 closure path may consume either the live snapshots or a fully
    re-reviewed archive whose exact digest is present in that external journal
    trust state.
 
@@ -119,12 +128,21 @@ For native Linux, the live qualification operator ends at an exact,
 manifest-last six-member publication. The separate reviewer handoff replays
 that package around member acquisition, requires explicit reviewer identity,
 time, statement, and conclusion, and produces only a
-`ReviewedVerifierDeploymentV2`. The review retains the complete canonical
+`ReviewedVerifierDeploymentV3`. The review retains the complete canonical
 output manifest, so its digest covers the producer request and implementation,
 corpus-input custody, candidate and closure, qualification archive/report,
 execution roots, and completion assertions. Neither the operator nor the
 handoff issues a qualification, approval, activation, authority-state change,
 claim-status change, or journal entry.
+
+The native runtime-trace producer is a separate discovery aid. Its canonical
+record retains bounded raw bootstrap and target streams, validates the exact
+descriptor-clean target handoff, derives file observations only from that
+boundary onward, retains unresolved target observations and post-trace file
+identities, and fixes completeness to `not-established`. It cannot be used as
+`NativeRuntimeClosureBasisEvidenceV2`. Production review still needs a
+declarative image or package/build dependency closure; a green trace only
+helps locate omissions.
 
 ## Mac profiles
 
@@ -132,8 +150,9 @@ The existing native-Darwin Seatbelt executor remains a shadow and differential
 testing implementation. `/usr/bin/sandbox-exec` and SBPL are deprecated/private
 interfaces, and the experimental executor intentionally has no authority path.
 
-The first production Mac profile is instead a Mac-hosted, native-architecture
-Linux verifier VM using Apple's Virtualization.framework:
+The intended first production Mac deployment path is instead a Mac-hosted,
+native-architecture Linux verifier VM using Apple's
+Virtualization.framework:
 
 - Apple Silicon hosts run an ARM64 Linux profile; Intel hosts run an x86-64
   Linux profile;
@@ -143,18 +162,33 @@ Linux verifier VM using Apple's Virtualization.framework:
 - no network device or host directory share is configured;
 - one bounded virtio-socket protocol carries a fresh nonce, content-addressed
   inputs, a locked command identifier, and the execution receipt;
-- qualification proves an owner-writable guest job-root control before testing
-  that Landlock denies an undeclared sibling write, and promotion requires a
-  retained live VM lifecycle report rather than a portable transcript;
+- the required retained live qualification evidence includes an
+  owner-writable guest job-root control and a Landlock-denied undeclared sibling
+  write, and deployment review requires a live VM lifecycle report rather than
+  a portable transcript;
 - the guest cannot access the coordinator journal, artifact store, repository,
   or promotion APIs; and
 - stale nonces, partial replies, guest crashes, timeouts, or identity drift fail
   without issuing execution evidence.
 
-This is a production verifier *hosted by a Mac*, not a claim that Darwin and
-Linux have identical kernel behavior. Native App Sandbox/XPC packaging may
-later support a separate fixed-checker Darwin profile with explicitly
-versioned resource semantics.
+Its live operator produces an exact six-member, manifest-last package after
+recapturing the host adapter and replaying the retained lifecycle evidence. A
+separate reviewer supplies external Darwin runtime-closure, build provenance,
+replay, and optional baseline attestation evidence. A typed signing record
+binds the exact runner executable to distinct external code-signature
+assessment and entitlement-manifest evidence; high assurance requires
+attestation and the defined independent replays. The resulting
+`ReviewedVerifierDeploymentV3` must embed the exact Mac completion manifest;
+later authority records therefore cannot select that review while dropping the
+producer request, source-custody, and manifest-last binding. This makes the
+Linux and Mac-hosted paths structurally parallel without claiming that either
+deployment has actually been qualified or activated.
+
+This is the production-target verifier design *hosted by a Mac*, not a claim
+that Darwin and Linux have identical kernel behavior or that a current
+deployment is authoritative. Native App Sandbox/XPC packaging may later
+support a separate fixed-checker Darwin profile with explicitly versioned
+resource semantics.
 
 ## Authority boundary
 
@@ -228,6 +262,16 @@ recovery, and process-sealed verified state.  Its key and independently trusted
 latest checkpoint remain external deployment responsibilities. Computing the
 digest from the archive being opened, trusting every file in a directory, or
 treating successful parsing as journal membership is unsound.
+
+Journal creation is deliberately non-destructive after it reserves the final
+name: no failure path unlinks that inode. A failure before durable initialization
+therefore leaves an untrusted mode-`0600` residue, while a failure after journal
+bytes are synchronized has an explicitly ambiguous outcome. The residue must be
+retained for independent inspection; it must not be deleted or reused as though
+the attempt never occurred. Creation, append, and forward recovery reject Darwin
+extended ACLs on the private parent and journal, and synchronize the journal and
+parent with `fsync` plus `F_FULLFSYNC` on Darwin. A failed append or recovery must
+be reconciled from the independently retained prior checkpoint.
 
 For Mac-hosted Linux runs, the bridged raw record retains the source VM snapshot
 digest. The journal commitment attests that the complete source VM object was

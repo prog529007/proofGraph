@@ -22,8 +22,9 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import stat
-from typing import ClassVar, Final
+from typing import Callable, ClassVar, Final
 
 from .canonical import (
     SCHEMA_VERSION,
@@ -34,6 +35,10 @@ from .canonical import (
 )
 from .errors import IntegrityError
 from .models import StrictModel
+from ._verification_mode_gated_publication_v2 import (
+    ModeGatedPublicationV2Error,
+    publish_mode_gated_file_v2,
+)
 from .verification_deployment_review_v2 import (
     NativePreControlRuntimeClosureReviewV2,
 )
@@ -97,6 +102,8 @@ _OPERATOR_IMPLEMENTATION_PROFILE: Final = (
     "proofgraph.native-linux-verifier-qualification-operator/2"
 )
 _OPERATOR_IMPLEMENTATION_SOURCE_SET_NAMES: Final = (
+    "_verification_filesystem_safety_v2.py",
+    "_verification_mode_gated_publication_v2.py",
     "_executor_v2_worker.py",
     "canonical.py",
     "errors.py",
@@ -129,6 +136,9 @@ _ARTIFACT_LIMITS: Final = {
     _OUTPUT_MANIFEST_FILE: MAX_NATIVE_LINUX_QUALIFICATION_OUTPUT_MANIFEST_V2_BYTES,
 }
 _COMPLETED_PUBLICATION_NAMES: Final = frozenset(_ARTIFACT_LIMITS)
+_MAX_PUBLICATION_DIRECTORY_ENTRIES: Final = (
+    len(_COMPLETED_PUBLICATION_NAMES) + 2
+)
 
 
 class NativeLinuxQualificationOperatorV2Error(IntegrityError):
@@ -181,7 +191,13 @@ def _require_digest_tuple(value: object, *, field: str) -> tuple[str, ...]:
 
 
 def _require_absolute_path(value: object, *, field: str) -> str:
-    if type(value) is not str or not value or value == "/" or "\x00" in value:
+    if (
+        type(value) is not str
+        or not value
+        or value == "/"
+        or value.startswith("//")
+        or "\x00" in value
+    ):
         raise _schema_error(field, "must be a normalized absolute non-root POSIX path")
     try:
         encoded = value.encode("utf-8")
@@ -712,6 +728,7 @@ def _exact_absolute_path(path: object, *, label: str) -> Path:
     if (
         type(path) is not type(Path())
         or not path.is_absolute()
+        or path.as_posix().startswith("//")
         or path.name in {"", ".", ".."}
         or ".." in path.parts
     ):
@@ -933,25 +950,6 @@ def _read_private_path(
     return result
 
 
-def _unlink_created_file(
-    parent_descriptor: int, name: str, identity: tuple[int, int]
-) -> bool:
-    try:
-        observed = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        if stat.S_ISREG(observed.st_mode) and (
-            observed.st_dev,
-            observed.st_ino,
-        ) == identity:
-            os.unlink(name, dir_fd=parent_descriptor)
-            os.fsync(parent_descriptor)
-            return True
-        return False
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-
-
 def _write_new_private_at(
     parent_descriptor: int,
     name: str,
@@ -959,119 +957,49 @@ def _write_new_private_at(
     *,
     maximum: int,
     label: str,
+    require_parent_stable: Callable[[], None] | None = None,
 ) -> tuple[int, ...]:
-    if (
-        type(name) is not str
-        or not name
-        or "/" in name
-        or name in {".", ".."}
-        or type(payload) is not bytes
-        or not payload
-        or len(payload) > maximum
-    ):
-        raise NativeLinuxQualificationOperatorV2Error(
-            f"{label} name or payload exceeds its exact boundary"
-        )
-    descriptor: int | None = None
-    created: tuple[int, int] | None = None
-    completed = False
-    identity: tuple[int, ...] | None = None
-    primary: BaseException | None = None
+    """Write one private file without destructive rollback."""
+
     try:
-        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(name, flags, 0o600, dir_fd=parent_descriptor)
-        initial = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(initial.st_mode)
-            or initial.st_nlink != 1
-            or initial.st_uid != os.geteuid()
-            or initial.st_size != 0
-        ):
-            raise NativeLinuxQualificationOperatorV2Error(
-                f"new {label} identity is unsafe"
-            )
-        created = initial.st_dev, initial.st_ino
-        view = memoryview(payload)
-        offset = 0
-        while offset < len(view):
-            written = os.write(descriptor, view[offset:])
-            if written <= 0:
-                raise OSError(f"{label} write made no progress")
-            offset += written
-        os.fsync(descriptor)
-        os.fchmod(descriptor, 0o400)
-        os.fsync(descriptor)
-        before = os.fstat(descriptor)
-        _require_safe_private_file(
-            before,
-            maximum=maximum,
+        result = publish_mode_gated_file_v2(
+            parent_descriptor=parent_descriptor,
+            name=name,
+            payload=payload,
+            maximum_bytes=maximum,
             label=label,
-            require_current_owner=True,
-            expected_size=len(payload),
+            require_parent_stable=require_parent_stable,
         )
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        digest = hashlib.sha256()
-        remaining = len(payload)
-        while remaining:
-            chunk = os.read(descriptor, min(remaining, _READ_CHUNK_BYTES))
-            if not chunk:
-                raise NativeLinuxQualificationOperatorV2Error(
-                    f"{label} readback ended early"
-                )
-            digest.update(chunk)
-            remaining -= len(chunk)
-        if os.read(descriptor, 1):
-            raise NativeLinuxQualificationOperatorV2Error(
-                f"{label} grew during readback"
-            )
-        after = os.fstat(descriptor)
-        named_before_sync = os.stat(
-            name, dir_fd=parent_descriptor, follow_symlinks=False
-        )
-        if (
-            _stable_identity(before) != _stable_identity(after)
-            or _stable_identity(named_before_sync) != _stable_identity(after)
-            or digest.digest() != hashlib.sha256(payload).digest()
-        ):
-            raise NativeLinuxQualificationOperatorV2Error(
-                f"{label} changed or was substituted during publication"
-            )
-        os.fsync(parent_descriptor)
-        named_after_sync = os.stat(
-            name, dir_fd=parent_descriptor, follow_symlinks=False
-        )
-        if _stable_identity(named_after_sync) != _stable_identity(after):
-            raise NativeLinuxQualificationOperatorV2Error(
-                f"{label} path changed during durable publication"
-            )
-        identity = _stable_identity(after)
-        completed = True
-    except BaseException as exc:
-        primary = exc
-    close_error = _close_descriptors(descriptor)
-    if close_error is not None:
-        completed = False
-        if primary is None:
-            primary = NativeLinuxQualificationOperatorV2Error(
-                f"{label} descriptor could not be closed safely"
-            )
-    if not completed and created is not None:
-        _unlink_created_file(parent_descriptor, name, created)
-    if primary is not None:
-        if isinstance(primary, FileExistsError):
+    except ModeGatedPublicationV2Error as exc:
+        if isinstance(exc.__cause__, FileExistsError):
             raise NativeLinuxQualificationOperatorV2Error(
                 f"{label} target already exists"
-            ) from primary
-        if isinstance(primary, NativeLinuxQualificationOperatorV2Error):
-            raise primary
-        if isinstance(primary, OSError):
+            ) from exc
+        if exc.commit_may_be_visible:
             raise NativeLinuxQualificationOperatorV2Error(
-                f"{label} could not be written durably"
-            ) from primary
-        raise primary
-    assert identity is not None
-    return identity
+                f"{label} commit outcome is ambiguous; the target was preserved "
+                "and requires independent verification"
+            ) from exc
+        if exc.target_created:
+            raise NativeLinuxQualificationOperatorV2Error(
+                f"{label} failed before commit; its mode-0600 incomplete target "
+                "was preserved"
+            ) from exc
+        raise NativeLinuxQualificationOperatorV2Error(
+            f"{label} could not be written safely"
+        ) from exc
+    generic = result.identity
+    return (
+        generic[0],
+        generic[1],
+        generic[2],
+        generic[5],
+        generic[3],
+        generic[4],
+        generic[6],
+        generic[7],
+        generic[8],
+    )
 
 
 def _write_new_private_path(
@@ -1083,27 +1011,38 @@ def _write_new_private_path(
     identity: tuple[int, ...] | None = None
     primary: BaseException | None = None
     try:
+        require_stable = lambda: _require_parent_stable(
+            exact,
+            parent_descriptor,
+            parent_identity,
+            label=label,
+        )
         identity = _write_new_private_at(
             parent_descriptor,
             name,
             payload,
             maximum=maximum,
             label=label,
+            require_parent_stable=require_stable,
         )
-        _require_parent_stable(
-            exact, parent_descriptor, parent_identity, label=label
-        )
+        require_stable()
         final_named = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
         if _stable_identity(final_named) != identity:
             raise NativeLinuxQualificationOperatorV2Error(
                 f"{label} path changed after durable publication"
             )
     except BaseException as exc:
-        primary = exc
+        # Never remove a final pathname after publication. A same-UID peer can
+        # replace it between any identity check and unlink; preserving the name
+        # leaves committed output available for independent verification.
         if identity is not None:
-            _unlink_created_file(
-                parent_descriptor, name, (identity[0], identity[1])
+            primary = NativeLinuxQualificationOperatorV2Error(
+                f"{label} failed after commit; the target was preserved and "
+                "requires independent verification"
             )
+            primary.__cause__ = exc
+        else:
+            primary = exc
     close_error = _close_descriptors(parent_descriptor)
     if primary is not None:
         raise primary
@@ -1291,7 +1230,11 @@ def create_native_linux_qualification_request_v2(
         (qualification_root, "qualification_root"),
         (publication_directory, "publication_directory"),
     ):
-        if type(path) is not type(Path()) or not path.is_absolute():
+        if (
+            type(path) is not type(Path())
+            or not path.is_absolute()
+            or path.as_posix().startswith("//")
+        ):
             raise NativeLinuxQualificationOperatorV2Error(f"{field} must be one exact absolute Path")
     return NativeLinuxQualificationRequestV2(
         profile_id=candidate.profile.profile_id,
@@ -1378,6 +1321,39 @@ def _require_private_directory(metadata: os.stat_result, *, label: str) -> None:
         )
 
 
+def _directory_is_empty(descriptor: int, *, label: str) -> bool:
+    """Check emptiness without materializing an attacker-sized directory."""
+
+    try:
+        with os.scandir(descriptor) as entries:
+            return next(entries, None) is None
+    except OSError as exc:
+        raise NativeLinuxQualificationOperatorV2Error(
+            f"{label} cannot be inventoried safely"
+        ) from exc
+
+
+def _bounded_publication_names(descriptor: int) -> set[str]:
+    """Read no more than the publication protocol's bounded inventory."""
+
+    names: set[str] = set()
+    try:
+        with os.scandir(descriptor) as entries:
+            for entry in entries:
+                if len(names) >= _MAX_PUBLICATION_DIRECTORY_ENTRIES:
+                    raise NativeLinuxQualificationOperatorV2Error(
+                        "qualification publication entry count is excessive"
+                    )
+                names.add(entry.name)
+    except NativeLinuxQualificationOperatorV2Error:
+        raise
+    except OSError as exc:
+        raise NativeLinuxQualificationOperatorV2Error(
+            "publication directory cannot be inventoried"
+        ) from exc
+    return names
+
+
 def _open_pinned_directory(
     path: Path, *, label: str, require_empty: bool
 ) -> _PinnedDirectoryV2:
@@ -1402,7 +1378,9 @@ def _open_pinned_directory(
         _require_parent_stable(
             exact, parent_descriptor, parent_identity, label=label
         )
-        if require_empty and os.listdir(directory_descriptor):
+        if require_empty and not _directory_is_empty(
+            directory_descriptor, label=label
+        ):
             raise NativeLinuxQualificationOperatorV2Error(
                 f"{label} must be dedicated and empty"
             )
@@ -1457,7 +1435,9 @@ def _require_pinned_directory_stable(
             raise NativeLinuxQualificationOperatorV2Error(
                 f"{pinned.label} path or descriptor was substituted"
             )
-        if require_empty and os.listdir(pinned.directory_descriptor):
+        if require_empty and not _directory_is_empty(
+            pinned.directory_descriptor, label=pinned.label
+        ):
             raise NativeLinuxQualificationOperatorV2Error(
                 f"{pinned.label} is no longer empty"
             )
@@ -1526,7 +1506,7 @@ def _create_pinned_publication_directory(path: Path) -> _PinnedDirectoryV2:
         path, label="publication directory", require_current_owner=True
     )
     directory_descriptor: int | None = None
-    created_identity: tuple[int, int] | None = None
+    directory_created = False
     primary: BaseException | None = None
     pinned: _PinnedDirectoryV2 | None = None
     try:
@@ -1539,19 +1519,37 @@ def _create_pinned_publication_directory(path: Path) -> _PinnedDirectoryV2:
                 "publication directory already exists"
             )
         os.mkdir(name, 0o700, dir_fd=parent_descriptor)
+        directory_created = True
         named = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        _require_private_directory(named, label="publication directory")
-        created_identity = named.st_dev, named.st_ino
+        if (
+            not stat.S_ISDIR(named.st_mode)
+            or named.st_uid != os.geteuid()
+            or bool(stat.S_IMODE(named.st_mode) & 0o077)
+        ):
+            raise NativeLinuxQualificationOperatorV2Error(
+                "new publication directory has an unsafe initial identity"
+            )
         flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         directory_descriptor = os.open(name, flags, dir_fd=parent_descriptor)
+        opened_before = os.fstat(directory_descriptor)
+        if (opened_before.st_dev, opened_before.st_ino) != (
+            named.st_dev,
+            named.st_ino,
+        ):
+            raise NativeLinuxQualificationOperatorV2Error(
+                "publication directory changed before mode normalization"
+            )
+        os.fchmod(directory_descriptor, 0o700)
         observed = os.fstat(directory_descriptor)
         _require_private_directory(observed, label="publication directory")
         if _directory_identity(named) != _directory_identity(observed):
             raise NativeLinuxQualificationOperatorV2Error(
                 "publication directory changed while opening"
             )
-        if os.listdir(directory_descriptor):
+        if not _directory_is_empty(
+            directory_descriptor, label="new publication directory"
+        ):
             raise NativeLinuxQualificationOperatorV2Error(
                 "new publication directory is not empty"
             )
@@ -1583,20 +1581,12 @@ def _create_pinned_publication_directory(path: Path) -> _PinnedDirectoryV2:
         primary = exc
     if primary is not None:
         _close_descriptors(directory_descriptor)
-        if created_identity is not None:
-            try:
-                current = os.stat(
-                    name, dir_fd=parent_descriptor, follow_symlinks=False
-                )
-                if (
-                    stat.S_ISDIR(current.st_mode)
-                    and (current.st_dev, current.st_ino) == created_identity
-                ):
-                    os.rmdir(name, dir_fd=parent_descriptor)
-                    os.fsync(parent_descriptor)
-            except OSError:
-                pass
         _close_descriptors(parent_descriptor)
+        if directory_created:
+            raise NativeLinuxQualificationOperatorV2Error(
+                "publication directory creation failed after reservation; the "
+                "incomplete mode-0700 directory was preserved"
+            ) from primary
         _raise_boundary_error(primary, label="publication directory")
     assert pinned is not None
     return pinned
@@ -1604,14 +1594,11 @@ def _create_pinned_publication_directory(path: Path) -> _PinnedDirectoryV2:
 
 def _publication_inventory(pinned: _PinnedDirectoryV2) -> set[str]:
     _require_pinned_directory_stable(pinned)
-    try:
-        names = set(os.listdir(pinned.directory_descriptor))
-    except OSError as exc:
-        raise NativeLinuxQualificationOperatorV2Error(
-            "publication directory cannot be inventoried"
-        ) from exc
+    names = _bounded_publication_names(pinned.directory_descriptor)
     _require_pinned_directory_stable(pinned)
     return names
+
+
 
 
 def _write_publication_member(
@@ -1629,27 +1616,162 @@ def _write_publication_member(
         payload,
         maximum=maximum,
         label=label,
+        require_parent_stable=lambda: _require_pinned_directory_stable(pinned),
     )
-    try:
-        _require_pinned_directory_stable(pinned)
-        named = os.stat(
-            name, dir_fd=pinned.directory_descriptor, follow_symlinks=False
+    _require_pinned_directory_stable(pinned)
+    named = os.stat(
+        name, dir_fd=pinned.directory_descriptor, follow_symlinks=False
+    )
+    if _stable_identity(named) != identity:
+        raise NativeLinuxQualificationOperatorV2Error(
+            f"{label} changed after publication; the target was preserved"
         )
-        if _stable_identity(named) != identity:
+    return identity
+
+
+def _require_completion_payload_at(
+    parent_descriptor: int,
+    name: str,
+    descriptor: int,
+    payload: bytes,
+    *,
+    expected_link_count: int,
+) -> tuple[int, ...]:
+    """Require a named read capability to retain the exact frozen manifest."""
+
+    before = os.fstat(descriptor)
+    named_before = os.stat(
+        name,
+        dir_fd=parent_descriptor,
+        follow_symlinks=False,
+    )
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or before.st_uid != os.geteuid()
+        or before.st_nlink != expected_link_count
+        or before.st_size != len(payload)
+        or stat.S_IMODE(before.st_mode) != 0o400
+        or _stable_identity(named_before) != _stable_identity(before)
+    ):
+        raise NativeLinuxQualificationOperatorV2Error(
+            "qualification completion manifest has an unsafe identity"
+        )
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    offset = 0
+    while offset < len(payload):
+        chunk = os.read(
+            descriptor,
+            min(len(payload) - offset, _READ_CHUNK_BYTES),
+        )
+        if not chunk or chunk != payload[offset : offset + len(chunk)]:
             raise NativeLinuxQualificationOperatorV2Error(
-                f"{label} changed after publication"
+                "qualification completion manifest readback differs from input"
             )
-    except BaseException as exc:
-        removed = _unlink_created_file(
-            pinned.directory_descriptor,
-            name,
-            (identity[0], identity[1]),
+        offset += len(chunk)
+    if os.read(descriptor, 1):
+        raise NativeLinuxQualificationOperatorV2Error(
+            "qualification completion manifest grew during readback"
         )
-        if not removed:
+    after = os.fstat(descriptor)
+    named_after = os.stat(
+        name,
+        dir_fd=parent_descriptor,
+        follow_symlinks=False,
+    )
+    if (
+        _stable_identity(after) != _stable_identity(before)
+        or _stable_identity(named_after) != _stable_identity(after)
+    ):
+        raise NativeLinuxQualificationOperatorV2Error(
+            "qualification completion manifest changed during readback"
+        )
+    return _stable_identity(after)
+
+
+@dataclass(slots=True)
+class _CompletionPublicationStateV2:
+    manifest_identity: tuple[int, ...] | None = None
+
+
+def _publish_completion_member(
+    publication: _PinnedDirectoryV2,
+    payload: bytes,
+    *,
+    publication_state: _CompletionPublicationStateV2 | None = None,
+    precommit_check: Callable[[], None] | None = None,
+) -> tuple[int, ...]:
+    """Commit the final manifest by changing its reserved inode to mode 0400."""
+
+    if publication_state is None:
+        publication_state = _CompletionPublicationStateV2()
+    elif (
+        type(publication_state) is not _CompletionPublicationStateV2
+        or publication_state.manifest_identity is not None
+    ):
+        raise NativeLinuxQualificationOperatorV2Error(
+            "qualification completion publication state is inexact or already used"
+        )
+
+    def remember_commit(generic: tuple[int, ...]) -> None:
+        publication_state.manifest_identity = (
+            generic[0],
+            generic[1],
+            generic[2],
+            generic[5],
+            generic[3],
+            generic[4],
+            generic[6],
+            generic[7],
+            generic[8],
+        )
+
+    try:
+        result = publish_mode_gated_file_v2(
+            parent_descriptor=publication.directory_descriptor,
+            name=_OUTPUT_MANIFEST_FILE,
+            payload=payload,
+            maximum_bytes=MAX_NATIVE_LINUX_QUALIFICATION_OUTPUT_MANIFEST_V2_BYTES,
+            label="qualification completion manifest",
+            require_parent_stable=lambda: _require_pinned_directory_stable(
+                publication
+            ),
+            precommit_check=precommit_check,
+            on_commit=remember_commit,
+        )
+    except ModeGatedPublicationV2Error as exc:
+        if isinstance(exc.__cause__, FileExistsError):
             raise NativeLinuxQualificationOperatorV2Error(
-                f"{label} failed and its published inode could not be retracted"
+                "qualification completion manifest target already exists"
             ) from exc
-        raise
+        if exc.commit_may_be_visible:
+            raise NativeLinuxQualificationOperatorV2Error(
+                "qualification completion commit outcome is ambiguous; the final "
+                "manifest was preserved and requires independent verification"
+            ) from exc
+        if exc.target_created:
+            raise NativeLinuxQualificationOperatorV2Error(
+                "qualification completion failed before commit; its mode-0600 "
+                "incomplete manifest was preserved"
+            ) from exc
+        raise NativeLinuxQualificationOperatorV2Error(
+            "qualification completion manifest could not be published safely"
+        ) from exc
+    generic = result.identity
+    identity = (
+        generic[0],
+        generic[1],
+        generic[2],
+        generic[5],
+        generic[3],
+        generic[4],
+        generic[6],
+        generic[7],
+        generic[8],
+    )
+    if publication_state.manifest_identity != identity:
+        raise NativeLinuxQualificationOperatorV2Error(
+            "qualification completion commit state handoff was inconsistent"
+        )
     return identity
 
 
@@ -1788,6 +1910,53 @@ def _require_publication_snapshot_stable(
             raise NativeLinuxQualificationOperatorV2Error(
                 f"publication member {name} changed during review"
             )
+    _require_pinned_directory_stable(pinned)
+
+
+def _require_precommit_snapshot_stable(
+    pinned: _PinnedDirectoryV2,
+    identities: dict[str, tuple[int, ...]],
+    manifest_size: int,
+) -> None:
+    retained_names = set(_COMPLETED_PUBLICATION_NAMES - {_OUTPUT_MANIFEST_FILE})
+    if (
+        set(identities) != retained_names
+        or _publication_inventory(pinned) != set(_COMPLETED_PUBLICATION_NAMES)
+    ):
+        raise NativeLinuxQualificationOperatorV2Error(
+            "publication inventory changed at the completion commit boundary"
+        )
+    for name in sorted(retained_names):
+        observed = os.stat(
+            name,
+            dir_fd=pinned.directory_descriptor,
+            follow_symlinks=False,
+        )
+        _require_safe_private_file(
+            observed,
+            maximum=_ARTIFACT_LIMITS[name],
+            label=f"publication member {name}",
+            require_current_owner=True,
+        )
+        if _stable_identity(observed) != identities[name]:
+            raise NativeLinuxQualificationOperatorV2Error(
+                f"publication member {name} changed at the commit boundary"
+            )
+    reserved = os.stat(
+        _OUTPUT_MANIFEST_FILE,
+        dir_fd=pinned.directory_descriptor,
+        follow_symlinks=False,
+    )
+    if (
+        not stat.S_ISREG(reserved.st_mode)
+        or reserved.st_uid != os.geteuid()
+        or reserved.st_nlink != 1
+        or stat.S_IMODE(reserved.st_mode) != 0o600
+        or reserved.st_size != manifest_size
+    ):
+        raise NativeLinuxQualificationOperatorV2Error(
+            "reserved completion manifest is not one exact precommit inode"
+        )
     _require_pinned_directory_stable(pinned)
 
 
@@ -2175,6 +2344,7 @@ def run_native_linux_qualification_v2(
     publication: _PinnedDirectoryV2 | None = None
     manifest: NativeLinuxQualificationOutputManifestV2 | None = None
     manifest_identity: tuple[int, ...] | None = None
+    completion_publication = _CompletionPublicationStateV2()
     primary: BaseException | None = None
     try:
         publication = _create_pinned_publication_directory(
@@ -2349,13 +2519,62 @@ def run_native_linux_qualification_v2(
             artifacts=artifacts,
         ).with_digest()
         manifest_payload = canonical_json_bytes(manifest.to_dict())
-        manifest_identity = _write_publication_member(
+
+        def require_commit_boundary_stable() -> None:
+            # These live/custody assertions cannot be reconstructed from the
+            # package alone. Recheck them inside the mode-gated helper at the
+            # last point before the manifest becomes reader-positive.
+            _capture_expected_candidate(prepared)
+            _require_pinned_directory_stable(
+                prepared.qualification_root_handle,
+                require_empty=True,
+            )
+            for handle in prepared.execution_root_handles:
+                _require_pinned_directory_stable(handle)
+            closure_payload, closure_raw = _read_private_path(
+                Path(request.runtime_closure_review_path),
+                maximum=MAX_NATIVE_RUNTIME_CLOSURE_REVIEW_INPUT_V2_BYTES,
+                label="native runtime-closure review",
+                parser=None,
+            )
+            corpus_payload, corpus_raw = _read_private_path(
+                Path(request.operational_corpus_input_archive_path),
+                maximum=MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES,
+                label="operational corpus input archive",
+                parser=None,
+            )
+            if (
+                closure_raw is not None
+                or closure_payload != prepared.closure_review_payload
+                or corpus_raw is not None
+                or corpus_payload != prepared.corpus_archive.archive_bytes
+            ):
+                raise NativeLinuxQualificationOperatorV2Error(
+                    "operator inputs changed at the completion commit boundary"
+                )
+            _require_precommit_snapshot_stable(
+                publication,
+                identities,
+                len(manifest_payload),
+            )
+            if (
+                native_linux_qualification_operator_v2_implementation_digest()
+                != current_implementation
+            ):
+                raise NativeLinuxQualificationOperatorV2Error(
+                    "operator implementation changed at the completion commit boundary"
+                )
+
+        manifest_identity = _publish_completion_member(
             publication,
-            _OUTPUT_MANIFEST_FILE,
             manifest_payload,
-            maximum=MAX_NATIVE_LINUX_QUALIFICATION_OUTPUT_MANIFEST_V2_BYTES,
-            label="qualification publication completion manifest",
+            publication_state=completion_publication,
+            precommit_check=require_commit_boundary_stable,
         )
+        if manifest_identity != completion_publication.manifest_identity:
+            raise NativeLinuxQualificationOperatorV2Error(
+                "completion publication returned an inconsistent identity"
+            )
         retained_manifest_payload, retained_manifest_identity = (
             _read_publication_member(
                 publication,
@@ -2400,32 +2619,42 @@ def run_native_linux_qualification_v2(
         )
     except BaseException as exc:
         primary = exc
-        if publication is not None and manifest_identity is not None:
-            removed = _unlink_created_file(
-                publication.directory_descriptor,
-                _OUTPUT_MANIFEST_FILE,
-                (manifest_identity[0], manifest_identity[1]),
-            )
-            if not removed:
-                cleanup_error = NativeLinuxQualificationOperatorV2Error(
-                    "failed qualification could not retract its completion manifest"
-                )
-                cleanup_error.__cause__ = primary
-                primary = cleanup_error
 
-    publication_close_error = (
-        _close_pinned_directory(publication) if publication is not None else None
-    )
-    roots_close_error = _close_prepared_roots(prepared)
+    publication_close_error: OSError | None = None
+    try:
+        if publication is not None:
+            publication_close_error = _close_pinned_directory(publication)
+    except BaseException as exc:
+        if primary is None:
+            primary = exc
+    roots_close_error: OSError | None = None
+    try:
+        roots_close_error = _close_prepared_roots(prepared)
+    except BaseException as exc:
+        if primary is None:
+            primary = exc
+    close_error = publication_close_error or roots_close_error
+    if primary is None and close_error is not None:
+        primary = NativeLinuxQualificationOperatorV2Error(
+            "qualification operator descriptors could not be closed safely; "
+            "its completion manifest is preserved and must be independently verified"
+        )
+        primary.__cause__ = close_error
+
+    published_manifest_identity = completion_publication.manifest_identity
+    if primary is not None and published_manifest_identity is not None:
+        commit_cause = primary
+        primary = NativeLinuxQualificationOperatorV2Error(
+            "qualification failed after its completion commit; the manifest "
+            "was preserved and requires independent verification"
+        )
+        primary.__cause__ = commit_cause
     if primary is not None:
         raise primary
-    close_error = publication_close_error or roots_close_error
-    if close_error is not None:
+    if manifest is None or published_manifest_identity is None:
         raise NativeLinuxQualificationOperatorV2Error(
-            "qualification operator descriptors could not be closed safely; "
-            "the manifest-complete publication requires independent verification"
-        ) from close_error
-    assert manifest is not None
+            "qualification operator completed without an exact manifest"
+        )
     return manifest
 
 

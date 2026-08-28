@@ -24,7 +24,7 @@ from proofgraph.verification_authority import (
     VerifierQualificationV2,
 )
 from proofgraph.verification_deployment_review_v2 import (
-    ReviewedVerifierDeploymentV2,
+    ReviewedVerifierDeploymentV3,
 )
 from proofgraph.verification_execution_archive_v2 import (
     EXECUTION_EVIDENCE_ARCHIVE_MAGIC,
@@ -74,7 +74,7 @@ def reopen_in_fresh_process(payload: dict[str, object], queue) -> None:
                 VerifierProfileV2.from_dict(item) for item in payload["profiles"]
             ),
             deployment_reviews=tuple(
-                ReviewedVerifierDeploymentV2.from_dict(item)
+                ReviewedVerifierDeploymentV3.from_dict(item)
                 for item in payload["deployment_reviews"]
             ),
             qualifications=tuple(

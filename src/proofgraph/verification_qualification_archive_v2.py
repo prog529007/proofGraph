@@ -16,13 +16,19 @@ authority.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import stat
 from typing import ClassVar, Final
 
+from ._verification_filesystem_safety_v2 import (
+    require_no_extended_darwin_acl_v2,
+)
+from ._verification_mode_gated_publication_v2 import (
+    ModeGatedPublicationV2Error,
+    publish_mode_gated_file_v2,
+)
 from .canonical import (
     SCHEMA_VERSION,
     SchemaValidationError,
@@ -899,8 +905,15 @@ def import_mac_vm_qualification_bundle_archive_v2(
     return bundle
 
 
-def _operator_archive_path(path: object) -> tuple[Path, str]:
-    if type(path) is not type(Path()) or not path.is_absolute():
+def _operator_archive_path(
+    path: object,
+) -> tuple[Path, str, os.stat_result]:
+    if (
+        type(path) is not type(Path())
+        or not path.is_absolute()
+        or ".." in path.parts
+        or str(path).startswith("//")
+    ):
         raise VerificationQualificationArchiveV2Error(
             "qualification archive path must be one exact absolute Path"
         )
@@ -909,8 +922,11 @@ def _operator_archive_path(path: object) -> tuple[Path, str]:
             "qualification archive path must name one file"
         )
     try:
+        # Preserve the historical canonical-parent behavior (important on
+        # Darwin, where /var is normally a system symlink), then pin and
+        # revalidate the exact resolved directory for the whole operation.
         parent = path.parent.resolve(strict=True)
-        parent_stat = parent.stat()
+        parent_stat = os.stat(parent, follow_symlinks=False)
     except OSError as exc:
         raise VerificationQualificationArchiveV2Error(
             "qualification archive parent directory is unavailable"
@@ -919,17 +935,71 @@ def _operator_archive_path(path: object) -> tuple[Path, str]:
         raise VerificationQualificationArchiveV2Error(
             "qualification archive parent is not a directory"
         )
-    return parent, path.name
+    return parent, path.name, parent_stat
 
 
-def _open_operator_parent(path: object) -> tuple[Path, str, int]:
-    parent, name = _operator_archive_path(path)
+def _parent_identity(observed: os.stat_result) -> tuple[int, ...]:
+    return (
+        observed.st_dev,
+        observed.st_ino,
+        observed.st_mode,
+        observed.st_uid,
+        observed.st_gid,
+    )
+
+
+def _require_safe_operator_parent(
+    observed: os.stat_result,
+    *,
+    require_current_owner: bool,
+) -> None:
+    if (
+        not stat.S_ISDIR(observed.st_mode)
+        or observed.st_uid not in {0, os.geteuid()}
+        or observed.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or (require_current_owner and observed.st_uid != os.geteuid())
+    ):
+        owner = (
+            "current-user-owned and "
+            if require_current_owner
+            else "trusted and "
+        )
+        raise VerificationQualificationArchiveV2Error(
+            f"qualification archive parent must be {owner}not shared-writable"
+        )
+
+
+def _open_operator_parent(
+    path: object,
+    *,
+    require_current_owner: bool,
+) -> tuple[Path, str, int, tuple[int, ...]]:
+    parent, name, expected = _operator_archive_path(path)
+    _require_safe_operator_parent(
+        expected,
+        require_current_owner=require_current_owner,
+    )
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
     flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     descriptor: int | None = None
     try:
         descriptor = os.open(parent, flags)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="qualification archive parent",
+        )
         observed = os.fstat(descriptor)
+        _require_safe_operator_parent(
+            observed,
+            require_current_owner=require_current_owner,
+        )
+    except VerificationQualificationArchiveV2Error:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        raise
     except OSError as exc:
         if descriptor is not None:
             try:
@@ -939,12 +1009,39 @@ def _open_operator_parent(path: object) -> tuple[Path, str, int]:
         raise VerificationQualificationArchiveV2Error(
             "qualification archive parent directory cannot be opened safely"
         ) from exc
-    if not stat.S_ISDIR(observed.st_mode):
+    if _parent_identity(observed) != _parent_identity(expected):
         os.close(descriptor)
         raise VerificationQualificationArchiveV2Error(
-            "qualification archive parent descriptor is not a directory"
+            "qualification archive parent identity changed while opening"
         )
-    return parent, name, descriptor
+    return parent, name, descriptor, _parent_identity(observed)
+
+
+def _require_operator_parent_stable(
+    parent: Path,
+    descriptor: int,
+    expected_identity: tuple[int, ...],
+) -> None:
+    _parent, _name, by_path = _operator_archive_path(parent / "check")
+    try:
+        by_descriptor = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="qualification archive parent",
+        )
+    except OSError as exc:
+        raise VerificationQualificationArchiveV2Error(
+            "qualification archive parent became unavailable"
+        ) from exc
+    _require_safe_operator_parent(by_path, require_current_owner=False)
+    _require_safe_operator_parent(by_descriptor, require_current_owner=False)
+    if (
+        _parent_identity(by_path) != expected_identity
+        or _parent_identity(by_descriptor) != expected_identity
+    ):
+        raise VerificationQualificationArchiveV2Error(
+            "qualification archive parent path was substituted"
+        )
 
 
 def _stable_file_identity(observed: os.stat_result) -> tuple[int, ...]:
@@ -961,29 +1058,35 @@ def _stable_file_identity(observed: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def _unlink_created_file(parent_descriptor: int, name: str, identity: tuple[int, int]) -> None:
-    try:
-        observed = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        if (
-            stat.S_ISREG(observed.st_mode)
-            and (observed.st_dev, observed.st_ino) == identity
-        ):
-            os.unlink(name, dir_fd=parent_descriptor)
-            os.fsync(parent_descriptor)
-    except OSError:
-        pass
+def _require_safe_archive_file(
+    observed: os.stat_result,
+    *,
+    expected_size: int | None = None,
+) -> None:
+    if (
+        not stat.S_ISREG(observed.st_mode)
+        or observed.st_uid not in {0, os.geteuid()}
+        or observed.st_nlink != 1
+        or stat.S_IMODE(observed.st_mode) != 0o400
+        or not 0 < observed.st_size <= MAX_QUALIFICATION_BUNDLE_ARCHIVE_V2_BYTES
+        or (expected_size is not None and observed.st_size != expected_size)
+    ):
+        raise VerificationQualificationArchiveV2Error(
+            "qualification archive file must be one trusted-owner 0400 regular "
+            "inode within bounds"
+        )
 
 
 def write_qualification_bundle_archive_v2(
     path: Path,
     archive: QualificationBundleArchiveV2,
 ) -> Path:
-    """Exclusively persist one fully reviewed archive without overwriting.
+    """Exclusively publish one fully reviewed archive without overwriting.
 
-    The target is created mode ``0400`` after an exact write, ``fsync``, and
-    descriptor-stable readback.  A failed write removes only the inode created
-    by this call.  This is persistence only; it cannot recover an issuance seal
-    or create qualification, approval, activation, or claim authority.
+    Mode ``0400`` is the commit gate.  A failure never retracts the reserved
+    final pathname: pre-commit mode-``0600`` residue is intentionally invalid
+    to readers, while a post-commit failure is reported as ambiguous.  This is
+    persistence only and cannot create qualification or other authority.
     """
 
     if type(archive) is not QualificationBundleArchiveV2:
@@ -993,102 +1096,61 @@ def write_qualification_bundle_archive_v2(
     # Re-run full import before publishing; hostile mutation of a frozen wrapper
     # must not turn the file helper into a way to persist unchecked bytes.
     import_qualification_bundle_archive_v2(archive)
-    parent, name, parent_descriptor = _open_operator_parent(path)
-    descriptor: int | None = None
-    created_identity: tuple[int, int] | None = None
-    completed = False
+    parent, name, parent_descriptor, parent_identity = _open_operator_parent(
+        path,
+        require_current_owner=True,
+    )
     try:
-        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(name, flags, 0o600, dir_fd=parent_descriptor)
-        initial = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(initial.st_mode)
-            or initial.st_nlink != 1
-            or initial.st_uid != os.getuid()
-            or initial.st_size != 0
-        ):
+        publish_mode_gated_file_v2(
+            parent_descriptor=parent_descriptor,
+            name=name,
+            payload=archive.archive_bytes,
+            maximum_bytes=MAX_QUALIFICATION_BUNDLE_ARCHIVE_V2_BYTES,
+            label="qualification archive",
+            require_parent_stable=lambda: _require_operator_parent_stable(
+                parent,
+                parent_descriptor,
+                parent_identity,
+            ),
+        )
+    except ModeGatedPublicationV2Error as exc:
+        if isinstance(exc.__cause__, FileExistsError):
             raise VerificationQualificationArchiveV2Error(
-                "new qualification archive target has an unsafe identity"
-            )
-        created_identity = (initial.st_dev, initial.st_ino)
-        view = memoryview(archive.archive_bytes)
-        offset = 0
-        while offset < len(view):
-            written = os.write(descriptor, view[offset:])
-            if written <= 0:
-                raise OSError("qualification archive write made no progress")
-            offset += written
-        os.fsync(descriptor)
-        os.fchmod(descriptor, 0o400)
-        os.fsync(descriptor)
-        before_readback = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(before_readback.st_mode)
-            or before_readback.st_nlink != 1
-            or before_readback.st_uid != os.getuid()
-            or before_readback.st_size != archive.size_bytes
-            or stat.S_IMODE(before_readback.st_mode) != 0o400
-        ):
+                "qualification archive target already exists"
+            ) from exc
+        if exc.commit_may_be_visible:
             raise VerificationQualificationArchiveV2Error(
-                "written qualification archive target has an unsafe identity"
-            )
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        remaining = archive.size_bytes
-        digest = hashlib.sha256()
-        while remaining:
-            chunk = os.read(descriptor, min(remaining, 1024 * 1024))
-            if not chunk:
-                raise VerificationQualificationArchiveV2Error(
-                    "qualification archive readback ended early"
-                )
-            digest.update(chunk)
-            remaining -= len(chunk)
-        if os.read(descriptor, 1):
+                "qualification archive commit outcome is ambiguous; the final "
+                "target was preserved and requires independent review"
+            ) from exc
+        if exc.target_created:
             raise VerificationQualificationArchiveV2Error(
-                "qualification archive grew during readback"
-            )
-        after_readback = os.fstat(descriptor)
-        if (
-            _stable_file_identity(before_readback)
-            != _stable_file_identity(after_readback)
-            or f"sha256:{digest.hexdigest()}" != archive.archive_digest
-        ):
-            raise VerificationQualificationArchiveV2Error(
-                "qualification archive changed or mismatched during readback"
-            )
-        os.fsync(parent_descriptor)
-        completed = True
-    except FileExistsError as exc:
+                "qualification archive publication failed before commit; its "
+                "mode-0600 incomplete target was preserved"
+            ) from exc
         raise VerificationQualificationArchiveV2Error(
-            "qualification archive target already exists"
+            "qualification archive target could not be published safely"
         ) from exc
-    except VerificationQualificationArchiveV2Error:
-        raise
-    except OSError as exc:
+    except (TypeError, ValueError) as exc:
         raise VerificationQualificationArchiveV2Error(
-            "qualification archive could not be written durably"
+            "qualification archive publication arguments are invalid"
         ) from exc
     finally:
-        if descriptor is not None:
-            try:
-                os.close(descriptor)
-            except OSError:
-                completed = False
-        if not completed and created_identity is not None:
-            _unlink_created_file(parent_descriptor, name, created_identity)
-        os.close(parent_descriptor)
-    if not completed:
-        raise VerificationQualificationArchiveV2Error(
-            "qualification archive descriptor could not be closed safely"
-        )
+        try:
+            os.close(parent_descriptor)
+        except OSError:
+            # This read-only capability cannot change publication visibility.
+            pass
     return parent / name
 
 
 def read_qualification_bundle_archive_v2(path: Path) -> QualificationBundleArchiveV2:
     """Boundedly read, stability-check, reconstruct, and review one archive."""
 
-    parent, name, parent_descriptor = _open_operator_parent(path)
+    parent, name, parent_descriptor, parent_identity = _open_operator_parent(
+        path,
+        require_current_owner=False,
+    )
     descriptor: int | None = None
     try:
         try:
@@ -1101,20 +1163,19 @@ def read_qualification_bundle_archive_v2(path: Path) -> QualificationBundleArchi
             raise VerificationQualificationArchiveV2Error(
                 "qualification archive file is unavailable"
             ) from exc
-        if not stat.S_ISREG(path_identity.st_mode):
-            raise VerificationQualificationArchiveV2Error(
-                "qualification archive path is not a regular file"
-            )
+        _require_safe_archive_file(path_identity)
         flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(name, flags, dir_fd=parent_descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="qualification archive",
+        )
         before = os.fstat(descriptor)
+        _require_safe_archive_file(before)
         if (
-            not stat.S_ISREG(before.st_mode)
-            or (before.st_dev, before.st_ino)
+            (before.st_dev, before.st_ino)
             != (path_identity.st_dev, path_identity.st_ino)
-            or before.st_size <= 0
-            or before.st_size > MAX_QUALIFICATION_BUNDLE_ARCHIVE_V2_BYTES
         ):
             raise VerificationQualificationArchiveV2Error(
                 "qualification archive file identity or size is unsafe"
@@ -1134,6 +1195,10 @@ def read_qualification_bundle_archive_v2(path: Path) -> QualificationBundleArchi
                 "qualification archive file grew while being read"
             )
         after = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="qualification archive",
+        )
         if _stable_file_identity(before) != _stable_file_identity(after):
             raise VerificationQualificationArchiveV2Error(
                 "qualification archive file changed while being read"
@@ -1143,13 +1208,28 @@ def read_qualification_bundle_archive_v2(path: Path) -> QualificationBundleArchi
             archive_bytes,
             expected_kind=None,
         )
-        return QualificationBundleArchiveV2(
+        archive = QualificationBundleArchiveV2(
             archive_bytes=archive_bytes,
             archive_digest=sha256_digest(archive_bytes),
             manifest_digest=manifest.manifest_digest,
             bundle_kind=manifest.bundle_kind,
             size_bytes=len(archive_bytes),
         )
+        final_named = os.stat(
+            name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        if _stable_file_identity(final_named) != _stable_file_identity(after):
+            raise VerificationQualificationArchiveV2Error(
+                "qualification archive path changed while being parsed"
+            )
+        _require_operator_parent_stable(
+            parent,
+            parent_descriptor,
+            parent_identity,
+        )
+        return archive
     except VerificationQualificationArchiveV2Error:
         raise
     except OSError as exc:
@@ -1158,8 +1238,14 @@ def read_qualification_bundle_archive_v2(path: Path) -> QualificationBundleArchi
         ) from exc
     finally:
         if descriptor is not None:
-            os.close(descriptor)
-        os.close(parent_descriptor)
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        try:
+            os.close(parent_descriptor)
+        except OSError:
+            pass
 
 
 __all__ = [

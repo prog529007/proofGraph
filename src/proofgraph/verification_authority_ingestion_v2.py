@@ -9,15 +9,22 @@ store supplied separately from all ingested records.
 from __future__ import annotations
 
 from collections.abc import Iterable
-import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import stat
 from types import MappingProxyType
 from typing import Any, Final, TypeAlias
 
 from .canonical import canonical_json_bytes
+from ._verification_filesystem_safety_v2 import (
+    require_no_extended_darwin_acl_v2,
+)
+from ._verification_mode_gated_publication_v2 import (
+    ModeGatedPublicationV2Error,
+    publish_mode_gated_file_v2,
+)
 from .verification_authority import (
     VERIFIER_ACTIVATION_V2_RECORD_TYPE,
     VERIFIER_APPROVAL_V2_RECORD_TYPE,
@@ -32,7 +39,7 @@ from .verification_authority import (
     VerifierQualificationV2,
     VerifierRevocationV2,
 )
-from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV2
+from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV3
 from .verification_authority_state_v2 import (
     TrustedVerifierAuthorityStateStoreV2,
     require_trusted_verifier_authority_state_store_v2,
@@ -304,6 +311,7 @@ def _exact_absolute_path(value: object) -> Path:
     if (
         type(value) is not type(Path())
         or not value.is_absolute()
+        or value.as_posix().startswith("//")
         or value.name in {"", ".", ".."}
         or ".." in value.parts
     ):
@@ -384,6 +392,10 @@ def _open_parent(
     descriptor: int | None = None
     try:
         descriptor = os.open(path.parent, flags)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="authority-record parent",
+        )
         observed = os.fstat(descriptor)
         _require_safe_parent(observed, require_current_owner=require_current_owner)
         if _parent_identity(observed) != _parent_identity(expected):
@@ -409,6 +421,10 @@ def _require_parent_stable(
     by_path = _no_symlink_components(path.parent)
     try:
         by_descriptor = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="authority-record parent",
+        )
     except OSError as exc:
         raise VerificationAuthorityIngestionV2Error(
             "authority-record parent identity became unavailable"
@@ -441,119 +457,133 @@ def _require_safe_file(
         )
 
 
-def _unlink_created_file(
-    parent_descriptor: int, name: str, identity: tuple[int, int]
+def _require_authority_record_payload_at_v2(
+    parent_descriptor: int,
+    name: str,
+    descriptor: int,
+    payload: bytes,
+    *,
+    expected_link_count: int,
 ) -> None:
+    """Require one named descriptor to retain the exact frozen payload."""
+
+    before_readback = os.fstat(descriptor)
+    named_before_readback = os.stat(
+        name,
+        dir_fd=parent_descriptor,
+        follow_symlinks=False,
+    )
+    if (
+        not stat.S_ISREG(before_readback.st_mode)
+        or before_readback.st_uid != os.geteuid()
+        or before_readback.st_nlink != expected_link_count
+        or before_readback.st_size != len(payload)
+        or stat.S_IMODE(before_readback.st_mode) != 0o400
+        or _file_identity(named_before_readback) != _file_identity(before_readback)
+    ):
+        raise VerificationAuthorityIngestionV2Error(
+            "written authority-record target has an unsafe identity"
+        )
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    offset = 0
+    while offset < len(payload):
+        chunk = os.read(
+            descriptor,
+            min(len(payload) - offset, _READ_CHUNK_BYTES),
+        )
+        if not chunk or chunk != payload[offset : offset + len(chunk)]:
+            raise VerificationAuthorityIngestionV2Error(
+                "authority-record payload readback differs from input"
+            )
+        offset += len(chunk)
+    if os.read(descriptor, 1):
+        raise VerificationAuthorityIngestionV2Error(
+            "authority-record payload grew during readback"
+        )
+    after_readback = os.fstat(descriptor)
+    named_after_readback = os.stat(
+        name,
+        dir_fd=parent_descriptor,
+        follow_symlinks=False,
+    )
+    if (
+        _file_identity(after_readback) != _file_identity(before_readback)
+        or _file_identity(named_after_readback) != _file_identity(after_readback)
+    ):
+        raise VerificationAuthorityIngestionV2Error(
+            "authority-record target changed during payload readback"
+        )
+
+
+def _write_verifier_authority_record_at_v2(
+    *,
+    exact_path: Path,
+    name: str,
+    parent_descriptor: int,
+    parent_identity: tuple[int, ...],
+    payload: bytes,
+) -> None:
+    """Publish one record through a non-destructive mode-gated commit."""
+
     try:
-        observed = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        if stat.S_ISREG(observed.st_mode) and (
-            observed.st_dev,
-            observed.st_ino,
-        ) == identity:
-            os.unlink(name, dir_fd=parent_descriptor)
-            os.fsync(parent_descriptor)
-    except OSError:
-        pass
+        publish_mode_gated_file_v2(
+            parent_descriptor=parent_descriptor,
+            name=name,
+            payload=payload,
+            maximum_bytes=MAX_VERIFIER_AUTHORITY_RECORD_V2_BYTES,
+            label="authority record",
+            require_parent_stable=lambda: _require_parent_stable(
+                exact_path,
+                parent_descriptor,
+                parent_identity,
+            ),
+        )
+    except ModeGatedPublicationV2Error as exc:
+        if isinstance(exc.__cause__, FileExistsError):
+            raise VerificationAuthorityIngestionV2Error(
+                "authority-record target already exists"
+            ) from exc
+        if exc.commit_may_be_visible:
+            raise VerificationAuthorityIngestionV2Error(
+                "authority-record commit outcome is ambiguous; the final target "
+                "was preserved and requires independent verification"
+            ) from exc
+        if exc.target_created:
+            raise VerificationAuthorityIngestionV2Error(
+                "authority-record publication failed before commit; its "
+                "mode-0600 incomplete target was preserved"
+            ) from exc
+        raise VerificationAuthorityIngestionV2Error(
+            "authority-record target could not be published safely"
+        ) from exc
 
 
 def write_verifier_authority_record_v2(
     path: Path, record: VerifierAuthorityRecordV2
 ) -> Path:
-    """Exclusively and durably persist one canonical mode-0400 record."""
+    """Atomically and durably publish one canonical mode-0400 record."""
 
     payload = verifier_authority_record_v2_bytes(record)
     exact_path, name, parent_descriptor, parent_identity = _open_parent(
         path, require_current_owner=True
     )
-    descriptor: int | None = None
-    created_identity: tuple[int, int] | None = None
-    completed = False
     try:
-        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(name, flags, 0o600, dir_fd=parent_descriptor)
-        initial = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(initial.st_mode)
-            or initial.st_uid != os.geteuid()
-            or initial.st_nlink != 1
-            or initial.st_size != 0
-        ):
-            raise VerificationAuthorityIngestionV2Error(
-                "new authority-record target has an unsafe identity"
-            )
-        created_identity = initial.st_dev, initial.st_ino
-        view = memoryview(payload)
-        while view:
-            written = os.write(descriptor, view)
-            if written <= 0:
-                raise OSError("authority-record write made no progress")
-            view = view[written:]
-        os.fsync(descriptor)
-        os.fchmod(descriptor, 0o400)
-        os.fsync(descriptor)
-        before = os.fstat(descriptor)
-        _require_safe_file(before, expected_size=len(payload))
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        digest = hashlib.sha256()
-        remaining = len(payload)
-        while remaining:
-            chunk = os.read(descriptor, min(remaining, _READ_CHUNK_BYTES))
-            if not chunk:
-                raise VerificationAuthorityIngestionV2Error(
-                    "authority-record readback ended early"
-                )
-            digest.update(chunk)
-            remaining -= len(chunk)
-        if os.read(descriptor, 1):
-            raise VerificationAuthorityIngestionV2Error(
-                "authority-record grew during readback"
-            )
-        after = os.fstat(descriptor)
-        named = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        if (
-            _file_identity(before) != _file_identity(after)
-            or _file_identity(named) != _file_identity(after)
-            or digest.digest() != hashlib.sha256(payload).digest()
-        ):
-            raise VerificationAuthorityIngestionV2Error(
-                "authority record changed or was substituted during publication"
-            )
-        _require_parent_stable(exact_path, parent_descriptor, parent_identity)
-        os.fsync(parent_descriptor)
-        final_named = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        if _file_identity(final_named) != _file_identity(after):
-            raise VerificationAuthorityIngestionV2Error(
-                "authority-record path changed during durable publication"
-            )
-        _require_parent_stable(exact_path, parent_descriptor, parent_identity)
-        completed = True
-    except FileExistsError as exc:
-        raise VerificationAuthorityIngestionV2Error(
-            "authority-record target already exists"
-        ) from exc
-    except VerificationAuthorityIngestionV2Error:
-        raise
-    except OSError as exc:
-        raise VerificationAuthorityIngestionV2Error(
-            "authority record could not be written durably"
-        ) from exc
+        _write_verifier_authority_record_at_v2(
+            exact_path=exact_path,
+            name=name,
+            parent_descriptor=parent_descriptor,
+            parent_identity=parent_identity,
+            payload=payload,
+        )
     finally:
-        if descriptor is not None:
-            try:
-                os.close(descriptor)
-            except OSError:
-                completed = False
-        if not completed and created_identity is not None:
-            _unlink_created_file(parent_descriptor, name, created_identity)
         try:
             os.close(parent_descriptor)
         except OSError:
-            completed = False
-    if not completed:
-        raise VerificationAuthorityIngestionV2Error(
-            "authority-record descriptor could not be closed safely"
-        )
+            # The helper has already completed every durability check or
+            # preserved an explicitly incomplete/ambiguous final target. A
+            # close error on this read-only directory capability cannot change
+            # that outcome.
+            pass
     return exact_path
 
 
@@ -574,6 +604,10 @@ def read_verifier_authority_record_v2(
         flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(name, flags, dir_fd=parent_descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="authority record",
+        )
         before = os.fstat(descriptor)
         _require_safe_file(before)
         if (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino):
@@ -595,6 +629,10 @@ def read_verifier_authority_record_v2(
                 "authority-record file grew while being read"
             )
         after = os.fstat(descriptor)
+        require_no_extended_darwin_acl_v2(
+            descriptor,
+            label="authority record",
+        )
         if _file_identity(before) != _file_identity(after):
             raise VerificationAuthorityIngestionV2Error(
                 "authority-record file changed while being read"
@@ -617,14 +655,22 @@ def read_verifier_authority_record_v2(
         ) from exc
     finally:
         if descriptor is not None:
-            os.close(descriptor)
-        os.close(parent_descriptor)
+            try:
+                os.close(descriptor)
+            except OSError:
+                # These are read-only capabilities. Cleanup failure cannot
+                # alter the already established authority-record bytes.
+                pass
+        try:
+            os.close(parent_descriptor)
+        except OSError:
+            pass
 
 
 def assemble_verifier_authority_resolver_v2(
     *,
     records: Iterable[VerifierAuthorityRecordV2],
-    deployment_reviews: Iterable[ReviewedVerifierDeploymentV2],
+    deployment_reviews: Iterable[ReviewedVerifierDeploymentV3],
     authority_state_store: TrustedVerifierAuthorityStateStoreV2,
 ) -> VerifierAuthorityResolverV2:
     """Assemble a resolver without deriving trust from ingested records.
@@ -657,18 +703,18 @@ def assemble_verifier_authority_resolver_v2(
         ) from exc
 
     for review in exact_reviews:
-        if type(review) is not ReviewedVerifierDeploymentV2:
+        if type(review) is not ReviewedVerifierDeploymentV3:
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews must contain exact reviewed deployments"
             )
         try:
             review.require_valid_digest()
-            rebuilt = ReviewedVerifierDeploymentV2.from_dict(review.to_dict())
+            rebuilt = ReviewedVerifierDeploymentV3.from_dict(review.to_dict())
         except Exception as exc:
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews contains a malformed reviewed deployment"
             ) from exc
-        if type(rebuilt) is not ReviewedVerifierDeploymentV2 or rebuilt != review:
+        if type(rebuilt) is not ReviewedVerifierDeploymentV3 or rebuilt != review:
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews contains a noncanonical reviewed deployment"
             )

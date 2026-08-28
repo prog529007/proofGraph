@@ -302,7 +302,9 @@ class NativeLinuxQualificationOperatorV2Tests(unittest.TestCase):
         ):
             manifest = run_native_linux_qualification_v2(selected)
         self.assertEqual(load_corpus.call_count, 1)
-        self.assertEqual(capture.call_count, 2)
+        # Preparation, the post-execution review, and the final mode-gate each
+        # recapture the live candidate independently.
+        self.assertEqual(capture.call_count, 3)
         run.assert_called_once()
         return manifest
 
@@ -311,6 +313,33 @@ class NativeLinuxQualificationOperatorV2Tests(unittest.TestCase):
         shutil.copytree(self.publication, copied, copy_function=shutil.copy2)
         copied.chmod(0o700)
         return copied
+
+    def _request_with_private_input_copies(
+        self,
+        *,
+        publication: Path | None = None,
+    ) -> tuple[NativeLinuxQualificationRequestV2, Path, Path]:
+        closure_path = self.root / "copied-runtime-closure-review.json"
+        corpus_path = self.root / "copied-operational-corpus-input.json"
+        write_native_runtime_closure_review_v2(closure_path, self.closure)
+        write_operational_qualification_corpus_input_archive_v2(
+            corpus_path,
+            self.corpus_archive,
+        )
+        return (
+            create_native_linux_qualification_request_v2(
+                runtime_closure_review=self.closure,
+                runtime_closure_review_path=closure_path,
+                operational_corpus_input_archive=self.corpus_archive,
+                operational_corpus_input_archive_path=corpus_path,
+                qualification_root=self.qualification_root,
+                publication_directory=(
+                    self.publication if publication is None else publication
+                ),
+            ),
+            closure_path,
+            corpus_path,
+        )
 
     def _cli(self, *arguments: str) -> subprocess.CompletedProcess[bytes]:
         environment = dict(os.environ)
@@ -561,6 +590,510 @@ class NativeLinuxQualificationOperatorV2Tests(unittest.TestCase):
             canonical_json_bytes(manifest.to_dict()) + b"\n",
         )
 
+    def test_completion_mode_gate_runs_only_after_writable_fd_close(self) -> None:
+        real_open = os.open
+        real_close = os.close
+        real_fchmod = os.fchmod
+        writable_descriptor: int | None = None
+        read_descriptor: int | None = None
+        writable_closed = False
+        commit_observed = False
+
+        def tracked_open(path, flags, *args, **kwargs):
+            nonlocal writable_descriptor, read_descriptor
+            descriptor = real_open(path, flags, *args, **kwargs)
+            if path == "manifest.json":
+                if flags & os.O_RDWR:
+                    writable_descriptor = descriptor
+                else:
+                    read_descriptor = descriptor
+            return descriptor
+
+        def tracked_close(descriptor):
+            nonlocal writable_closed
+            result = real_close(descriptor)
+            if descriptor == writable_descriptor:
+                writable_closed = True
+            return result
+
+        def tracked_fchmod(descriptor, mode):
+            nonlocal commit_observed
+            if descriptor == read_descriptor and mode == 0o400:
+                self.assertTrue(writable_closed)
+                manifest = self.publication / "manifest.json"
+                self.assertTrue(manifest.is_file())
+                self.assertEqual(stat.S_IMODE(manifest.stat().st_mode), 0o600)
+                commit_observed = True
+            return real_fchmod(descriptor, mode)
+
+        with (
+            mock.patch.object(operator_v2.os, "open", side_effect=tracked_open),
+            mock.patch.object(operator_v2.os, "close", side_effect=tracked_close),
+            mock.patch.object(
+                operator_v2.os,
+                "fchmod",
+                side_effect=tracked_fchmod,
+            ),
+        ):
+            self._run_success()
+
+        self.assertTrue(writable_closed)
+        self.assertTrue(commit_observed)
+        manifest = self.publication / "manifest.json"
+        self.assertEqual(stat.S_IMODE(manifest.stat().st_mode), 0o400)
+        self.assertEqual(manifest.stat().st_nlink, 1)
+
+    def test_writable_close_failure_preserves_rejected_mode_0600_residue(
+        self,
+    ) -> None:
+        real_open = os.open
+        real_close = os.close
+        real_unlink = os.unlink
+        real_rmdir = os.rmdir
+        writable_descriptor: int | None = None
+        injected = False
+
+        def tracked_open(path, flags, *args, **kwargs):
+            nonlocal writable_descriptor
+            descriptor = real_open(path, flags, *args, **kwargs)
+            if path == "manifest.json" and flags & os.O_RDWR:
+                writable_descriptor = descriptor
+            return descriptor
+
+        def close_then_raise(descriptor):
+            nonlocal injected
+            result = real_close(descriptor)
+            if descriptor == writable_descriptor and not injected:
+                injected = True
+                raise OSError("injected writable manifest close failure")
+            return result
+
+        with (
+            mock.patch.object(operator_v2.os, "open", side_effect=tracked_open),
+            mock.patch.object(operator_v2.os, "close", side_effect=close_then_raise),
+            mock.patch.object(operator_v2.os, "unlink", wraps=real_unlink) as unlink,
+            mock.patch.object(operator_v2.os, "rmdir", wraps=real_rmdir) as rmdir,
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "failed before commit.*mode-0600",
+            ),
+        ):
+            self._run_success()
+
+        self.assertTrue(injected)
+        unlink.assert_not_called()
+        rmdir.assert_not_called()
+        manifest = self.publication / "manifest.json"
+        self.assertTrue(manifest.is_file())
+        self.assertEqual(stat.S_IMODE(manifest.stat().st_mode), 0o600)
+        with self.assertRaisesRegex(
+            NativeLinuxQualificationOperatorV2Error,
+            "mode-0400",
+        ):
+            verify_native_linux_qualification_output_v2(self.publication)
+
+    def test_postcommit_close_failure_preserves_independently_verifiable_output(
+        self,
+    ) -> None:
+        real_close = os.close
+        injected = False
+
+        def close_committed_manifest_then_raise(descriptor):
+            nonlocal injected
+            metadata = os.fstat(descriptor)
+            manifest = self.publication / "manifest.json"
+            is_committed_manifest = False
+            if manifest.exists():
+                named = manifest.stat(follow_symlinks=False)
+                is_committed_manifest = (
+                    metadata.st_dev,
+                    metadata.st_ino,
+                    stat.S_IMODE(metadata.st_mode),
+                ) == (named.st_dev, named.st_ino, 0o400)
+            result = real_close(descriptor)
+            if is_committed_manifest and not injected:
+                injected = True
+                raise OSError("injected committed manifest close failure")
+            return result
+
+        with (
+            mock.patch.object(
+                operator_v2.os,
+                "close",
+                side_effect=close_committed_manifest_then_raise,
+            ),
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "after its completion commit.*preserved.*independent",
+            ),
+        ):
+            self._run_success()
+
+        self.assertTrue(injected)
+        manifest_path = self.publication / "manifest.json"
+        self.assertEqual(stat.S_IMODE(manifest_path.stat().st_mode), 0o400)
+        verified = verify_native_linux_qualification_output_v2(self.publication)
+        self.assertEqual(
+            manifest_path.read_bytes(),
+            canonical_json_bytes(verified.to_dict()),
+        )
+
+    def test_publish_wrapper_forwards_precommit_check_and_preserves_commit(
+        self,
+    ) -> None:
+        real_publish = operator_v2._publish_completion_member
+        callback_observed = False
+
+        def publish_then_interrupt(
+            publication,
+            payload,
+            *,
+            publication_state=None,
+            precommit_check=None,
+        ):
+            nonlocal callback_observed
+
+            def observe_precommit():
+                nonlocal callback_observed
+                self.assertIsNotNone(precommit_check)
+                precommit_check()
+                callback_observed = True
+
+            real_publish(
+                publication,
+                payload,
+                publication_state=publication_state,
+                precommit_check=observe_precommit,
+            )
+            raise KeyboardInterrupt("injected call-return interruption")
+
+        with (
+            mock.patch.object(
+                operator_v2,
+                "_publish_completion_member",
+                side_effect=publish_then_interrupt,
+            ),
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "after its completion commit.*preserved",
+            ),
+        ):
+            self._run_success()
+
+        self.assertTrue(callback_observed)
+        self.assertEqual(
+            stat.S_IMODE((self.publication / "manifest.json").stat().st_mode),
+            0o400,
+        )
+        verify_native_linux_qualification_output_v2(self.publication)
+
+    def test_postcommit_replay_failure_does_not_delete_valid_manifest(self) -> None:
+        real_read_member = operator_v2._read_publication_member
+        real_unlink = os.unlink
+        real_rmdir = os.rmdir
+        injected = False
+
+        def fail_manifest_replay(pinned, name, **kwargs):
+            nonlocal injected
+            if name == "manifest.json":
+                injected = True
+                raise NativeLinuxQualificationOperatorV2Error(
+                    "injected postcommit replay failure"
+                )
+            return real_read_member(pinned, name, **kwargs)
+
+        with (
+            mock.patch.object(
+                operator_v2,
+                "_read_publication_member",
+                side_effect=fail_manifest_replay,
+            ),
+            mock.patch.object(operator_v2.os, "unlink", wraps=real_unlink) as unlink,
+            mock.patch.object(operator_v2.os, "rmdir", wraps=real_rmdir) as rmdir,
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "after its completion commit.*preserved.*independent",
+            ),
+        ):
+            self._run_success()
+
+        self.assertTrue(injected)
+        unlink.assert_not_called()
+        rmdir.assert_not_called()
+        self.assertEqual(
+            stat.S_IMODE((self.publication / "manifest.json").stat().st_mode),
+            0o400,
+        )
+        verify_native_linux_qualification_output_v2(self.publication)
+
+    def test_existing_completion_is_neither_overwritten_nor_deleted(self) -> None:
+        manifest = self._run_success()
+        original_payload = (self.publication / "manifest.json").read_bytes()
+        publication = operator_v2._open_pinned_directory(
+            self.publication,
+            label="test publication",
+            require_empty=False,
+        )
+        self.addCleanup(operator_v2._close_pinned_directory, publication)
+        real_unlink = os.unlink
+        with (
+            mock.patch.object(operator_v2.os, "unlink", wraps=real_unlink) as unlink,
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "target already exists",
+            ),
+        ):
+            operator_v2._publish_completion_member(publication, b"replacement")
+
+        unlink.assert_not_called()
+        self.assertEqual(
+            (self.publication / "manifest.json").read_bytes(),
+            original_payload,
+        )
+        self.assertEqual(
+            verify_native_linux_qualification_output_v2(self.publication),
+            manifest,
+        )
+
+    def test_external_source_drift_at_final_gate_leaves_incomplete_manifest(
+        self,
+    ) -> None:
+        request, closure_path, _corpus_path = (
+            self._request_with_private_input_copies()
+        )
+        real_publish = operator_v2._publish_completion_member
+
+        def publish_with_source_drift(
+            publication,
+            payload,
+            *,
+            publication_state=None,
+            precommit_check=None,
+        ):
+            def drift_then_check():
+                closure_path.chmod(0o600)
+                closure_path.write_bytes(closure_path.read_bytes() + b"\n")
+                closure_path.chmod(0o400)
+                assert precommit_check is not None
+                precommit_check()
+
+            return real_publish(
+                publication,
+                payload,
+                publication_state=publication_state,
+                precommit_check=drift_then_check,
+            )
+
+        with (
+            mock.patch.object(
+                operator_v2,
+                "_publish_completion_member",
+                side_effect=publish_with_source_drift,
+            ),
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "failed before commit.*mode-0600",
+            ) as raised,
+        ):
+            self._run_success(request=request)
+
+        causes: list[str] = []
+        cause: BaseException | None = raised.exception
+        while cause is not None:
+            causes.append(str(cause))
+            cause = cause.__cause__
+        self.assertIn(
+            "operator inputs changed at the completion commit boundary",
+            "\n".join(causes),
+        )
+        self.assertEqual(
+            stat.S_IMODE((self.publication / "manifest.json").stat().st_mode),
+            0o600,
+        )
+
+    def test_implementation_drift_at_final_gate_leaves_incomplete_manifest(
+        self,
+    ) -> None:
+        real_publish = operator_v2._publish_completion_member
+        drifted = fixture_digest("operator-implementation-final-gate-drift")
+
+        def publish_with_implementation_drift(
+            publication,
+            payload,
+            *,
+            publication_state=None,
+            precommit_check=None,
+        ):
+            def drift_then_check():
+                assert precommit_check is not None
+                with mock.patch.object(
+                    operator_v2,
+                    "native_linux_qualification_operator_v2_implementation_digest",
+                    return_value=drifted,
+                ):
+                    precommit_check()
+
+            return real_publish(
+                publication,
+                payload,
+                publication_state=publication_state,
+                precommit_check=drift_then_check,
+            )
+
+        with (
+            mock.patch.object(
+                operator_v2,
+                "_publish_completion_member",
+                side_effect=publish_with_implementation_drift,
+            ),
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "failed before commit.*mode-0600",
+            ) as raised,
+        ):
+            self._run_success()
+
+        causes: list[str] = []
+        cause: BaseException | None = raised.exception
+        while cause is not None:
+            causes.append(str(cause))
+            cause = cause.__cause__
+        self.assertIn(
+            "operator implementation changed at the completion commit boundary",
+            "\n".join(causes),
+        )
+        self.assertEqual(
+            stat.S_IMODE((self.publication / "manifest.json").stat().st_mode),
+            0o600,
+        )
+
+    def test_publication_parent_drift_at_final_gate_leaves_incomplete_manifest(
+        self,
+    ) -> None:
+        real_publish = operator_v2._publish_completion_member
+        real_require_parent_stable = operator_v2._require_parent_stable
+
+        def publish_with_parent_drift(
+            publication,
+            payload,
+            *,
+            publication_state=None,
+            precommit_check=None,
+        ):
+            def fail_when_manifest_reserved(*args, **kwargs):
+                manifest = self.publication / "manifest.json"
+                if (
+                    manifest.exists()
+                    and stat.S_IMODE(manifest.stat().st_mode) == 0o600
+                ):
+                    raise NativeLinuxQualificationOperatorV2Error(
+                        "injected publication parent drift at final gate"
+                    )
+                return real_require_parent_stable(*args, **kwargs)
+
+            with mock.patch.object(
+                operator_v2,
+                "_require_parent_stable",
+                side_effect=fail_when_manifest_reserved,
+            ):
+                return real_publish(
+                    publication,
+                    payload,
+                    publication_state=publication_state,
+                    precommit_check=precommit_check,
+                )
+
+        with (
+            mock.patch.object(
+                operator_v2,
+                "_publish_completion_member",
+                side_effect=publish_with_parent_drift,
+            ),
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "failed before commit.*mode-0600",
+            ) as raised,
+        ):
+            self._run_success()
+
+        causes: list[str] = []
+        cause: BaseException | None = raised.exception
+        while cause is not None:
+            causes.append(str(cause))
+            cause = cause.__cause__
+        self.assertIn(
+            "injected publication parent drift at final gate",
+            "\n".join(causes),
+        )
+        self.assertEqual(
+            stat.S_IMODE((self.publication / "manifest.json").stat().st_mode),
+            0o600,
+        )
+
+    def test_inventory_drift_at_final_gate_leaves_incomplete_manifest(self) -> None:
+        real_publish = operator_v2._publish_completion_member
+
+        def publish_with_inventory_drift(
+            publication,
+            payload,
+            *,
+            publication_state=None,
+            precommit_check=None,
+        ):
+            def drift_then_check():
+                unexpected = self.publication / "unexpected-final-gate-entry"
+                unexpected.write_bytes(b"unexpected")
+                unexpected.chmod(0o400)
+                assert precommit_check is not None
+                precommit_check()
+
+            return real_publish(
+                publication,
+                payload,
+                publication_state=publication_state,
+                precommit_check=drift_then_check,
+            )
+
+        with (
+            mock.patch.object(
+                operator_v2,
+                "_publish_completion_member",
+                side_effect=publish_with_inventory_drift,
+            ),
+            self.assertRaisesRegex(
+                NativeLinuxQualificationOperatorV2Error,
+                "failed before commit.*mode-0600",
+            ) as raised,
+        ):
+            self._run_success()
+
+        causes: list[str] = []
+        cause: BaseException | None = raised.exception
+        while cause is not None:
+            causes.append(str(cause))
+            cause = cause.__cause__
+        self.assertIn(
+            "publication inventory changed at the completion commit boundary",
+            "\n".join(causes),
+        )
+        self.assertEqual(
+            stat.S_IMODE((self.publication / "manifest.json").stat().st_mode),
+            0o600,
+        )
+
+    def test_conventional_restrictive_umask_keeps_exact_publication_modes(
+        self,
+    ) -> None:
+        previous_umask = os.umask(0o077)
+        try:
+            self._run_success()
+        finally:
+            os.umask(previous_umask)
+
+        self.assertEqual(stat.S_IMODE(self.publication.stat().st_mode), 0o700)
+        for member in self.publication.iterdir():
+            self.assertEqual(stat.S_IMODE(member.stat().st_mode), 0o400)
+
     def test_verify_accepts_historical_operator_implementation(self) -> None:
         manifest = self._run_success()
         historical = fixture_digest("different-current-operator-implementation")
@@ -602,7 +1135,7 @@ class NativeLinuxQualificationOperatorV2Tests(unittest.TestCase):
         with self.assertRaises(NativeLinuxQualificationOperatorV2Error):
             verify_native_linux_qualification_output_v2(self.publication)
 
-    def test_second_capture_substitution_leaves_no_completion_manifest(self) -> None:
+    def test_final_capture_substitution_leaves_incomplete_manifest(self) -> None:
         request = self._request()
         with (
             mock.patch.object(
@@ -613,7 +1146,11 @@ class NativeLinuxQualificationOperatorV2Tests(unittest.TestCase):
             mock.patch.object(
                 operator_v2,
                 "capture_native_linux_verifier_candidate_v2",
-                side_effect=(self.candidate, self.substituted_candidate),
+                side_effect=(
+                    self.candidate,
+                    self.candidate,
+                    self.substituted_candidate,
+                ),
             ),
             mock.patch.object(
                 operator_v2,
@@ -622,13 +1159,24 @@ class NativeLinuxQualificationOperatorV2Tests(unittest.TestCase):
             ),
             self.assertRaisesRegex(
                 NativeLinuxQualificationOperatorV2Error,
-                "differs from the independently reviewed candidate",
-            ),
+                "failed before commit.*mode-0600",
+            ) as raised,
         ):
             run_native_linux_qualification_v2(request)
 
         self.assertTrue(self.publication.is_dir())
-        self.assertFalse((self.publication / "manifest.json").exists())
+        manifest = self.publication / "manifest.json"
+        self.assertTrue(manifest.is_file())
+        self.assertEqual(stat.S_IMODE(manifest.stat().st_mode), 0o600)
+        causes: list[str] = []
+        cause: BaseException | None = raised.exception
+        while cause is not None:
+            causes.append(str(cause))
+            cause = cause.__cause__
+        self.assertIn(
+            "differs from the independently reviewed candidate",
+            "\n".join(causes),
+        )
 
     def test_qualification_root_residue_leaves_no_completion_manifest(self) -> None:
         request = self._request()
@@ -709,6 +1257,19 @@ class NativeLinuxQualificationOperatorV2Tests(unittest.TestCase):
             "inventory",
         ):
             verify_native_linux_qualification_output_v2(extra)
+
+    def test_verify_bounds_excess_publication_inventory(self) -> None:
+        self._run_success()
+        for index in range(operator_v2._MAX_PUBLICATION_DIRECTORY_ENTRIES + 1):
+            extra = self.publication / f"excess-{index}.json"
+            extra.write_bytes(b"{}")
+            extra.chmod(0o400)
+
+        with self.assertRaisesRegex(
+            NativeLinuxQualificationOperatorV2Error,
+            "entry count is excessive",
+        ):
+            verify_native_linux_qualification_output_v2(self.publication)
 
     def test_verify_rejects_tampered_or_wrong_mode_members(self) -> None:
         self._run_success()

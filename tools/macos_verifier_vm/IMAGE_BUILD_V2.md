@@ -106,26 +106,25 @@ The multi-record transitions use completion-record-last publication.
 `enroll-candidate` durably publishes artifact verification and enrollment
 support records before the request that binds them. `finalize` durably
 publishes the final spec and initramfs before the final binding. Completion
-bytes are written, synced, and read back under a private unpredictable staging
-name; only then is the final name exposed by a no-overwrite atomic link and the
-staging link removed. Thus the completion pathname never names a partially
-written record. A handled publication failure retracts the completion record
-first and retries rollback through a separately pinned parent descriptor, then
-removes only support files whose retained inode identities still match; a
-substituted file is never deleted as though it were created by the tool. An
-abrupt process death before completion publication may leave support files or a
-private staging file, but no completion pathname; after publication, any final
-name contains the complete bytes and a residual staging hardlink makes the
-single-link reader checks fail closed until operator cleanup.
+bytes reserve the final name with `O_EXCL` at mode `0600`, are written, synced,
+and read back through pinned descriptors, and lose their writable descriptor
+before an independently opened read descriptor changes the mode to `0400`.
+That one-way mode transition is the commit gate. Readers reject mode-`0600`
+records, so the final pathname may exist while publication is incomplete but
+cannot be mistaken for completion.
 
-A handled failure retries retraction through the working and separately pinned
-parent descriptors. If another same-user process substitutes a final or staging
-pathname, the tool never deletes that foreign inode and reports that rollback
-could not be completed safely; operators must treat that output directory as
-compromised rather than interpreting the remaining pathname as completion.
-Output parents therefore require a filesystem with reliable same-directory
-hard links and durable file/directory `fsync` semantics (such as APFS or ext4);
-FAT/exFAT and network filesystems without those guarantees are unsupported.
+No handled or abrupt failure path unlinks, renames, links, overwrites, or
+retracts any output name. A pre-gate failure intentionally preserves an
+untrusted mode-`0600` residue. A failure at or after the mode gate preserves a
+possibly committed mode-`0400` record and reports an ambiguous outcome that
+requires independent replay. Support records are preserved as well. Operators
+must retain the complete directory for diagnosis and retry only with fresh
+paths; pathname cleanup is an explicit external recovery decision, never part
+of publication error handling. Output parents therefore require reliable
+`O_EXCL`, descriptor metadata operations, and durable file/directory sync
+semantics. Darwin additionally requires an extended-ACL-free APFS boundary and
+successful `F_FULLFSYNC`; FAT/exFAT and network filesystems without equivalent
+guarantees are unsupported.
 
 ## Required live sealing step
 

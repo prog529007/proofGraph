@@ -4,13 +4,31 @@ The original `make check` target remains unchanged. The hardening branch adds
 explicit lanes so a missing platform prerequisite cannot be mistaken for a
 passing test:
 
+The current package and development checks require Python 3.14 or newer. This
+is also the runtime family used by the prospective V2 verifier deployments;
+an exact deployment still binds one specific reviewed interpreter and runtime
+rather than trusting the package's open-ended lower-bound declaration.
+
 - `make doctor` reports all detected profiles as JSON without requiring them.
+- `make check-python-version` is the shared fail-fast Python 3.14 floor used by
+  installed-package and standalone Linux V2 targets.
+- `make check-package-entry-points` builds a wheel in a disposable directory,
+  from a staged copy of the tracked and intended untracked source, installs it
+  into a fresh virtual environment, runs `--help` through the core command and
+  all five installed verifier/operator aliases, and confirms that the retired
+  V2 deployment-review aliases were not installed. The dedicated CI job catches
+  packaging and `pyproject.toml` drift that `PYTHONPATH=src` tests cannot see
+  without leaving wheel-build products in the checkout. This is a packaging
+  smoke test; generated console wrappers do not provide the isolated `python
+  -I -m ...` startup required by the production operator runbooks.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
   compiles Python sources, and runs the platform-independent research suite.
   The suite includes the current experimental V2 verifier unit boundary:
   authority/environment records, native-executor models, Linux and Mac-hosted
   Linux runtime and qualification harnesses, durable qualification archives,
-  journal-gated durable execution-evidence reopen, VM
+  bounded trace-only Linux runtime discovery, manifest-last Mac qualification
+  publication and manifest-bound review handoff, journal-gated durable
+  execution-evidence reopen, VM
   image/PID1/protocol/runner contracts, reproduction V3, and closure V2.
 - `make check-darwin-portable` requires a native Darwin ARM64 or x86-64
   process, rejects indeterminate/Rosetta-translated execution, and runs the
@@ -63,24 +81,50 @@ passing test:
   distinct AArch64 executor/backend identity on a native ARM64 Linux host.
 - `make check-linux-v2-live-qualification` is the stricter authority-inert
   integration lane used by both native Linux architectures. It discovers the
-  fixed Python runtime surface with `strace`, constructs a real exact
+  fixed Python runtime surface with `strace` 6.6 or newer; the Make prerequisite
+  parses the PATH-selected `strace --version`, and the capture operator
+  independently executes a bounded `--version` probe through the exact pinned
+  tracer descriptor before target launch. It then constructs a real exact
   `LocalExecutorV2` backend, runs the accepted/rejected/malformed operational
   corpus and timeout control, persists and rereads the candidate, reconstructs
   the executor from that record, runs the complete fixed baseline probe suite,
   exports the qualification archive, imports it independently from retained
   bytes, semantically replays the exact fixed direct and structural evidence,
-  and reviews the resulting report. The trace helper captures `open`, `openat`,
-  and `openat2` paths with an explicit string bound and fails closed on any
-  truncated or unresolved successful pathname. CI retains the candidate and archive
-  for review. Runtime tracing is liveness discovery rather than proof of closure
-  completeness, so the candidate remains explicitly incomplete pending
-  independent closure/deployment review. This target creates no qualification
-  issuance, approval, activation, authority state, or host attestation.
+  and reviews the resulting report. Its initial candidate-construction helper
+  uses `strace -f` over `open`/`openat`/`openat2`, fails on truncated or
+  unresolved successful paths, and turns the observed regular files into the
+  candidate's declared runtime surface. After candidate persistence, the
+  separate canonical discovery producer uses `strace -ff -yy` and a validated
+  descriptor-clean handoff. It retains the complete raw bootstrap and target
+  streams, derives open observations only from the target boundary onward,
+  retains `chdir`/`fchdir` context and unresolved observations, and writes a
+  third authority-inert record. CI sets
+  `PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY` to an existing,
+  empty, mode-private absolute directory and retains the candidate,
+  qualification archive, and canonical trace record. A bare local `make`
+  invocation leaves them in its temporary directory and removes them at test
+  cleanup. Runtime tracing is liveness discovery rather than proof of closure
+  completeness, so the retained trace record fixes
+  `closure_completeness=not-established` and cannot satisfy the separate
+  closure-review input. This target creates no qualification issuance,
+  approval, activation, authority state, or host attestation.
+
+  Retain the three live-Linux outputs explicitly with a fresh empty directory:
+
+  ```sh
+  install -d -m 0700 /secure/evidence/linux-v2-live-run-0001
+  PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY=/secure/evidence/linux-v2-live-run-0001 \
+    make check-linux-v2-live-qualification
+  ```
+
 - `make check-macos-verifier-vm-runner` requires native Darwin, compiles debug
   and release Swift runners with complete strict-concurrency checking, and
   exercises the portable image, PID1 source-identity/lifecycle, protocol,
   host-adapter cleanup, lifecycle-tier, authority-bridge, qualification, and
-  qualification-archive contracts. Its fake-runner cases cover timeout and
+  qualification-archive contracts. It also exercises the authority-inert
+  manifest-last qualification producer and the manifest-bound
+  deployment-review handoff with the live VM execution seam mocked. Its
+  fake-runner cases cover timeout and
   residual process/scratch cleanup. Start/connect/late-connect/guest-crash and
   response-corruption paths remain portable code/regression review or optional
   fault-image exercises; this target never labels them live. The Linux-only
@@ -126,7 +170,8 @@ required lane to skipped tests.
 
 The Darwin lanes establish native portable capability, exercise the
 authority-ineligible shadow executor, and compile/test the Mac-hosted Linux VM
-control plane. They do not change or wrap the locked core executor, qualify
+control plane plus its producer/reviewer evidence boundaries. They do not
+change or wrap the locked core executor, qualify
 native Darwin verification, boot the locked guest artifact, exercise a
 physical laptop's lifecycle, or certify any deployment. “Appliance” is not a
 ProofGraph role or authority term; neither an ordinary Docker/Colima container

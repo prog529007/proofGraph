@@ -13,7 +13,7 @@ from .canonical import canonical_json_bytes
 from .errors import ProofGraphError
 from .verification_deployment_review_v2 import (
     DeploymentReviewConclusionV2,
-    write_reviewed_verifier_deployment_to_pinned_parent_v2,
+    write_reviewed_verifier_deployment_to_pinned_parent_v3,
 )
 from .verification_native_linux_deployment_review_v2 import (
     review_native_linux_qualification_publication_v2,
@@ -25,6 +25,7 @@ def _absolute_path(value: str) -> Path:
     if (
         not candidate.is_absolute()
         or candidate.as_posix() != value
+        or value.startswith("//")
         or value == "/"
         or "\x00" in value
         or any(part in {"", ".", ".."} for part in candidate.parts[1:])
@@ -168,10 +169,10 @@ def _close_review_output_boundary_v2(
 ) -> None:
     """Release the read-only parent capability without changing the result.
 
-    The reviewed record is already durably published or safely retracted when
-    this runs.  There is no buffered data on this directory descriptor, so a
-    close failure is process-local cleanup only and process teardown remains
-    the fallback.
+    The reviewed record is already committed or its non-authorizing staging
+    residue has been deliberately retained when this runs.  There is no
+    buffered data on this directory descriptor, so a close failure is
+    process-local cleanup only and process teardown remains the fallback.
     """
 
     try:
@@ -221,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             reviewer_statement=args.reviewer_statement,
         )
         _require_review_output_boundary_stable_v2(boundary)
-        write_reviewed_verifier_deployment_to_pinned_parent_v2(
+        write_reviewed_verifier_deployment_to_pinned_parent_v3(
             parent=boundary.output_parent,
             parent_descriptor=boundary.output_parent_descriptor,
             name=boundary.output_name,

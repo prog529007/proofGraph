@@ -65,11 +65,26 @@ immutable.
 The runner uses monotonic request and cleanup deadlines, serializes all
 Virtualization.framework state/delegate access on the VM queue, closes a late
 virtio-socket connection after a timed-out connection attempt, and requires a
-positively confirmed VM stop. It removes and rechecks the disposable scratch
-before publishing a response or reporting an ordinary operation failure. The
+positively confirmed VM stop. After successful host/VM execution it removes
+and rechecks disposable scratch, then publishes the response and bound success
+status. A thrown host/VM execution path preserves scratch because a
+launchd-managed Virtualization.framework XPC service is outside the runner
+process group. An ordinary guest verifier failure can still be a successfully
+transported guest response and follows the normal stop/release/removal
+protocol. The
 Python host adapter gives that cleanup a separately identity-bound 12-second
-grace, supervises the runner in its own process group, and requires the runner
-group, scratch image, and private run workspace to be absent before returning.
+grace. On the required dedicated non-root host account with matching
+real/effective UIDs and a single-threaded operator, it
+installs a hard inherited `RLIMIT_NPROC=0` before runner `exec`, supervises the
+runner in its own process group, and requires contained runner-process absence,
+scratch-image absence, canonical response/status validation, and
+private-workspace cleanup before returning. If launch identity, contained
+absence, or the clean VM lifecycle protocol is indeterminate, it fails and
+preserves the workspace rather than deleting it. Do not delete or reuse that
+workspace/scratch until an operator independently proves both complete
+runner-process absence and release by the VZ XPC service, or safely
+quiesces/reboots the dedicated host; use a fresh workspace for every
+subsequent run.
 
 Live baseline lifecycle evidence is collected by the fixed qualification run
 from three naturally executable production-image transcripts: successful

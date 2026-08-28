@@ -1102,6 +1102,30 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
+    def test_record_loader_rejects_mode_0600_publication_residue(self) -> None:
+        tool = self._load_builder_tool()
+        residue = self.base / "incomplete-record.json"
+        residue.write_bytes(b'{"incomplete":true}')
+        residue.chmod(0o600)
+        with self.assertRaisesRegex(
+            VerifierVMImageBuildV2Error,
+            "committed private regular file",
+        ):
+            tool._read_bounded_regular(
+                residue,
+                maximum_bytes=1024,
+                label="test record",
+            )
+        residue.chmod(0o400)
+        self.assertEqual(
+            tool._read_bounded_regular(
+                residue,
+                maximum_bytes=1024,
+                label="test record",
+            ),
+            b'{"incomplete":true}',
+        )
+
     def test_cli_malformed_spec_fails_without_masking_schema_error(self) -> None:
         malformed = self.base / "malformed.json"
         malformed.write_bytes(b"{}")
@@ -1261,11 +1285,11 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         self.assertFalse((real / "same-path").exists())
         self.assertFalse(record_output.exists())
 
-    def test_cli_plan_root_rolls_back_sort_file_if_record_publish_fails(self) -> None:
-        spec_path = self.base / "rollback-root-plan-spec.json"
+    def test_cli_plan_root_preflights_completion_before_support_commit(self) -> None:
+        spec_path = self.base / "preflight-root-plan-spec.json"
         spec_path.write_bytes(self.fixture.spec.to_bytes())
         spec_path.chmod(0o400)
-        sort_file = self.base / "rollback-root.sort"
+        sort_file = self.base / "preflight-root.sort"
         record_output = self.base / "preexisting-root-plan.json"
         record_output.write_bytes(b"preserve-existing-record")
         record_output.chmod(0o400)
@@ -1276,7 +1300,7 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             "--source-directory",
             self.fixture.source.as_posix(),
             "--output",
-            (self.base / "rollback-root.squashfs").as_posix(),
+            (self.base / "preflight-root.squashfs").as_posix(),
             "--sort-file",
             sort_file.as_posix(),
             "--record-output",
@@ -1286,13 +1310,13 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         self.assertFalse(sort_file.exists())
         self.assertEqual(record_output.read_bytes(), b"preserve-existing-record")
 
-    def test_cli_enrollment_rolls_back_support_before_existing_completion(self) -> None:
+    def test_cli_enrollment_preflights_completion_before_support_commit(self) -> None:
         chain = self._two_phase_build()
-        spec_path = self.base / "enrollment-rollback-spec.json"
+        spec_path = self.base / "enrollment-preflight-spec.json"
         spec_path.write_bytes(self.fixture.spec.to_bytes())
         spec_path.chmod(0o400)
-        artifacts_output = self.base / "enrollment-rollback-artifacts.json"
-        enrollment_output = self.base / "enrollment-rollback-record.json"
+        artifacts_output = self.base / "enrollment-preflight-artifacts.json"
+        enrollment_output = self.base / "enrollment-preflight-record.json"
         request_output = self.base / "enrollment-existing-request.json"
         request_output.write_bytes(b"preserve-existing-request")
         request_output.chmod(0o400)
@@ -1323,7 +1347,7 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         self.assertFalse(enrollment_output.exists())
         self.assertEqual(request_output.read_bytes(), b"preserve-existing-request")
 
-    def test_cli_finalize_rolls_back_support_before_existing_completion(self) -> None:
+    def test_cli_finalize_preflights_completion_before_support_commit(self) -> None:
         chain = self._two_phase_build()
         inputs: dict[str, Path] = {}
         records = {
@@ -1334,12 +1358,12 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             "launch-plan": chain["launch_plan"],
         }
         for name, record in records.items():
-            path = self.base / f"finalize-rollback-{name}.json"
+            path = self.base / f"finalize-preflight-{name}.json"
             path.write_bytes(record.to_bytes())
             path.chmod(0o400)
             inputs[name] = path
-        final_spec_output = self.base / "finalize-rollback-final-spec.json"
-        final_initramfs_output = self.base / "finalize-rollback-initramfs.cpio"
+        final_spec_output = self.base / "finalize-preflight-final-spec.json"
+        final_initramfs_output = self.base / "finalize-preflight-initramfs.cpio"
         final_binding_output = self.base / "finalize-existing-binding.json"
         final_binding_output.write_bytes(b"preserve-existing-binding")
         final_binding_output.chmod(0o400)
@@ -1372,125 +1396,113 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             final_binding_output.read_bytes(), b"preserve-existing-binding"
         )
 
-    def test_plan_root_publication_rejects_sort_rename_between_writes(self) -> None:
+    def test_publication_preserves_residues_after_support_rename(self) -> None:
         tool = self._load_builder_tool()
         sort_file = self.base / "rename-race.sort"
         displaced = self.base / "rename-race.displaced"
         record_output = self.base / "rename-race-plan.json"
-        real_link = os.link
+        real_publish = tool.publish_mode_gated_file_v2
         attacked = False
 
-        def attacking_link(
-            source,
-            destination,
-            *,
-            src_dir_fd=None,
-            dst_dir_fd=None,
-            follow_symlinks=True,
-        ):
+        def attacking_publish(**kwargs):
             nonlocal attacked
-            if destination == record_output.name and not attacked:
+            if kwargs["name"] == record_output.name and not attacked:
                 attacked = True
                 sort_file.rename(displaced)
-            return real_link(
-                source,
-                destination,
-                src_dir_fd=src_dir_fd,
-                dst_dir_fd=dst_dir_fd,
-                follow_symlinks=follow_symlinks,
-            )
+            return real_publish(**kwargs)
 
-        with mock.patch.object(tool.os, "link", side_effect=attacking_link):
+        with mock.patch.object(
+            tool,
+            "publish_mode_gated_file_v2",
+            side_effect=attacking_publish,
+        ):
             with self.assertRaisesRegex(
                 VerifierVMImageBuildV2Error,
-                "output|pathname",
+                "non-destructive|changed",
             ):
                 tool._write_new_private_set(
                     ((sort_file, b"sort-evidence"), (record_output, b"record"))
                 )
         self.assertTrue(attacked)
-        self.assertFalse(record_output.exists())
         self.assertFalse(sort_file.exists())
+        self.assertEqual(stat.S_IMODE(displaced.stat().st_mode), 0o400)
         self.assertEqual(displaced.read_bytes(), b"sort-evidence")
+        self.assertTrue(record_output.exists())
+        self.assertEqual(stat.S_IMODE(record_output.stat().st_mode), 0o600)
 
-    def test_plan_root_publication_rejects_sort_unlink_between_writes(self) -> None:
+    def test_publication_preserves_completion_residue_after_support_unlink(self) -> None:
         tool = self._load_builder_tool()
         sort_file = self.base / "unlink-race.sort"
         record_output = self.base / "unlink-race-plan.json"
-        real_link = os.link
+        real_publish = tool.publish_mode_gated_file_v2
+        real_unlink = os.unlink
         attacked = False
+        writer_unlinks: list[str] = []
 
-        def attacking_link(
-            source,
-            destination,
-            *,
-            src_dir_fd=None,
-            dst_dir_fd=None,
-            follow_symlinks=True,
-        ):
+        def attacking_publish(**kwargs):
             nonlocal attacked
-            if destination == record_output.name and not attacked:
+            if kwargs["name"] == record_output.name and not attacked:
                 attacked = True
-                sort_file.unlink()
-            return real_link(
-                source,
-                destination,
-                src_dir_fd=src_dir_fd,
-                dst_dir_fd=dst_dir_fd,
-                follow_symlinks=follow_symlinks,
-            )
+                real_unlink(sort_file)
+            return real_publish(**kwargs)
 
-        with mock.patch.object(tool.os, "link", side_effect=attacking_link):
+        def recording_unlink(path, *args, **kwargs):
+            writer_unlinks.append(os.fspath(path))
+            return real_unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(
+                tool,
+                "publish_mode_gated_file_v2",
+                side_effect=attacking_publish,
+            ),
+            mock.patch.object(tool.os, "unlink", side_effect=recording_unlink),
+        ):
             with self.assertRaises(VerifierVMImageBuildV2Error):
                 tool._write_new_private_set(
                     ((sort_file, b"sort-evidence"), (record_output, b"record"))
                 )
         self.assertTrue(attacked)
-        self.assertFalse(record_output.exists())
+        self.assertEqual(writer_unlinks, [])
         self.assertFalse(sort_file.exists())
+        self.assertTrue(record_output.exists())
+        self.assertEqual(stat.S_IMODE(record_output.stat().st_mode), 0o600)
 
-    def test_plan_root_publication_preserves_sort_substitute_on_rollback(self) -> None:
+    def test_publication_preserves_support_substitute_and_original(self) -> None:
         tool = self._load_builder_tool()
         sort_file = self.base / "substitute-race.sort"
         displaced = self.base / "substitute-race.displaced"
         record_output = self.base / "substitute-race-plan.json"
         substitute = b"same-user-adversary-substitute"
-        real_link = os.link
+        real_publish = tool.publish_mode_gated_file_v2
         attacked = False
 
-        def attacking_link(
-            source,
-            destination,
-            *,
-            src_dir_fd=None,
-            dst_dir_fd=None,
-            follow_symlinks=True,
-        ):
+        def attacking_publish(**kwargs):
             nonlocal attacked
-            if destination == record_output.name and not attacked:
+            if kwargs["name"] == record_output.name and not attacked:
                 attacked = True
                 sort_file.rename(displaced)
                 sort_file.write_bytes(substitute)
                 sort_file.chmod(0o400)
-            return real_link(
-                source,
-                destination,
-                src_dir_fd=src_dir_fd,
-                dst_dir_fd=dst_dir_fd,
-                follow_symlinks=follow_symlinks,
-            )
+            return real_publish(**kwargs)
 
-        with mock.patch.object(tool.os, "link", side_effect=attacking_link):
+        with mock.patch.object(
+            tool,
+            "publish_mode_gated_file_v2",
+            side_effect=attacking_publish,
+        ):
             with self.assertRaises(VerifierVMImageBuildV2Error):
                 tool._write_new_private_set(
                     ((sort_file, b"sort-evidence"), (record_output, b"record"))
                 )
         self.assertTrue(attacked)
-        self.assertFalse(record_output.exists())
         self.assertEqual(sort_file.read_bytes(), substitute)
         self.assertEqual(displaced.read_bytes(), b"sort-evidence")
+        self.assertEqual(stat.S_IMODE(displaced.stat().st_mode), 0o400)
+        self.assertTrue(record_output.exists())
+        self.assertEqual(stat.S_IMODE(record_output.stat().st_mode), 0o600)
 
-    def test_plan_root_member_close_failure_retracts_completion_first(self) -> None:
+    def test_support_close_failure_preserves_0600_residue(self) -> None:
         tool = self._load_builder_tool()
         sort_file = self.base / "close-race.sort"
         record_output = self.base / "close-race-plan.json"
@@ -1507,7 +1519,7 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             if (
                 sort_descriptor < 0
                 and isinstance(path, str)
-                and path.startswith(".proofgraph-vm-output-")
+                and path == sort_file.name
                 and flags & os.O_CREAT
             ):
                 sort_descriptor = descriptor
@@ -1532,41 +1544,46 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 VerifierVMImageBuildV2Error,
-                "member could not be closed",
+                "non-destructive",
             ):
                 tool._write_new_private_set(
                     ((sort_file, b"sort-evidence"), (record_output, b"record"))
                 )
         self.assertTrue(failed)
-        self.assertEqual(unlinked[-2:], [record_output.name, sort_file.name])
+        self.assertEqual(unlinked, [])
         self.assertFalse(record_output.exists())
-        self.assertFalse(sort_file.exists())
+        self.assertEqual(sort_file.read_bytes(), b"sort-evidence")
+        self.assertEqual(stat.S_IMODE(sort_file.stat().st_mode), 0o600)
 
-    def test_completion_name_is_absent_while_staged_payload_is_written(self) -> None:
+    def test_completion_final_name_is_0600_until_committed_last(self) -> None:
         tool = self._load_builder_tool()
-        support_output = self.base / "staged-support.json"
-        completion_output = self.base / "staged-completion.json"
+        support_output = self.base / "mode-gated-support.json"
+        completion_output = self.base / "mode-gated-completion.json"
         real_open = os.open
         real_write = os.write
-        staging_descriptor = -1
-        observed_staged_write = False
+        completion_descriptor = -1
+        observed_completion_write = False
 
         def tracking_open(path, flags, mode=0o777, *, dir_fd=None):
-            nonlocal staging_descriptor
+            nonlocal completion_descriptor
             descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
             if (
                 isinstance(path, str)
-                and path.startswith(".proofgraph-vm-output-")
+                and path == completion_output.name
                 and flags & os.O_CREAT
             ):
-                staging_descriptor = descriptor
+                completion_descriptor = descriptor
             return descriptor
 
         def checking_write(descriptor, payload):
-            nonlocal observed_staged_write
-            if descriptor == staging_descriptor:
-                observed_staged_write = True
-                self.assertFalse(completion_output.exists())
+            nonlocal observed_completion_write
+            if descriptor == completion_descriptor:
+                observed_completion_write = True
+                self.assertEqual(
+                    stat.S_IMODE(completion_output.stat().st_mode),
+                    0o600,
+                )
+                self.assertEqual(stat.S_IMODE(support_output.stat().st_mode), 0o400)
             return real_write(descriptor, payload)
 
         with (
@@ -1579,9 +1596,11 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
                     (completion_output, b"completion" * 1024),
                 )
             )
-        self.assertTrue(observed_staged_write)
+        self.assertTrue(observed_completion_write)
         self.assertEqual(support_output.read_bytes(), b"support")
         self.assertEqual(completion_output.read_bytes(), b"completion" * 1024)
+        self.assertEqual(stat.S_IMODE(support_output.stat().st_mode), 0o400)
+        self.assertEqual(stat.S_IMODE(completion_output.stat().st_mode), 0o400)
         self.assertFalse(
             any(
                 item.name.startswith(".proofgraph-vm-output-")
@@ -1589,53 +1608,15 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             )
         )
 
-    def test_transient_completion_unlink_failure_retries_rollback(self) -> None:
+    def test_successful_publication_uses_no_path_mutation_primitives(self) -> None:
         tool = self._load_builder_tool()
-        support_output = self.base / "rollback-retry-support.json"
-        completion_output = self.base / "rollback-retry-completion.json"
-        real_open = os.open
-        real_close = os.close
-        real_unlink = os.unlink
-        support_descriptor = -1
-        close_failed = False
-        completion_unlink_attempts = 0
-
-        def tracking_open(path, flags, mode=0o777, *, dir_fd=None):
-            nonlocal support_descriptor
-            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
-            if (
-                support_descriptor < 0
-                and isinstance(path, str)
-                and path.startswith(".proofgraph-vm-output-")
-                and flags & os.O_CREAT
-            ):
-                support_descriptor = descriptor
-            return descriptor
-
-        def failing_close(descriptor):
-            nonlocal close_failed
-            if descriptor == support_descriptor and not close_failed:
-                close_failed = True
-                real_close(descriptor)
-                raise OSError("injected member close failure")
-            return real_close(descriptor)
-
-        def transient_unlink(path, *args, **kwargs):
-            nonlocal completion_unlink_attempts
-            if os.fspath(path) == completion_output.name:
-                completion_unlink_attempts += 1
-                if completion_unlink_attempts == 1:
-                    raise OSError("injected transient completion unlink failure")
-            return real_unlink(path, *args, **kwargs)
+        support_output = self.base / "no-mutation-support.json"
+        completion_output = self.base / "no-mutation-completion.json"
 
         with (
-            mock.patch.object(tool.os, "open", side_effect=tracking_open),
-            mock.patch.object(tool.os, "close", side_effect=failing_close),
-            mock.patch.object(tool.os, "unlink", side_effect=transient_unlink),
-            self.assertRaisesRegex(
-                VerifierVMImageBuildV2Error,
-                "member could not be closed",
-            ),
+            mock.patch.object(tool.os, "link", side_effect=AssertionError),
+            mock.patch.object(tool.os, "unlink", side_effect=AssertionError),
+            mock.patch.object(tool.os, "rename", side_effect=AssertionError),
         ):
             tool._write_new_private_set(
                 (
@@ -1643,98 +1624,76 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
                     (completion_output, b"completion"),
                 )
             )
-        self.assertTrue(close_failed)
-        self.assertGreaterEqual(completion_unlink_attempts, 2)
-        self.assertFalse(completion_output.exists())
-        self.assertFalse(support_output.exists())
+        self.assertEqual(support_output.read_bytes(), b"support")
+        self.assertEqual(completion_output.read_bytes(), b"completion")
+        self.assertEqual(stat.S_IMODE(support_output.stat().st_mode), 0o400)
+        self.assertEqual(stat.S_IMODE(completion_output.stat().st_mode), 0o400)
 
-    def test_handled_staging_failure_retries_transient_cleanup(self) -> None:
+    def test_completion_write_failure_preserves_support_and_0600_residue(self) -> None:
         tool = self._load_builder_tool()
-        record_output = self.base / "staging-cleanup-retry.json"
-        real_require_stable = tool._require_created_private_output_stable
-        real_unlink = os.unlink
-        stability_failed = False
-        staging_unlink_attempts = 0
+        support_output = self.base / "write-failure-support.json"
+        completion_output = self.base / "write-failure-completion.json"
+        real_open = os.open
+        real_write = os.write
+        completion_descriptor = -1
 
-        def failing_stability_check(output):
-            nonlocal stability_failed
-            if not stability_failed:
-                stability_failed = True
-                raise OSError("injected post-write staging failure")
-            return real_require_stable(output)
+        def tracking_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal completion_descriptor
+            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+            if (
+                isinstance(path, str)
+                and path == completion_output.name
+                and flags & os.O_CREAT
+            ):
+                completion_descriptor = descriptor
+            return descriptor
 
-        def transient_staging_unlink(path, *args, **kwargs):
-            nonlocal staging_unlink_attempts
-            if os.fspath(path).startswith(".proofgraph-vm-output-"):
-                staging_unlink_attempts += 1
-                if staging_unlink_attempts == 1:
-                    raise OSError("injected transient staging unlink failure")
-            return real_unlink(path, *args, **kwargs)
+        def failing_write(descriptor, payload):
+            if descriptor == completion_descriptor:
+                raise OSError("injected completion write failure")
+            return real_write(descriptor, payload)
+
+        with (
+            mock.patch.object(tool.os, "open", side_effect=tracking_open),
+            mock.patch.object(tool.os, "write", side_effect=failing_write),
+            self.assertRaisesRegex(VerifierVMImageBuildV2Error, "non-destructive"),
+        ):
+            tool._write_new_private_set(
+                (
+                    (support_output, b"support"),
+                    (completion_output, b"completion"),
+                )
+            )
+        self.assertEqual(support_output.read_bytes(), b"support")
+        self.assertEqual(stat.S_IMODE(support_output.stat().st_mode), 0o400)
+        self.assertEqual(completion_output.read_bytes(), b"")
+        self.assertEqual(stat.S_IMODE(completion_output.stat().st_mode), 0o600)
+
+    def test_completion_collision_after_preflight_preserves_support(self) -> None:
+        tool = self._load_builder_tool()
+        support_output = self.base / "substituted-support.json"
+        completion_output = self.base / "substituted-completion.json"
+        substitute = b"same-user-adversary-completion"
+        real_publish = tool.publish_mode_gated_file_v2
+        attacked = False
+
+        def attacking_publish(**kwargs):
+            nonlocal attacked
+            if kwargs["name"] == completion_output.name and not attacked:
+                attacked = True
+                completion_output.write_bytes(substitute)
+                completion_output.chmod(0o400)
+            return real_publish(**kwargs)
 
         with (
             mock.patch.object(
                 tool,
-                "_require_created_private_output_stable",
-                side_effect=failing_stability_check,
+                "publish_mode_gated_file_v2",
+                side_effect=attacking_publish,
             ),
-            mock.patch.object(
-                tool.os,
-                "unlink",
-                side_effect=transient_staging_unlink,
-            ),
-            self.assertRaisesRegex(OSError, "post-write staging failure"),
-        ):
-            tool._write_new_private(record_output, b"completion record")
-        self.assertTrue(stability_failed)
-        self.assertGreaterEqual(staging_unlink_attempts, 2)
-        self.assertFalse(record_output.exists())
-        self.assertFalse(
-            any(
-                item.name.startswith(".proofgraph-vm-output-")
-                for item in self.base.iterdir()
-            )
-        )
-
-    def test_completion_substitute_makes_rollback_explicitly_unsafe(self) -> None:
-        tool = self._load_builder_tool()
-        support_output = self.base / "substituted-support.json"
-        completion_output = self.base / "substituted-completion.json"
-        displaced = self.base / "substituted-completion.displaced"
-        substitute = b"same-user-adversary-completion"
-        real_open = os.open
-        real_close = os.close
-        support_descriptor = -1
-        attacked = False
-
-        def tracking_open(path, flags, mode=0o777, *, dir_fd=None):
-            nonlocal support_descriptor
-            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
-            if (
-                support_descriptor < 0
-                and isinstance(path, str)
-                and path.startswith(".proofgraph-vm-output-")
-                and flags & os.O_CREAT
-            ):
-                support_descriptor = descriptor
-            return descriptor
-
-        def substituting_close(descriptor):
-            nonlocal attacked
-            if descriptor == support_descriptor and not attacked:
-                attacked = True
-                completion_output.rename(displaced)
-                completion_output.write_bytes(substitute)
-                completion_output.chmod(0o400)
-                real_close(descriptor)
-                raise OSError("injected member close failure")
-            return real_close(descriptor)
-
-        with (
-            mock.patch.object(tool.os, "open", side_effect=tracking_open),
-            mock.patch.object(tool.os, "close", side_effect=substituting_close),
             self.assertRaisesRegex(
                 VerifierVMImageBuildV2Error,
-                "rollback could not be completed safely",
+                "non-destructive",
             ),
         ):
             tool._write_new_private_set(
@@ -1744,17 +1703,12 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
                 )
             )
         self.assertTrue(attacked)
-        self.assertFalse(support_output.exists())
+        self.assertEqual(support_output.read_bytes(), b"support")
+        self.assertEqual(stat.S_IMODE(support_output.stat().st_mode), 0o400)
         self.assertEqual(completion_output.read_bytes(), substitute)
-        self.assertEqual(displaced.read_bytes(), b"completion")
-        self.assertFalse(
-            any(
-                item.name.startswith(".proofgraph-vm-output-")
-                for item in self.base.iterdir()
-            )
-        )
+        self.assertEqual(stat.S_IMODE(completion_output.stat().st_mode), 0o400)
 
-    def test_single_record_parent_close_failure_retracts_record(self) -> None:
+    def test_single_record_parent_close_failure_preserves_commit(self) -> None:
         tool = self._load_builder_tool()
         record_output = self.base / "parent-close-plan.json"
         real_open = os.open
@@ -1792,7 +1746,36 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             ):
                 tool._write_new_private(record_output, b"completion record")
         self.assertTrue(failed)
-        self.assertFalse(record_output.exists())
+        self.assertEqual(record_output.read_bytes(), b"completion record")
+        self.assertEqual(stat.S_IMODE(record_output.stat().st_mode), 0o400)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Darwin ACLs")
+    def test_output_parent_with_extended_acl_is_rejected(self) -> None:
+        tool = self._load_builder_tool()
+        parent = self.base / "acl-output-parent"
+        parent.mkdir(mode=0o700)
+        subprocess.run(
+            [
+                "/bin/chmod",
+                "+a",
+                "everyone allow read,search,file_inherit,directory_inherit",
+                parent.as_posix(),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(
+            subprocess.run,
+            ["/bin/chmod", "-RN", parent.as_posix()],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        output = parent / "record.json"
+        with self.assertRaisesRegex(OSError, "extended ACL"):
+            tool._write_new_private(output, b"record")
+        self.assertFalse(output.exists())
 
     def test_cli_manifest_requires_and_verifies_exact_artifacts(self) -> None:
         chain = self._two_phase_build()

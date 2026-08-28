@@ -892,6 +892,114 @@ class VerificationExecutionJournalV2Tests(unittest.TestCase):
                 self.path,
                 authentication_key=self.key,
             )
+        double_slash = Path(
+            "//" + (self.root / "double.journal").as_posix().lstrip("/")
+        )
+        with self.assertRaisesRegex(
+            VerificationExecutionJournalV2Error,
+            "normalized",
+        ):
+            create_execution_evidence_journal_v2(
+                double_slash,
+                authentication_key=self.key,
+            )
+
+    def test_failed_creation_preserves_reserved_target_without_unlink(self) -> None:
+        failed = self.root / "failed-create.journal"
+        with mock.patch.object(
+            journal_module,
+            "durable_sync_v2",
+            side_effect=OSError("injected journal sync failure"),
+        ), mock.patch.object(
+            journal_module.os,
+            "unlink",
+            side_effect=AssertionError("journal creation must never unlink"),
+        ) as unlink, self.assertRaisesRegex(
+            VerificationExecutionJournalV2Error,
+            "failed before durable completion.*reserved target was preserved",
+        ):
+            create_execution_evidence_journal_v2(
+                failed,
+                authentication_key=self.key,
+            )
+        unlink.assert_not_called()
+        self.assertTrue(failed.is_file())
+        self.assertEqual(failed.stat().st_mode & 0o777, 0o600)
+        with self.assertRaisesRegex(
+            VerificationExecutionJournalV2Error,
+            "already exists",
+        ):
+            create_execution_evidence_journal_v2(
+                failed,
+                authentication_key=self.key,
+            )
+
+    def test_parent_sync_failure_is_ambiguous_and_preserved(self) -> None:
+        failed = self.root / "ambiguous-create.journal"
+        real_sync = journal_module.durable_sync_v2
+        calls = 0
+
+        def fail_parent_sync(descriptor: int) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("injected parent durability failure")
+            real_sync(descriptor)
+
+        with mock.patch.object(
+            journal_module,
+            "durable_sync_v2",
+            side_effect=fail_parent_sync,
+        ), self.assertRaisesRegex(
+            VerificationExecutionJournalV2Error,
+            "outcome is ambiguous.*reserved target was preserved",
+        ):
+            create_execution_evidence_journal_v2(
+                failed,
+                authentication_key=self.key,
+            )
+        self.assertEqual(calls, 2)
+        self.assertTrue(
+            failed.read_bytes().startswith(EXECUTION_EVIDENCE_JOURNAL_V2_MAGIC)
+        )
+        self.assertEqual(failed.stat().st_mode & 0o777, 0o600)
+
+    def test_creation_rejects_unprovable_parent_and_file_acl_custody(self) -> None:
+        parent_rejected = self.root / "parent-acl.journal"
+        with mock.patch.object(
+            journal_module,
+            "require_no_extended_darwin_acl_v2",
+            side_effect=OSError("injected parent ACL rejection"),
+        ), self.assertRaisesRegex(
+            VerificationExecutionJournalV2Error,
+            "parent cannot be opened safely",
+        ):
+            create_execution_evidence_journal_v2(
+                parent_rejected,
+                authentication_key=self.key,
+            )
+        self.assertFalse(parent_rejected.exists())
+
+        file_rejected = self.root / "file-acl.journal"
+
+        def reject_file_acl(_descriptor: int, *, label: str) -> None:
+            if label == "execution-evidence journal":
+                raise OSError("injected file ACL rejection")
+
+        with mock.patch.object(
+            journal_module,
+            "require_no_extended_darwin_acl_v2",
+            side_effect=reject_file_acl,
+        ), self.assertRaisesRegex(
+            VerificationExecutionJournalV2Error,
+            "failed before durable completion.*reserved target was preserved",
+        ):
+            create_execution_evidence_journal_v2(
+                file_rejected,
+                authentication_key=self.key,
+            )
+        self.assertTrue(file_rejected.is_file())
+        self.assertEqual(file_rejected.stat().st_mode & 0o777, 0o600)
 
     def test_active_file_lock_is_respected(self) -> None:
         descriptor = os.open(self.path, os.O_RDONLY)

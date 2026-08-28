@@ -813,26 +813,22 @@ private func run(manifestPath: String) throws {
     )
     try createScratch(path: manifest.scratchPath, size: manifest.scratchBytes)
 
-    let outcome: Result<Data, Error>
-    do {
-        outcome = .success(
-            try executeVM(
-                manifest: manifest,
-                request: request,
-                kernel: kernel,
-                ramdisk: ramdisk,
-                rootDisk: rootDisk,
-                startupDeadline: startupDeadline
-            )
-        )
-    } catch {
-        outcome = .failure(error)
-    }
-    // Scratch removal is part of the baseline lifecycle boundary. It is
-    // completed and positively checked before either response publication or
-    // an ordinary operation error is reported; a cleanup failure wins.
+    // A normal return proves that Virtualization.framework positively
+    // acknowledged a stopped state, the VM session released its machine, and
+    // the exact response is available.  On every thrown host/VM
+    // execution path, preserve scratch: a launchd-managed Virtualization XPC
+    // service is outside the runner's process group and may still hold it.
+    let response = try executeVM(
+        manifest: manifest,
+        request: request,
+        kernel: kernel,
+        ramdisk: ramdisk,
+        rootDisk: rootDisk,
+        startupDeadline: startupDeadline
+    )
+    // Scratch removal is part of the successful protocol. It is completed and
+    // positively checked before response publication and the success status.
     try removeScratch(path: manifest.scratchPath)
-    let response = try outcome.get()
     try atomicWriteNew(path: manifest.responsePath, payload: response)
     let digest = "sha256:" + SHA256.hash(data: response).map {
         String(format: "%02x", $0)

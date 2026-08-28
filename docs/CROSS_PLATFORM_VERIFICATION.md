@@ -1,7 +1,7 @@
 # Cross-platform verification
 
 Status: experimental V2 implementation and deployment-qualification work as
-of 2026-08-27. Linux x86-64 V1 remains the only historical locked
+of 2026-08-28. Linux x86-64 V1 remains the only historical locked
 certification runtime. The additive V2 authority and closure path is
 implemented but no V2 deployment has been externally qualified, approved, or
 activated. This document does not qualify a Mac, VM, host, image, or deployment
@@ -41,14 +41,14 @@ The concrete implementation is called a Mac-hosted Linux verifier VM.
 | Linux ARM64 V2 candidate | distinct `LocalExecutorV2Arm64` implementation/configuration/backend identities and native AArch64 ELF/seccomp behavior under the same runtime, qualification, evidence, and closure contract | same unactivated status as x86-64; native ARM64 CI is regression and prospective qualification evidence, not approval |
 | Darwin ARM64/x86-64 portable lane | imports, assets, research contracts, and native/non-Rosetta process checks | development capability only |
 | Native Darwin Seatbelt experiment | real filesystem/network/process/signal probes; an isolated absolute launcher; bounded shadow execution; canonical differential records | permanently authority-ineligible in version 2 |
-| Mac-hosted Linux verifier VM | canonical image/request/receipt contracts; digest-bound Virtualization.framework launcher; read-only root plus newly formatted disposable scratch; no network/share devices; bounded one-shot virtio-socket transport; fail-closed authority bridge; deterministic image-build contract; and authority-inert qualification harness | no actual guest artifact has yet been built, booted, and qualified on a deployment; external review, approval, and activation therefore remain |
+| Mac-hosted Linux verifier VM | canonical image/request/receipt contracts; digest-bound Virtualization.framework launcher; read-only root plus newly formatted disposable scratch; no network/share devices; bounded one-shot virtio-socket transport; fail-closed authority bridge; deterministic image-build contract; authority-inert qualification harness; manifest-last evidence publication; and manifest/signing-bound deployment-review handoff | no actual guest artifact has yet been built, booted, and qualified on a deployment; external closure/signing/build facts, reviewed deployment, qualification issuance, approval, and activation therefore remain |
 
 The Darwin CI matrix proves that the Swift runner and portable contracts build
 and pass on native Apple Silicon and Intel hosts. It is not live VM evidence:
-CI has no reviewed final guest artifacts and does not invoke the deployment
-qualification export path. Synthetic adapter transcripts remain useful
-regressions but cannot populate the live lifecycle digest required by Mac
-deployment review.
+CI has no reviewed final guest artifacts and exercises the qualification
+producer/reviewer publication path with the live VM execution seam mocked.
+Synthetic adapter transcripts remain useful regressions but cannot establish
+the independently reviewed host/build facts required by Mac deployment review.
 
 The Linux V2 profiles require Landlock ABI 6 because their exact policy
 installs both ABI 6 IPC scopes, not because ProofGraph recognizes only one
@@ -242,16 +242,19 @@ Darwin can be an alternative certification host, it needs all of the following:
    and issue fresh package approvals. Do not modify or silently widen historical
    Linux approvals.
 
-A Linux VM on a Mac is the first production-Mac implementation path. It is
-called a Mac-hosted Linux verifier VM, not an appliance. The exact runner and
+A Linux VM on a Mac is the intended first production-Mac implementation path.
+It is called a Mac-hosted Linux verifier VM, not an appliance. The exact runner and
 image are identity-bound; the guest has no network or host-directory device;
 and a bounded virtio-socket request/response is the only management channel.
 The input/output protocol, authority bridge, deterministic image-build
-contract, and semantic/adversarial qualification harness are implemented. It
-still needs an actual artifact produced from the locked offline inputs, a live
-run of that corpus through the exact adapter on each intended Mac deployment,
-independent review, external approval, and activation. That live corpus already
-boots a fresh VM per probe; a separate independent replay is high assurance.
+contract, semantic/adversarial qualification harness, manifest-last producer,
+and deployment-review handoff are implemented. It still needs an actual
+artifact produced from the locked offline inputs, a live run of that corpus
+through the exact adapter on each intended Mac deployment, an authority-inert
+reviewed deployment, qualification issuance, external approval, and
+activation. Publication replay against the reviewer-controlled copy is
+mandatory; a second independent live boot replay is required for high
+assurance.
 
 The image build has an explicit two-phase enrollment contract. A provisional
 initramfs contains only a candidate bootstrap with desired executor policy and
@@ -264,6 +267,25 @@ exact launch manifest, runner status, and guest response bytes. Those bytes
 remain unauthenticated, authority-inert review input: a structurally valid
 receipt can be fabricated by a caller and must be independently reviewed or
 replayed against the named artifacts.
+
+The Mac adapter pins each unpredictable workspace and its parent, rejects
+extended ACLs, and performs bounded descriptor-relative cleanup of only its
+known regular-file inventory; it never recursively deletes a mutable path.
+Production operation additionally requires a dedicated non-root verifier
+account with matching real/effective UIDs, no unrelated same-UID process, and a
+single-threaded launch, because Darwin
+pathname execution and filesystem ownership do not isolate mutually
+distrustful processes that share an account. Before `exec`, the runner inherits
+a hard `RLIMIT_NPROC=0`, preventing fork/`posix_spawn` escape from its process
+group. The launchd-managed Virtualization.framework XPC service is outside that
+process tree. Cleanup therefore requires containment and group absence plus the
+exact normal-success status emitted only after Swift receives VM stop
+acknowledgment, releases its VM reference, removes scratch, and publishes the
+bound response. Interrupted, forced, nonzero, or invalid-protocol paths fail
+closed and preserve workspace residue. That residue must not be deleted or
+reused until an operator independently proves both complete runner-process
+absence and release by the VZ XPC service, or safely quiesces/reboots the
+dedicated host; later runs use fresh workspaces.
 
 Only the live candidate observer may create the final environment/bootstrap.
 That bootstrap feeds a distinct deterministic initramfs rebuild; a final image
@@ -306,18 +328,22 @@ profile on an ARM64 Linux runner. Both native Linux jobs additionally run
 persistence/reconstruction, operational semantic corpus, complete fixed probe
 suite, qualification archive export/import, semantic/structural replay, and
 report review. Successful jobs
-retain those authority-inert inputs. The `strace` inventory establishes that
-the exercised `open`/`openat`/`openat2` paths run from the declared closure and
-fails on truncated or unresolved successful paths; it does not prove that no
-unexercised dependency exists, issue a reviewed deployment or qualification,
-or mutate approval/activation state.
+retain the authority-inert candidate and qualification archive plus a third
+canonical `strace` discovery record. That record retains bounded raw bootstrap
+and target streams, validates a descriptor-clean handoff, derives exercised
+`open`/`openat`/`openat2` activity only from the target boundary onward, and
+conservatively reports unresolved target paths; its schema fixes closure
+completeness as unestablished. It does not prove that no unexercised dependency
+exists, satisfy the separate declarative closure review, issue a reviewed
+deployment or qualification, or mutate approval/activation state.
 
 Darwin jobs also compile the exact Swift VM
 launcher and exercise the portable VM contracts, host adapter, image-build
 preflight, lifecycle-tier schema, authority bridge, and qualification-report
-logic. Synthetic cases omit every live cleanup observation and cannot produce a
-lifecycle report digest. These jobs do not boot a guest image and therefore
-cannot be treated as Mac qualification.
+logic. They also exercise manifest-last qualification publication and the
+manifest-bound deployment-review handoff with the VM execution seam mocked.
+These jobs do not boot a reviewed guest image, establish the external
+host/build evidence, or qualify a Mac deployment.
 
 The checked-in differential unit tests validate canonical comparison semantics
 with synthetic fingerprints. CI does not yet run the same real verification

@@ -16,16 +16,22 @@ import hashlib
 import os
 from pathlib import Path
 import platform
+import resource
+import secrets
 import selectors
-import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Final
 
+from ._verification_filesystem_safety_v2 import (
+    durable_sync_v2,
+    require_no_extended_darwin_acl_v2 as _require_no_extended_darwin_acl_fd_v2,
+)
 from .canonical import (
     SCHEMA_VERSION,
     SchemaValidationError,
@@ -50,13 +56,26 @@ MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE: Final = (
 MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE: Final = (
     "proofgraph.macos-linux-verifier-vm-host-configuration/1"
 )
+MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT: Final = (
+    "hard-rlimit-nproc-zero"
+)
 _MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_REQUEST_BYTES = MAX_VM_PROTOCOL_REQUEST_BYTES
 _MAX_RESPONSE_BYTES = MAX_VM_PROTOCOL_RESPONSE_BYTES
+
+
+def _require_no_extended_darwin_acl(descriptor: int, *, label: str) -> None:
+    try:
+        _require_no_extended_darwin_acl_fd_v2(descriptor, label=label)
+    except OSError as exc:
+        raise VerifierVMRunnerError(
+            f"{label} has unsafe or unprovable extended-ACL custody"
+        ) from exc
 _MAX_CAPTURE_BYTES = 64 * 1024
 _MAX_ARTIFACT_BYTES = 1024 * 1024 * 1024 * 1024
 _MAX_SCRATCH_BYTES_SWIFT = 512 * 1024 * 1024 * 1024
 _READ_CHUNK_BYTES = 1024 * 1024
+_MAX_PRIVATE_WORKSPACE_ENTRIES = 16
 # Swift applies cold-boot/connect, target+transport, and VM-stop deadlines as
 # distinct monotonic phases. The Python supervisor covers their sum; the extra
 # two seconds in the cleanup grace cover runner exit and pipe drainage.
@@ -127,6 +146,93 @@ class _DirectoryIdentity:
             "mode": self.mode,
             "owner": self.owner,
         }
+
+
+@dataclass(slots=True)
+class _PrivateWorkspace:
+    path: Path
+    name: str
+    parent_descriptor: int
+    directory_descriptor: int
+    parent_identity: _DirectoryIdentity
+    directory_identity: _DirectoryIdentity
+    closed: bool = False
+
+
+@dataclass(slots=True)
+class _ProcessGroupLifecycle:
+    """Track whether one contained runner can still reach its workspace.
+
+    A process-group observation covers the contained runner process only after
+    the child has inherited the hard no-fork limit; it does not cover the
+    launchd-managed Virtualization.framework XPC service. ``launch_attempted``
+    deliberately becomes true before ``Popen``: an asynchronous exception can
+    otherwise lose the only child identity while cleanup removes a workspace
+    that the untracked child may still be using.
+    """
+
+    launch_attempted: bool = False
+    started: bool = False
+    descendant_creation_denied: bool = False
+    forced_termination_attempted: bool = False
+    runner_group_absence_proven: bool = True
+    successful_protocol_validated: bool = False
+
+    def mark_launch_attempted(self) -> None:
+        if self.launch_attempted:
+            raise AssertionError("runner launch was attempted more than once")
+        self.launch_attempted = True
+        self.runner_group_absence_proven = False
+
+    def mark_started(self, *, descendant_creation_denied: bool) -> None:
+        if not self.launch_attempted:
+            raise AssertionError("runner started before its launch attempt was marked")
+        if type(descendant_creation_denied) is not bool:
+            raise AssertionError("runner containment observation must be exact")
+        if self.started:
+            if self.descendant_creation_denied != descendant_creation_denied:
+                raise AssertionError("runner containment observation changed")
+            return
+        self.started = True
+        self.descendant_creation_denied = descendant_creation_denied
+
+    def mark_forced_termination(self) -> None:
+        if not self.launch_attempted:
+            raise AssertionError("runner termination preceded its launch attempt")
+        self.forced_termination_attempted = True
+
+    def mark_absent(self) -> None:
+        if not self.started:
+            raise VerifierVMRunnerError(
+                "cannot prove absence for a runner whose identity was not captured"
+            )
+        if not self.descendant_creation_denied:
+            raise VerifierVMRunnerError(
+                "cannot prove runner-group absence without inherited "
+                "descendant-creation denial"
+            )
+        self.runner_group_absence_proven = True
+
+    def mark_successful_protocol(self, *, returncode: int) -> None:
+        if (
+            not self.started
+            or not self.descendant_creation_denied
+            or self.forced_termination_attempted
+            or not self.runner_group_absence_proven
+            or type(returncode) is not int
+            or returncode != 0
+        ):
+            raise VerifierVMRunnerError(
+                "cannot authorize cleanup without a normal contained runner exit"
+            )
+        self.successful_protocol_validated = True
+
+    @property
+    def cleanup_safe(self) -> bool:
+        return not self.launch_attempted or (
+            self.runner_group_absence_proven
+            and self.successful_protocol_validated
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +310,12 @@ def _validate_absolute_ascii_path(path: Path, *, label: str) -> Path:
         raw.encode("ascii")
     except UnicodeEncodeError as exc:
         raise VerifierVMRunnerError(f"{label} must be an ASCII path") from exc
-    if not raw or "\0" in raw or not path.is_absolute():
+    if (
+        not raw
+        or "\0" in raw
+        or not path.is_absolute()
+        or raw.startswith("//")
+    ):
         raise VerifierVMRunnerError(
             f"{label} must be an absolute, NUL-free path"
         )
@@ -240,6 +351,7 @@ def _file_identity(
     except OSError as exc:
         raise VerifierVMRunnerError(f"{label} cannot be opened safely") from exc
     try:
+        _require_no_extended_darwin_acl(descriptor, label=label)
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode):
             raise VerifierVMRunnerError(f"{label} must be a regular file")
@@ -263,6 +375,7 @@ def _file_identity(
             label=label,
         )
         after = os.fstat(descriptor)
+        _require_no_extended_darwin_acl(descriptor, label=label)
         stable_fields = (
             "st_dev",
             "st_ino",
@@ -316,6 +429,7 @@ def _directory_identity(path: Path, *, label: str) -> _DirectoryIdentity:
     except OSError as exc:
         raise VerifierVMRunnerError(f"{label} cannot be opened safely") from exc
     try:
+        _require_no_extended_darwin_acl(descriptor, label=label)
         observed = os.fstat(descriptor)
         if not stat.S_ISDIR(observed.st_mode):
             raise VerifierVMRunnerError(f"{label} must be a directory")
@@ -341,6 +455,348 @@ def _directory_identity(path: Path, *, label: str) -> _DirectoryIdentity:
         os.close(descriptor)
 
 
+def _matches_directory_identity(
+    metadata: os.stat_result,
+    identity: _DirectoryIdentity,
+) -> bool:
+    return (
+        stat.S_ISDIR(metadata.st_mode)
+        and metadata.st_dev == identity.device
+        and metadata.st_ino == identity.inode
+        and metadata.st_mode == identity.mode
+        and metadata.st_uid == identity.owner
+    )
+
+
+def _require_private_workspace_stable(
+    workspace: _PrivateWorkspace,
+    *,
+    label: str,
+) -> None:
+    if workspace.closed:
+        raise VerifierVMRunnerError(f"{label} is already closed")
+    try:
+        if _directory_identity(
+            workspace.parent_identity.path,
+            label=f"{label} parent",
+        ) != workspace.parent_identity:
+            raise VerifierVMArtifactDrift(f"{label} parent path drifted")
+        parent_opened = os.fstat(workspace.parent_descriptor)
+        child_named = os.stat(
+            workspace.name,
+            dir_fd=workspace.parent_descriptor,
+            follow_symlinks=False,
+        )
+        child_path = workspace.path.lstat()
+        child_opened = os.fstat(workspace.directory_descriptor)
+        _require_no_extended_darwin_acl(
+            workspace.parent_descriptor,
+            label=f"{label} parent",
+        )
+        _require_no_extended_darwin_acl(
+            workspace.directory_descriptor,
+            label=label,
+        )
+    except VerifierVMRunnerError:
+        raise
+    except OSError as exc:
+        raise VerifierVMArtifactDrift(f"{label} identity became unavailable") from exc
+    if not _matches_directory_identity(parent_opened, workspace.parent_identity):
+        raise VerifierVMArtifactDrift(f"{label} parent capability drifted")
+    for observed in (child_named, child_path, child_opened):
+        if not _matches_directory_identity(observed, workspace.directory_identity):
+            raise VerifierVMArtifactDrift(f"{label} path or capability drifted")
+
+
+def _create_private_workspace(
+    parent_identity: _DirectoryIdentity,
+    *,
+    prefix: str,
+    label: str,
+) -> _PrivateWorkspace:
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        parent_descriptor = os.open(parent_identity.path, flags)
+    except OSError as exc:
+        raise VerifierVMRunnerError(f"{label} parent cannot be pinned") from exc
+    directory_descriptor: int | None = None
+    created_name: str | None = None
+    try:
+        _require_no_extended_darwin_acl(
+            parent_descriptor,
+            label=f"{label} parent",
+        )
+        if not _matches_directory_identity(
+            os.fstat(parent_descriptor),
+            parent_identity,
+        ):
+            raise VerifierVMArtifactDrift(f"{label} parent changed while opening")
+        if _directory_identity(
+            parent_identity.path,
+            label=f"{label} parent",
+        ) != parent_identity:
+            raise VerifierVMArtifactDrift(f"{label} parent path changed")
+        for _ in range(128):
+            candidate = f"{prefix}{secrets.token_hex(16)}"
+            try:
+                os.mkdir(candidate, 0o700, dir_fd=parent_descriptor)
+            except FileExistsError:
+                continue
+            created_name = candidate
+            break
+        if created_name is None:
+            raise VerifierVMRunnerError(f"cannot reserve a unique {label}")
+        # mkdir modes are filtered by the inherited process umask. This
+        # non-destructive chmod names only the just-created unpredictable child;
+        # the inode is then pinned and matched before any payload is written.
+        os.chmod(
+            created_name,
+            0o700,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        named = os.stat(
+            created_name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        if (
+            not stat.S_ISDIR(named.st_mode)
+            or named.st_uid != os.geteuid()
+            or stat.S_IMODE(named.st_mode) != 0o700
+        ):
+            raise VerifierVMRunnerError(f"new {label} has an unsafe identity")
+        directory_descriptor = os.open(
+            created_name,
+            flags,
+            dir_fd=parent_descriptor,
+        )
+        _require_no_extended_darwin_acl(directory_descriptor, label=label)
+        opened = os.fstat(directory_descriptor)
+        if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+            raise VerifierVMArtifactDrift(f"{label} changed while being pinned")
+        workspace_path = parent_identity.path / created_name
+        directory_identity = _DirectoryIdentity(
+            path=workspace_path,
+            device=opened.st_dev,
+            inode=opened.st_ino,
+            mode=opened.st_mode,
+            owner=opened.st_uid,
+        )
+        workspace = _PrivateWorkspace(
+            path=workspace_path,
+            name=created_name,
+            parent_descriptor=parent_descriptor,
+            directory_descriptor=directory_descriptor,
+            parent_identity=parent_identity,
+            directory_identity=directory_identity,
+        )
+        _require_private_workspace_stable(workspace, label=label)
+        with os.scandir(directory_descriptor) as entries:
+            if next(entries, None) is not None:
+                raise VerifierVMRunnerError(f"new {label} is not empty")
+        durable_sync_v2(directory_descriptor)
+        durable_sync_v2(parent_descriptor)
+        _require_private_workspace_stable(workspace, label=label)
+        return workspace
+    except BaseException:
+        if directory_descriptor is not None:
+            try:
+                os.close(directory_descriptor)
+            except OSError:
+                pass
+        try:
+            os.close(parent_descriptor)
+        except OSError:
+            pass
+        raise
+
+
+def _private_workspace_member_identity(
+    metadata: os.stat_result,
+    *,
+    label: str,
+) -> tuple[int, ...]:
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_uid != os.geteuid()
+        or metadata.st_nlink != 1
+        or bool(metadata.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+    ):
+        raise VerifierVMRunnerError(f"{label} has an unsafe cleanup identity")
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+        metadata.st_nlink,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _cleanup_private_workspace(
+    workspace: _PrivateWorkspace,
+    *,
+    allowed_names: frozenset[str],
+    label: str,
+) -> None:
+    """Remove only a bounded exact inventory through pinned capabilities."""
+
+    if (
+        type(allowed_names) is not frozenset
+        or not allowed_names
+        or len(allowed_names) > _MAX_PRIVATE_WORKSPACE_ENTRIES
+        or any(
+            type(name) is not str
+            or not name
+            or "/" in name
+            or name in {".", ".."}
+            for name in allowed_names
+        )
+    ):
+        raise VerifierVMRunnerError("private workspace cleanup policy is invalid")
+    primary: BaseException | None = None
+    try:
+        _require_private_workspace_stable(workspace, label=label)
+        names: list[str] = []
+        with os.scandir(workspace.directory_descriptor) as entries:
+            for entry in entries:
+                if len(names) >= _MAX_PRIVATE_WORKSPACE_ENTRIES:
+                    raise VerifierVMRunnerError(
+                        f"{label} inventory exceeds its cleanup bound"
+                    )
+                if entry.name not in allowed_names:
+                    raise VerifierVMRunnerError(
+                        f"{label} contains an unexpected entry; residue preserved"
+                    )
+                names.append(entry.name)
+        identities: dict[str, tuple[int, ...]] = {}
+        for name in sorted(names):
+            named = os.stat(
+                name,
+                dir_fd=workspace.directory_descriptor,
+                follow_symlinks=False,
+            )
+            expected = _private_workspace_member_identity(
+                named,
+                label=f"{label} member {name}",
+            )
+            member_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+            member_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(
+                os,
+                "O_NONBLOCK",
+                0,
+            )
+            descriptor = os.open(
+                name,
+                member_flags,
+                dir_fd=workspace.directory_descriptor,
+            )
+            try:
+                _require_no_extended_darwin_acl(
+                    descriptor,
+                    label=f"{label} member {name}",
+                )
+                if _private_workspace_member_identity(
+                    os.fstat(descriptor),
+                    label=f"{label} member {name}",
+                ) != expected:
+                    raise VerifierVMArtifactDrift(
+                        f"{label} member {name} changed while being pinned"
+                    )
+            finally:
+                os.close(descriptor)
+            identities[name] = expected
+        _require_private_workspace_stable(workspace, label=label)
+        for name in sorted(identities):
+            current = os.stat(
+                name,
+                dir_fd=workspace.directory_descriptor,
+                follow_symlinks=False,
+            )
+            if _private_workspace_member_identity(
+                current,
+                label=f"{label} member {name}",
+            ) != identities[name]:
+                raise VerifierVMArtifactDrift(
+                    f"{label} member {name} changed before cleanup"
+                )
+            os.unlink(name, dir_fd=workspace.directory_descriptor)
+        with os.scandir(workspace.directory_descriptor) as entries:
+            if next(entries, None) is not None:
+                raise VerifierVMRunnerError(
+                    f"{label} is not empty after bounded cleanup"
+                )
+        durable_sync_v2(workspace.directory_descriptor)
+        _require_private_workspace_stable(workspace, label=label)
+        named = os.stat(
+            workspace.name,
+            dir_fd=workspace.parent_descriptor,
+            follow_symlinks=False,
+        )
+        if not _matches_directory_identity(named, workspace.directory_identity):
+            raise VerifierVMArtifactDrift(f"{label} changed before removal")
+        os.rmdir(workspace.name, dir_fd=workspace.parent_descriptor)
+        durable_sync_v2(workspace.parent_descriptor)
+        try:
+            os.stat(
+                workspace.name,
+                dir_fd=workspace.parent_descriptor,
+                follow_symlinks=False,
+            )
+        except FileNotFoundError:
+            pass
+        else:
+            raise VerifierVMRunnerError(f"{label} remained after bounded cleanup")
+        if _directory_identity(
+            workspace.parent_identity.path,
+            label=f"{label} parent",
+        ) != workspace.parent_identity:
+            raise VerifierVMArtifactDrift(f"{label} parent drifted during cleanup")
+    except BaseException as exc:
+        primary = exc
+    try:
+        _close_private_workspace_capabilities(workspace, label=label)
+    except BaseException as exc:
+        if primary is None:
+            primary = exc
+    if primary is not None:
+        raise VerifierVMRunnerError(
+            f"cannot safely complete cleanup of the private {label}; no "
+            "recursive or path-based retry was attempted"
+        ) from primary
+
+
+def _close_private_workspace_capabilities(
+    workspace: _PrivateWorkspace,
+    *,
+    label: str,
+) -> None:
+    """Close pinned workspace capabilities without deleting any pathname."""
+
+    if workspace.closed:
+        raise VerifierVMRunnerError(f"{label} is already closed")
+    primary: BaseException | None = None
+    workspace.closed = True
+    for descriptor in (
+        workspace.directory_descriptor,
+        workspace.parent_descriptor,
+    ):
+        try:
+            os.close(descriptor)
+        except BaseException as exc:
+            if primary is None:
+                primary = exc
+    if primary is not None:
+        raise VerifierVMRunnerError(
+            f"cannot close the private {label} capabilities safely"
+        ) from primary
+
+
 def _same_identity(expected: _FileIdentity, observed: _FileIdentity) -> bool:
     return expected == observed
 
@@ -353,13 +809,14 @@ def _write_new_private(path: Path, payload: bytes, *, label: str) -> None:
         raise VerifierVMRunnerError(f"cannot create private {label}") from exc
     try:
         os.fchmod(descriptor, 0o600)
+        _require_no_extended_darwin_acl(descriptor, label=label)
         view = memoryview(payload)
         while view:
             written = os.write(descriptor, view)
             if written <= 0:
                 raise VerifierVMRunnerError(f"cannot write private {label}")
             view = view[written:]
-        os.fsync(descriptor)
+        durable_sync_v2(descriptor)
     finally:
         os.close(descriptor)
 
@@ -392,6 +849,10 @@ def _stage_exact_runner(source: _FileIdentity, destination: Path) -> _FileIdenti
         ) from exc
     destination_descriptor = -1
     try:
+        _require_no_extended_darwin_acl(
+            source_descriptor,
+            label="VM runner executable",
+        )
         before = os.fstat(source_descriptor)
         source_fields = {
             "device": before.st_dev,
@@ -417,6 +878,10 @@ def _stage_exact_runner(source: _FileIdentity, destination: Path) -> _FileIdenti
                 "cannot create the private staged VM runner"
             ) from exc
         os.fchmod(destination_descriptor, 0o500)
+        _require_no_extended_darwin_acl(
+            destination_descriptor,
+            label="private staged VM runner",
+        )
         digest = hashlib.sha256()
         total = 0
         while True:
@@ -435,8 +900,12 @@ def _stage_exact_runner(source: _FileIdentity, destination: Path) -> _FileIdenti
                         "cannot write the private staged VM runner"
                     )
                 view = view[written:]
-        os.fsync(destination_descriptor)
+        durable_sync_v2(destination_descriptor)
         after = os.fstat(source_descriptor)
+        _require_no_extended_darwin_acl(
+            source_descriptor,
+            label="VM runner executable",
+        )
         stable_fields = (
             "st_dev",
             "st_ino",
@@ -475,27 +944,194 @@ def _require_absent(path: Path, *, label: str) -> None:
     raise VerifierVMRunnerError(f"{label} must not preexist")
 
 
-def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
+def _require_runner_process_containment_preflight() -> None:
+    """Require the narrow host contract needed by the child pre-exec hook.
+
+    CPython documents ``preexec_fn`` as unsafe when another Python thread can
+    hold a lock across ``fork``.  Production operation already requires one
+    dedicated verifier account and one single-threaded operator.  Enforce the
+    observable parts of that contract here, and reject root on Darwin because
+    ``RLIMIT_NPROC`` does not constrain a privileged child reliably.
+
+    Portable tests exercise the adapter behind a mocked Darwin host observer,
+    so the Darwin account/thread checks intentionally apply only on Darwin.
+    The resource-limit primitive itself remains mandatory on every platform.
+    """
+
+    if not hasattr(resource, "RLIMIT_NPROC"):
+        raise VerifierVMRunnerError(
+            "runner descendant-creation denial is unavailable"
+        )
+    if sys.platform != "darwin":
+        return
+    real_uid = os.getuid()
+    effective_uid = os.geteuid()
+    if real_uid == 0 or effective_uid == 0 or real_uid != effective_uid:
+        raise VerifierVMRunnerError(
+            "the Darwin VM runner requires one dedicated non-root verifier "
+            "credential with matching real and effective UIDs"
+        )
+    if (
+        threading.current_thread() is not threading.main_thread()
+        or threading.active_count() != 1
+        or len(sys._current_frames()) != 1
+    ):
+        raise VerifierVMRunnerError(
+            "the Darwin VM runner requires a single-threaded operator launch"
+        )
+
+
+def _deny_runner_descendant_creation() -> None:
+    """Install the inherited, irreversible runner no-fork boundary.
+
+    This function runs in the child between ``fork`` and ``exec``.  A hard
+    process limit of zero means the already-created runner may exec and use
+    threads, but its non-root credential cannot create another host process
+    that escapes the runner's process group with ``setsid`` or ``setpgid``.
+    """
+
+    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+    if resource.getrlimit(resource.RLIMIT_NPROC) != (0, 0):
+        raise OSError("runner process limit did not become hard zero")
+
+
+def _launch_contained_runner(
+    runner: str,
+    manifest_path: Path,
+    workspace: Path,
+    lifecycle: _ProcessGroupLifecycle,
+    *,
+    failure_message: str,
+) -> subprocess.Popen[bytes]:
+    """Launch one runner with no host-descendant escape path.
+
+    The launch attempt is recorded before entering ``Popen``.  If an
+    asynchronous exception lands after the OS may have created a child but
+    before Python captures its identity, callers retain the private workspace
+    rather than deleting data from beneath an untracked process.
+    """
+
+    _require_runner_process_containment_preflight()
+    lifecycle.mark_launch_attempted()
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            [runner, "run", manifest_path.as_posix()],
+            executable=runner,
+            cwd=workspace,
+            env={
+                "HOME": workspace.as_posix(),
+                "LANG": "C",
+                "LC_ALL": "C",
+                "PATH": "",
+                "TMPDIR": workspace.as_posix(),
+                "TZ": "UTC",
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            close_fds=True,
+            umask=0o077,
+            preexec_fn=_deny_runner_descendant_creation,
+        )
+        # Popen returns only after the pre-exec hook and exec have succeeded.
+        lifecycle.mark_started(descendant_creation_denied=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Popen normally reaps a child whose pre-exec/exec failed, but cleanup
+        # remains conservative because no stable process identity was returned.
+        raise VerifierVMRunnerError(failure_message) from exc
+    except BaseException as launch_failure:
+        # If assignment completed before the interruption, the identity is
+        # available and bounded teardown can still establish absence.  If it
+        # did not, launch_attempted keeps pathname cleanup disabled.
+        if process is not None:
+            try:
+                lifecycle.mark_started(descendant_creation_denied=True)
+                _kill_process_group(process, lifecycle=lifecycle)
+            except BaseException as teardown_failure:
+                launch_failure.add_note(
+                    "process-group termination/revalidation after interrupted "
+                    f"launch also failed: {teardown_failure!r}"
+                )
+        raise
+    return process
+
+
+def _kill_process_group(
+    process: subprocess.Popen[bytes],
+    *,
+    lifecycle: _ProcessGroupLifecycle | None = None,
+) -> None:
+    """Kill/reap the leader and prove the complete process group is absent."""
+
+    if lifecycle is not None:
+        lifecycle.mark_forced_termination()
+    termination_error: BaseException | None = None
+    leader_reap_error: BaseException | None = None
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    except OSError:
+    except OSError as exc:
+        termination_error = exc
         if process.poll() is None:
-            process.kill()
+            try:
+                process.kill()
+            except OSError as fallback:
+                termination_error = fallback
     try:
         process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
+    except subprocess.TimeoutExpired as exc:
+        leader_reap_error = exc
+        try:
+            process.kill()
+            process.wait(timeout=5)
+            leader_reap_error = None
+        except (OSError, subprocess.TimeoutExpired) as fallback:
+            leader_reap_error = fallback
+    except OSError as exc:
+        leader_reap_error = exc
+
+    deadline = time.monotonic() + 5.0
+    while True:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            if lifecycle is not None:
+                lifecycle.mark_absent()
+            if leader_reap_error is not None:
+                raise VerifierVMRunnerError(
+                    "VM runner leader could not be reaped cleanly"
+                ) from leader_reap_error
+            return
+        except PermissionError as exc:
+            raise VerifierVMRunnerError(
+                "cannot prove the VM runner process group was removed"
+            ) from exc
+        except OSError as exc:
+            raise VerifierVMRunnerError(
+                "cannot inspect the VM runner process group after termination"
+            ) from exc
+        if time.monotonic() >= deadline:
+            raise VerifierVMRunnerError(
+                "VM runner process group remained after bounded termination"
+            ) from termination_error
+        time.sleep(0.01)
 
 
-def _require_process_group_absent(process: subprocess.Popen[bytes]) -> None:
+def _require_process_group_absent(
+    process: subprocess.Popen[bytes],
+    *,
+    lifecycle: _ProcessGroupLifecycle | None = None,
+) -> None:
     """Require the runner's new process group to contain no residual member."""
 
     try:
         os.killpg(process.pid, 0)
     except ProcessLookupError:
+        if lifecycle is not None:
+            lifecycle.mark_absent()
         return
     except PermissionError as exc:
         raise VerifierVMRunnerError(
@@ -505,14 +1141,24 @@ def _require_process_group_absent(process: subprocess.Popen[bytes]) -> None:
         raise VerifierVMRunnerError(
             "cannot inspect the VM runner process group"
         ) from exc
-    _kill_process_group(process)
-    raise VerifierVMRunnerError("VM runner left a residual process-group member")
+    failure = VerifierVMRunnerError(
+        "VM runner left a residual process-group member"
+    )
+    try:
+        _kill_process_group(process, lifecycle=lifecycle)
+    except BaseException as teardown_failure:
+        failure.add_note(
+            "residual process-group termination/revalidation also failed: "
+            f"{teardown_failure!r}"
+        )
+    raise failure
 
 
 def _bounded_capture(
     process: subprocess.Popen[bytes],
     *,
     timeout_seconds: int,
+    lifecycle: _ProcessGroupLifecycle | None = None,
 ) -> tuple[bytes, bytes]:
     if process.stdout is None or process.stderr is None:
         raise AssertionError("runner pipes were not created")
@@ -526,10 +1172,17 @@ def _bounded_capture(
         while selector.get_map():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                _kill_process_group(process)
-                raise VerifierVMRunnerTimeout(
+                failure = VerifierVMRunnerTimeout(
                     "VM runner exceeded the request wall timeout"
                 )
+                try:
+                    _kill_process_group(process, lifecycle=lifecycle)
+                except BaseException as teardown_failure:
+                    failure.add_note(
+                        "process-group termination/revalidation also failed: "
+                        f"{teardown_failure!r}"
+                    )
+                raise failure
             events = selector.select(remaining)
             if not events:
                 continue
@@ -544,23 +1197,44 @@ def _bounded_capture(
                     continue
                 streams[descriptor].extend(chunk)
                 if len(streams[descriptor]) > _MAX_CAPTURE_BYTES:
-                    _kill_process_group(process)
-                    raise VerifierVMRunnerError(
+                    failure = VerifierVMRunnerError(
                         "VM runner diagnostics exceed their byte cap"
                     )
+                    try:
+                        _kill_process_group(process, lifecycle=lifecycle)
+                    except BaseException as teardown_failure:
+                        failure.add_note(
+                            "process-group termination/revalidation also failed: "
+                            f"{teardown_failure!r}"
+                        )
+                    raise failure
         remaining = deadline - time.monotonic()
         if remaining <= 0 and process.poll() is None:
-            _kill_process_group(process)
-            raise VerifierVMRunnerTimeout(
+            failure = VerifierVMRunnerTimeout(
                 "VM runner exceeded the request wall timeout"
             )
+            try:
+                _kill_process_group(process, lifecycle=lifecycle)
+            except BaseException as teardown_failure:
+                failure.add_note(
+                    "process-group termination/revalidation also failed: "
+                    f"{teardown_failure!r}"
+                )
+            raise failure
         try:
             process.wait(timeout=max(remaining, 0.001))
         except subprocess.TimeoutExpired as exc:
-            _kill_process_group(process)
-            raise VerifierVMRunnerTimeout(
+            failure = VerifierVMRunnerTimeout(
                 "VM runner exceeded the request wall timeout"
-            ) from exc
+            )
+            try:
+                _kill_process_group(process, lifecycle=lifecycle)
+            except BaseException as teardown_failure:
+                failure.add_note(
+                    "process-group termination/revalidation also failed: "
+                    f"{teardown_failure!r}"
+                )
+            raise failure from exc
         return (
             bytes(streams[process.stdout.fileno()]),
             bytes(streams[process.stderr.fileno()]),
@@ -580,6 +1254,7 @@ def _read_new_canonical_response(path: Path, *, maximum_bytes: int) -> bytes:
             "VM response is missing, a symlink, or cannot be opened safely"
         ) from exc
     try:
+        _require_no_extended_darwin_acl(descriptor, label="VM response")
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode):
             raise VerifierVMRunnerError("VM response must be a regular file")
@@ -600,6 +1275,7 @@ def _read_new_canonical_response(path: Path, *, maximum_bytes: int) -> bytes:
             if total > maximum_bytes:
                 raise VerifierVMRunnerError("VM response exceeds its byte cap")
         after = os.fstat(descriptor)
+        _require_no_extended_darwin_acl(descriptor, label="VM response")
         stable_fields = (
             "st_dev",
             "st_ino",
@@ -703,7 +1379,14 @@ class MacOSLinuxVerifierVMHostAdapter:
             expected_digest=None,
             label="VM host adapter implementation",
         )
+        # Preserve the existing serialized contract: this public field is the
+        # exact adapter-file digest retained in the V1 host configuration.
+        # Track the wider source closure independently for live drift checks
+        # and candidate launch-plan binding.
         self.adapter_implementation_digest = self._adapter_identity.digest
+        self._adapter_source_closure_digest = (
+            candidate_host_adapter_implementation_digest_v2()
+        )
         self._identities = self._observe_bound_files()
         self.configuration_bytes = canonical_json_bytes(
             self._configuration_object()
@@ -743,6 +1426,9 @@ class MacOSLinuxVerifierVMHostAdapter:
             ),
             "runner_cleanup_grace_seconds": (
                 MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS
+            ),
+            "runner_process_containment": (
+                MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT
             ),
             "runner_profile": MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
         }
@@ -802,6 +1488,13 @@ class MacOSLinuxVerifierVMHostAdapter:
         if adapter != self._adapter_identity:
             raise VerifierVMArtifactDrift(
                 "VM host adapter implementation identity drifted"
+            )
+        if (
+            candidate_host_adapter_implementation_digest_v2()
+            != self._adapter_source_closure_digest
+        ):
+            raise VerifierVMArtifactDrift(
+                "VM host adapter source closure drifted"
             )
         temporary_parent = _directory_identity(
             self._temporary_parent_identity.path,
@@ -876,30 +1569,16 @@ class MacOSLinuxVerifierVMHostAdapter:
         manifest_path: Path,
         workspace: Path,
         timeout_seconds: int,
+        lifecycle: _ProcessGroupLifecycle,
     ) -> tuple[bytes, bytes, int]:
         runner = executable_path.as_posix()
-        try:
-            process = subprocess.Popen(
-                [runner, "run", manifest_path.as_posix()],
-                executable=runner,
-                cwd=workspace,
-                env={
-                    "HOME": workspace.as_posix(),
-                    "LANG": "C",
-                    "LC_ALL": "C",
-                    "PATH": "",
-                    "TMPDIR": workspace.as_posix(),
-                    "TZ": "UTC",
-                },
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-                close_fds=True,
-                umask=0o077,
-            )
-        except OSError as exc:
-            raise VerifierVMRunnerError("cannot launch the exact VM runner") from exc
+        process = _launch_contained_runner(
+            runner,
+            manifest_path,
+            workspace,
+            lifecycle,
+            failure_message="cannot launch the exact VM runner",
+        )
         try:
             stdout, stderr = _bounded_capture(
                 process,
@@ -909,11 +1588,18 @@ class MacOSLinuxVerifierVMHostAdapter:
                     + MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS
                     + MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS
                 ),
+                lifecycle=lifecycle,
             )
-        except BaseException:
-            _kill_process_group(process)
+        except BaseException as invocation_failure:
+            try:
+                _kill_process_group(process, lifecycle=lifecycle)
+            except BaseException as teardown_failure:
+                invocation_failure.add_note(
+                    "process-group termination/revalidation also failed: "
+                    f"{teardown_failure!r}"
+                )
             raise
-        _require_process_group_absent(process)
+        _require_process_group_absent(process, lifecycle=lifecycle)
         return stdout, stderr, process.returncode
 
     def _run_payload(
@@ -936,19 +1622,24 @@ class MacOSLinuxVerifierVMHostAdapter:
             )
 
         self._require_stable_configuration()
-        workspace_raw = tempfile.mkdtemp(
+        workspace_handle = _create_private_workspace(
+            self._temporary_parent_identity,
             prefix="proofgraph-verifier-vm-",
-            dir=self.temporary_parent.as_posix(),
+            label="VM run workspace",
         )
-        workspace = Path(workspace_raw)
+        process_lifecycle = _ProcessGroupLifecycle()
+        workspace = workspace_handle.path
         try:
-            os.chmod(workspace, 0o700)
             request_path = workspace / "request.json"
             launch_path = workspace / "launch.json"
             response_path = workspace / "response.json"
             scratch_path = workspace / "scratch.raw"
             staged_runner_path = workspace / "runner"
             _write_new_private(request_path, request_bytes, label="VM request")
+            _require_private_workspace_stable(
+                workspace_handle,
+                label="VM run workspace",
+            )
             launch_bytes = self._launch_manifest_bytes(
                 request,
                 request_path=request_path,
@@ -959,11 +1650,19 @@ class MacOSLinuxVerifierVMHostAdapter:
             _require_absent(response_path, label="VM response")
             _require_absent(scratch_path, label="VM scratch image")
             self._require_stable_configuration()
+            _require_private_workspace_stable(
+                workspace_handle,
+                label="VM run workspace",
+            )
             staged_runner = _stage_exact_runner(
                 self._identities[0],
                 staged_runner_path,
             )
             self._require_stable_configuration()
+            _require_private_workspace_stable(
+                workspace_handle,
+                label="VM run workspace",
+            )
 
             invocation_error: BaseException | None = None
             result: tuple[bytes, bytes, int] | None = None
@@ -973,6 +1672,7 @@ class MacOSLinuxVerifierVMHostAdapter:
                     launch_path,
                     workspace,
                     request.timeout_seconds,
+                    process_lifecycle,
                 )
             except BaseException as exc:
                 invocation_error = exc
@@ -980,6 +1680,10 @@ class MacOSLinuxVerifierVMHostAdapter:
             # Drift wins over an ordinary runner failure: no output from a run
             # whose supposedly immutable boundary changed may be consumed.
             self._require_stable_configuration()
+            _require_private_workspace_stable(
+                workspace_handle,
+                label="VM run workspace",
+            )
             observed_staged_runner = _file_identity(
                 staged_runner.path,
                 expected_digest=staged_runner.digest,
@@ -1018,16 +1722,43 @@ class MacOSLinuxVerifierVMHostAdapter:
                 raise VerifierVMRunnerError(
                     "VM runner status does not bind the exact response bytes"
                 )
+            process_lifecycle.mark_successful_protocol(returncode=returncode)
             return response
         finally:
+            active_failure = sys.exception()
             try:
-                shutil.rmtree(workspace)
-            except OSError as exc:
-                raise VerifierVMRunnerError(
-                    "cannot remove the private VM run workspace"
-                ) from exc
-            _require_absent(workspace, label="private VM run workspace after cleanup")
-            self._require_stable_configuration()
+                if not process_lifecycle.cleanup_safe:
+                    _close_private_workspace_capabilities(
+                        workspace_handle,
+                        label="VM run workspace",
+                    )
+                    raise VerifierVMRunnerError(
+                        "VM run workspace residue was preserved because the clean "
+                        "VM lifecycle protocol was not established"
+                    )
+                else:
+                    _cleanup_private_workspace(
+                        workspace_handle,
+                        allowed_names=frozenset(
+                            {
+                                "request.json",
+                                "launch.json",
+                                "response.json",
+                                "scratch.raw",
+                                "runner",
+                            }
+                        ),
+                        label="VM run workspace",
+                    )
+                    self._require_stable_configuration()
+            except BaseException as cleanup_failure:
+                if active_failure is None:
+                    raise
+                active_failure.add_note(
+                    "private VM workspace cleanup/revalidation also failed; "
+                    "no recursive retry was attempted: "
+                    f"{cleanup_failure!r}"
+                )
 
     def run(self, request: LinuxVerifierVMRunRequest) -> bytes:
         """Run the legacy digest-only request transport.
@@ -1069,6 +1800,7 @@ def candidate_host_adapter_implementation_digest_v2() -> str:
     sources = {
         name: sha256_digest((module_root / name).read_bytes())
         for name in (
+            "_verification_filesystem_safety_v2.py",
             "canonical.py",
             "models.py",
             "verifier_vm.py",
@@ -1176,16 +1908,24 @@ def run_candidate_enrollment_v2(
             raise VerifierVMArtifactDrift("candidate host adapter source drifted")
 
     require_stable()
-    workspace_raw = tempfile.mkdtemp(prefix="proofgraph-vm-enrollment-", dir=parent)
-    workspace = Path(workspace_raw)
+    workspace_handle = _create_private_workspace(
+        parent_identity,
+        prefix="proofgraph-vm-enrollment-",
+        label="candidate VM run workspace",
+    )
+    process_lifecycle = _ProcessGroupLifecycle()
+    workspace = workspace_handle.path
     try:
-        os.chmod(workspace, 0o700)
         request_path = workspace / "request.json"
         response_path = workspace / "response.json"
         scratch_path = workspace / "scratch.raw"
         manifest_path = workspace / "launch.json"
         staged_runner_path = workspace / "runner"
         _write_new_private(request_path, request_bytes, label="candidate request")
+        _require_private_workspace_stable(
+            workspace_handle,
+            label="candidate VM run workspace",
+        )
         launch_manifest = canonical_json_bytes(
             {
                 "schema_version": SCHEMA_VERSION,
@@ -1224,31 +1964,24 @@ def run_candidate_enrollment_v2(
         _require_absent(response_path, label="candidate response")
         _require_absent(scratch_path, label="candidate scratch image")
         require_stable()
+        _require_private_workspace_stable(
+            workspace_handle,
+            label="candidate VM run workspace",
+        )
         staged_runner = _stage_exact_runner(identities[0], staged_runner_path)
         require_stable()
+        _require_private_workspace_stable(
+            workspace_handle,
+            label="candidate VM run workspace",
+        )
         runner = staged_runner.path.as_posix()
-        try:
-            process = subprocess.Popen(
-                [runner, "run", manifest_path.as_posix()],
-                executable=runner,
-                cwd=workspace,
-                env={
-                    "HOME": workspace.as_posix(),
-                    "LANG": "C",
-                    "LC_ALL": "C",
-                    "PATH": "",
-                    "TMPDIR": workspace.as_posix(),
-                    "TZ": "UTC",
-                },
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-                close_fds=True,
-                umask=0o077,
-            )
-        except OSError as exc:
-            raise VerifierVMRunnerError("cannot launch candidate Swift runner") from exc
+        process = _launch_contained_runner(
+            runner,
+            manifest_path,
+            workspace,
+            process_lifecycle,
+            failure_message="cannot launch candidate Swift runner",
+        )
         try:
             stdout, stderr = _bounded_capture(
                 process,
@@ -1258,12 +1991,23 @@ def run_candidate_enrollment_v2(
                     + launch_plan.runner_response_grace_seconds
                     + launch_plan.runner_cleanup_grace_seconds
                 ),
+                lifecycle=process_lifecycle,
             )
-        except BaseException:
-            _kill_process_group(process)
+        except BaseException as invocation_failure:
+            try:
+                _kill_process_group(process, lifecycle=process_lifecycle)
+            except BaseException as teardown_failure:
+                invocation_failure.add_note(
+                    "process-group termination/revalidation also failed: "
+                    f"{teardown_failure!r}"
+                )
             raise
-        _require_process_group_absent(process)
+        _require_process_group_absent(process, lifecycle=process_lifecycle)
         require_stable()
+        _require_private_workspace_stable(
+            workspace_handle,
+            label="candidate VM run workspace",
+        )
         if _file_identity(
             staged_runner.path,
             expected_digest=staged_runner.digest,
@@ -1310,25 +2054,50 @@ def run_candidate_enrollment_v2(
             response_size=len(response),
         ).with_digest()
         receipt.require_for(launch_plan, request)
+        process_lifecycle.mark_successful_protocol(returncode=process.returncode)
         return receipt
     finally:
+        active_failure = sys.exception()
         try:
-            shutil.rmtree(workspace)
-        except OSError as exc:
-            raise VerifierVMRunnerError(
-                "cannot remove candidate VM run workspace"
-            ) from exc
-        _require_absent(
-            workspace,
-            label="candidate VM run workspace after cleanup",
-        )
-        require_stable()
+            if not process_lifecycle.cleanup_safe:
+                _close_private_workspace_capabilities(
+                    workspace_handle,
+                    label="candidate VM run workspace",
+                )
+                raise VerifierVMRunnerError(
+                    "candidate VM run workspace residue was preserved because "
+                    "the clean VM lifecycle protocol was not established"
+                )
+            else:
+                _cleanup_private_workspace(
+                    workspace_handle,
+                    allowed_names=frozenset(
+                        {
+                            "request.json",
+                            "launch.json",
+                            "response.json",
+                            "scratch.raw",
+                            "runner",
+                        }
+                    ),
+                    label="candidate VM run workspace",
+                )
+                require_stable()
+        except BaseException as cleanup_failure:
+            if active_failure is None:
+                raise
+            active_failure.add_note(
+                "candidate VM workspace cleanup/revalidation also failed; "
+                "no recursive retry was attempted: "
+                f"{cleanup_failure!r}"
+            )
 
 
 __all__ = [
     "LinuxVerifierVMHostPaths",
     "MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS",
+    "MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS",

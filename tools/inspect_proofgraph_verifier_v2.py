@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only inspection for authority-inert V2 deployment artifacts."""
+"""Read-only inspection for authority-inert verifier deployment artifacts."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from proofgraph.verification_authority_ingestion_v2 import (
     read_verifier_authority_record_v2,
 )
 from proofgraph.verification_deployment_review_v2 import (
-    read_reviewed_verifier_deployment_v2,
+    read_reviewed_verifier_deployment_v3,
 )
 from proofgraph.verification_deployment_v2 import (
     MacHostedLinuxVMVerifierCandidateV2,
@@ -47,6 +47,7 @@ def _absolute_path(value: str) -> Path:
     if (
         not candidate.is_absolute()
         or candidate.as_posix() != value
+        or value.startswith("//")
         or value == "/"
         or "\x00" in value
         or any(part in {"", ".", ".."} for part in candidate.parts[1:])
@@ -348,15 +349,20 @@ def _review_set_summary(
 
 
 def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
-    review = read_reviewed_verifier_deployment_v2(path)
+    review = read_reviewed_verifier_deployment_v3(path)
     native_output_manifest_digest = (
         None
         if review.native_qualification_output_manifest is None
         else review.native_qualification_output_manifest["output_manifest_digest"]
     )
+    mac_output_manifest_digest = (
+        None
+        if review.mac_qualification_output_manifest is None
+        else review.mac_qualification_output_manifest["output_manifest_digest"]
+    )
     return {
         "schema_version": 1,
-        "artifact": "proofgraph.reviewed-verifier-deployment-inspection/2",
+        "artifact": "proofgraph.reviewed-verifier-deployment-inspection/3",
         "authority_effect": review.authority_effect,
         "deployment_review_digest": review.deployment_review_digest,
         "candidate_digest": review.candidate_digest,
@@ -406,6 +412,7 @@ def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
         "native_qualification_output_manifest_digest": (
             native_output_manifest_digest
         ),
+        "mac_qualification_output_manifest_digest": mac_output_manifest_digest,
         "mac_build_review_bundle_digest": (
             None
             if review.mac_build_review_bundle is None

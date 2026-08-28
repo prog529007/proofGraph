@@ -16,7 +16,7 @@ from proofgraph.canonical import canonical_json_bytes
 import proofgraph.verification_deployment_review_v2 as deployment_review_v2
 from proofgraph.verification_deployment_review_v2 import (
     DeploymentReviewConclusionV2,
-    read_reviewed_verifier_deployment_v2,
+    read_reviewed_verifier_deployment_v3,
 )
 import proofgraph.verification_native_linux_deployment_review_cli_v2 as review_cli_v2
 import proofgraph.verification_native_linux_deployment_review_v2 as review_v2
@@ -229,7 +229,7 @@ class NativeLinuxDeploymentReviewHandoffV2Tests(unittest.TestCase):
 
     def test_review_revalidates_after_record_construction(self) -> None:
         self._run_success()
-        real_review = review_v2.review_verifier_deployment_v2
+        real_review = review_v2.review_verifier_deployment_v3
 
         def mutate_after_review(**arguments):
             review = real_review(**arguments)
@@ -238,7 +238,7 @@ class NativeLinuxDeploymentReviewHandoffV2Tests(unittest.TestCase):
 
         with mock.patch.object(
             review_v2,
-            "review_verifier_deployment_v2",
+            "review_verifier_deployment_v3",
             side_effect=mutate_after_review,
         ), self.assertRaisesRegex(
             NativeLinuxDeploymentReviewV2Error,
@@ -277,7 +277,7 @@ class NativeLinuxDeploymentReviewHandoffV2Tests(unittest.TestCase):
         output = self.root / "reviewed-deployment.json"
         result = self._cli(*self._review_arguments(output=output))
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
-        retained = read_reviewed_verifier_deployment_v2(output)
+        retained = read_reviewed_verifier_deployment_v3(output)
         self.assertEqual(
             result.stdout,
             canonical_json_bytes(retained.to_dict()) + b"\n",
@@ -341,7 +341,7 @@ class NativeLinuxDeploymentReviewHandoffV2Tests(unittest.TestCase):
                     expected_names,
                 )
 
-    def test_cli_pinned_parent_blocks_swaps_and_retracts_partial_output(
+    def test_cli_pinned_parent_blocks_swaps_and_preserves_precommit_residue(
         self,
     ) -> None:
         self._run_success()
@@ -383,10 +383,10 @@ class NativeLinuxDeploymentReviewHandoffV2Tests(unittest.TestCase):
             expected_names,
         )
 
-        rollback_parent = self.root / "rollback-review-parent"
-        rollback_parent.mkdir(mode=0o700)
-        rollback_displaced = self.root / "rollback-displaced-parent"
-        rollback_output = rollback_parent / "rollback-review.json"
+        residue_parent = self.root / "residue-review-parent"
+        residue_parent.mkdir(mode=0o700)
+        residue_displaced = self.root / "residue-displaced-parent"
+        residue_output = residue_parent / "incomplete-review.json"
         real_open = os.open
         swapped_after_create = False
 
@@ -394,15 +394,13 @@ class NativeLinuxDeploymentReviewHandoffV2Tests(unittest.TestCase):
             nonlocal swapped_after_create
             descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
             if (
-                isinstance(path, str)
-                and path.startswith(".proofgraph-reviewed-deployment-")
-                and path.endswith(".tmp")
+                path == residue_output.name
                 and flags & os.O_CREAT
                 and not swapped_after_create
             ):
                 swapped_after_create = True
-                rollback_parent.rename(rollback_displaced)
-                rollback_parent.symlink_to(
+                residue_parent.rename(residue_displaced)
+                residue_parent.symlink_to(
                     self.publication,
                     target_is_directory=True,
                 )
@@ -415,13 +413,19 @@ class NativeLinuxDeploymentReviewHandoffV2Tests(unittest.TestCase):
         ), redirect_stderr(io.StringIO()):
             self.assertEqual(
                 review_cli_v2.main(
-                    list(self._review_arguments(output=rollback_output))
+                    list(self._review_arguments(output=residue_output))
                 ),
                 1,
             )
         self.assertTrue(swapped_after_create)
-        self.assertFalse((self.publication / rollback_output.name).exists())
-        self.assertFalse((rollback_displaced / rollback_output.name).exists())
+        self.assertFalse((self.publication / residue_output.name).exists())
+        residue = residue_displaced / residue_output.name
+        self.assertTrue(residue.is_file())
+        self.assertEqual(stat.S_IMODE(residue.stat().st_mode), 0o600)
+        with self.assertRaises(
+            deployment_review_v2.VerificationDeploymentReviewV2Error
+        ):
+            read_reviewed_verifier_deployment_v3(residue)
         self.assertEqual(
             {item.name for item in self.publication.iterdir()},
             expected_names,

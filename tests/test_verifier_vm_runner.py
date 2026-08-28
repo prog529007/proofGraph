@@ -5,11 +5,15 @@ from dataclasses import asdict
 from dataclasses import replace
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
+from proofgraph import verifier_vm_runner as vm_runner
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.executor_v2 import LocalExecutorV2Arm64, LocalExecutorV2Policy
 from proofgraph.verification_environment_v2 import (
@@ -182,6 +186,8 @@ status = {
     "profile": "proofgraph.macos-linux-verifier-vm-runner/1",
     "response_digest": digest(response if behavior != "symlink-response" else request_bytes),
 }
+if behavior == "invalid-status":
+    status["response_digest"] = digest(b"wrong-response")
 sys.stdout.buffer.write(canonical(status) + b"\n")
 sys.stdout.buffer.flush()
 if behavior == "residual-process":
@@ -337,6 +343,17 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
             temporary_parent=self.root,
         )
 
+    def assert_private_workspace_residue(self, *, prefix: str) -> Path:
+        residues = tuple(self.root.glob(f"{prefix}*"))
+        self.assertEqual(len(residues), 1)
+        self.assertTrue(any(residues[0].iterdir()))
+        return residues[0]
+
+    def remove_private_workspace_residue(self, residue: Path) -> None:
+        for child in residue.iterdir():
+            child.unlink()
+        residue.rmdir()
+
     def test_returns_only_raw_canonical_response_and_exact_launch_binding(self) -> None:
         adapter = self.adapter()
         request = self.request()
@@ -410,6 +427,10 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
             MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS,
         )
         self.assertEqual(
+            configuration["runner_process_containment"],
+            "hard-rlimit-nproc-zero",
+        )
+        self.assertEqual(
             sha256_digest(adapter.configuration_bytes),
             adapter.configuration_digest,
         )
@@ -468,6 +489,38 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(VerifierVMRunnerError, "native Darwin"):
                 _observe_darwin_host_identity()
+
+    def test_containment_preflight_rejects_darwin_root_and_threaded_launch(
+        self,
+    ) -> None:
+        with (
+            mock.patch.object(vm_runner.sys, "platform", "darwin"),
+            mock.patch.object(vm_runner.os, "getuid", return_value=0),
+            mock.patch.object(vm_runner.os, "geteuid", return_value=0),
+            self.assertRaisesRegex(VerifierVMRunnerError, "non-root"),
+        ):
+            vm_runner._require_runner_process_containment_preflight()
+
+        with (
+            mock.patch.object(vm_runner.sys, "platform", "darwin"),
+            mock.patch.object(vm_runner.os, "getuid", return_value=501),
+            mock.patch.object(vm_runner.os, "geteuid", return_value=502),
+            self.assertRaisesRegex(VerifierVMRunnerError, "matching real and effective"),
+        ):
+            vm_runner._require_runner_process_containment_preflight()
+
+        with (
+            mock.patch.object(vm_runner.sys, "platform", "darwin"),
+            mock.patch.object(vm_runner.os, "getuid", return_value=501),
+            mock.patch.object(vm_runner.os, "geteuid", return_value=501),
+            mock.patch.object(
+                vm_runner.sys,
+                "_current_frames",
+                return_value={1: object(), 2: object()},
+            ),
+            self.assertRaisesRegex(VerifierVMRunnerError, "single-threaded"),
+        ):
+            vm_runner._require_runner_process_containment_preflight()
 
     def test_configuration_digest_covers_operational_inputs_and_fails_on_mutation(self) -> None:
         adapter = self.adapter()
@@ -582,12 +635,19 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
                 "MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS",
                 1,
             ),
-            self.assertRaises(VerifierVMRunnerTimeout),
+            self.assertRaises(VerifierVMRunnerTimeout) as raised,
         ):
             adapter = self.adapter("timeout")
             adapter.run(self.request(timeout_seconds=1, image=adapter.image_manifest))
         self.assertLess(__import__("time").monotonic() - started, 5)
-        self.assertEqual(tuple(self.root.glob("proofgraph-verifier-vm-*")), ())
+        residue = self.assert_private_workspace_residue(
+            prefix="proofgraph-verifier-vm-"
+        )
+        self.assertIn(
+            "workspace residue was preserved",
+            "\n".join(getattr(raised.exception, "__notes__", ())),
+        )
+        self.remove_private_workspace_residue(residue)
 
     def test_fixed_host_phase_budgets_do_not_consume_target_timeout(self) -> None:
         adapter = self.adapter("phase-delay")
@@ -601,10 +661,13 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
         self.assertEqual(json.loads(response)["request"]["timeout_seconds"], 1)
         self.assertEqual(tuple(self.root.glob("proofgraph-verifier-vm-*")), ())
 
-    def test_rejects_residual_scratch_and_process_group_members(self) -> None:
+    def test_rejects_residual_scratch_and_runner_process_creation(self) -> None:
         cases = (
             ("residual-scratch", "scratch image after runner exit"),
-            ("residual-process", "residual process-group member"),
+            (
+                "residual-process",
+                "exited nonzero|residual process-group member",
+            ),
         )
         for behavior, message in cases:
             adapter = self.adapter(behavior)
@@ -613,12 +676,36 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
                 message,
             ):
                 adapter.run(self.request(image=adapter.image_manifest))
-            self.assertEqual(tuple(self.root.glob("proofgraph-verifier-vm-*")), ())
+            residue = self.assert_private_workspace_residue(
+                prefix="proofgraph-verifier-vm-"
+            )
+            self.remove_private_workspace_residue(residue)
 
     def test_rejects_nonzero_runner(self) -> None:
         adapter = self.adapter("nonzero")
-        with self.assertRaisesRegex(VerifierVMRunnerError, "exited nonzero"):
+        with self.assertRaisesRegex(VerifierVMRunnerError, "exited nonzero") as raised:
             adapter.run(self.request(image=adapter.image_manifest))
+        residue = self.assert_private_workspace_residue(
+            prefix="proofgraph-verifier-vm-"
+        )
+        self.assertIn(
+            "workspace residue was preserved",
+            "\n".join(getattr(raised.exception, "__notes__", ())),
+        )
+        self.remove_private_workspace_residue(residue)
+
+    def test_invalid_success_status_preserves_workspace(self) -> None:
+        adapter = self.adapter("invalid-status")
+        with self.assertRaisesRegex(VerifierVMRunnerError, "status") as raised:
+            adapter.run(self.request(image=adapter.image_manifest))
+        residue = self.assert_private_workspace_residue(
+            prefix="proofgraph-verifier-vm-"
+        )
+        self.assertIn(
+            "workspace residue was preserved",
+            "\n".join(getattr(raised.exception, "__notes__", ())),
+        )
+        self.remove_private_workspace_residue(residue)
 
     def test_rejects_symlink_oversized_and_noncanonical_responses(self) -> None:
         cases = (
@@ -638,24 +725,270 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
                 VerifierVMRunnerError, message
             ):
                 adapter.run(self.request(image=adapter.image_manifest))
+            residue = self.assert_private_workspace_residue(
+                prefix="proofgraph-verifier-vm-"
+            )
+            self.remove_private_workspace_residue(residue)
 
     def test_rejects_a_preexisting_response_before_launch(self) -> None:
-        workspace = self.root / "forced-workspace"
-        workspace.mkdir(mode=0o700)
-        (workspace / "response.json").write_bytes(b"preexisting")
-        (workspace / "response.json").chmod(0o600)
-        with mock.patch(
-            "proofgraph.verifier_vm_runner.tempfile.mkdtemp",
-            return_value=workspace.as_posix(),
+        real_write = vm_runner._write_new_private
+
+        def write_then_inject_response(path, payload, *, label):
+            real_write(path, payload, label=label)
+            if path.name == "request.json":
+                response = path.parent / "response.json"
+                response.write_bytes(b"preexisting")
+                response.chmod(0o600)
+
+        with mock.patch.object(
+            vm_runner,
+            "_write_new_private",
+            side_effect=write_then_inject_response,
         ), self.assertRaisesRegex(VerifierVMRunnerError, "must not preexist"):
             self.adapter().run(self.request())
 
     def test_cleanup_failure_masks_an_otherwise_successful_run(self) -> None:
-        with mock.patch(
-            "proofgraph.verifier_vm_runner.shutil.rmtree",
-            side_effect=OSError("synthetic cleanup failure"),
-        ), self.assertRaisesRegex(VerifierVMRunnerError, "remove.*workspace"):
+        with mock.patch.object(
+            vm_runner,
+            "_cleanup_private_workspace",
+            side_effect=VerifierVMRunnerError("synthetic cleanup failure"),
+        ), self.assertRaisesRegex(VerifierVMRunnerError, "cleanup failure"):
             self.adapter().run(self.request())
+
+    def test_process_group_absence_is_proven_after_bounded_termination(self) -> None:
+        lifecycle = vm_runner._ProcessGroupLifecycle()
+        lifecycle.mark_launch_attempted()
+        lifecycle.mark_started(descendant_creation_denied=True)
+        process = mock.Mock()
+        process.pid = 424242
+        process.poll.return_value = None
+        process.wait.return_value = -9
+
+        with (
+            mock.patch.object(
+                vm_runner.os,
+                "killpg",
+                side_effect=(None, None, ProcessLookupError()),
+            ) as killpg,
+            mock.patch.object(vm_runner.time, "sleep"),
+        ):
+            vm_runner._kill_process_group(process, lifecycle=lifecycle)
+
+        self.assertEqual(killpg.call_count, 3)
+        self.assertTrue(lifecycle.runner_group_absence_proven)
+        self.assertFalse(lifecycle.cleanup_safe)
+        with self.assertRaisesRegex(VerifierVMRunnerError, "normal contained"):
+            lifecycle.mark_successful_protocol(returncode=-9)
+
+    def test_normal_protocol_is_required_in_addition_to_group_absence(self) -> None:
+        lifecycle = vm_runner._ProcessGroupLifecycle()
+        lifecycle.mark_launch_attempted()
+        lifecycle.mark_started(descendant_creation_denied=True)
+        lifecycle.mark_absent()
+        self.assertFalse(lifecycle.cleanup_safe)
+
+        lifecycle.mark_successful_protocol(returncode=0)
+
+        self.assertTrue(lifecycle.cleanup_safe)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin process test")
+    def test_hard_process_limit_blocks_fork_and_posix_spawn_escape(self) -> None:
+        probe = (
+            "import os,sys\n"
+            "try:\n"
+            " child=os.fork()\n"
+            "except OSError:\n"
+            " sys.stdout.write('fork-blocked\\n')\n"
+            "else:\n"
+            " if child == 0:\n"
+            "  os.setsid(); os._exit(0)\n"
+            " os.waitpid(child,0); raise SystemExit(91)\n"
+            "try:\n"
+            " child=os.posix_spawn('/usr/bin/true',('true',),{})\n"
+            "except OSError:\n"
+            " sys.stdout.write('posix-spawn-blocked\\n')\n"
+            "else:\n"
+            " os.waitpid(child,0); raise SystemExit(92)\n"
+        )
+        observed = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", probe],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=5,
+            check=False,
+            preexec_fn=vm_runner._deny_runner_descendant_creation,
+        )
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertEqual(observed.stdout, b"fork-blocked\nposix-spawn-blocked\n")
+
+    def test_swift_preserves_scratch_when_vm_execution_throws(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "tools"
+            / "macos_verifier_vm"
+            / "Sources"
+            / "ProofGraphVerifierVMRunner"
+            / "main.swift"
+        ).read_text(encoding="utf-8")
+        run_body = source.split(
+            "private func run(manifestPath: String) throws {",
+            1,
+        )[1].split("private func main() throws {", 1)[0]
+        self.assertNotIn("Result<Data, Error>", run_body)
+        self.assertLess(
+            run_body.index("let response = try executeVM("),
+            run_body.index("try removeScratch(path: manifest.scratchPath)"),
+        )
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin process test")
+    def test_process_group_only_cannot_prove_detached_descendant_absence(self) -> None:
+        probe = (
+            "import os,sys,time\n"
+            "child=os.fork()\n"
+            "if child == 0:\n"
+            " os.setsid()\n"
+            " sys.stdout.write(str(os.getpid())+'\\n'); sys.stdout.flush()\n"
+            " os.close(1); os.close(2); time.sleep(30); os._exit(0)\n"
+            "os._exit(0)\n"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", probe],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            close_fds=True,
+        )
+        self.assertIsNotNone(process.stdout)
+        detached_pid = -1
+        try:
+            detached_pid = int(process.stdout.readline())
+            process.wait(timeout=5)
+            lifecycle = vm_runner._ProcessGroupLifecycle()
+            lifecycle.mark_launch_attempted()
+            lifecycle.mark_started(descendant_creation_denied=False)
+
+            with self.assertRaisesRegex(
+                VerifierVMRunnerError,
+                "descendant-creation denial",
+            ):
+                vm_runner._require_process_group_absent(
+                    process,
+                    lifecycle=lifecycle,
+                )
+
+            self.assertFalse(lifecycle.cleanup_safe)
+            os.kill(detached_pid, 0)
+        finally:
+            if detached_pid > 0:
+                try:
+                    os.kill(detached_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+
+    def test_interrupted_launch_without_process_identity_preserves_workspace(
+        self,
+    ) -> None:
+        adapter = self.adapter()
+        primary = KeyboardInterrupt("synthetic launch interruption")
+
+        with (
+            mock.patch.object(vm_runner.subprocess, "Popen", side_effect=primary),
+            mock.patch.object(
+                vm_runner,
+                "_cleanup_private_workspace",
+                wraps=vm_runner._cleanup_private_workspace,
+            ) as cleanup,
+            self.assertRaises(KeyboardInterrupt) as raised,
+        ):
+            adapter.run(self.request(image=adapter.image_manifest))
+
+        self.assertIs(raised.exception, primary)
+        cleanup.assert_not_called()
+        residues = tuple(self.root.glob("proofgraph-verifier-vm-*"))
+        self.assertEqual(len(residues), 1)
+        self.assertIn(
+            "workspace residue was preserved",
+            "\n".join(getattr(primary, "__notes__", ())),
+        )
+        for child in residues[0].iterdir():
+            child.unlink()
+        residues[0].rmdir()
+
+    def test_preexec_failure_is_fail_closed_and_preserves_workspace(self) -> None:
+        adapter = self.adapter()
+        primary = subprocess.SubprocessError("synthetic preexec failure")
+
+        with (
+            mock.patch.object(vm_runner.subprocess, "Popen", side_effect=primary),
+            mock.patch.object(
+                vm_runner,
+                "_cleanup_private_workspace",
+                wraps=vm_runner._cleanup_private_workspace,
+            ) as cleanup,
+            self.assertRaisesRegex(VerifierVMRunnerError, "cannot launch"),
+        ):
+            adapter.run(self.request(image=adapter.image_manifest))
+
+        cleanup.assert_not_called()
+        residues = tuple(self.root.glob("proofgraph-verifier-vm-*"))
+        self.assertEqual(len(residues), 1)
+        for child in residues[0].iterdir():
+            child.unlink()
+        residues[0].rmdir()
+
+    def test_uncertain_process_group_preserves_workspace_and_primary_failure(
+        self,
+    ) -> None:
+        adapter = self.adapter()
+        process = mock.Mock()
+        process.pid = 424242
+        primary = VerifierVMRunnerTimeout("synthetic invocation timeout")
+
+        with (
+            mock.patch.object(vm_runner.subprocess, "Popen", return_value=process),
+            mock.patch.object(vm_runner, "_bounded_capture", side_effect=primary),
+            mock.patch.object(
+                vm_runner,
+                "_kill_process_group",
+                side_effect=VerifierVMRunnerError(
+                    "synthetic process-group uncertainty"
+                ),
+            ),
+            mock.patch.object(
+                vm_runner,
+                "_cleanup_private_workspace",
+                wraps=vm_runner._cleanup_private_workspace,
+            ) as cleanup,
+            self.assertRaises(VerifierVMRunnerTimeout) as raised,
+        ):
+            adapter.run(self.request(image=adapter.image_manifest))
+
+        self.assertIs(raised.exception, primary)
+        cleanup.assert_not_called()
+        residues = tuple(self.root.glob("proofgraph-verifier-vm-*"))
+        self.assertEqual(len(residues), 1)
+        self.assertTrue(any(residues[0].iterdir()))
+        self.assertIn(
+            "process-group termination/revalidation also failed",
+            "\n".join(getattr(raised.exception, "__notes__", ())),
+        )
+        self.assertIn(
+            "workspace residue was preserved",
+            "\n".join(getattr(raised.exception, "__notes__", ())),
+        )
+
+        for child in residues[0].iterdir():
+            child.unlink()
+        residues[0].rmdir()
 
     def test_candidate_enrollment_invokes_exact_runner_and_retains_launch(self) -> None:
         command = LinuxVerifierVMCommandSpec(
@@ -811,6 +1144,64 @@ sys.stdout.buffer.write(canonical(status) + b"\\n")
         self.assertEqual(launch["kernel"]["digest"], plan.kernel_image_digest)
         self.assertFalse(receipt.transport_authenticated)
         self.assertFalse(receipt.qualification_created)
+
+        real_bounded_capture = vm_runner._bounded_capture
+
+        def corrupt_candidate_status(*args, **kwargs):
+            _, stderr = real_bounded_capture(*args, **kwargs)
+            return b"{}\n", stderr
+
+        with (
+            mock.patch.object(
+                vm_runner,
+                "_bounded_capture",
+                side_effect=corrupt_candidate_status,
+            ),
+            self.assertRaisesRegex(VerifierVMRunnerError, "candidate Swift status")
+            as invalid_status,
+        ):
+            run_candidate_enrollment_v2(
+                plan,
+                request,
+                temporary_parent=self.root,
+            )
+
+        residue = self.assert_private_workspace_residue(
+            prefix="proofgraph-vm-enrollment-"
+        )
+        self.assertIn(
+            "workspace residue was preserved",
+            "\n".join(getattr(invalid_status.exception, "__notes__", ())),
+        )
+        self.remove_private_workspace_residue(residue)
+
+        primary = KeyboardInterrupt("synthetic candidate launch interruption")
+        with (
+            mock.patch.object(vm_runner.subprocess, "Popen", side_effect=primary),
+            mock.patch.object(
+                vm_runner,
+                "_cleanup_private_workspace",
+                wraps=vm_runner._cleanup_private_workspace,
+            ) as cleanup,
+            self.assertRaises(KeyboardInterrupt) as raised,
+        ):
+            run_candidate_enrollment_v2(
+                plan,
+                request,
+                temporary_parent=self.root,
+            )
+
+        self.assertIs(raised.exception, primary)
+        cleanup.assert_not_called()
+        residues = tuple(self.root.glob("proofgraph-vm-enrollment-*"))
+        self.assertEqual(len(residues), 1)
+        self.assertIn(
+            "workspace residue was preserved",
+            "\n".join(getattr(primary, "__notes__", ())),
+        )
+        for child in residues[0].iterdir():
+            child.unlink()
+        residues[0].rmdir()
 
 
 if __name__ == "__main__":

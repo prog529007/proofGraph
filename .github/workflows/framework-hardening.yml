@@ -13,6 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  package-entry-points:
+    name: Installed package entry points
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: make check-package-entry-points
+
   portable:
     name: Portable / Python 3.14
     runs-on: ubuntu-24.04
@@ -24,7 +34,7 @@ jobs:
       - run: make check-portable
 
   darwin:
-    name: Darwin / ${{ matrix.architecture }}
+    name: Darwin regression (no live VM) / ${{ matrix.architecture }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,6 +97,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      - name: Require native x86-64 execution
+        run: test "$(uname -m)" = x86_64
       - run: sudo apt-get update
       - name: Install Linux V2 runtime and guest-init check prerequisites
         run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace

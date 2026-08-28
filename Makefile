@@ -1,9 +1,11 @@
 .PHONY: \
 	test check calibration-registry bootstrap-spider-universal-fixtures \
-	doctor check-frozen-rounds check-lean-declarations check-portable \
+	doctor check-python-version check-frozen-rounds check-lean-declarations check-portable \
+	check-package-entry-points \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
 	check-darwin-seatbelt-experimental check-macos-verifier-vm-runner \
 	check-linux-verifier-vm-guest-init \
+	check-strace-runtime-trace \
 	check-linux-v2-experimental check-linux-v2-arm64-experimental \
 	check-linux-v2-live-qualification \
 	check-cubic3dc-solver
@@ -13,6 +15,8 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_authority \
 	tests.test_verification_authority_state_v2 \
 	tests.test_verification_authority_ingestion_v2 \
+	tests.test_verification_filesystem_safety_v2 \
+	tests.test_verification_mode_gated_publication_v2 \
 	tests.test_verification_deployment_v2 \
 	tests.test_verification_deployment_review_v2 \
 	tests.test_verification_environment_v2 \
@@ -23,6 +27,9 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_live_linux_qualification_v2 \
 	tests.test_verification_native_linux_deployment_review_v2 \
 	tests.test_verification_native_linux_operator_v2 \
+	tests.test_verification_native_linux_runtime_closure_v2 \
+	tests.test_verification_macos_vm_operator_v2 \
+	tests.test_verification_macos_vm_deployment_review_v2 \
 	tests.test_verification_operator_v2 \
 	tests.test_verification_qualification_v2 \
 	tests.test_verification_runtime_v2 \
@@ -159,6 +166,42 @@ check-portable: check-frozen-rounds check-lean-declarations
 	PYTHONPATH=src python3 -m compileall -q src tests tools
 	PYTHONPATH=src python3 -m unittest -v $(PORTABLE_TEST_MODULES)
 
+check-python-version:
+	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
+
+check-package-entry-points: check-python-version
+	@set -eu; \
+		temporary="$$(mktemp -d "$${TMPDIR:-/tmp}/proofgraph-entry-points.XXXXXX")"; \
+		trap 'chmod -R u+w "$$temporary" 2>/dev/null || true; rm -rf "$$temporary"' EXIT HUP INT TERM; \
+		mkdir "$$temporary/source"; \
+		git ls-files --cached --others --exclude-standard -z | \
+			LC_ALL=C tar --null -T - -cf - | \
+			LC_ALL=C tar -xf - -C "$$temporary/source"; \
+		(cd "$$temporary/source" && \
+			python3 -m pip wheel --disable-pip-version-check --no-deps \
+				--wheel-dir "$$temporary/wheels" .); \
+		set -- "$$temporary"/wheels/proofgraph-*.whl; \
+		test "$$#" -eq 1; \
+		test -f "$$1"; \
+		python3 -m venv "$$temporary/venv"; \
+		"$$temporary/venv/bin/python" -m pip install \
+			--disable-pip-version-check --no-index "$$1"; \
+		for command in \
+			proofgraph \
+			proofgraph-native-linux-qualification-v2 \
+			proofgraph-native-linux-deployment-review-v3 \
+			proofgraph-native-linux-runtime-closure-trace-v2 \
+			proofgraph-macos-vm-qualification-v2 \
+			proofgraph-macos-vm-deployment-review-v3; do \
+			test -x "$$temporary/venv/bin/$$command"; \
+			"$$temporary/venv/bin/$$command" --help >/dev/null; \
+		done; \
+		for retired in \
+			proofgraph-native-linux-deployment-review-v2 \
+			proofgraph-macos-vm-deployment-review-v2; do \
+			test ! -e "$$temporary/venv/bin/$$retired"; \
+		done
+
 check-browser:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require browser
 	PROOFGRAPH_REQUIRE_BROWSER=1 PYTHONPATH=src python3 -m unittest -v \
@@ -178,6 +221,7 @@ check-darwin-seatbelt-experimental:
 
 check-macos-verifier-vm-runner:
 	test "$$(uname -s)" = Darwin
+	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require darwin-portable
 	swift build --package-path tools/macos_verifier_vm \
 		-Xswiftc -strict-concurrency=complete
 	swift test --package-path tools/macos_verifier_vm \
@@ -200,6 +244,8 @@ check-macos-verifier-vm-runner:
 		tests.test_verification_vm_runtime_v2 \
 		tests.test_verification_vm_lifecycle_v2 \
 		tests.test_verification_vm_qualification_v2 \
+		tests.test_verification_macos_vm_operator_v2 \
+		tests.test_verification_macos_vm_deployment_review_v2 \
 		tests.test_verification_qualification_archive_v2
 
 check-linux-verifier-vm-guest-init:
@@ -208,26 +254,30 @@ check-linux-verifier-vm-guest-init:
 		-fsyntax-only \
 		tools/macos_verifier_vm/guest_init/proofgraph_verifier_vm_init.c
 
+check-strace-runtime-trace:
+	test "$$(uname -s)" = Linux
+	PYTHONPATH=src python3 -c 'import subprocess; from proofgraph.verification_native_linux_runtime_closure_v2 import _parse_strace_version_output; output = subprocess.run(("strace", "--version"), check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10).stdout; print(".".join(map(str, _parse_strace_version_output(output))))'
+
 check-linux:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox
 	PYTHONPATH=src python3 -m proofgraph.cli sandbox check
 	PYTHONPATH=src python3 -m unittest -v $(LINUX_TEST_MODULES)
 
-check-linux-v2-experimental: check-linux-verifier-vm-guest-init
+check-linux-v2-experimental: check-python-version check-linux-verifier-vm-guest-init
 	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2; report = LocalExecutorV2.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
 	PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 PYTHONPATH=src \
 		python3 -m unittest -v tests.test_executor_v2
 	PYTHONPATH=src python3 -m unittest -v \
 		$(LINUX_V2_X86_64_FRAMEWORK_SMOKE_TESTS)
 
-check-linux-v2-arm64-experimental: check-linux-verifier-vm-guest-init
+check-linux-v2-arm64-experimental: check-python-version check-linux-verifier-vm-guest-init
 	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2Arm64; report = LocalExecutorV2Arm64.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
 	PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 PYTHONPATH=src \
 		python3 -m unittest -v tests.test_executor_v2
 	PYTHONPATH=src python3 -m unittest -v \
 		$(LINUX_V2_ARM64_FRAMEWORK_SMOKE_TESTS)
 
-check-linux-v2-live-qualification:
+check-linux-v2-live-qualification: check-python-version check-strace-runtime-trace
 	test "$$(uname -s)" = Linux
 	PROOFGRAPH_REQUIRE_LINUX_V2_LIVE_QUALIFICATION=1 PYTHONPATH=src \
 		python3 -m unittest -v \
