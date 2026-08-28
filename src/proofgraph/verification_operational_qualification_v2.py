@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from enum import Enum
+import hashlib
 import json
 import math
 import os
@@ -107,6 +108,9 @@ OPERATIONAL_QUALIFICATION_REPORT_V2_RECORD_TYPE: Final = (
 OPERATIONAL_QUALIFICATION_ARCHIVE_V2_RECORD_TYPE: Final = (
     "proofgraph.operational-qualification-archive/2"
 )
+OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_RECORD_TYPE: Final = (
+    "proofgraph.operational-qualification-corpus-input-archive/2"
+)
 
 _TOKEN = re.compile(r"\A[a-z][a-z0-9_.-]{0,127}\Z")
 _ALIAS = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
@@ -118,6 +122,9 @@ _MAX_SINGLE_BLOB_BYTES: Final = 256 * 1024 * 1024
 # Keep it within that layer's single-record boundary and reject pathological
 # JSON before the recursive decoder sees it.
 _MAX_ARCHIVE_BYTES: Final = 256 * 1024 * 1024
+MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES: Final = (
+    _MAX_ARCHIVE_BYTES
+)
 _MAX_DECODED_BLOB_BYTES: Final = _MAX_ARCHIVE_BYTES
 _MAX_JSON_DEPTH: Final = 64
 _MAX_JSON_NODES: Final = 500_000
@@ -806,6 +813,37 @@ class OperationalQualificationCorpusBundleV2:
     blobs: tuple[QualificationEvidenceBlobV2, ...]
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class OperationalQualificationCorpusInputArchiveV2:
+    """Exact, authority-inert input envelope for one unexecuted corpus bundle."""
+
+    archive_bytes: bytes
+    archive_digest: str
+    corpus_digest: str
+    size_bytes: int
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.archive_bytes) is not bytes
+            or type(self.size_bytes) is not int
+            or self.size_bytes != len(self.archive_bytes)
+            or self.size_bytes <= 0
+            or self.size_bytes
+            > MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES
+            or sha256_digest(self.archive_bytes) != self.archive_digest
+        ):
+            raise OperationalQualificationV2Error(
+                "operational corpus archive bytes are invalid"
+            )
+        for value in (self.archive_digest, self.corpus_digest):
+            try:
+                validate_digest(value)
+            except (TypeError, ValueError) as exc:
+                raise OperationalQualificationV2Error(
+                    "operational corpus archive identity is invalid"
+                ) from exc
+
+
 def review_operational_qualification_corpus_v2(
     bundle: object,
 ) -> OperationalQualificationCorpusV2:
@@ -820,6 +858,23 @@ def review_operational_qualification_corpus_v2(
         or any(type(item) is not QualificationEvidenceBlobV2 for item in bundle.blobs)
     ):
         raise OperationalQualificationV2Error("operational corpus blobs are inexact")
+    for item in bundle.blobs:
+        if (
+            type(item.payload) is not bytes
+            or type(item.size_bytes) is not int
+            or item.size_bytes != len(item.payload)
+            or item.size_bytes > _MAX_SINGLE_BLOB_BYTES
+            or sha256_digest(item.payload) != item.payload_digest
+        ):
+            raise OperationalQualificationV2Error(
+                "operational corpus blob bytes are invalid"
+            )
+        try:
+            validate_digest(item.payload_digest)
+        except (TypeError, ValueError) as exc:
+            raise OperationalQualificationV2Error(
+                "operational corpus blob identity is invalid"
+            ) from exc
     by_digest = {item.payload_digest: item for item in bundle.blobs}
     if len(by_digest) != len(bundle.blobs):
         raise OperationalQualificationV2Error("operational corpus blobs are duplicated")
@@ -3785,6 +3840,250 @@ def review_operational_qualification_bundle_v2(
     return report
 
 
+def export_operational_qualification_corpus_input_archive_v2(
+    bundle: OperationalQualificationCorpusBundleV2,
+) -> OperationalQualificationCorpusInputArchiveV2:
+    """Canonicalize one reviewed, unexecuted corpus into authority-inert bytes."""
+
+    corpus = review_operational_qualification_corpus_v2(bundle)
+    ordered_blobs = tuple(
+        sorted(bundle.blobs, key=lambda item: item.payload_digest)
+    )
+    cumulative_decoded_bytes = 0
+    cumulative_encoded_bytes = 0
+    for item in ordered_blobs:
+        if item.size_bytes > _MAX_SINGLE_BLOB_BYTES:
+            raise OperationalQualificationV2Error(
+                "operational corpus blob exceeds its hard cap"
+            )
+        cumulative_decoded_bytes += item.size_bytes
+        cumulative_encoded_bytes += _canonical_base64_length(item.size_bytes)
+        if cumulative_decoded_bytes > _MAX_DECODED_BLOB_BYTES:
+            raise OperationalQualificationV2Error(
+                "operational corpus blob closure exceeds its hard cap"
+            )
+    corpus_payload = canonical_json_bytes(corpus.to_dict())
+    if (
+        len(corpus_payload) > _MAX_ARCHIVE_BYTES
+        or len(corpus_payload) + cumulative_encoded_bytes > _MAX_ARCHIVE_BYTES
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive exceeds its hard cap"
+        )
+    payload = canonical_json_bytes(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "record_type": (
+                OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_RECORD_TYPE
+            ),
+            "corpus": corpus.to_dict(),
+            "blobs": [
+                {
+                    "payload_digest": item.payload_digest,
+                    "size_bytes": item.size_bytes,
+                    "payload_base64": base64.b64encode(item.payload).decode("ascii"),
+                }
+                for item in ordered_blobs
+            ],
+            "authority_effect": "none",
+            "qualification_created": False,
+            "approval_created": False,
+            "activation_created": False,
+        }
+    )
+    if len(payload) > MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive exceeds its hard cap"
+        )
+    return OperationalQualificationCorpusInputArchiveV2(
+        archive_bytes=payload,
+        archive_digest=sha256_digest(payload),
+        corpus_digest=corpus.corpus_digest,
+        size_bytes=len(payload),
+    )
+
+
+def _decode_operational_qualification_corpus_input_archive_v2(
+    payload: bytes,
+    *,
+    expected_corpus_digest: str | None,
+) -> OperationalQualificationCorpusBundleV2:
+    decoded = _decode_strict_json(
+        payload,
+        label="operational corpus archive",
+    )
+    expected = {
+        "schema_version",
+        "record_type",
+        "corpus",
+        "blobs",
+        "authority_effect",
+        "qualification_created",
+        "approval_created",
+        "activation_created",
+    }
+    if (
+        type(decoded) is not dict
+        or canonical_json_bytes(decoded) != payload
+        or set(decoded) != expected
+        or type(decoded["schema_version"]) is not int
+        or decoded["schema_version"] != SCHEMA_VERSION
+        or decoded["record_type"]
+        != OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_RECORD_TYPE
+        or decoded["authority_effect"] != "none"
+        or decoded["qualification_created"] is not False
+        or decoded["approval_created"] is not False
+        or decoded["activation_created"] is not False
+        or type(decoded["blobs"]) is not list
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive shape is invalid"
+        )
+    raw_corpus = decoded["corpus"]
+    raw_corpus_cases = (
+        raw_corpus.get("cases") if type(raw_corpus) is dict else None
+    )
+    raw_blobs = decoded["blobs"]
+    if (
+        type(raw_corpus_cases) is not list
+        or len(raw_corpus_cases) > _MAX_CASES
+        or len(raw_blobs) > _MAX_BLOBS
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive record counts exceed their hard bounds"
+        )
+    try:
+        blobs: list[QualificationEvidenceBlobV2] = []
+        cumulative_decoded_bytes = 0
+        previous_digest: str | None = None
+        for raw in raw_blobs:
+            if type(raw) is not dict or set(raw) != {
+                "payload_digest",
+                "size_bytes",
+                "payload_base64",
+            }:
+                raise ValueError("blob shape")
+            payload_digest = raw["payload_digest"]
+            declared_size = raw["size_bytes"]
+            encoded = raw["payload_base64"]
+            validate_digest(payload_digest)
+            if previous_digest is not None and payload_digest <= previous_digest:
+                raise ValueError("blob identities are not digest-sorted unique")
+            previous_digest = payload_digest
+            if (
+                type(declared_size) is not int
+                or declared_size < 0
+                or declared_size > _MAX_SINGLE_BLOB_BYTES
+                or type(encoded) is not str
+            ):
+                raise ValueError("blob size or encoding type")
+            expected_encoded_length = _canonical_base64_length(declared_size)
+            if (
+                len(encoded) != expected_encoded_length
+                or len(encoded)
+                > _canonical_base64_length(_MAX_SINGLE_BLOB_BYTES)
+                or cumulative_decoded_bytes + declared_size
+                > _MAX_DECODED_BLOB_BYTES
+            ):
+                raise ValueError("blob encoding exceeds its declared boundary")
+            decoded_payload = base64.b64decode(encoded, validate=True)
+            if (
+                len(decoded_payload) != declared_size
+                or base64.b64encode(decoded_payload).decode("ascii") != encoded
+            ):
+                raise ValueError("noncanonical base64")
+            cumulative_decoded_bytes += len(decoded_payload)
+            blobs.append(
+                QualificationEvidenceBlobV2(
+                    payload=decoded_payload,
+                    payload_digest=payload_digest,
+                    size_bytes=declared_size,
+                )
+            )
+        bundle = OperationalQualificationCorpusBundleV2(
+            corpus=OperationalQualificationCorpusV2.from_dict(raw_corpus),
+            blobs=tuple(blobs),
+        )
+        corpus = review_operational_qualification_corpus_v2(bundle)
+    except Exception as exc:
+        if isinstance(exc, OperationalQualificationV2Error):
+            raise
+        raise OperationalQualificationV2Error(
+            "operational corpus archive records are invalid"
+        ) from exc
+    if (
+        expected_corpus_digest is not None
+        and corpus.corpus_digest != expected_corpus_digest
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive root identity differs"
+        )
+    return bundle
+
+
+def import_operational_qualification_corpus_input_archive_v2(
+    archive: OperationalQualificationCorpusInputArchiveV2,
+) -> OperationalQualificationCorpusBundleV2:
+    """Reconstruct and fully review one authority-inert corpus input archive."""
+
+    if type(archive) is not OperationalQualificationCorpusInputArchiveV2:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive type is inexact"
+        )
+    if (
+        len(archive.archive_bytes) != archive.size_bytes
+        or sha256_digest(archive.archive_bytes) != archive.archive_digest
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive wrapper differs from its exact bytes"
+        )
+    return _decode_operational_qualification_corpus_input_archive_v2(
+        archive.archive_bytes,
+        expected_corpus_digest=archive.corpus_digest,
+    )
+
+
+def load_operational_qualification_corpus_input_archive_v2(
+    payload: bytes,
+) -> tuple[
+    OperationalQualificationCorpusInputArchiveV2,
+    OperationalQualificationCorpusBundleV2,
+]:
+    """Parse exact bytes once and return their wrapper and reviewed corpus."""
+
+    if (
+        type(payload) is not bytes
+        or not payload
+        or len(payload)
+        > MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive payload is absent or excessive"
+        )
+    bundle = _decode_operational_qualification_corpus_input_archive_v2(
+        payload,
+        expected_corpus_digest=None,
+    )
+    archive = OperationalQualificationCorpusInputArchiveV2(
+        archive_bytes=payload,
+        archive_digest=sha256_digest(payload),
+        corpus_digest=bundle.corpus.corpus_digest,
+        size_bytes=len(payload),
+    )
+    return archive, bundle
+
+
+def parse_operational_qualification_corpus_input_archive_v2(
+    payload: bytes,
+) -> OperationalQualificationCorpusInputArchiveV2:
+    """Parse exact canonical bytes and fully review their corpus closure."""
+
+    archive, _bundle = load_operational_qualification_corpus_input_archive_v2(
+        payload
+    )
+    return archive
+
+
 def export_operational_qualification_archive_v2(
     bundle: OperationalQualificationBundleV2,
 ) -> OperationalQualificationArchiveV2:
@@ -3847,6 +4146,7 @@ def import_operational_qualification_archive_v2(
         type(decoded) is not dict
         or canonical_json_bytes(decoded) != archive.archive_bytes
         or set(decoded) != expected
+        or type(decoded["schema_version"]) is not int
         or decoded["schema_version"] != SCHEMA_VERSION
         or decoded["record_type"] != OPERATIONAL_QUALIFICATION_ARCHIVE_V2_RECORD_TYPE
         or decoded["authority_effect"] != "none"
@@ -3935,18 +4235,458 @@ def import_operational_qualification_archive_v2(
     return bundle
 
 
+def _operational_corpus_archive_parent_identity(
+    observed: os.stat_result,
+) -> tuple[int, ...]:
+    return (
+        observed.st_dev,
+        observed.st_ino,
+        observed.st_mode,
+        observed.st_uid,
+        observed.st_gid,
+    )
+
+
+def _require_safe_operational_corpus_archive_parent(
+    observed: os.stat_result,
+    *,
+    require_current_owner: bool,
+) -> None:
+    if (
+        not stat.S_ISDIR(observed.st_mode)
+        or observed.st_uid not in {0, os.geteuid()}
+        or observed.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or (require_current_owner and observed.st_uid != os.geteuid())
+    ):
+        owner = "current-user-owned and " if require_current_owner else "trusted and "
+        raise OperationalQualificationV2Error(
+            f"operational corpus archive parent must be {owner}not shared-writable"
+        )
+
+
+def _operational_corpus_archive_path(
+    path: object,
+) -> tuple[Path, str, os.stat_result]:
+    if (
+        type(path) is not type(Path())
+        or not path.is_absolute()
+        or ".." in path.parts
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive path must be one exact absolute Path"
+        )
+    if path.name in {"", ".", ".."}:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive path must name one file"
+        )
+    parent = path.parent
+    cursor = Path(parent.anchor)
+    try:
+        parent_stat = os.lstat(cursor)
+        for component in parent.parts[1:]:
+            cursor = cursor / component
+            parent_stat = os.lstat(cursor)
+            if stat.S_ISLNK(parent_stat.st_mode):
+                raise OperationalQualificationV2Error(
+                    f"operational corpus archive path contains a symbolic link: {cursor}"
+                )
+    except OperationalQualificationV2Error:
+        raise
+    except OSError as exc:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive parent directory is unavailable"
+        ) from exc
+    if not stat.S_ISDIR(parent_stat.st_mode):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive parent is not a directory"
+        )
+    return parent, path.name, parent_stat
+
+
+def _open_operational_corpus_archive_parent(
+    path: object,
+    *,
+    require_current_owner: bool,
+) -> tuple[Path, str, int, tuple[int, ...]]:
+    parent, name, expected = _operational_corpus_archive_path(path)
+    _require_safe_operational_corpus_archive_parent(
+        expected,
+        require_current_owner=require_current_owner,
+    )
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor: int | None = None
+    try:
+        descriptor = os.open(parent, flags)
+        observed = os.fstat(descriptor)
+        _require_safe_operational_corpus_archive_parent(
+            observed,
+            require_current_owner=require_current_owner,
+        )
+    except OperationalQualificationV2Error:
+        if descriptor is not None:
+            os.close(descriptor)
+        raise
+    except OSError as exc:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        raise OperationalQualificationV2Error(
+            "operational corpus archive parent cannot be opened safely"
+        ) from exc
+    if (
+        _operational_corpus_archive_parent_identity(observed)
+        != _operational_corpus_archive_parent_identity(expected)
+    ):
+        os.close(descriptor)
+        raise OperationalQualificationV2Error(
+            "operational corpus archive parent identity changed while opening"
+        )
+    return (
+        parent,
+        name,
+        descriptor,
+        _operational_corpus_archive_parent_identity(observed),
+    )
+
+
+def _require_operational_corpus_archive_parent_stable(
+    parent: Path,
+    descriptor: int,
+    expected_identity: tuple[int, ...],
+) -> None:
+    _parent, _name, by_path = _operational_corpus_archive_path(parent / "check")
+    try:
+        by_descriptor = os.fstat(descriptor)
+    except OSError as exc:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive parent became unavailable"
+        ) from exc
+    _require_safe_operational_corpus_archive_parent(
+        by_path,
+        require_current_owner=False,
+    )
+    _require_safe_operational_corpus_archive_parent(
+        by_descriptor,
+        require_current_owner=False,
+    )
+    if (
+        _operational_corpus_archive_parent_identity(by_path) != expected_identity
+        or _operational_corpus_archive_parent_identity(by_descriptor)
+        != expected_identity
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive parent path was substituted"
+        )
+
+
+def _operational_corpus_archive_file_identity(
+    observed: os.stat_result,
+) -> tuple[int, ...]:
+    return (
+        observed.st_dev,
+        observed.st_ino,
+        observed.st_mode,
+        observed.st_nlink,
+        observed.st_uid,
+        observed.st_gid,
+        observed.st_size,
+        observed.st_mtime_ns,
+        observed.st_ctime_ns,
+    )
+
+
+def _require_safe_operational_corpus_archive_file(
+    observed: os.stat_result,
+    *,
+    expected_size: int | None = None,
+) -> None:
+    if (
+        not stat.S_ISREG(observed.st_mode)
+        or observed.st_uid not in {0, os.geteuid()}
+        or observed.st_nlink != 1
+        or stat.S_IMODE(observed.st_mode) != 0o400
+        or not (
+            0
+            < observed.st_size
+            <= MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES
+        )
+        or (expected_size is not None and observed.st_size != expected_size)
+    ):
+        raise OperationalQualificationV2Error(
+            "operational corpus archive file must be one trusted-owner 0400 "
+            "regular inode within bounds"
+        )
+
+
+def _unlink_created_operational_corpus_archive(
+    parent_descriptor: int,
+    name: str,
+    identity: tuple[int, int],
+) -> None:
+    try:
+        observed = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
+        if (
+            stat.S_ISREG(observed.st_mode)
+            and (observed.st_dev, observed.st_ino) == identity
+        ):
+            os.unlink(name, dir_fd=parent_descriptor)
+            os.fsync(parent_descriptor)
+    except OSError:
+        pass
+
+
+def write_operational_qualification_corpus_input_archive_v2(
+    path: Path,
+    archive: OperationalQualificationCorpusInputArchiveV2,
+) -> Path:
+    """Exclusively and durably persist one fully reviewed corpus input archive.
+
+    The resulting file is mode ``0400``.  Persistence remains authority-inert:
+    it cannot create qualification, approval, activation, or claim authority.
+    """
+
+    if type(archive) is not OperationalQualificationCorpusInputArchiveV2:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive writer requires an exact archive"
+        )
+    import_operational_qualification_corpus_input_archive_v2(archive)
+    parent, name, parent_descriptor, parent_identity = (
+        _open_operational_corpus_archive_parent(
+            path,
+            require_current_owner=True,
+        )
+    )
+    descriptor: int | None = None
+    created_identity: tuple[int, int] | None = None
+    completed = False
+    try:
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(name, flags, 0o600, dir_fd=parent_descriptor)
+        initial = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(initial.st_mode)
+            or initial.st_nlink != 1
+            or initial.st_uid != os.geteuid()
+            or initial.st_size != 0
+        ):
+            raise OperationalQualificationV2Error(
+                "new operational corpus archive target has an unsafe identity"
+            )
+        created_identity = (initial.st_dev, initial.st_ino)
+        view = memoryview(archive.archive_bytes)
+        offset = 0
+        while offset < len(view):
+            written = os.write(descriptor, view[offset:])
+            if written <= 0:
+                raise OSError("operational corpus archive write made no progress")
+            offset += written
+        os.fsync(descriptor)
+        os.fchmod(descriptor, 0o400)
+        os.fsync(descriptor)
+        before_readback = os.fstat(descriptor)
+        _require_safe_operational_corpus_archive_file(
+            before_readback,
+            expected_size=archive.size_bytes,
+        )
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        remaining = archive.size_bytes
+        digest = hashlib.sha256()
+        while remaining:
+            chunk = os.read(descriptor, min(remaining, 1024 * 1024))
+            if not chunk:
+                raise OperationalQualificationV2Error(
+                    "operational corpus archive readback ended early"
+                )
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if os.read(descriptor, 1):
+            raise OperationalQualificationV2Error(
+                "operational corpus archive grew during readback"
+            )
+        after_readback = os.fstat(descriptor)
+        named_before_sync = os.stat(
+            name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        if (
+            _operational_corpus_archive_file_identity(before_readback)
+            != _operational_corpus_archive_file_identity(after_readback)
+            or _operational_corpus_archive_file_identity(named_before_sync)
+            != _operational_corpus_archive_file_identity(after_readback)
+            or f"sha256:{digest.hexdigest()}" != archive.archive_digest
+        ):
+            raise OperationalQualificationV2Error(
+                "operational corpus archive changed or was substituted during readback"
+            )
+        _require_operational_corpus_archive_parent_stable(
+            parent,
+            parent_descriptor,
+            parent_identity,
+        )
+        os.fsync(parent_descriptor)
+        named_after_sync = os.stat(
+            name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        if (
+            _operational_corpus_archive_file_identity(named_after_sync)
+            != _operational_corpus_archive_file_identity(after_readback)
+        ):
+            raise OperationalQualificationV2Error(
+                "operational corpus archive path changed during durable publication"
+            )
+        _require_operational_corpus_archive_parent_stable(
+            parent,
+            parent_descriptor,
+            parent_identity,
+        )
+        completed = True
+    except FileExistsError as exc:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive target already exists"
+        ) from exc
+    except OperationalQualificationV2Error:
+        raise
+    except OSError as exc:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive could not be written durably"
+        ) from exc
+    finally:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                completed = False
+        if not completed and created_identity is not None:
+            _unlink_created_operational_corpus_archive(
+                parent_descriptor,
+                name,
+                created_identity,
+            )
+        try:
+            os.close(parent_descriptor)
+        except OSError:
+            completed = False
+    if not completed:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive descriptor could not be closed safely"
+        )
+    return parent / name
+
+
+def read_operational_qualification_corpus_input_archive_v2(
+    path: Path,
+) -> OperationalQualificationCorpusInputArchiveV2:
+    """Boundedly read, stability-check, and review one corpus input archive."""
+
+    parent, name, parent_descriptor, parent_identity = (
+        _open_operational_corpus_archive_parent(
+            path,
+            require_current_owner=False,
+        )
+    )
+    descriptor: int | None = None
+    try:
+        try:
+            path_identity = os.stat(
+                name,
+                dir_fd=parent_descriptor,
+                follow_symlinks=False,
+            )
+        except OSError as exc:
+            raise OperationalQualificationV2Error(
+                "operational corpus archive file is unavailable"
+            ) from exc
+        _require_safe_operational_corpus_archive_file(path_identity)
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(name, flags, dir_fd=parent_descriptor)
+        before = os.fstat(descriptor)
+        _require_safe_operational_corpus_archive_file(before)
+        if (
+            (before.st_dev, before.st_ino)
+            != (path_identity.st_dev, path_identity.st_ino)
+        ):
+            raise OperationalQualificationV2Error(
+                "operational corpus archive file identity or size is unsafe"
+            )
+        chunks: list[bytes] = []
+        remaining = before.st_size
+        while remaining:
+            chunk = os.read(descriptor, min(remaining, 1024 * 1024))
+            if not chunk:
+                raise OperationalQualificationV2Error(
+                    "operational corpus archive file ended early"
+                )
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        if os.read(descriptor, 1):
+            raise OperationalQualificationV2Error(
+                "operational corpus archive file grew while being read"
+            )
+        after = os.fstat(descriptor)
+        if (
+            _operational_corpus_archive_file_identity(before)
+            != _operational_corpus_archive_file_identity(after)
+        ):
+            raise OperationalQualificationV2Error(
+                "operational corpus archive file changed while being read"
+            )
+        archive_bytes = b"".join(chunks)
+        archive = parse_operational_qualification_corpus_input_archive_v2(
+            archive_bytes
+        )
+        final_named = os.stat(
+            name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        if (
+            _operational_corpus_archive_file_identity(final_named)
+            != _operational_corpus_archive_file_identity(after)
+        ):
+            raise OperationalQualificationV2Error(
+                "operational corpus archive path changed while being parsed"
+            )
+        _require_operational_corpus_archive_parent_stable(
+            parent,
+            parent_descriptor,
+            parent_identity,
+        )
+        return archive
+    except OperationalQualificationV2Error:
+        raise
+    except OSError as exc:
+        raise OperationalQualificationV2Error(
+            "operational corpus archive file could not be read safely"
+        ) from exc
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        os.close(parent_descriptor)
+
+
 __all__ = [
     "OPERATIONAL_QUALIFICATION_ARCHIVE_V2_RECORD_TYPE",
     "OPERATIONAL_QUALIFICATION_CASE_V2_RECORD_TYPE",
+    "OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_RECORD_TYPE",
     "OPERATIONAL_QUALIFICATION_CORPUS_V2_RECORD_TYPE",
     "OPERATIONAL_QUALIFICATION_EVIDENCE_V2_RECORD_TYPE",
     "OPERATIONAL_QUALIFICATION_REPORT_V2_RECORD_TYPE",
+    "MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES",
     "OperationalInputSourceV2",
     "OperationalExecutionTransportV2",
     "OperationalQualificationArchiveV2",
     "OperationalQualificationBundleV2",
     "OperationalQualificationCaseKindV2",
     "OperationalQualificationCaseV2",
+    "OperationalQualificationCorpusInputArchiveV2",
     "OperationalQualificationCorpusBundleV2",
     "OperationalQualificationCorpusV2",
     "OperationalQualificationEvidenceV2",
@@ -3956,10 +4696,16 @@ __all__ = [
     "OperationalQualificationV2Error",
     "OperationalSemanticOutcomeV2",
     "export_operational_qualification_archive_v2",
+    "export_operational_qualification_corpus_input_archive_v2",
     "import_operational_qualification_archive_v2",
+    "import_operational_qualification_corpus_input_archive_v2",
+    "load_operational_qualification_corpus_input_archive_v2",
+    "parse_operational_qualification_corpus_input_archive_v2",
+    "read_operational_qualification_corpus_input_archive_v2",
     "require_harness_issued_operational_qualification_bundle_v2",
     "review_operational_qualification_bundle_v2",
     "review_operational_qualification_corpus_v2",
     "run_mac_hosted_linux_vm_operational_qualification_v2",
     "run_operational_qualification_v2",
+    "write_operational_qualification_corpus_input_archive_v2",
 ]

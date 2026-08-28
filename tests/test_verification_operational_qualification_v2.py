@@ -52,17 +52,24 @@ from proofgraph.verification_operational_qualification_v2 import (
     OperationalQualificationArchiveV2,
     OperationalQualificationCaseKindV2,
     OperationalQualificationCaseV2,
+    OperationalQualificationCorpusInputArchiveV2 as OperationalQualificationCorpusArchiveV2,
     OperationalQualificationCorpusBundleV2,
     OperationalQualificationCorpusV2,
     OperationalQualificationInputV2,
     OperationalQualificationV2Error,
     OperationalSemanticOutcomeV2,
     export_operational_qualification_archive_v2,
+    export_operational_qualification_corpus_input_archive_v2 as export_operational_qualification_corpus_archive_v2,
     import_operational_qualification_archive_v2,
+    import_operational_qualification_corpus_input_archive_v2 as import_operational_qualification_corpus_archive_v2,
+    load_operational_qualification_corpus_input_archive_v2 as load_operational_qualification_corpus_archive_v2,
+    parse_operational_qualification_corpus_input_archive_v2 as parse_operational_qualification_corpus_archive_v2,
+    read_operational_qualification_corpus_input_archive_v2 as read_operational_qualification_corpus_archive_v2,
     require_harness_issued_operational_qualification_bundle_v2,
     review_operational_qualification_bundle_v2,
     review_operational_qualification_corpus_v2,
     run_operational_qualification_v2,
+    write_operational_qualification_corpus_input_archive_v2 as write_operational_qualification_corpus_archive_v2,
 )
 from proofgraph.verification_qualification_v2 import QualificationEvidenceBlobV2
 from proofgraph.verification_runtime_v2 import (
@@ -554,6 +561,456 @@ class OperationalQualificationV2Tests(OperationalQualificationV2Fixture):
             size_bytes=len(payload),
         )
 
+    @staticmethod
+    def _rewrap_corpus_archive(
+        source: OperationalQualificationCorpusArchiveV2,
+        decoded: dict[str, object],
+    ) -> OperationalQualificationCorpusArchiveV2:
+        payload = canonical_json_bytes(decoded)
+        return OperationalQualificationCorpusArchiveV2(
+            archive_bytes=payload,
+            archive_digest=sha256_digest(payload),
+            corpus_digest=source.corpus_digest,
+            size_bytes=len(payload),
+        )
+
+    def test_corpus_archive_round_trips_canonical_authority_inert_bytes(self) -> None:
+        reordered = OperationalQualificationCorpusBundleV2(
+            corpus=self.corpus_bundle.corpus,
+            blobs=tuple(reversed(self.corpus_bundle.blobs)),
+        )
+        archive = export_operational_qualification_corpus_archive_v2(reordered)
+        canonical_archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        self.assertEqual(archive.archive_bytes, canonical_archive.archive_bytes)
+        self.assertEqual(archive.archive_digest, canonical_archive.archive_digest)
+        self.assertEqual(archive.corpus_digest, self.corpus.corpus_digest)
+
+        decoded = json.loads(archive.archive_bytes)
+        blob_digests = tuple(
+            item["payload_digest"] for item in decoded["blobs"]
+        )
+        self.assertEqual(blob_digests, tuple(sorted(set(blob_digests))))
+        self.assertEqual(decoded["authority_effect"], "none")
+        self.assertIs(decoded["qualification_created"], False)
+        self.assertIs(decoded["approval_created"], False)
+        self.assertIs(decoded["activation_created"], False)
+
+        restored = import_operational_qualification_corpus_archive_v2(archive)
+        parsed = parse_operational_qualification_corpus_archive_v2(
+            archive.archive_bytes
+        )
+        self.assertEqual(parsed.archive_bytes, archive.archive_bytes)
+        self.assertEqual(parsed.archive_digest, archive.archive_digest)
+        self.assertEqual(parsed.corpus_digest, archive.corpus_digest)
+        self.assertEqual(restored.corpus, self.corpus_bundle.corpus)
+        self.assertEqual(
+            tuple(item.payload_digest for item in restored.blobs),
+            tuple(sorted(item.payload_digest for item in self.corpus_bundle.blobs)),
+        )
+        self.assertEqual(
+            {item.payload_digest: item.payload for item in restored.blobs},
+            {
+                item.payload_digest: item.payload
+                for item in self.corpus_bundle.blobs
+            },
+        )
+        self.assertEqual(
+            review_operational_qualification_corpus_v2(restored),
+            self.corpus,
+        )
+
+    def test_corpus_archive_loader_returns_wrapper_and_bundle_in_one_pass(self) -> None:
+        archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        original_decode = (
+            operational_module._decode_operational_qualification_corpus_input_archive_v2
+        )
+        original_base64_decode = operational_module.base64.b64decode
+        original_review = operational_module.review_operational_qualification_corpus_v2
+        with (
+            patch.object(
+                operational_module,
+                "_decode_operational_qualification_corpus_input_archive_v2",
+                wraps=original_decode,
+            ) as decode,
+            patch.object(
+                operational_module.base64,
+                "b64decode",
+                wraps=original_base64_decode,
+            ) as base64_decode,
+            patch.object(
+                operational_module,
+                "review_operational_qualification_corpus_v2",
+                wraps=original_review,
+            ) as review,
+        ):
+            loaded_archive, loaded_bundle = (
+                load_operational_qualification_corpus_archive_v2(
+                    archive.archive_bytes
+                )
+            )
+
+        decode.assert_called_once_with(
+            archive.archive_bytes,
+            expected_corpus_digest=None,
+        )
+        self.assertEqual(base64_decode.call_count, len(self.corpus_bundle.blobs))
+        review.assert_called_once_with(loaded_bundle)
+        self.assertEqual(loaded_archive.archive_bytes, archive.archive_bytes)
+        self.assertEqual(loaded_archive.archive_digest, archive.archive_digest)
+        self.assertEqual(loaded_archive.corpus_digest, archive.corpus_digest)
+        self.assertEqual(loaded_archive.size_bytes, archive.size_bytes)
+        self.assertEqual(loaded_bundle.corpus, self.corpus_bundle.corpus)
+        self.assertEqual(
+            {item.payload_digest: item.payload for item in loaded_bundle.blobs},
+            {
+                item.payload_digest: item.payload
+                for item in self.corpus_bundle.blobs
+            },
+        )
+
+    def test_corpus_archive_parser_delegates_to_single_pass_loader(self) -> None:
+        archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        with patch.object(
+            operational_module,
+            "load_operational_qualification_corpus_input_archive_v2",
+            wraps=load_operational_qualification_corpus_archive_v2,
+        ) as load:
+            parsed = parse_operational_qualification_corpus_archive_v2(
+                archive.archive_bytes
+            )
+
+        load.assert_called_once_with(archive.archive_bytes)
+        self.assertEqual(parsed.archive_bytes, archive.archive_bytes)
+        self.assertEqual(parsed.archive_digest, archive.archive_digest)
+        self.assertEqual(parsed.corpus_digest, archive.corpus_digest)
+        self.assertEqual(parsed.size_bytes, archive.size_bytes)
+
+    def test_corpus_archive_tampering_and_noncanonical_forms_fail_closed(self) -> None:
+        archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        with self.assertRaises(OperationalQualificationV2Error):
+            OperationalQualificationCorpusArchiveV2(
+                archive_bytes=archive.archive_bytes + b" ",
+                archive_digest=archive.archive_digest,
+                corpus_digest=archive.corpus_digest,
+                size_bytes=archive.size_bytes + 1,
+            )
+
+        noncanonical = archive.archive_bytes + b"\n"
+        with self.assertRaises(OperationalQualificationV2Error):
+            import_operational_qualification_corpus_archive_v2(
+                OperationalQualificationCorpusArchiveV2(
+                    archive_bytes=noncanonical,
+                    archive_digest=sha256_digest(noncanonical),
+                    corpus_digest=archive.corpus_digest,
+                    size_bytes=len(noncanonical),
+                )
+            )
+
+        wrong_root = replace(
+            archive,
+            corpus_digest=digest("another-operational-corpus"),
+        )
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "root identity differs",
+        ):
+            import_operational_qualification_corpus_archive_v2(wrong_root)
+
+        wrong_authority = json.loads(archive.archive_bytes)
+        wrong_authority["qualification_created"] = True
+        with self.assertRaises(OperationalQualificationV2Error):
+            import_operational_qualification_corpus_archive_v2(
+                self._rewrap_corpus_archive(archive, wrong_authority)
+            )
+
+        for inexact_schema_version in (True, 1.0):
+            wrong_schema = json.loads(archive.archive_bytes)
+            wrong_schema["schema_version"] = inexact_schema_version
+            with self.assertRaisesRegex(
+                OperationalQualificationV2Error,
+                "shape is invalid",
+            ):
+                import_operational_qualification_corpus_archive_v2(
+                    self._rewrap_corpus_archive(archive, wrong_schema)
+                )
+
+        reordered = json.loads(archive.archive_bytes)
+        self.assertGreater(len(reordered["blobs"]), 1)
+        reordered["blobs"].reverse()
+        with self.assertRaises(OperationalQualificationV2Error):
+            import_operational_qualification_corpus_archive_v2(
+                self._rewrap_corpus_archive(archive, reordered)
+            )
+
+        substituted = json.loads(archive.archive_bytes)
+        raw_blob = next(
+            item for item in substituted["blobs"] if item["size_bytes"] > 0
+        )
+        original = operational_module.base64.b64decode(
+            raw_blob["payload_base64"], validate=True
+        )
+        replacement = bytes((original[0] ^ 1,)) + original[1:]
+        raw_blob["payload_base64"] = operational_module.base64.b64encode(
+            replacement
+        ).decode("ascii")
+        with self.assertRaises(OperationalQualificationV2Error):
+            import_operational_qualification_corpus_archive_v2(
+                self._rewrap_corpus_archive(archive, substituted)
+            )
+
+    def test_corpus_archive_bounds_before_blob_decode(self) -> None:
+        archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        decoded = json.loads(archive.archive_bytes)
+
+        encoded_bomb = json.loads(archive.archive_bytes)
+        encoded_bomb["blobs"][0]["size_bytes"] = 1
+        encoded_bomb["blobs"][0]["payload_base64"] = "AAAA" * 1024
+        with patch.object(
+            operational_module.base64,
+            "b64decode",
+            side_effect=AssertionError("base64 decoder must not run"),
+        ) as decoder:
+            with self.assertRaises(OperationalQualificationV2Error):
+                import_operational_qualification_corpus_archive_v2(
+                    self._rewrap_corpus_archive(archive, encoded_bomb)
+                )
+            decoder.assert_not_called()
+
+        too_many_blobs = json.loads(archive.archive_bytes)
+        too_many_blobs["blobs"].append(too_many_blobs["blobs"][-1])
+        with (
+            patch.object(
+                operational_module,
+                "_MAX_BLOBS",
+                len(decoded["blobs"]),
+            ),
+            self.assertRaises(OperationalQualificationV2Error),
+        ):
+            import_operational_qualification_corpus_archive_v2(
+                self._rewrap_corpus_archive(archive, too_many_blobs)
+            )
+
+        decoded_size = sum(item["size_bytes"] for item in decoded["blobs"])
+        self.assertGreater(decoded_size, 0)
+        with (
+            patch.object(
+                operational_module,
+                "_MAX_DECODED_BLOB_BYTES",
+                decoded_size - 1,
+            ),
+            self.assertRaises(OperationalQualificationV2Error),
+        ):
+            import_operational_qualification_corpus_archive_v2(archive)
+
+        largest_blob_size = max(
+            item.size_bytes for item in self.corpus_bundle.blobs
+        )
+        self.assertGreater(largest_blob_size, 0)
+        with (
+            patch.object(
+                operational_module,
+                "_MAX_SINGLE_BLOB_BYTES",
+                largest_blob_size - 1,
+            ),
+            self.assertRaises(OperationalQualificationV2Error),
+        ):
+            export_operational_qualification_corpus_archive_v2(
+                self.corpus_bundle
+            )
+
+    def test_corpus_archive_file_helpers_are_exclusive_and_fail_closed(self) -> None:
+        archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        target = self.root / "operational-corpus.json"
+        written = write_operational_qualification_corpus_archive_v2(
+            target,
+            archive,
+        )
+        self.assertEqual(written, target)
+        self.assertEqual(target.read_bytes(), archive.archive_bytes)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o400)
+
+        loaded = read_operational_qualification_corpus_archive_v2(target)
+        self.assertEqual(loaded.archive_bytes, archive.archive_bytes)
+        self.assertEqual(loaded.archive_digest, archive.archive_digest)
+        self.assertEqual(loaded.corpus_digest, archive.corpus_digest)
+        self.assertEqual(
+            import_operational_qualification_corpus_archive_v2(loaded).corpus,
+            self.corpus,
+        )
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "already exists",
+        ):
+            write_operational_qualification_corpus_archive_v2(target, archive)
+        self.assertEqual(target.read_bytes(), archive.archive_bytes)
+
+        link = self.root / "operational-corpus-link.json"
+        link.symlink_to(target)
+        with self.assertRaises(OperationalQualificationV2Error):
+            read_operational_qualification_corpus_archive_v2(link)
+        with self.assertRaises(OperationalQualificationV2Error):
+            read_operational_qualification_corpus_archive_v2(self.root)
+        with self.assertRaises(OperationalQualificationV2Error):
+            read_operational_qualification_corpus_archive_v2(
+                Path("relative-corpus.json")
+            )
+
+        failed = self.root / "failed-operational-corpus.json"
+        with patch.object(
+            operational_module.os,
+            "write",
+            side_effect=OSError("simulated corpus write failure"),
+        ):
+            with self.assertRaisesRegex(
+                OperationalQualificationV2Error,
+                "could not be written",
+            ):
+                write_operational_qualification_corpus_archive_v2(
+                    failed,
+                    archive,
+                )
+        self.assertFalse(failed.exists())
+
+        with patch.object(
+            operational_module,
+            "MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES",
+            archive.size_bytes - 1,
+        ):
+            with self.assertRaisesRegex(
+                OperationalQualificationV2Error,
+                "within bounds",
+            ):
+                read_operational_qualification_corpus_archive_v2(target)
+
+        with patch.object(
+            operational_module,
+            "_operational_corpus_archive_file_identity",
+            side_effect=((1,), (2,)),
+        ):
+            with self.assertRaisesRegex(
+                OperationalQualificationV2Error,
+                "changed while being read",
+            ):
+                read_operational_qualification_corpus_archive_v2(target)
+
+    def test_corpus_archive_file_helpers_reject_unsafe_parent_and_leaf(self) -> None:
+        archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        shared_parent = self.root / "shared-parent"
+        shared_parent.mkdir(mode=0o700)
+        shared_parent.chmod(0o777)
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "not shared-writable",
+        ):
+            write_operational_qualification_corpus_archive_v2(
+                shared_parent / "corpus.json",
+                archive,
+            )
+
+        private_parent = self.root / "private-parent"
+        private_parent.mkdir(mode=0o700)
+        parent_alias = self.root / "parent-alias"
+        parent_alias.symlink_to(private_parent, target_is_directory=True)
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "symbolic link",
+        ):
+            write_operational_qualification_corpus_archive_v2(
+                parent_alias / "corpus.json",
+                archive,
+            )
+
+        target = self.root / "unsafe-leaf-corpus.json"
+        write_operational_qualification_corpus_archive_v2(target, archive)
+        hardlink = self.root / "unsafe-leaf-hardlink.json"
+        os.link(target, hardlink)
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "one trusted-owner 0400 regular inode",
+        ):
+            read_operational_qualification_corpus_archive_v2(target)
+        hardlink.unlink()
+
+        target.chmod(0o600)
+        with self.assertRaisesRegex(
+            OperationalQualificationV2Error,
+            "one trusted-owner 0400 regular inode",
+        ):
+            read_operational_qualification_corpus_archive_v2(target)
+
+    def test_corpus_archive_writer_detects_named_leaf_substitution(self) -> None:
+        archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        target = self.root / "writer-substitution-corpus.json"
+        original_parent_check = (
+            operational_module._require_operational_corpus_archive_parent_stable
+        )
+        substituted = False
+
+        def substitute_then_check(*arguments):
+            nonlocal substituted
+            if not substituted:
+                substituted = True
+                target.unlink()
+                target.write_bytes(b"same-user-substitution")
+                target.chmod(0o400)
+            return original_parent_check(*arguments)
+
+        with patch.object(
+            operational_module,
+            "_require_operational_corpus_archive_parent_stable",
+            side_effect=substitute_then_check,
+        ):
+            with self.assertRaisesRegex(
+                OperationalQualificationV2Error,
+                "changed during durable publication",
+            ):
+                write_operational_qualification_corpus_archive_v2(target, archive)
+        self.assertEqual(target.read_bytes(), b"same-user-substitution")
+
+    def test_corpus_archive_reader_detects_named_leaf_substitution(self) -> None:
+        archive = export_operational_qualification_corpus_archive_v2(
+            self.corpus_bundle
+        )
+        target = self.root / "reader-substitution-corpus.json"
+        write_operational_qualification_corpus_archive_v2(target, archive)
+        original_decode = (
+            operational_module._decode_operational_qualification_corpus_input_archive_v2
+        )
+
+        def decode_then_substitute(*arguments, **keywords):
+            bundle = original_decode(*arguments, **keywords)
+            target.unlink()
+            target.write_bytes(archive.archive_bytes)
+            target.chmod(0o400)
+            return bundle
+
+        with patch.object(
+            operational_module,
+            "_decode_operational_qualification_corpus_input_archive_v2",
+            side_effect=decode_then_substitute,
+        ):
+            with self.assertRaisesRegex(
+                OperationalQualificationV2Error,
+                "changed while being parsed",
+            ):
+                read_operational_qualification_corpus_archive_v2(target)
+
     def test_complete_corpus_runs_and_round_trips_authority_inert_archive(self) -> None:
         bundle = self.run_qualification()
         self.assertIs(
@@ -649,6 +1106,16 @@ class OperationalQualificationV2Tests(OperationalQualificationV2Fixture):
                 corpus_digest=archive.corpus_digest,
                 size_bytes=archive.size_bytes + 1,
             )
+        for inexact_schema_version in (True, 1.0):
+            decoded = json.loads(archive.archive_bytes)
+            decoded["schema_version"] = inexact_schema_version
+            with self.assertRaisesRegex(
+                OperationalQualificationV2Error,
+                "shape is invalid",
+            ):
+                import_operational_qualification_archive_v2(
+                    self._rewrap_archive(archive, decoded)
+                )
 
     def test_archive_parser_rejects_adversarial_json_before_model_decode(self) -> None:
         bundle = self.run_qualification()
