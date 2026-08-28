@@ -1,9 +1,11 @@
 # Cross-platform verification
 
-Status: experimental architecture, native-Darwin shadow executor, and
-non-authorizing Linux executor-successor candidate as of 2026-08-26. Linux
-x86-64 V1 remains the only locked certification runtime. This document does
-not qualify a Mac, VM, host, image, or deployment for production authority.
+Status: experimental V2 implementation and deployment-qualification work as
+of 2026-08-27. Linux x86-64 V1 remains the only historical locked
+certification runtime. The additive V2 authority and closure path is
+implemented but no V2 deployment has been externally qualified, approved, or
+activated. This document does not qualify a Mac, VM, host, image, or deployment
+for production authority.
 
 ## Decision
 
@@ -27,19 +29,38 @@ verification boundary because they belong to different trust domains:
 
 Neither record identifies a physical host, VM, signature, or attestation merely
 because it contains platform labels. Deployment qualification is a separate
-operational process. The word **appliance** is reserved for a concrete immutable
-VM image and its deployment, if ProofGraph later builds one; it is not a
-protocol role or a synonym for any verifier.
+operational process. **Appliance is not a ProofGraph role or authority term.**
+The concrete implementation is called a Mac-hosted Linux verifier VM.
 
 ## Current platform state
 
 | Environment | Implemented capability | Current authority status |
 | --- | --- | --- |
 | Linux x86-64 | locked `LocalExecutor`, Landlock/seccomp isolation, resource limits, and pinned production Lean/compiler layout | historical locked certification reference; fresh qualification must address the launcher caveat below |
-| Linux x86-64 V2 candidate | independent `LocalExecutorV2`; descriptor-bound isolated helper and initial executable launch; Landlock ABI 6 scopes; seccomp and explicit `RLIMIT_AS` semantics; bounded parent capture and descriptor-relative output harvest | experimental qualification target only; `authority_eligible` is false and no V1 authority path imports it |
+| Linux x86-64 V2 candidate | independent `LocalExecutorV2`; descriptor-bound isolated launch; exact critical runtime manifest; coordinator-owned staging; fixed qualification corpus; factory-sealed validator/audit/reproduction evidence; and generation-separated V2 closure | implementation is authority-capable only behind an externally qualified, approved, and explicitly enabled activation; no such deployment record currently exists |
+| Linux ARM64 V2 candidate | distinct `LocalExecutorV2Arm64` implementation/configuration/backend identities and native AArch64 ELF/seccomp behavior under the same runtime, qualification, evidence, and closure contract | same unactivated status as x86-64; native ARM64 CI is regression and prospective qualification evidence, not approval |
 | Darwin ARM64/x86-64 portable lane | imports, assets, research contracts, and native/non-Rosetta process checks | development capability only |
 | Native Darwin Seatbelt experiment | real filesystem/network/process/signal probes; an isolated absolute launcher; bounded shadow execution; canonical differential records | permanently authority-ineligible in version 2 |
-| Mac hosting a Linux verifier VM | possible packaging direction for a separately qualified Linux environment | not implemented or qualified |
+| Mac-hosted Linux verifier VM | canonical image/request/receipt contracts; digest-bound Virtualization.framework launcher; read-only root plus newly formatted disposable scratch; no network/share devices; bounded one-shot virtio-socket transport; fail-closed authority bridge; deterministic image-build contract; and authority-inert qualification harness | no actual guest artifact has yet been built, booted, and qualified on a deployment; external review, approval, and activation therefore remain |
+
+The Darwin CI matrix proves that the Swift runner and portable contracts build
+and pass on native Apple Silicon and Intel hosts. It is not live VM evidence:
+CI has no reviewed final guest artifacts and does not invoke the deployment
+qualification export path. Synthetic adapter transcripts remain useful
+regressions but cannot populate the live lifecycle digest required by Mac
+deployment review.
+
+The Linux V2 profiles require Landlock ABI 6 because their exact policy
+installs both ABI 6 IPC scopes, not because ProofGraph recognizes only one
+Linux distribution. The signal scope prevents an untrusted checker from
+signaling processes outside its Landlock domain while allowing threads inside
+that domain. The abstract-UNIX scope is retained as defense in depth alongside
+the independent seccomp denial of socket creation. ABI 3/4 kernels can still
+host development and non-authoritative work, but they do not enforce this
+profile; a different profile would need its own semantics and qualification.
+External-signal denial is presently bound by the exact executor implementation
+and isolation-policy identities rather than surfaced as a separate authority
+capability field.
 
 The Darwin experiment is meaningful progress: it executes actual requests
 under a parameterized Seatbelt policy; launches a self-contained helper by
@@ -88,15 +109,23 @@ capture,
 descriptor-relative bounded output harvesting, and adversarial control probes.
 That closes the identified startup and unbounded-parent implementation shapes
 in the candidate; it does not qualify the candidate or alter historical
-authority. Its remaining gaps include post-execution rather than kernel-atomic
-aggregate output accounting, mutable-inode executable and read-tree races,
-non-recursive runtime-directory identity, no job-scoped task ceiling, the
-audit burden of a default-allow syscall policy, no immutable
-host/kernel/toolchain attestation, no namespace boundary, general Landlock
-rules that still permit post-launch execution of unbound allowed bytes, trusted
-caller-selected read paths that are not confined to immutable staging roots,
-and no validator/audit/reproduction authority integration. The exact additive
-migration and approval gates are in
+authority. The low-level executor remains deliberately authority-ineligible on
+its own. The production runtime confines authority-path inputs and outputs to
+coordinator-owned private staging, requires exact regular critical-runtime
+files, rechecks their byte identities around each run, and limits Landlock
+execution to the initial command and its exact ELF loader. Factory-sealed V2
+validator and audit evidence, V3 reproduction evidence, and the generation-2
+closure path now bind those runs to an active authority chain.
+
+The remaining baseline deployment work is operational: freeze one candidate
+artifact, run and retain the full qualification corpus on each intended host,
+obtain independent review, issue an external approval, and explicitly activate
+the deployment. Post-execution aggregate-output accounting, same-user mutable
+inode races, the absence of a kernel job-scoped task ceiling, and the audit
+burden of a default-allow syscall policy remain documented resource/trusted-host
+semantics. Immutable-host or measured-boot attestation, kernel-atomic aggregate
+quotas, and stronger namespace separation are high-assurance additions rather
+than undisclosed baseline guarantees. The exact additive migration and approval gates are in
 [`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md).
 
 ## Correct distributed acceptance sequence
@@ -133,8 +162,8 @@ stage order:
    stores the terminal and receipt; it does not duplicate the configuration as
    an “accepted environment.”
 
-This order removes the previous architectural mismatch in which an
-“appliance” was attached to the untrusted worker claim even though the trusted
+This order removes the previous architectural mismatch in which a verifier
+host label was attached to the untrusted worker claim even though the trusted
 checker and journal were coordinator-owned. Worker location and verifier
 location may be the same by deployment choice, but the protocol never infers
 that they are the same trust domain.
@@ -176,7 +205,7 @@ All five records are explicitly authority-inert. They do not contain a generic
 self-asserted. Qualification belongs to an external, versioned decision record
 or approved package that binds concrete evidence.
 
-## Path to native Darwin equivalence
+## Native Darwin and Mac-hosted alternatives
 
 “Same level as Linux” means equivalent fail-closed guarantees and independent
 verification quality, not merely the same command exit code. Before native
@@ -186,30 +215,73 @@ Darwin can be an alternative certification host, it needs all of the following:
    experiment with a supported, signed App Sandbox/XPC design or another
    reviewed boundary. Prove filesystem, network, process, IPC, signal, device,
    and output restrictions with adversarial tests.
-2. **Exact resource enforcement.** Supply dependable wall, CPU, process,
-   descriptor, output-size, and memory ceilings with documented semantics.
-   Refuse any request whose declared controls cannot be enforced.
+2. **Declared resource enforcement.** Supply dependable wall, CPU, process,
+   descriptor, output-size, and memory controls with explicit semantics.
+   Refuse any request whose profile-declared controls cannot be enforced.
+   Kernel-atomic aggregate memory is a high-assurance capability rather than a
+   universal baseline requirement.
 3. **Toolchain identity.** Bind exact native Darwin Python, Lean, compiler,
-   checker source/dependencies, sandbox policy, and OS build manifests. The
+   checker source/dependencies, sandbox policy, and declared environment facts. The
    current Linux compiler path and binaries cannot simply be relabelled as
    Darwin equivalents.
 4. **Semantic and differential evidence.** Run deterministic valid, invalid,
    malformed, timeout, budget, crash, and adversarial fixtures through Linux
    and Darwin. Require the same verification decisions and explain every
    platform-dependent raw-process difference.
-5. **Lifecycle qualification.** Test fresh boot, sleep/wake, update, rollback,
-   power loss, filesystem/object-store failure, and recovery without shared
-   mutable checkout or journal access.
+5. **Lifecycle qualification.** The Mac/VM baseline retains live transcripts
+   from three paths naturally executable through the exact production image:
+   success with confirmed stop, target wall-timeout cleanup, and ordinary
+   verifier process-failure cleanup. This process case is not evidence for a
+   validator-level semantic accepted-false result. Injected
+   start/connect/crash/response-corruption
+   faults, a second independent boot replay, and exhaustive sleep/wake, update,
+   rollback, power-loss, and storage-failure exercises are optional
+   high-assurance evidence, not portable baseline gates.
 6. **Versioned authority integration.** Introduce an exact core interface and
    isolation identity successor, lock the approved source/toolchain closure,
    and issue fresh package approvals. Do not modify or silently widen historical
    Linux approvals.
 
-A Linux VM on a Mac is a separate and potentially shorter path. If implemented,
-it should be called an appliance only when the VM image is immutable and
-identity-bound. Containers and ordinary runtime probes do not establish that.
-The VM still needs an authenticated management channel, isolated storage,
-fresh-boot qualification, resource enforcement, and lifecycle tests.
+A Linux VM on a Mac is the first production-Mac implementation path. It is
+called a Mac-hosted Linux verifier VM, not an appliance. The exact runner and
+image are identity-bound; the guest has no network or host-directory device;
+and a bounded virtio-socket request/response is the only management channel.
+The input/output protocol, authority bridge, deterministic image-build
+contract, and semantic/adversarial qualification harness are implemented. It
+still needs an actual artifact produced from the locked offline inputs, a live
+run of that corpus through the exact adapter on each intended Mac deployment,
+independent review, external approval, and activation. That live corpus already
+boots a fresh VM per probe; a separate independent replay is high assurance.
+
+The image build has an explicit two-phase enrollment contract. A provisional
+initramfs contains only a candidate bootstrap with desired executor policy and
+critical paths; it contains no claimed final environment. `enroll-candidate`
+creates a fresh nonce-bound challenge, `plan-candidate-launch` binds the exact
+Swift runner, kernel, provisional initramfs, root image, port, kernel command
+line, and resource configuration, and `run-candidate` actually invokes that
+runner in a fresh private workspace. The retained run receipt contains the
+exact launch manifest, runner status, and guest response bytes. Those bytes
+remain unauthenticated, authority-inert review input: a structurally valid
+receipt can be fabricated by a caller and must be independently reviewed or
+replayed against the named artifacts.
+
+Only the live candidate observer may create the final environment/bootstrap.
+That bootstrap feeds a distinct deterministic initramfs rebuild; a final image
+manifest rejects the provisional recipe, provisional initramfs, absent final
+artifact verification, or a broken provisional-to-final binding. The
+`build-review` command writes one bounded canonical
+`LinuxVerifierVMBuildReviewBundleV2` containing every recipe, lifecycle,
+compile/root plan, candidate launch/receipt/observation, artifact-verification
+record, final binding, and image manifest needed for external review. It cannot
+create a qualification, approval, activation, or trusted-state entry.
+
+The final VM memory ceiling now separately covers the target subprocess limit
+and a conservative fixed guest protocol/agent reserve. The host launcher gives
+Virtualization.framework the image memory ceiling while the request retains
+the smaller executor-enforced target limit. Until request/response handling is
+streaming, this intentionally reserves simultaneous decoded and canonical
+representations of the maximum input/output envelopes and prevents a profile
+that would predictably OOM while serializing a permitted response.
 
 ## CI meaning
 
@@ -228,6 +300,25 @@ markers is not hardware or host attestation.
 A green run is regression evidence and qualification input for that ephemeral
 CI run and environment; it is not host attestation, an approval, or activation.
 
+The `check-linux-v2-arm64-experimental` lane applies the distinct native ARM64
+profile on an ARM64 Linux runner. Both native Linux jobs additionally run
+`check-linux-v2-live-qualification`: a real executor, exact candidate
+persistence/reconstruction, operational semantic corpus, complete fixed probe
+suite, qualification archive export/import, semantic/structural replay, and
+report review. Successful jobs
+retain those authority-inert inputs. The `strace` inventory establishes that
+the exercised `open`/`openat`/`openat2` paths run from the declared closure and
+fails on truncated or unresolved successful paths; it does not prove that no
+unexercised dependency exists, issue a reviewed deployment or qualification,
+or mutate approval/activation state.
+
+Darwin jobs also compile the exact Swift VM
+launcher and exercise the portable VM contracts, host adapter, image-build
+preflight, lifecycle-tier schema, authority bridge, and qualification-report
+logic. Synthetic cases omit every live cleanup observation and cannot produce a
+lifecycle report digest. These jobs do not boot a guest image and therefore
+cannot be treated as Mac qualification.
+
 The checked-in differential unit tests validate canonical comparison semantics
 with synthetic fingerprints. CI does not yet run the same real verification
 corpus through Linux and Darwin and join those observations; that remains a
@@ -244,15 +335,16 @@ This experimental branch does not provide:
 
 - a production multi-host service, authenticated transport, or coordinator
   fencing;
-- a qualified native Darwin verifier or Linux VM appliance;
+- a qualified native Darwin verifier or activated Mac-hosted Linux verifier VM;
 - a claim that a worker environment is attested;
 - a cryptographically authenticated acceptance receipt;
 - equivalence of Linux and Darwin resource or isolation semantics; or
 - permission to relock, reinterpret, or replace approved certification
   packages.
 
-The current result is narrower: the trust domains and terminology now match
-the implementation, the distributed acceptance sequence places trusted replay
-before authority-owned state, and native Darwin has a real, measurable shadow
-execution path from which qualification work can proceed without weakening
-ProofGraph's discovery or verification quality.
+The current result is narrower: the trust domains and terminology match the
+implementation; the distributed acceptance sequence places trusted replay
+before authority-owned state; Linux V2 and a Mac-hosted Linux VM share the
+same generation-separated evidence/closure boundary; and native Darwin remains
+a measurable shadow path. Deployment qualification and human authorization,
+not another in-process authority shortcut, are the remaining production gates.

@@ -1,0 +1,240 @@
+# Experimental V2 verifier operator runbook
+
+Status: experimental baseline-candidate workflow on
+`dev/framework-performance`. Nothing described here is a qualification,
+approval, activation, trust root, or mainline deployment.
+
+## What the operator path now does
+
+`proofgraph.verification_deployment_v2` composes a candidate from live exact
+objects instead of asking an operator to hand-fill a `VerifierProfileV2`.
+
+For native Linux, the composer checks the current executor configuration,
+platform, environment manifest, every checker/probe alias, and every regular
+file exposed by each alias. It derives the interface, implementation, policy,
+checker, registry, acceptance-policy, and baseline-capability identities.
+
+For a Mac-hosted Linux VM, it checks the current host adapter, Darwin identity,
+image, bootstrap, guest environment, command registry, protocol/resource
+limits, operational checker set, and fixed qualification commands. It derives
+the separate Darwin-host profile while retaining the Linux guest identities.
+
+Both candidates:
+
+- are canonical content-addressed records;
+- retain the exact semantic `ValidatorRegistry` and `AcceptancePolicy`;
+- separate framework/core implementation digests from domain implementation
+  digests;
+- state `authority_effect: none` and explicitly state that no qualification,
+  approval, activation, or trust-allowlist change occurred; and
+- can be exclusively persisted and stability-checked with mode `0400`.
+
+The native candidate additionally retains the complete canonical executor
+constructor configuration: policy, executable alias/path/digest bindings,
+runtime read/execute files, system read files, launcher/worker identities, and
+execution roots. `reconstruct_native_linux_executor_v2` rebuilds checker and
+runtime paths from that record. The constructor also observes the current
+process's launcher Python and installed worker module, and reconstruction
+requires those ambient package identities and the resulting full configuration
+bytes to match the retained record exactly. It performs no dependency discovery
+or `PATH` lookup.
+
+The `run_and_export_*_qualification_evidence_v2` functions recompose the
+candidate from the current live deployment and require exact candidate
+equality before running the existing fixed corpus. They return (and may
+exclusively write) a reviewable, authority-inert qualification evidence archive.
+They deliberately do not construct `VerifierQualificationV2`.
+
+Archive import does more than recheck hashes: it reconstructs the fixed suite
+and replays retained requests, aliases, nonces, resource limits, input/output
+trees, exact channel outcomes, and structural observations. Deployment review
+also binds the suite's checker/probe aliases back to the candidate. This
+detects a self-consistent forged or cross-paired archive, but cannot by itself
+prove physical execution; that judgment uses retained live evidence and the
+independent reviewer boundary.
+
+`tools/inspect_proofgraph_verifier_v2.py` is read-only. It reparses a candidate,
+qualification archive, VM build-review bundle, persisted reviewed deployment,
+or individual authority record and prints canonical review data including
+policies, component partitions, exact file inventories, and explicit
+non-authority fields. Its `review-set` command requires candidate and
+qualification identities to agree; for Mac/VM candidates it also requires the
+exact build-review bundle and checks the image/bootstrap/host implementation
+links. `authority-record` deliberately reports that file presence neither
+trusts an approval nor enables an activation. These comparisons remain
+authority-inert.
+
+`verification_deployment_review_v2` now provides the bounded canonical
+reviewed-deployment record and its exclusive persistence APIs. A separate
+reviewer uses it to bind the exact candidate, qualification archive, runtime
+closure evidence, and reviewer conclusion. The named qualification issuer can
+then issue the corresponding `VerifierQualificationV2`; this still creates no
+approval or activation. `verification_authority_ingestion_v2` provides bounded canonical
+persistence and loading for the five authority-record types. Its resolver
+assembly API requires an exact process-sealed
+`TrustedVerifierAuthorityStateStoreV2` and never derives trust from loaded
+files or caller-provided naked digest sets.
+
+`verification_authority_state_v2` verifies one canonical complete-replacement
+snapshot against a detached authenticated checkpoint and emits the only state
+capability accepted by the resolver. The operator must obtain the exact newest
+checkpoint from a rollback-independent trusted bootstrap channel, authenticate
+it with coordinator-only key material, verify the matching snapshot bytes, and
+then create the process store. File presence, a self-digest, successful parsing,
+or a checkpoint copied from the same rollbackable directory is not that trust
+decision.
+
+## Native Linux sequence
+
+1. Install one exact x86-64 or ARM64 Linux environment and create a private
+   mode-`0700` execution/qualification root.
+2. Determine the exact regular-file runtime closure for every checker and the
+   qualification probe. Construct exact `ExecutableBindingV2` records and an
+   exact `LocalExecutorV2`/`LocalExecutorV2Arm64` from those files.
+3. Call `capture_native_linux_verifier_candidate_v2` with explicit semantic
+   roles for every critical file. Persist the returned candidate with
+   `write_verifier_candidate_v2` in a current-user-owned parent that is not
+   group- or world-writable.
+4. Independently inspect the candidate, especially the runtime closure and
+   semantic registry/policy. Work from a clean locked checkout/artifact.
+5. Call `run_and_export_native_linux_qualification_evidence_v2` with that same
+   live executor, candidate, private qualification root, and a new archive
+   path.
+6. Transfer the candidate and qualification archive for independent review.
+
+## Mac-hosted Linux VM sequence
+
+1. Complete the two-phase guest-image observation/final-build process and
+   independently review the image-build evidence. The final image manifest and
+   bootstrap must bind one another's exact environment/toolchain identities.
+2. Construct `MacOSLinuxVerifierVMHostAdapter` from the final Swift runner,
+   kernel, initial ramdisk, read-only root filesystem, and private temporary
+   parent on the intended Mac.
+3. Call `compose_mac_hosted_linux_vm_verifier_candidate_v2` with the exact
+   `LinuxVerifierVMBuildReviewBundleV2`, then persist the returned candidate.
+   The candidate binds that package's `bundle_digest` as well as the final
+   image manifest. Composition performs no VM boot; retain the build-review
+   package separately because it can be substantially larger than the
+   candidate lock.
+4. Independently inspect the candidate and image-build evidence.
+5. Call `run_and_export_mac_hosted_linux_vm_qualification_evidence_v2`. This is
+   the first step in this sequence that boots the VM; it runs a fresh VM for
+   every qualification probe and writes only retained evidence. The exact live
+   adapter automatically derives the baseline lifecycle bundle from the
+   successful semantic probe, ordinary nonzero verifier-process probe, and
+   target wall-timeout probe. The process-failure case is not validator-level
+   semantic accepted-false evidence. The archive retains each exact request/response,
+   case record, and lifecycle report, not only their digests. Patched adapters
+   and synthetic fixtures cannot set the live lifecycle fields.
+6. Transfer the candidate, image-build evidence, and qualification archive for
+   independent review.
+
+Before the Mac candidate can become a `ReviewedVerifierDeploymentV2`, the
+reviewer must also retain the concrete evidence named by
+`MacHostRuntimeClosureBasisEvidenceV2` and
+`MacBuildProvenanceBasisEvidenceV2`. The first covers the exact Darwin
+dependencies loaded before VM control (the coordinator Python/runtime plus the
+Swift/Foundation/Virtualization runner closure); the second covers the exact
+guest kernel, initramfs, root image, compiler/packager, and build recipe supply
+chain. These records bind evidence digests and a reviewer conclusion—they do
+not discover that closure or make a caller-supplied digest true. The evidence
+artifacts must be produced, retained, and reviewed outside this schema before
+passing `complete-for-baseline`.
+
+The baseline does not require mutating a healthy production image to force
+startup, connection, guest-crash, or response-corruption failures. Keep those
+as portable runner regressions or run them with a separately reviewed fault
+image/helper for optional high assurance. A second independent boot replay,
+sleep/wake, update/rollback, and power-loss exercises are likewise optional
+high assurance. Do not represent any of these as live merely from caller
+booleans or a synthetic test transcript.
+
+## Concrete critical-closure readiness gap
+
+The executor proves that every *declared* critical regular file is exact and
+that every configured executor-visible file appears in the environment
+manifest. It cannot prove that the constructor's `runtime_read_paths` list is
+complete for every operational code path. A Python, Lean, solver, or
+dynamically linked checker may need a previously unobserved file on an
+unexercised path.
+
+This is not a route to silently read unpinned bytes: Landlock grants access
+only to the declared exact regular files, so an omitted dependency fails the
+constrained run. The gap is primarily operational coverage/availability and
+evidence that the actual constrained checker semantics were exercised. It is
+not itself an approval/activation decision or a hidden authority gate.
+
+Accordingly every candidate record says:
+
+```text
+critical_closure_completeness_proven: false
+critical_closure_review_required: true
+```
+
+The current repository has a private `strace` liveness helper in
+`tests/_linux_runtime_trace_support.py`; it uses bounded full pathname capture,
+observes `open`, `openat`, and `openat2`, and fails on truncated, unparseable,
+or unresolved successful paths. It is useful discovery input but is not an
+operator contract and is not authority evidence. Before calling a deployment
+production-ready, the project should adopt one of the following reviewed
+procedures, and the independent qualification review must cover the actual
+constrained semantics/corpora:
+
+- promote a bounded, content-addressed trace/discovery format that covers the
+  fixed qualification corpus and every operational checker corpus, retains
+  unresolved trace observations, and remains explicitly incomplete until
+  reviewed; or
+- build a closed, declarative runtime filesystem whose complete inventory is
+  mechanically derived from the image/build graph rather than runtime
+  observation.
+
+For the Mac-hosted path, the deterministic image/build graph is the preferred
+way to close this readiness gap. For an installed native Linux toolchain, a reviewed
+trace plus package/build dependency closure is the practical immediate path.
+Merely passing a caller-supplied list to the candidate capture function does
+not demonstrate this operational coverage.
+
+## Remaining external/manual gates
+
+After successful candidate capture and live qualification evidence export,
+authority is still absent. The repository owner must arrange all of the
+following through explicit review/qualification, certification, and deployment
+operation responsibilities. The approval certifier must be distinct from both
+the deployment reviewer and the named qualification issuer:
+
+1. review the declared critical closure, constrained corpus coverage, and the
+   exact candidate/profile;
+2. review the retained semantic/adversarial qualification evidence;
+3. persist a canonical `ReviewedVerifierDeploymentV2`, then issue the
+   transitively bound `VerifierQualificationV2` with its actual qualification
+   issuer identity;
+4. issue a separate scope- and time-bounded `VerifierApprovalV2`;
+5. issue a separate `VerifierActivationV2` for an exact deployment and run
+   configuration;
+6. have the external authority writer issue the next exactly linked,
+   short-leased complete state containing the trusted approval, the currently
+   enabled and ever-enabled activation, and the complete cumulative revocation
+   set, together with its detached checkpoint;
+7. obtain the independently retained newest checkpoint and coordinator-only
+   HMAC key through trusted bootstrap, authenticate the checkpoint, verify its
+   exact snapshot, and construct the process-sealed state store;
+8. assemble the resolver from that store, the reviewed deployment, and every
+   exact record selected by the state; missing approval, activation, or
+   revocation material fails resolver construction; and
+9. resolve one pending live capability and pass it directly to one runtime
+   attempt. The runtime claims it once and supplies the evidence timestamp only
+   after successful execution, post-run identity checks, cleanup, and a fresh
+   authority-state recheck. Do not cache or reuse it.
+
+The baseline HMAC proves membership in the trusted coordinator's shared-key
+domain, not an independent reviewer or operator signature. The key must never
+enter a verifier worker, Linux guest, transport envelope, request, authority
+record, snapshot directory, or evidence archive. Any holder can author state;
+deployments that require the controller to be cryptographically unable to do
+so need an asymmetric/HSM authority design.
+
+No read, parse, inspection, candidate-build, qualification-run, or review
+operation modifies external trust state. The record constructors and ingestion
+APIs make the chain deployable, but the repository intentionally supplies no
+command that self-approves a record or silently edits the trusted/enabled
+digest sets.

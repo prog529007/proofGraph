@@ -7,6 +7,11 @@ passing test:
 - `make doctor` reports all detected profiles as JSON without requiring them.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
   compiles Python sources, and runs the platform-independent research suite.
+  The suite includes the current experimental V2 verifier unit boundary:
+  authority/environment records, native-executor models, Linux and Mac-hosted
+  Linux runtime and qualification harnesses, durable qualification archives,
+  journal-gated durable execution-evidence reopen, VM
+  image/PID1/protocol/runner contracts, reproduction V3, and closure V2.
 - `make check-darwin-portable` requires a native Darwin ARM64 or x86-64
   process, rejects indeterminate/Rosetta-translated execution, and runs the
   focused Darwin/doctor regression suite. It verifies portable development
@@ -36,15 +41,51 @@ passing test:
   authority-ineligible Linux executor-successor candidate. It requires a
   Linux x86-64 process, rejects known qemu-user indicators, and requires
   Landlock ABI 6, descriptor execution, and the required libseccomp surface.
-  Its kernel-boundary probe verifies installation and selected filesystem
+  ABI 6 is substantive: the launcher requests both abstract-UNIX-socket and
+  signal domain scopes. A Landlock-only adversarial probe (before any seccomp
+  filter) must reject connecting to an external abstract socket and signaling
+  the unsandboxed parent while still permitting a same-domain thread. The
+  combined kernel-boundary probe verifies installation and selected filesystem
   read/write, metadata-mutation, network, IPC, process, signal, credential, and
   architecture controls; the same module separately regression-tests startup,
   policy validation, timeout, bounded capture, cleanup, and output harvesting.
   Those latter tests do not by themselves qualify every declared resource
   limit under over-limit load. Unlike the portable invocation of the module,
   this target fails if the host cannot run the kernel-boundary probe. Passing
-  is regression evidence and qualification input, not authority or host
-  attestation.
+  also requires the reviewed Linux guest PID1 C source to pass native
+  `-Wall -Wextra -Werror` syntax checking and runs focused in-process
+  qualification/runtime harness smoke tests. Those harness tests create no
+  durable qualification, approval, or activation. The C check does not build
+  the locked static-musl artifact or boot an image. Passing is regression
+  evidence and qualification input, not authority or host attestation.
+- `make check-linux-v2-arm64-experimental` applies the same fail-closed native
+  probe, PID1 source-check, and focused harness-smoke requirements to the
+  distinct AArch64 executor/backend identity on a native ARM64 Linux host.
+- `make check-linux-v2-live-qualification` is the stricter authority-inert
+  integration lane used by both native Linux architectures. It discovers the
+  fixed Python runtime surface with `strace`, constructs a real exact
+  `LocalExecutorV2` backend, runs the accepted/rejected/malformed operational
+  corpus and timeout control, persists and rereads the candidate, reconstructs
+  the executor from that record, runs the complete fixed baseline probe suite,
+  exports the qualification archive, imports it independently from retained
+  bytes, semantically replays the exact fixed direct and structural evidence,
+  and reviews the resulting report. The trace helper captures `open`, `openat`,
+  and `openat2` paths with an explicit string bound and fails closed on any
+  truncated or unresolved successful pathname. CI retains the candidate and archive
+  for review. Runtime tracing is liveness discovery rather than proof of closure
+  completeness, so the candidate remains explicitly incomplete pending
+  independent closure/deployment review. This target creates no qualification
+  issuance, approval, activation, authority state, or host attestation.
+- `make check-macos-verifier-vm-runner` requires native Darwin, compiles debug
+  and release Swift runners with complete strict-concurrency checking, and
+  exercises the portable image, PID1 source-identity/lifecycle, protocol,
+  host-adapter cleanup, lifecycle-tier, authority-bridge, qualification, and
+  qualification-archive contracts. Its fake-runner cases cover timeout and
+  residual process/scratch cleanup. Start/connect/late-connect/guest-crash and
+  response-corruption paths remain portable code/regression review or optional
+  fault-image exercises; this target never labels them live. The Linux-only
+  PID1 C source is compiler-checked in the Linux lanes, not with Darwin headers.
+  This target does not boot or qualify a guest image.
 - `make check-lean` stages the reviewed portable universal-spider fixtures,
   requires the exact elan toolchain in `lean-toolchain`, builds every checked-in
   Lake project, and runs the Lean-focused Python tests. The Linux launcher tests
@@ -75,21 +116,21 @@ python3 -m pip install -e '.[cubic3dc-solver]'
 ```
 
 The GitHub workflow runs portable, native Darwin ARM64, native Darwin Intel,
-Chromium, historical Linux-isolation, experimental Linux V2, pinned-Lean,
-combined Lean/Linux,
-and Cubic3DC-solver jobs separately. The Mac jobs use the explicit
+Chromium, historical Linux-isolation, experimental Linux V2 x86-64 and ARM64,
+pinned-Lean, combined Lean/Linux, and Cubic3DC-solver jobs separately. The Mac
+jobs use the explicit
 `macos-15`/ARM64 and `macos-15-intel`/x86-64 labels and assert the reported
 machine architecture before invoking the Darwin portable gate. The doctor exits
 nonzero when a requested profile is missing; it does not silently downgrade a
 required lane to skipped tests.
 
-The Darwin lanes establish native portable capability and exercise the
-authority-ineligible shadow executor. They do not change or wrap the locked
-core executor, qualify native Darwin verification, exercise a physical
-laptop's full sleep/wake lifecycle, or certify any deployment. A future
-immutable verifier VM may be called an appliance, but neither an ordinary
-Docker/Colima container nor these runtime checks establish that packaging or
-qualification. See
+The Darwin lanes establish native portable capability, exercise the
+authority-ineligible shadow executor, and compile/test the Mac-hosted Linux VM
+control plane. They do not change or wrap the locked core executor, qualify
+native Darwin verification, boot the locked guest artifact, exercise a
+physical laptop's lifecycle, or certify any deployment. “Appliance” is not a
+ProofGraph role or authority term; neither an ordinary Docker/Colima container
+nor these runtime checks qualify a Mac-hosted Linux verifier VM. See
 [`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md).
 
 The performance branch's pinned-Lean lane runs all Ramsey wire, semantic, CNF,

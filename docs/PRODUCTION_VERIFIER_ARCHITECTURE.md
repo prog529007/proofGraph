@@ -1,0 +1,228 @@
+# Production verifier architecture
+
+Status: experimental V2 implementation contract. No V2 profile is approved or
+activated by this document.
+
+## Decision
+
+ProofGraph V2 separates mathematical verification quality from deployment
+assurance. A verifier becomes authoritative only through this chain:
+
+1. a versioned verifier profile binds the exact checker, critical toolchain
+   components, executor implementation, isolation policy, resource semantics,
+   and required runtime capabilities;
+2. retained conformance evidence qualifies that profile for one platform and
+   architecture;
+3. an external reviewer approves the exact profile and qualification for an
+   explicit scope;
+4. an operator explicitly activates an exact deployment under that approval;
+5. the trusted coordinator performs a fresh, identity-bound execution and
+   retains its inputs, outputs, diagnostics, and environment observation; and
+6. while the live factory seals still exist, the single-writer coordinator
+   commits the exact deterministic execution-evidence archive digest to an
+   independently authenticated durable journal; and
+7. only the V2 closure path may consume either the live snapshots or a fully
+   re-reviewed archive whose exact digest is present in that external journal
+   trust state.
+
+The existing V1 authority path and its historical records are unchanged. A V2
+record cannot enter V1 closure, and a V1 record cannot satisfy a V2 execution
+gate.
+
+## Assurance tiers
+
+The production baseline requires the properties that protect mathematical
+verification and the coordinator boundary:
+
+- no request-controlled import or executable lookup before isolation;
+- exact initial checker, runner, critical toolchain, command, and policy
+  identities;
+- an exact manifest and run-time recheck of the checker-affecting library,
+  runtime, and toolchain closure;
+- coordinator-owned staging of digest-verified inputs;
+- undeclared filesystem reads and writes denied;
+- external network bind and connect denied;
+- child-process creation denied while bounded verifier threads may run;
+- signaling processes outside the verifier's own isolation domain denied;
+- a clean fixed environment and fail-closed `close_range` removal of every
+  residual descriptor above standard input/output/error before target exec,
+  including a launcher-bound FIFO sentinel deliberately inherited at an
+  executor-selected descriptor above the target open-file limit and checked
+  open before the sweep and `EBADF` afterward;
+- finite wall/CPU/open-file limits and bounded accepted diagnostics and output;
+- a fresh, fail-closed capability self-test bound to execution evidence; and
+- explicit qualification, external approval, activation, and revocation.
+
+The high-assurance tier adds deployment properties that are useful but are not
+universal prerequisites for mathematical authority:
+
+- an immutable OS image and recursively sealed runtime/library closure;
+- measured boot or physical-host attestation;
+- kernel-atomic job memory, process, CPU, and disk quotas;
+- stronger namespace or VM separation; and
+- full boot, update, rollback, sleep/wake, and recovery qualification.
+
+Exact RSS accounting is not implied by `RLIMIT_AS`; every profile records its
+actual resource semantics. Creating a socket or local `socketpair` is not by
+itself network authority. A baseline must deny external bind/connect and
+unapproved process creation, while a stricter profile may additionally deny
+all socket creation and local IPC.
+
+## Stable profile versus deployment binding
+
+An approved profile must be portable across installations that implement the
+same critical boundary. It therefore does not use absolute paths, device IDs,
+or inode numbers as its stable identity. Those observations remain valuable
+and are bound into each deployment and run receipt, where they detect drift on
+the machine that actually executed the verifier.
+
+This split allows a security-patched host to receive a new qualification and
+activation without rewriting mathematical problem packages. A checker,
+toolchain, executor, policy, or capability-contract change creates a new
+profile identity and requires fresh review.
+
+## Linux profiles
+
+Linux x86-64 and Linux ARM64 are distinct profiles with distinct backend and
+approval identities. Both use the V2 descriptor-bound launcher, Landlock,
+libseccomp, explicit resource semantics, bounded capture, and bounded output
+harvesting. Architecture-specific ELF and seccomp rules must never be inferred
+from a caller label or silently shared between the profiles.
+
+The low-level executor is not globally authority-enabled. A coordinator-owned
+verification runtime supplies private staging roots and exact executable
+bindings, and authority exists only for a fresh run resolved through an active
+profile chain.
+
+The fixed baseline probes require the exact installed `RLIMIT_NOFILE`,
+`RLIMIT_FSIZE`, CPU, wall-time, and `RLIMIT_AS` semantics and their specific
+terminal errno/outcome. The executor conveys its dynamically selected
+high-descriptor sentinel through the reserved fixed
+`PROOFGRAPH_DESCRIPTOR_PROBE_FD` environment key; callers cannot set that key,
+the canonical launcher configuration binds its exact value, and both native
+and VM probes require exact `EBADF` after the target limit is installed. Both
+the native-Linux path and the Linux guest used by the Mac-hosted VM install a
+hard `RLIMIT_CPU` of `max(1, ceil(wall_timeout) - 2)` seconds. Their direct CPU
+evidence is a three-second CPU-burning probe that must end with Linux's exact
+hard-limit `SIGKILL` result (`-9`) without reaching the independent wall
+watchdog; limit introspection is corroborating evidence only.
+The separate sleeping wall probe retains a deadline of at most two seconds and
+must time out. Read-only staging also tests metadata mutation, bytes, and mode;
+process isolation includes a positive allowed-thread control. Archive review
+replays every retained request, command, nonce, limit, channel, file tree,
+expected outcome, and fixed structural observation. This proves internal
+semantic consistency of the retained bytes, not that an untrusted archive
+author physically performed the run; deployment review remains an independent
+trust decision.
+
+## Mac profiles
+
+The existing native-Darwin Seatbelt executor remains a shadow and differential
+testing implementation. `/usr/bin/sandbox-exec` and SBPL are deprecated/private
+interfaces, and the experimental executor intentionally has no authority path.
+
+The first production Mac profile is instead a Mac-hosted, native-architecture
+Linux verifier VM using Apple's Virtualization.framework:
+
+- Apple Silicon hosts run an ARM64 Linux profile; Intel hosts run an x86-64
+  Linux profile;
+- the base disk, kernel, initial ramdisk, guest agent, executor, and critical
+  toolchain are digest-bound;
+- the base disk is read-only and each job receives disposable bounded scratch;
+- no network device or host directory share is configured;
+- one bounded virtio-socket protocol carries a fresh nonce, content-addressed
+  inputs, a locked command identifier, and the execution receipt;
+- qualification proves an owner-writable guest job-root control before testing
+  that Landlock denies an undeclared sibling write, and promotion requires a
+  retained live VM lifecycle report rather than a portable transcript;
+- the guest cannot access the coordinator journal, artifact store, repository,
+  or promotion APIs; and
+- stale nonces, partial replies, guest crashes, timeouts, or identity drift fail
+  without issuing execution evidence.
+
+This is a production verifier *hosted by a Mac*, not a claim that Darwin and
+Linux have identical kernel behavior. Native App Sandbox/XPC packaging may
+later support a separate fixed-checker Darwin profile with explicitly
+versioned resource semantics.
+
+## Authority boundary
+
+Distributed workers, transports, VM guests, capability reports, CI jobs, image
+builders, and qualification records cannot approve or activate themselves.
+The coordinator is the only component that may run the trusted replay and
+append to the single-writer journal. The presence of a valid record on disk is
+never sufficient authority.
+
+The live resolver consumes one authenticated, complete-replacement authority
+state, not three caller-provided digest lists. That state distinguishes trusted
+approvals, currently enabled activations, activations that were enabled
+historically, and trusted revocations. Every digest selected by the state must
+have its exact canonical record available or resolver construction fails
+closed. Approvals, historical activation membership, and revocations are
+cumulative across exactly linked state generations; current activation
+membership may be removed to stop new execution. Historical reopen uses the
+ever-enabled set and the retained execution timestamp rather than silently
+reactivating a deployment.
+
+For a live run, resolution emits a pending, process-sealed capability without a
+caller-selected evidence timestamp. The runtime atomically claims it once,
+performs the complete run and cleanup, then re-observes the leased current
+authority state using coordinator-owned UTC. Only a successful post-run
+recheck finalizes the capability and supplies the timestamp retained in raw
+evidence. A failed attempt remains spent, so an approval cannot be resolved
+once and cached for later reuse past expiry, deactivation, or revocation.
+
+The baseline authority-state checkpoint uses HMAC inside the trusted
+single-writer coordinator. HMAC authenticates a shared-key domain; it does not
+prove an independent signer identity, and any process holding the key has
+authoring-equivalent power. Trusted bootstrap must keep that key and the
+independently retained latest checkpoint outside workers, VM guests,
+transports, request data, record storage, and evidence archives. Supplying an
+old authentic snapshot together with its old authentic checkpoint remains a
+rollback unless the deployment independently retains the newest checkpoint.
+Asymmetric signatures or an HSM-backed monotonic authority are a separate
+high-assurance strengthening when cryptographic operator/controller separation
+is required.
+
+Approval expiry gates new evidence issuance. Historical evidence is evaluated
+against the approval window at its execution time so an ordinary expiry does
+not rewrite history. Serious retroactive invalidation uses an explicit
+revocation or staleness record.
+
+## Durable execution-evidence reopen
+
+The live `RawVerifierExecutionV2`, validation/audit issuances, and reproduction
+V3 snapshots intentionally carry process-local identity seals. Canonical bytes
+or a valid self-digest cannot recreate those capabilities after a coordinator
+restart. `verification_execution_archive_v2.py` provides a separate reopen
+boundary:
+
+- export accepts only live, deeply rechecked factory issuances and retains all
+  raw input, output, stdout, stderr, semantic, bundle, and context bytes;
+- strict parsing is authority-inert;
+- reopen requires a process-sealed trusted journal state issued by complete
+  HMAC-chain verification against an independently retained authenticated
+  latest checkpoint, plus an authority resolver configured from the exact
+  authenticated complete-replacement authority-state store;
+- every raw record is reconstructed as an unregistered object, every authority
+  chain is resolved at the original evidence timestamp, and validation, audit,
+  and reproduction receipts are fully re-derived before new durable snapshot
+  resolvers are process-sealed; and
+- `ClosureRepositoryV2` accepts those distinct durable resolver types without
+  widening either the live issuance factories or the historical V1 path.
+
+`verification_execution_journal_v2.py` supplies the bounded single-writer
+HMAC-chained journal, detached authenticated checkpoints, explicit forward
+recovery, and process-sealed verified state.  Its key and independently trusted
+latest checkpoint remain external deployment responsibilities. Computing the
+digest from the archive being opened, trusting every file in a directory, or
+treating successful parsing as journal membership is unsound.
+
+For Mac-hosted Linux runs, the bridged raw record retains the source VM snapshot
+digest. The journal commitment attests that the complete source VM object was
+live-validated when export occurred, but this baseline archive does not retain
+the full VM transport object. It is therefore sufficient for journal-backed
+coordinator reopen, not for an independent third party to re-review every VM
+transport byte without the original lower-layer evidence archive. Retaining
+that complete transport object is a future strengthening, not a fact inferred
+from the current format.

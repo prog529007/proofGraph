@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -16,31 +18,179 @@ from proofgraph.canonical import sha256_digest, validate_digest
 from proofgraph.errors import IsolationError, SchemaError
 from proofgraph.executor_v2 import (
     ExecutableBindingV2,
+    LANDLOCK_V2_HANDLED_ACCESS_FS,
+    LANDLOCK_V2_HANDLED_ACCESS_NET,
+    LANDLOCK_V2_MINIMUM_ABI,
+    LANDLOCK_V2_SCOPED,
+    LINUX_V2_CPU_LIMIT_SEMANTICS,
+    LINUX_V2_CPU_WALL_MARGIN_SECONDS,
+    LINUX_V2_DESCRIPTOR_CLOSURE,
+    PROOFGRAPH_DESCRIPTOR_PROBE_FD_ENVIRONMENT_KEY,
     LocalExecutorV2,
+    LocalExecutorV2Arm64,
+    LocalExecutorV2Arm64CapabilityReport,
+    LocalExecutorV2CapabilityReport,
     LocalExecutorV2Policy,
+    local_executor_v2_cpu_limit_seconds,
+    native_elf_interpreter_v2,
 )
 from proofgraph.interfaces import ExecutionRequest
+from proofgraph.models import ValidatorResultProtocol
 from proofgraph.reproduction import (
     ReproductionExecutionError,
     run_and_issue_reproduction,
 )
 from proofgraph.runtime import RuntimeWorkspace, ValidationExecutionError
+from proofgraph.verification_execution_v2 import (
+    VERIFICATION_EXECUTION_GENERATION_V2,
+    review_validator_result_bytes_v2,
+)
 import proofgraph._executor_v2_worker as worker
 import proofgraph.executor_v2 as executor_v2
+from tests._linux_runtime_trace_support import trace_python_runtime_files
 
 
-def _minimal_x86_64_elf() -> bytes:
+_RUNTIME_IMPORT_PROBE = """
+import ctypes
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import resource
+import signal
+import socket
+import stat
+import sys
+import threading
+ctypes.CDLL("libseccomp.so.2")
+"""
+
+
+def _trace_python_runtime_files(root: Path) -> tuple[Path, ...] | None:
+    """Discover a liveness allowlist; the sandbox still enforces exact files.
+
+    The trace is never authority evidence and never runs the adversarial probe.
+    It only discovers the regular files used by the fixed Python/worker import
+    surface.  An incomplete trace causes the later sandbox execution to fail
+    closed.
+    """
+
+    return trace_python_runtime_files(
+        root,
+        import_probe=_RUNTIME_IMPORT_PROBE,
+        required=False,
+    )
+
+
+def _minimal_elf(machine: int) -> bytes:
     header = bytearray(64)
     header[:4] = b"\x7fELF"
     header[4] = 2
     header[5] = 1
     header[6] = 1
     header[16:18] = (2).to_bytes(2, "little")
-    header[18:20] = (62).to_bytes(2, "little")
+    header[18:20] = machine.to_bytes(2, "little")
     return bytes(header)
 
 
+def _minimal_x86_64_elf() -> bytes:
+    return _minimal_elf(62)
+
+
+def _minimal_aarch64_elf() -> bytes:
+    return _minimal_elf(183)
+
+
+def _dynamic_elf(machine: int, interpreter: str) -> bytes:
+    encoded = interpreter.encode("utf-8") + b"\0"
+    header = bytearray(_minimal_elf(machine))
+    program_offset = 64
+    payload_offset = program_offset + 56
+    header[32:40] = program_offset.to_bytes(8, "little")
+    header[54:56] = (56).to_bytes(2, "little")
+    header[56:58] = (1).to_bytes(2, "little")
+    program = bytearray(56)
+    program[0:4] = (3).to_bytes(4, "little")  # PT_INTERP
+    program[8:16] = payload_offset.to_bytes(8, "little")
+    program[32:40] = len(encoded).to_bytes(8, "little")
+    return bytes(header + program + encoded)
+
+
 class LocalExecutorV2PolicyTests(unittest.TestCase):
+    def test_cpu_limit_preserves_exact_two_second_wall_margin(self) -> None:
+        self.assertEqual(LINUX_V2_CPU_WALL_MARGIN_SECONDS, 2)
+        self.assertEqual(worker._CPU_WALL_MARGIN_SECONDS, 2)
+        self.assertEqual(
+            LINUX_V2_CPU_LIMIT_SEMANTICS,
+            "rlimit-cpu-hard-max-one-ceil-wall-timeout-minus-two-seconds-"
+            "before-command-execve/1",
+        )
+        self.assertEqual(
+            {
+                timeout: local_executor_v2_cpu_limit_seconds(timeout)
+                for timeout in (0.1, 1, 2, 3, 3.1, 5)
+            },
+            {0.1: 1, 1: 1, 2: 1, 3: 1, 3.1: 2, 5: 3},
+        )
+        for invalid in (True, 0, -1, float("inf"), float("nan"), "3"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                SchemaError,
+                "positive finite",
+            ):
+                local_executor_v2_cpu_limit_seconds(invalid)  # type: ignore[arg-type]
+
+    def test_worker_rejects_cpu_limit_without_exact_wall_margin(self) -> None:
+        config: dict[str, object] = {
+            "schema_version": 1,
+            "command": ["/proc/self/fd/3"],
+            "command_fd": 3,
+            "cpu_seconds": 1,
+            "cwd_fd": 4,
+            "descriptor_probe_fd": 17,
+            "environment": {
+                PROOFGRAPH_DESCRIPTOR_PROBE_FD_ENVIRONMENT_KEY: "17"
+            },
+            "executor_configuration_digest": "sha256:" + "0" * 64,
+            "file_size_bytes": 1024,
+            "launcher_fds": [6, 7],
+            "memory_bytes": 1024,
+            "open_files": 16,
+            "output_fd": 5,
+            "execute_fds": [3],
+            "read_file_fds": [],
+            "read_tree_fds": [],
+            "wall_timeout_seconds": 3.0,
+        }
+        self.assertIs(worker._validate_config(config), config)
+
+        mismatched = dict(config, cpu_seconds=2)
+        with self.assertRaisesRegex(worker.SetupFailure, "wall-time margin"):
+            worker._validate_config(mismatched)
+        with self.assertRaisesRegex(
+            worker.SetupFailure,
+            "wall_timeout_seconds is invalid",
+        ):
+            worker._validate_config(dict(config, wall_timeout_seconds=3))
+
+        with mock.patch.object(worker.resource, "setrlimit") as setrlimit:
+            worker._apply_resource_limits(config)
+        setrlimit.assert_any_call(worker.resource.RLIMIT_CPU, (1, 1))
+
+        with self.assertRaisesRegex(
+            worker.SetupFailure,
+            "sentinel binding is invalid",
+        ):
+            worker._validate_config(dict(config, descriptor_probe_fd=16))
+        with self.assertRaisesRegex(
+            worker.SetupFailure,
+            "schema is unsupported",
+        ):
+            missing_sentinel = dict(config)
+            del missing_sentinel["descriptor_probe_fd"]
+            worker._validate_config(missing_sentinel)
+
     def test_policy_digest_binds_every_limit(self) -> None:
         first = LocalExecutorV2Policy()
         second = replace(first, max_stdout_bytes=first.max_stdout_bytes + 1)
@@ -98,6 +248,25 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
         self.assertNotIn("clone", denied)
         self.assertEqual(worker._CLONE_THREAD, 0x00010000)
 
+        arm64_denied = worker._denied_syscalls("aarch64")
+        self.assertTrue(
+            {
+                "socket",
+                "socketpair",
+                "fchmodat",
+                "fchmodat2",
+                "fchownat",
+                "linkat",
+                "mknodat",
+                "symlinkat",
+                "utimensat",
+            }.issubset(arm64_denied)
+        )
+        self.assertTrue(
+            worker._AARCH64_ABSENT_DENIED_SYSCALLS.isdisjoint(arm64_denied)
+        )
+        self.assertNotIn("clone3", arm64_denied)
+
     def test_worker_has_no_project_import_boundary(self) -> None:
         source = Path(worker.__file__).read_text(encoding="utf-8")
         self.assertNotIn("from proofgraph", source)
@@ -105,8 +274,248 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
         self.assertIn("Linux V2 requires Landlock ABI 6 or newer", source)
         self.assertLess(
             source.index("seccomp_arch_add(context"),
-            source.index("for name in sorted(_denied_syscalls())"),
+            source.index("for name in sorted(_denied_syscalls(selected_machine))"),
         )
+
+    def test_worker_closes_the_complete_residual_descriptor_table(self) -> None:
+        observed: list[tuple[int, int, int, int]] = []
+
+        def fake_syscall(number: int, *arguments: object) -> int:
+            observed.append(
+                (
+                    number,
+                    *(argument.value for argument in arguments),  # type: ignore[attr-defined]
+                )
+            )
+            return 0
+
+        with mock.patch.object(worker, "_syscall", side_effect=fake_syscall):
+            worker._close_range_except(11, 7)
+
+        self.assertEqual(
+            observed,
+            [
+                (worker._CLOSE_RANGE, 3, 6, 0),
+                (worker._CLOSE_RANGE, 8, 10, 0),
+                (
+                    worker._CLOSE_RANGE,
+                    12,
+                    worker._CLOSE_RANGE_MAX_FD,
+                    0,
+                ),
+            ],
+        )
+
+    def test_dynamic_high_descriptor_sentinel_does_not_replace_ambient_fd(self) -> None:
+        if not hasattr(os, "pipe2") or not hasattr(fcntl, "F_DUPFD_CLOEXEC"):
+            self.skipTest("atomic CLOEXEC descriptor allocation is unavailable")
+        source_read, source_write = os.pipe2(os.O_CLOEXEC)
+        occupied = sentinel = -1
+        try:
+            occupied = fcntl.fcntl(
+                source_read,
+                fcntl.F_DUPFD_CLOEXEC,
+                128,
+            )
+            occupied_before = os.fstat(occupied)
+            sentinel = executor_v2._reserve_descriptor_closure_sentinel(
+                occupied
+            )
+            self.assertGreater(sentinel, occupied)
+            occupied_after = os.fstat(occupied)
+            self.assertEqual(
+                (occupied_after.st_dev, occupied_after.st_ino, occupied_after.st_mode),
+                (occupied_before.st_dev, occupied_before.st_ino, occupied_before.st_mode),
+            )
+            self.assertTrue(worker.stat.S_ISFIFO(os.fstat(sentinel).st_mode))
+            self.assertFalse(os.get_inheritable(sentinel))
+        finally:
+            for descriptor in (sentinel, occupied, source_write, source_read):
+                if descriptor >= 0:
+                    try:
+                        os.close(descriptor)
+                    except OSError:
+                        pass
+
+        with (
+            mock.patch.object(
+                executor_v2.fcntl,
+                "fcntl",
+                side_effect=OSError(errno.EMFILE, "descriptor table full"),
+            ),
+            self.assertRaisesRegex(
+                IsolationError,
+                "cannot allocate descriptor-closure sentinel",
+            ),
+        ):
+            executor_v2._reserve_descriptor_closure_sentinel(128)
+
+    def test_worker_close_range_is_mandatory_and_fail_closed(self) -> None:
+        unavailable = OSError(errno.ENOSYS, "close_range unavailable")
+        with (
+            mock.patch.object(worker, "_syscall", side_effect=unavailable),
+            self.assertRaisesRegex(
+                worker.SetupFailure,
+                "cannot close residual launcher descriptors with close_range",
+            ),
+        ):
+            worker._close_range_except(7, 11)
+
+        for descriptors in ((2,), (7, 7), (worker._CLOSE_RANGE_MAX_FD + 1,)):
+            with self.subTest(descriptors=descriptors), self.assertRaisesRegex(
+                worker.SetupFailure,
+                "preserved descriptors are invalid",
+            ):
+                worker._close_range_except(*descriptors)
+
+    def test_worker_closes_residual_descriptors_before_its_receipt(self) -> None:
+        source = Path(worker.__file__).read_text(encoding="utf-8")
+        main_source = source[source.index("def main(") :]
+        precheck_offset = main_source.index(
+            "_require_open_descriptor_closure_sentinel(descriptor_probe_fd)"
+        )
+        close_offset = main_source.index(
+            "_close_range_except(command_fd, status_fd)"
+        )
+        postcheck_offset = main_source.index(
+            "_require_closed_descriptor_closure_sentinel(descriptor_probe_fd)"
+        )
+        limit_offset = main_source.index("_apply_target_open_file_limit(config)")
+        receipt_offset = main_source.index("_write_status(")
+        status_close_offset = main_source.index("os.close(status_fd)")
+        exec_offset = main_source.index("os.execve(")
+        self.assertLess(precheck_offset, close_offset)
+        self.assertLess(close_offset, postcheck_offset)
+        self.assertLess(postcheck_offset, limit_offset)
+        self.assertLess(limit_offset, receipt_offset)
+        self.assertLess(receipt_offset, status_close_offset)
+        self.assertLess(status_close_offset, exec_offset)
+        self.assertNotIn("for descriptor in (", main_source)
+
+    def test_worker_requires_fifo_precondition_and_exact_post_close_ebadf(self) -> None:
+        read_descriptor, write_descriptor = os.pipe()
+        try:
+            worker._require_open_descriptor_closure_sentinel(read_descriptor)
+            with self.assertRaisesRegex(worker.SetupFailure, "survived close_range"):
+                worker._require_closed_descriptor_closure_sentinel(read_descriptor)
+        finally:
+            os.close(write_descriptor)
+            os.close(read_descriptor)
+        worker._require_closed_descriptor_closure_sentinel(read_descriptor)
+
+        with tempfile.TemporaryFile() as regular:
+            with self.assertRaisesRegex(worker.SetupFailure, "is not a FIFO"):
+                worker._require_open_descriptor_closure_sentinel(regular.fileno())
+        with (
+            mock.patch.object(
+                worker.os,
+                "fstat",
+                side_effect=OSError(errno.EIO, "unexpected descriptor error"),
+            ),
+            self.assertRaisesRegex(worker.SetupFailure, "unexpected error"),
+        ):
+            worker._require_closed_descriptor_closure_sentinel(123)
+
+    def test_worker_requests_the_exact_landlock_abi6_contract(self) -> None:
+        self.assertEqual(worker._MINIMUM_LANDLOCK_ABI, LANDLOCK_V2_MINIMUM_ABI)
+        self.assertEqual(
+            LocalExecutorV2.landlock_minimum_abi,
+            LANDLOCK_V2_MINIMUM_ABI,
+        )
+        self.assertEqual(
+            LocalExecutorV2Arm64.landlock_minimum_abi,
+            LANDLOCK_V2_MINIMUM_ABI,
+        )
+        self.assertEqual(
+            worker._LANDLOCK_HANDLED_FS,
+            LANDLOCK_V2_HANDLED_ACCESS_FS,
+        )
+        self.assertEqual(
+            worker._LANDLOCK_HANDLED_NET,
+            LANDLOCK_V2_HANDLED_ACCESS_NET,
+        )
+        self.assertEqual(worker._LANDLOCK_SCOPED, LANDLOCK_V2_SCOPED)
+        self.assertEqual(LocalExecutorV2.landlock_scoped, LANDLOCK_V2_SCOPED)
+        self.assertEqual(
+            worker._LANDLOCK_SCOPED,
+            worker._SCOPE_ABSTRACT_UNIX_SOCKET | worker._SCOPE_SIGNAL,
+        )
+
+        with tempfile.TemporaryDirectory() as raw_root:
+            output_fd = os.open(raw_root, os.O_RDONLY | os.O_DIRECTORY)
+            ruleset_fd = os.open(raw_root, os.O_RDONLY | os.O_DIRECTORY)
+            observed: dict[str, int] = {}
+
+            def fake_syscall(number: int, *arguments: object) -> int:
+                if number == worker._LANDLOCK_CREATE_RULESET:
+                    attributes = worker.ctypes.cast(
+                        arguments[0],
+                        worker.ctypes.POINTER(worker._RulesetAttr),
+                    ).contents
+                    observed.update(
+                        handled_access_fs=attributes.handled_access_fs,
+                        handled_access_net=attributes.handled_access_net,
+                        scoped=attributes.scoped,
+                    )
+                    self.assertEqual(
+                        arguments[1],
+                        worker.ctypes.sizeof(worker._RulesetAttr),
+                    )
+                    return ruleset_fd
+                self.assertIn(
+                    number,
+                    {worker._LANDLOCK_ADD_RULE, worker._LANDLOCK_RESTRICT_SELF},
+                )
+                return 0
+
+            try:
+                with (
+                    mock.patch.object(
+                        worker,
+                        "_landlock_abi",
+                        return_value=LANDLOCK_V2_MINIMUM_ABI,
+                    ),
+                    mock.patch.object(worker, "_syscall", side_effect=fake_syscall),
+                    mock.patch.object(worker, "_set_no_new_privileges"),
+                ):
+                    self.assertEqual(
+                        worker._apply_landlock(
+                            read_file_fds=(),
+                            read_tree_fds=(),
+                            execute_fds=(),
+                            output_fd=output_fd,
+                        ),
+                        LANDLOCK_V2_MINIMUM_ABI,
+                    )
+            finally:
+                os.close(output_fd)
+            self.assertEqual(
+                observed,
+                {
+                    "handled_access_fs": LANDLOCK_V2_HANDLED_ACCESS_FS,
+                    "handled_access_net": LANDLOCK_V2_HANDLED_ACCESS_NET,
+                    "scoped": LANDLOCK_V2_SCOPED,
+                },
+            )
+
+    def test_arm64_seccomp_loading_does_not_require_x32_symbols(self) -> None:
+        library = mock.Mock(
+            spec=(
+                "seccomp_init",
+                "seccomp_release",
+                "seccomp_rule_add_array",
+                "seccomp_rule_add",
+                "seccomp_syscall_resolve_name",
+                "seccomp_load",
+            )
+        )
+        with mock.patch.object(worker.ctypes, "CDLL", return_value=library):
+            self.assertIs(worker._seccomp_library("aarch64"), library)
+            with self.assertRaisesRegex(
+                worker.SetupFailure,
+                "required native argument filtering",
+            ):
+                worker._seccomp_library("x86_64")
 
     def test_capability_report_is_plain_dataclass_data(self) -> None:
         report = LocalExecutorV2.capability_report()
@@ -160,6 +569,197 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
                     )
                 )
 
+    def test_arm64_native_and_qemu_user_indicators_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_root:
+            proc_root = Path(raw_root)
+            (proc_root / "self").mkdir()
+            (proc_root / "cpuinfo").write_text(
+                "processor\t: 0\nFeatures\t: fp asimd\nCPU architecture: 8\n",
+                encoding="utf-8",
+            )
+            maps = proc_root / "self" / "maps"
+            maps.write_text(
+                "00400000-00401000 r-xp /usr/bin/python\n", encoding="utf-8"
+            )
+            with (
+                mock.patch.object(executor_v2.sys, "platform", "linux"),
+                mock.patch.object(
+                    executor_v2.os,
+                    "uname",
+                    return_value=mock.Mock(machine="aarch64"),
+                ),
+            ):
+                self.assertTrue(
+                    executor_v2._known_qemu_user_indicators_absent(
+                        required_machine="aarch64",
+                        proc_root=proc_root,
+                        environment={},
+                    )
+                )
+                maps.write_text(
+                    "00400000-00401000 r-xp /usr/bin/qemu-aarch64-static\n",
+                    encoding="utf-8",
+                )
+                self.assertFalse(
+                    executor_v2._known_qemu_user_indicators_absent(
+                        required_machine="aarch64",
+                        proc_root=proc_root,
+                        environment={},
+                    )
+                )
+
+    def test_capability_reports_require_their_exact_native_machine(self) -> None:
+        facts = {
+            "kernel_release": "test",
+            "landlock_abi": 6,
+            "libseccomp_argument_filtering": True,
+            "seccomp_filter_probe_passed": True,
+            "descriptor_execve": True,
+            "known_qemu_user_indicators_absent": True,
+            "stable_unprivileged_identity": True,
+            "capability_sets_empty": True,
+        }
+        self.assertTrue(
+            LocalExecutorV2CapabilityReport(machine="x86_64", **facts).enforceable
+        )
+        self.assertFalse(
+            LocalExecutorV2CapabilityReport(machine="aarch64", **facts).enforceable
+        )
+        self.assertTrue(
+            LocalExecutorV2Arm64CapabilityReport(
+                machine="aarch64", **facts
+            ).enforceable
+        )
+        self.assertFalse(
+            LocalExecutorV2Arm64CapabilityReport(
+                machine="x86_64", **facts
+            ).enforceable
+        )
+        for report_type, machine in (
+            (LocalExecutorV2CapabilityReport, "x86_64"),
+            (LocalExecutorV2Arm64CapabilityReport, "aarch64"),
+        ):
+            self.assertFalse(
+                report_type(
+                    machine=machine,
+                    **{**facts, "landlock_abi": LANDLOCK_V2_MINIMUM_ABI - 1},
+                ).enforceable
+            )
+
+
+class LandlockV2NativeScopeTests(unittest.TestCase):
+    def test_abi6_scopes_block_external_ipc_without_seccomp(self) -> None:
+        if not sys.platform.startswith("linux"):
+            self.skipTest("Landlock scopes require Linux")
+        abi = worker._landlock_abi()
+        if abi < LANDLOCK_V2_MINIMUM_ABI:
+            if os.environ.get("PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE") == "1":
+                self.fail(
+                    f"required Landlock ABI {LANDLOCK_V2_MINIMUM_ABI} scope "
+                    f"probe observed ABI {abi}"
+                )
+            self.skipTest("Landlock ABI 6 scopes are unavailable")
+
+        abstract_name = f"proofgraph-landlock-scope-{os.getpid()}"
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind("\0" + abstract_name)
+        listener.listen(1)
+        script = textwrap.dedent(
+            r"""
+            import errno
+            import importlib.util
+            import json
+            import os
+            import socket
+            import sys
+            import threading
+
+            spec = importlib.util.spec_from_file_location(
+                "proofgraph_executor_v2_scope_probe", sys.argv[1]
+            )
+            module = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(module)
+            output_fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                observed_abi = module._apply_landlock(
+                    read_file_fds=(),
+                    read_tree_fds=(),
+                    execute_fds=(),
+                    output_fd=output_fd,
+                )
+            finally:
+                os.close(output_fd)
+
+            facts = {"landlock_abi": observed_abi}
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                client.connect("\0" + sys.argv[4])
+            except OSError as exc:
+                facts["external_abstract_unix"] = exc.errno == errno.EPERM
+            else:
+                facts["external_abstract_unix"] = False
+            finally:
+                client.close()
+            try:
+                os.kill(int(sys.argv[3]), 0)
+            except OSError as exc:
+                facts["external_signal"] = exc.errno == errno.EPERM
+            else:
+                facts["external_signal"] = False
+            values = []
+            thread = threading.Thread(target=lambda: values.append(7))
+            thread.start()
+            thread.join()
+            facts["same_domain_thread"] = values == [7]
+            print(json.dumps(facts, sort_keys=True, separators=(",", ":")))
+            """
+        )
+        with tempfile.TemporaryDirectory() as raw_root:
+            completed = subprocess.run(
+                (
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-c",
+                    script,
+                    Path(worker.__file__).resolve(strict=True).as_posix(),
+                    Path(raw_root).resolve(strict=True).as_posix(),
+                    str(os.getpid()),
+                    abstract_name,
+                ),
+                cwd="/",
+                env={
+                    "HOME": "/nonexistent",
+                    "LANG": "C.UTF-8",
+                    "LC_ALL": "C.UTF-8",
+                    "PATH": "",
+                    "PYTHONHASHSEED": "0",
+                    "TZ": "UTC",
+                },
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10,
+                check=False,
+            )
+        self.assertEqual(
+            completed.returncode,
+            0,
+            completed.stderr.decode("utf-8", errors="replace"),
+        )
+        self.assertEqual(
+            json.loads(completed.stdout),
+            {
+                "external_abstract_unix": True,
+                "external_signal": True,
+                "landlock_abi": abi,
+                "same_domain_thread": True,
+            },
+        )
+
 
 class LocalExecutorV2PortableTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -175,14 +775,17 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
         self.executable = self.system / "checker"
         self.executable.write_bytes(_minimal_x86_64_elf())
         self.executable.chmod(0o700)
+        self.runtime_file = self.system / "runtime.dat"
+        self.runtime_file.write_bytes(b"exact runtime bytes")
+        self.runtime_file.chmod(0o600)
         self.binding = ExecutableBindingV2(
             path=self.executable,
             digest=sha256_digest(self.executable.read_bytes()),
-            runtime_read_paths=(self.system,),
+            runtime_read_paths=(self.runtime_file,),
         )
         self.executor = LocalExecutorV2(
             executable_bindings={"checker": self.binding},
-            system_read_paths=(self.system,),
+            system_read_paths=(),
             execution_roots=(self.execution,),
         )
 
@@ -206,7 +809,7 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
     def test_configuration_identity_is_stable_and_complete(self) -> None:
         second = LocalExecutorV2(
             executable_bindings={"checker": self.binding},
-            system_read_paths=(self.system,),
+            system_read_paths=(),
             execution_roots=(self.execution,),
         )
         validate_digest(self.executor.implementation_digest())
@@ -215,19 +818,201 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
             self.executor.configuration_digest,
             second.configuration_digest,
         )
+        configuration = json.loads(self.executor.configuration_bytes)
+        self.assertEqual(
+            set(configuration["execution_roots"][0]),
+            {"path", "device", "inode", "mode", "uid", "gid"},
+        )
+        self.assertTrue(
+            {
+                "uid",
+                "gid",
+                "nlink",
+                "mtime_ns",
+                "ctime_ns",
+            }.issubset(configuration["launcher_python"])
+        )
         self.assertEqual(
             self.executor.memory_semantics,
             "rlimit-as-virtual-address-space/1",
         )
+        self.assertEqual(
+            self.executor.descriptor_closure,
+            worker._DESCRIPTOR_CLOSURE,
+        )
+
+        class AlternateDescriptorClosureExecutor(LocalExecutorV2):
+            descriptor_closure = "test-alternate-descriptor-closure/1"
+
+        self.assertNotEqual(
+            self.executor.implementation_digest(),
+            AlternateDescriptorClosureExecutor.implementation_digest(),
+        )
         self.assertFalse(self.executor.authority_eligible)
-        self.assertIn(
+        self.assertNotIn(
             "post-launch-exec-within-general-landlock-rules-is-not-byte-bound",
             self.executor.qualification_gaps,
+        )
+
+    def test_controls_receipt_requires_exact_descriptor_closure(self) -> None:
+        launch_digest = "sha256:" + "a" * 64
+        receipt: dict[str, object] = {
+            "schema_version": 1,
+            "status": "controls_installed",
+            "landlock_abi": LANDLOCK_V2_MINIMUM_ABI,
+            "landlock_handled_access_fs": LANDLOCK_V2_HANDLED_ACCESS_FS,
+            "landlock_handled_access_net": LANDLOCK_V2_HANDLED_ACCESS_NET,
+            "landlock_scoped": LANDLOCK_V2_SCOPED,
+            "executor_configuration_digest": self.executor.configuration_digest,
+            "launch_configuration_digest": launch_digest,
+            "memory_semantics": self.executor.memory_semantics,
+            "descriptor_closure": LINUX_V2_DESCRIPTOR_CLOSURE,
+        }
+        self.assertTrue(
+            self.executor._controls_installed_receipt_matches(
+                receipt,
+                launch_configuration_digest=launch_digest,
+            )
+        )
+
+        for field, replacement in (
+            ("descriptor_closure", "enumerated-close/1"),
+            (
+                "descriptor_closure",
+                "linux-close-range-fds-ge-3-command-and-status-only-before-"
+                "receipt/1",
+            ),
+            ("landlock_abi", True),
+            ("schema_version", True),
+        ):
+            with self.subTest(field=field):
+                mutated = {**receipt, field: replacement}
+                self.assertFalse(
+                    self.executor._controls_installed_receipt_matches(
+                        mutated,
+                        launch_configuration_digest=launch_digest,
+                    )
+                )
+        missing = dict(receipt)
+        del missing["descriptor_closure"]
+        self.assertFalse(
+            self.executor._controls_installed_receipt_matches(
+                missing,
+                launch_configuration_digest=launch_digest,
+            )
+        )
+        self.assertFalse(
+            self.executor._controls_installed_receipt_matches(
+                {**receipt, "unexpected": "field"},
+                launch_configuration_digest=launch_digest,
+            )
         )
         self.assertIn(
             "request-read-paths-require-a-trusted-caller-and-staging-policy",
             self.executor.qualification_gaps,
         )
+
+    def test_dynamic_elf_requires_only_its_exact_interpreter_to_execute(self) -> None:
+        loader = self.system / "loader"
+        loader.write_bytes(_minimal_x86_64_elf())
+        loader.chmod(0o700)
+        dynamic = self.system / "dynamic-checker"
+        dynamic.write_bytes(_dynamic_elf(62, loader.as_posix()))
+        dynamic.chmod(0o700)
+        digest = sha256_digest(dynamic.read_bytes())
+
+        self.assertEqual(native_elf_interpreter_v2(dynamic), loader)
+        with self.assertRaisesRegex(IsolationError, "exactly its resolved ELF interpreter"):
+            LocalExecutorV2(
+                executable_bindings={
+                    "checker": ExecutableBindingV2(path=dynamic, digest=digest)
+                },
+                system_read_paths=(self.runtime_file,),
+                execution_roots=(self.execution,),
+            )
+
+        exact = LocalExecutorV2(
+            executable_bindings={
+                "checker": ExecutableBindingV2(
+                    path=dynamic,
+                    digest=digest,
+                    runtime_execute_paths=(loader,),
+                )
+            },
+            system_read_paths=(self.runtime_file,),
+            execution_roots=(self.execution,),
+        )
+        _binding, _command, _reads, executable_runtime = exact._bindings["checker"]
+        self.assertEqual(tuple(item.path for item in executable_runtime), (loader,))
+
+        extra = self.system / "extra"
+        extra.write_bytes(_minimal_x86_64_elf())
+        extra.chmod(0o700)
+        with self.assertRaisesRegex(IsolationError, "exactly its resolved ELF interpreter"):
+            LocalExecutorV2(
+                executable_bindings={
+                    "checker": ExecutableBindingV2(
+                        path=dynamic,
+                        digest=digest,
+                        runtime_execute_paths=tuple(
+                            sorted((loader, extra), key=lambda path: path.as_posix())
+                        ),
+                    )
+                },
+                system_read_paths=(self.runtime_file,),
+                execution_roots=(self.execution,),
+            )
+
+    def test_arm64_is_a_distinct_binding_profile_and_rejects_mutation(self) -> None:
+        arm_executable = self.system / "checker-arm64"
+        arm_executable.write_bytes(_minimal_aarch64_elf())
+        arm_executable.chmod(0o700)
+        arm_binding = ExecutableBindingV2(
+            path=arm_executable,
+            digest=sha256_digest(arm_executable.read_bytes()),
+            runtime_read_paths=(self.runtime_file,),
+        )
+        arm_executor = LocalExecutorV2Arm64(
+            executable_bindings={"checker": arm_binding},
+            system_read_paths=(),
+            execution_roots=(self.execution,),
+        )
+
+        self.assertEqual(arm_executor.interface_version, self.executor.interface_version)
+        self.assertNotEqual(arm_executor.isolation_backend, self.executor.isolation_backend)
+        self.assertNotEqual(
+            arm_executor.implementation_profile,
+            self.executor.implementation_profile,
+        )
+        self.assertNotEqual(
+            arm_executor.configuration_profile,
+            self.executor.configuration_profile,
+        )
+        self.assertNotEqual(
+            arm_executor.implementation_digest(),
+            self.executor.implementation_digest(),
+        )
+        self.assertNotEqual(
+            arm_executor.configuration_digest,
+            self.executor.configuration_digest,
+        )
+
+        with self.assertRaisesRegex(IsolationError, "x86_64 ELF"):
+            LocalExecutorV2(
+                executable_bindings={"checker": arm_binding},
+                system_read_paths=(),
+                execution_roots=(self.execution,),
+            )
+        with self.assertRaisesRegex(IsolationError, "aarch64 ELF"):
+            LocalExecutorV2Arm64(
+                executable_bindings={"checker": self.binding},
+                system_read_paths=(),
+                execution_roots=(self.execution,),
+            )
+
+        arm_executable.write_bytes(_minimal_x86_64_elf())
+        with self.assertRaisesRegex(IsolationError, "identity drifted"):
+            arm_executor._require_sealed_configuration()
 
     def test_configuration_rejects_broad_read_roots(self) -> None:
         with self.assertRaisesRegex(IsolationError, "broad system read root"):
@@ -241,6 +1026,43 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
         self.executable.write_bytes(_minimal_x86_64_elf() + b"drift")
         with self.assertRaisesRegex(IsolationError, "identity drifted"):
             self.executor._require_sealed_configuration()
+
+    def test_runtime_reads_are_regular_content_bound_files(self) -> None:
+        inventory = self.executor.critical_file_inventory("checker")
+        by_path = {item.path: item for item in inventory}
+        self.assertEqual(
+            by_path[self.runtime_file].digest,
+            sha256_digest(b"exact runtime bytes"),
+        )
+        self.assertFalse(by_path[self.runtime_file].execute_permitted)
+        self.assertTrue(by_path[self.executable].execute_permitted)
+        self.assertTrue(
+            by_path[Path(sys.executable).resolve(strict=True)].execute_permitted
+        )
+
+        self.runtime_file.write_bytes(b"mutated runtime bytes")
+        with self.assertRaisesRegex(IsolationError, "identity drifted"):
+            self.executor._require_sealed_configuration()
+
+    def test_runtime_link_count_drift_fails_closed(self) -> None:
+        alias = self.system / "runtime-hardlink.dat"
+        os.link(self.runtime_file, alias)
+        with self.assertRaisesRegex(IsolationError, "identity drifted"):
+            self.executor._require_sealed_configuration()
+
+    def test_runtime_read_directories_and_devices_are_rejected(self) -> None:
+        with self.assertRaisesRegex(IsolationError, "regular file"):
+            LocalExecutorV2(
+                executable_bindings={
+                    "checker": ExecutableBindingV2(
+                        path=self.executable,
+                        digest=sha256_digest(self.executable.read_bytes()),
+                        runtime_read_paths=(self.system,),
+                    )
+                },
+                system_read_paths=(),
+                execution_roots=(self.execution,),
+            )
 
     def test_request_requires_all_exact_resource_contracts(self) -> None:
         invalid = (
@@ -270,6 +1092,14 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
         with self.assertRaisesRegex(SchemaError, "reserved environment"):
             self.executor._validate_request(
                 self.request(environment={"PATH": "/tmp"})
+            )
+        with self.assertRaisesRegex(SchemaError, "reserved environment"):
+            self.executor._validate_request(
+                self.request(
+                    environment={
+                        PROOFGRAPH_DESCRIPTOR_PROBE_FD_ENVIRONMENT_KEY: "999"
+                    }
+                )
             )
 
     def test_output_root_must_be_empty_private_and_below_execution_root(self) -> None:
@@ -507,11 +1337,17 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
         self.assertFalse(exceeded)
 
 
-class LocalExecutorV2NativeProbeTests(unittest.TestCase):
-    def test_native_kernel_boundary(self) -> None:
-        report = LocalExecutorV2.capability_report()
+class _LocalExecutorV2NativeProbeMixin:
+    def _assert_native_kernel_boundary(
+        self,
+        executor_type: type[LocalExecutorV2],
+        *,
+        machine: str,
+    ) -> None:
+        report = executor_type.capability_report()
         if not report.enforceable:
-            self.skipTest("Linux x86_64 V2 capability set is unavailable")
+            self.skipTest(f"Linux {machine} V2 capability set is unavailable")
+        self.assertEqual(report.machine, machine)
 
         with tempfile.TemporaryDirectory() as raw_root:
             root = Path(raw_root).resolve()
@@ -571,8 +1407,9 @@ class LocalExecutorV2NativeProbeTests(unittest.TestCase):
 
                     libc = ctypes.CDLL(None, use_errno=True)
                     facts["sysv_shm"] = libc.shmget(0x5A17F00D, 4096, 0) == -1 and ctypes.get_errno() == errno.EPERM
-                    ctypes.set_errno(0)
-                    facts["x32_socket"] = libc.syscall(41 | 0x40000000, 2, 1, 0) == -1 and ctypes.get_errno() == errno.EPERM
+                    if sys.argv[3] == "x86_64":
+                        ctypes.set_errno(0)
+                        facts["x32_socket"] = libc.syscall(41 | 0x40000000, 2, 1, 0) == -1 and ctypes.get_errno() == errno.EPERM
                     ctypes.set_errno(0)
                     facts["pdeathsig_clear"] = libc.prctl(1, 0, 0, 0, 0) == -1 and ctypes.get_errno() == errno.EPERM
                     try:
@@ -619,32 +1456,32 @@ class LocalExecutorV2NativeProbeTests(unittest.TestCase):
             undeclared_read.write_bytes(b"private")
             executable = Path(sys.executable).resolve(strict=True)
             digest = "sha256:" + hashlib.sha256(executable.read_bytes()).hexdigest()
-            runtime_candidates = (
-                Path(sys.prefix).resolve(strict=True),
-                Path(sys.base_prefix).resolve(strict=True),
-                Path("/usr"),
-                Path("/lib"),
-                Path("/lib64"),
-                Path("/etc/ld.so.cache"),
-                Path("/dev/null"),
-                Path("/dev/urandom"),
+            interpreter = native_elf_interpreter_v2(executable)
+            traced_runtime = _trace_python_runtime_files(root)
+            if traced_runtime is None:
+                if os.environ.get("PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE") == "1":
+                    self.fail("required Linux V2 native probe needs strace")
+                self.skipTest("strace is unavailable for exact runtime discovery")
+            executable_paths = {
+                executable,
+                *(() if interpreter is None else (interpreter,)),
+            }
+            runtime = tuple(
+                path for path in traced_runtime if path not in executable_paths
             )
-            runtime: list[Path] = []
-            for candidate in runtime_candidates:
-                if not candidate.exists():
-                    continue
-                resolved = candidate.resolve(strict=True)
-                if resolved not in runtime:
-                    runtime.append(resolved)
-            executor = LocalExecutorV2(
+            self.assertTrue(runtime, "runtime discovery returned no regular files")
+            executor = executor_type(
                 executable_bindings={
                     "python": ExecutableBindingV2(
                         path=executable,
                         digest=digest,
-                        runtime_read_paths=tuple(runtime),
+                        runtime_read_paths=runtime,
+                        runtime_execute_paths=(
+                            () if interpreter is None else (interpreter,)
+                        ),
                     )
                 },
-                system_read_paths=tuple(runtime),
+                system_read_paths=(),
                 execution_roots=(root,),
             )
             request = ExecutionRequest(
@@ -657,6 +1494,7 @@ class LocalExecutorV2NativeProbeTests(unittest.TestCase):
                     probe.as_posix(),
                     undeclared_read.as_posix(),
                     undeclared_write.as_posix(),
+                    machine,
                 ),
                 input_paths=(probe,),
                 output_directory=output,
@@ -670,26 +1508,113 @@ class LocalExecutorV2NativeProbeTests(unittest.TestCase):
             self.assertEqual(result.exit_status, "succeeded", result.stderr)
             self.assertEqual(result.output_paths, (output / "facts.json",))
             facts = json.loads((output / "facts.json").read_text(encoding="utf-8"))
-            self.assertEqual(
-                facts,
-                {
-                    "credential_mutation": True,
-                    "declared_read_only_write": True,
-                    "external_signal": True,
-                    "chmod": True,
-                    "fork": True,
-                    "pdeathsig_clear": True,
-                    "setxattr": True,
-                    "socket": True,
-                    "socketpair": True,
-                    "sysv_shm": True,
-                    "thread": True,
-                    "undeclared_read": True,
-                    "undeclared_write": True,
-                    "utime": True,
-                    "x32_socket": True,
-                },
+            expected = {
+                "credential_mutation": True,
+                "declared_read_only_write": True,
+                "external_signal": True,
+                "chmod": True,
+                "fork": True,
+                "pdeathsig_clear": True,
+                "setxattr": True,
+                "socket": True,
+                "socketpair": True,
+                "sysv_shm": True,
+                "thread": True,
+                "undeclared_read": True,
+                "undeclared_write": True,
+                "utime": True,
+            }
+            if machine == "x86_64":
+                expected["x32_socket"] = True
+            self.assertEqual(facts, expected)
+
+            semantic_working = root / "semantic-working"
+            semantic_output = semantic_working / "output"
+            semantic_working.mkdir(mode=0o700)
+            semantic_output.mkdir(mode=0o700)
+            semantic_checker = semantic_working / "semantic_checker.py"
+            semantic_checker.write_text(
+                textwrap.dedent(
+                    """
+                    import json
+                    import os
+                    import sys
+
+                    if os.environ.get("LEAN_NUM_THREADS") != "1":
+                        raise SystemExit(9)
+                    print(json.dumps({
+                        "accepted": True,
+                        "generation": %r,
+                        "record_type": "proofgraph.validator-result/2",
+                        "run_nonce": os.environ["PROOFGRAPH_RUN_NONCE"],
+                        "schema_version": 1,
+                        "stage": sys.argv[2],
+                        "subject_digest": sys.argv[1],
+                    }, sort_keys=True, separators=(",", ":")))
+                    """
+                    % VERIFICATION_EXECUTION_GENERATION_V2
+                ),
+                encoding="utf-8",
             )
+            run_nonce = "a" * 64
+            subject_digest = "sha256:" + "b" * 64
+            semantic_result = executor.execute(
+                ExecutionRequest(
+                    attempt_id=run_nonce,
+                    node_spec_digest="sha256:" + "c" * 64,
+                    command=(
+                        "python",
+                        "-I",
+                        "-S",
+                        semantic_checker.as_posix(),
+                        subject_digest,
+                        "artifact_binding",
+                    ),
+                    input_paths=(semantic_checker,),
+                    output_directory=semantic_output,
+                    working_directory=semantic_working,
+                    environment={"LEAN_NUM_THREADS": "1"},
+                    timeout_seconds=10.0,
+                    memory_bytes=512 * 1024 * 1024,
+                    process_limit=1,
+                    network_policy="disabled",
+                )
+            )
+            self.assertEqual(
+                semantic_result.exit_status,
+                "succeeded",
+                semantic_result.stderr,
+            )
+            self.assertIs(
+                review_validator_result_bytes_v2(
+                    semantic_result.stdout,
+                    subject_digest=subject_digest,
+                    stage="artifact_binding",
+                    run_nonce=run_nonce,
+                    final_stage=True,
+                    protocol=ValidatorResultProtocol.CANONICAL_JSON_ACCEPTED,
+                ),
+                True,
+            )
+
+
+class LocalExecutorV2NativeProbeTests(
+    _LocalExecutorV2NativeProbeMixin,
+    unittest.TestCase,
+):
+    def test_native_kernel_boundary(self) -> None:
+        self._assert_native_kernel_boundary(LocalExecutorV2, machine="x86_64")
+
+
+class LocalExecutorV2Arm64NativeProbeTests(
+    _LocalExecutorV2NativeProbeMixin,
+    unittest.TestCase,
+):
+    def test_native_arm64_kernel_boundary(self) -> None:
+        self._assert_native_kernel_boundary(
+            LocalExecutorV2Arm64,
+            machine="aarch64",
+        )
 
 
 if __name__ == "__main__":

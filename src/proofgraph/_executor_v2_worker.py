@@ -12,6 +12,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import resource
 import signal
@@ -47,9 +48,19 @@ _ACCESS_NET_CONNECT_TCP = 1 << 1
 _SCOPE_ABSTRACT_UNIX_SOCKET = 1 << 0
 _SCOPE_SIGNAL = 1 << 1
 
-_READ_ACCESS = _ACCESS_EXECUTE | _ACCESS_READ_FILE | _ACCESS_READ_DIR
+# ABI 6 is the first Landlock ABI that can isolate a domain from external
+# abstract-UNIX sockets and signals.  The seccomp layer below also denies new
+# sockets, but it intentionally permits threads and therefore is not a sound
+# substitute for domain-aware signal scoping.  Keep these masks explicit: the
+# trusted parent checks the worker's installation receipt against them.
+_MINIMUM_LANDLOCK_ABI = 6
+_LANDLOCK_HANDLED_NET = _ACCESS_NET_BIND_TCP | _ACCESS_NET_CONNECT_TCP
+_LANDLOCK_SCOPED = _SCOPE_ABSTRACT_UNIX_SOCKET | _SCOPE_SIGNAL
+
+_FILE_READ_ACCESS = _ACCESS_READ_FILE
+_TREE_READ_ACCESS = _ACCESS_READ_FILE | _ACCESS_READ_DIR
 _WRITE_ACCESS = (
-    _READ_ACCESS
+    _TREE_READ_ACCESS
     | _ACCESS_WRITE_FILE
     | _ACCESS_REMOVE_DIR
     | _ACCESS_REMOVE_FILE
@@ -57,6 +68,24 @@ _WRITE_ACCESS = (
     | _ACCESS_MAKE_REG
     | _ACCESS_REFER
     | _ACCESS_TRUNCATE
+)
+_LANDLOCK_HANDLED_FS = (
+    _ACCESS_EXECUTE
+    | _ACCESS_WRITE_FILE
+    | _ACCESS_READ_FILE
+    | _ACCESS_READ_DIR
+    | _ACCESS_REMOVE_DIR
+    | _ACCESS_REMOVE_FILE
+    | _ACCESS_MAKE_CHAR
+    | _ACCESS_MAKE_DIR
+    | _ACCESS_MAKE_REG
+    | _ACCESS_MAKE_SOCK
+    | _ACCESS_MAKE_FIFO
+    | _ACCESS_MAKE_BLOCK
+    | _ACCESS_MAKE_SYM
+    | _ACCESS_REFER
+    | _ACCESS_TRUNCATE
+    | _ACCESS_IOCTL_DEV
 )
 
 _PR_SET_NO_NEW_PRIVS = 38
@@ -66,7 +95,36 @@ _SCMP_ACT_ERRNO = 0x00050000
 _SCMP_CMP_EQ = 4
 _SCMP_CMP_MASKED_EQ = 7
 _CLONE_THREAD = 0x00010000
+_CLOSE_RANGE = 436
+_CLOSE_RANGE_MAX_FD = (1 << 32) - 1
+_DESCRIPTOR_CLOSURE = (
+    "linux-close-range-fds-ge-3-dynamic-high-fifo-sentinel-preopen-"
+    "post-ebadf-command-and-status-only-before-receipt/2"
+)
+_DESCRIPTOR_PROBE_ENVIRONMENT_KEY = "PROOFGRAPH_DESCRIPTOR_PROBE_FD"
+_CPU_WALL_MARGIN_SECONDS = 2
 _MAX_CONFIG_BYTES = 256 * 1024
+_SUPPORTED_MACHINES = frozenset({"x86_64", "aarch64"})
+# AArch64 uses the asm-generic *at and clone entry points instead of these
+# legacy or x86-specific syscall numbers.  Their available replacements remain
+# in the deny surface, and process-forming clone is filtered separately.
+_AARCH64_ABSENT_DENIED_SYSCALLS = frozenset(
+    {
+        "chmod",
+        "chown",
+        "fork",
+        "futimesat",
+        "ioperm",
+        "iopl",
+        "lchown",
+        "link",
+        "mknod",
+        "symlink",
+        "utime",
+        "utimes",
+        "vfork",
+    }
+)
 
 
 class SetupFailure(Exception):
@@ -175,32 +233,20 @@ def _require_unprivileged_identity() -> None:
         raise SetupFailure("Linux V2 requires empty process capability sets")
 
 
-def _apply_landlock(*, read_fds: tuple[int, ...], output_fd: int) -> int:
+def _apply_landlock(
+    *,
+    read_file_fds: tuple[int, ...],
+    read_tree_fds: tuple[int, ...],
+    execute_fds: tuple[int, ...],
+    output_fd: int,
+) -> int:
     abi = _landlock_abi()
-    if abi < 6:
+    if abi < _MINIMUM_LANDLOCK_ABI:
         raise SetupFailure("Linux V2 requires Landlock ABI 6 or newer")
-    handled_fs = (
-        _ACCESS_EXECUTE
-        | _ACCESS_WRITE_FILE
-        | _ACCESS_READ_FILE
-        | _ACCESS_READ_DIR
-        | _ACCESS_REMOVE_DIR
-        | _ACCESS_REMOVE_FILE
-        | _ACCESS_MAKE_CHAR
-        | _ACCESS_MAKE_DIR
-        | _ACCESS_MAKE_REG
-        | _ACCESS_MAKE_SOCK
-        | _ACCESS_MAKE_FIFO
-        | _ACCESS_MAKE_BLOCK
-        | _ACCESS_MAKE_SYM
-        | _ACCESS_REFER
-        | _ACCESS_TRUNCATE
-        | _ACCESS_IOCTL_DEV
-    )
     attributes = _RulesetAttr(
-        handled_fs,
-        _ACCESS_NET_BIND_TCP | _ACCESS_NET_CONNECT_TCP,
-        _SCOPE_ABSTRACT_UNIX_SOCKET | _SCOPE_SIGNAL,
+        _LANDLOCK_HANDLED_FS,
+        _LANDLOCK_HANDLED_NET,
+        _LANDLOCK_SCOPED,
     )
     try:
         ruleset_fd = _syscall(
@@ -212,18 +258,55 @@ def _apply_landlock(*, read_fds: tuple[int, ...], output_fd: int) -> int:
     except OSError as exc:
         raise SetupFailure(f"cannot create Landlock V2 ruleset: {exc}") from exc
     try:
-        seen: set[int] = set()
-        for descriptor in (*read_fds, output_fd):
-            if descriptor in seen:
-                continue
-            seen.add(descriptor)
+        access_by_descriptor: dict[int, int] = {}
+        for descriptor in read_file_fds:
+            access_by_descriptor[descriptor] = (
+                access_by_descriptor.get(descriptor, 0) | _FILE_READ_ACCESS
+            )
+        for descriptor in read_tree_fds:
+            access_by_descriptor[descriptor] = (
+                access_by_descriptor.get(descriptor, 0) | _TREE_READ_ACCESS
+            )
+        for descriptor in execute_fds:
+            access_by_descriptor[descriptor] = (
+                access_by_descriptor.get(descriptor, 0)
+                | _FILE_READ_ACCESS
+                | _ACCESS_EXECUTE
+            )
+        access_by_descriptor[output_fd] = (
+            access_by_descriptor.get(output_fd, 0) | _WRITE_ACCESS
+        )
+
+        for descriptor, access in access_by_descriptor.items():
             metadata = os.fstat(descriptor)
             writable = descriptor == output_fd
             if writable and not stat.S_ISDIR(metadata.st_mode):
                 raise SetupFailure("output descriptor is not a directory")
-            access = _WRITE_ACCESS if writable else _READ_ACCESS
-            if not stat.S_ISDIR(metadata.st_mode):
+            if stat.S_ISDIR(metadata.st_mode):
+                if access & (_ACCESS_EXECUTE | _ACCESS_READ_FILE):
+                    # File rights on a directory rule apply recursively to its
+                    # descendants.  They are intentional only for private
+                    # staged input/output trees; configured runtime reads are
+                    # exact regular files.
+                    if descriptor not in read_tree_fds and not writable:
+                        raise SetupFailure(
+                            "non-staged directory received recursive file rights"
+                        )
+            else:
                 access &= ~_ACCESS_READ_DIR
+                if access & (
+                    _ACCESS_WRITE_FILE
+                    | _ACCESS_REMOVE_DIR
+                    | _ACCESS_REMOVE_FILE
+                    | _ACCESS_MAKE_DIR
+                    | _ACCESS_MAKE_REG
+                    | _ACCESS_REFER
+                ):
+                    raise SetupFailure(
+                        "non-directory Landlock rule received directory write rights"
+                    )
+            if access == 0:
+                raise SetupFailure("Landlock rule has no applicable access rights")
             rule = _PathBeneathAttr(access, descriptor, 0)
             try:
                 _syscall(
@@ -239,6 +322,10 @@ def _apply_landlock(*, read_fds: tuple[int, ...], output_fd: int) -> int:
                 ) from exc
         _set_no_new_privileges()
         try:
+            # This launcher has exactly one thread.  The target is executed
+            # only after restriction, and every target-created thread inherits
+            # this domain.  ABI 8 TSYNC is therefore neither needed nor claimed
+            # for the ABI 6 execution profile.
             _syscall(_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0)
         except OSError as exc:
             raise SetupFailure("cannot enforce Landlock V2 ruleset") from exc
@@ -247,23 +334,27 @@ def _apply_landlock(*, read_fds: tuple[int, ...], output_fd: int) -> int:
     return abi
 
 
-def _seccomp_library() -> ctypes.CDLL:
+def _seccomp_library(machine: str) -> ctypes.CDLL:
+    if machine not in _SUPPORTED_MACHINES:
+        raise SetupFailure("Linux V2 received an unsupported native architecture")
     try:
         library = ctypes.CDLL("libseccomp.so.2", use_errno=True)
         rule_add_array = library.seccomp_rule_add_array
-        arch_resolve_name = library.seccomp_arch_resolve_name
-        arch_add = library.seccomp_arch_add
+        if machine == "x86_64":
+            arch_resolve_name = library.seccomp_arch_resolve_name
+            arch_add = library.seccomp_arch_add
     except (OSError, AttributeError) as exc:
         raise SetupFailure(
-            "libseccomp with argument and x32 filtering is unavailable"
+            "libseccomp with required native argument filtering is unavailable"
         ) from exc
     library.seccomp_init.argtypes = [ctypes.c_uint32]
     library.seccomp_init.restype = ctypes.c_void_p
     library.seccomp_release.argtypes = [ctypes.c_void_p]
-    arch_resolve_name.argtypes = [ctypes.c_char_p]
-    arch_resolve_name.restype = ctypes.c_uint32
-    arch_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    arch_add.restype = ctypes.c_int
+    if machine == "x86_64":
+        arch_resolve_name.argtypes = [ctypes.c_char_p]
+        arch_resolve_name.restype = ctypes.c_uint32
+        arch_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        arch_add.restype = ctypes.c_int
     library.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
     library.seccomp_syscall_resolve_name.restype = ctypes.c_int
     library.seccomp_rule_add.argtypes = [
@@ -286,10 +377,12 @@ def _seccomp_library() -> ctypes.CDLL:
     return library
 
 
-def _denied_syscalls() -> frozenset[str]:
+def _denied_syscalls(machine: str = "x86_64") -> frozenset[str]:
     """Return the auditable deny surface for a one-process verifier."""
 
-    return frozenset(
+    if machine not in _SUPPORTED_MACHINES:
+        raise SetupFailure("Linux V2 received an unsupported native architecture")
+    denied = frozenset(
         {
             # Network and local socket IPC.
             "accept",
@@ -429,26 +522,31 @@ def _denied_syscalls() -> frozenset[str]:
             "userfaultfd",
         }
     )
+    if machine == "aarch64":
+        return denied - _AARCH64_ABSENT_DENIED_SYSCALLS
+    return denied
 
 
-def _apply_seccomp() -> None:
-    library = _seccomp_library()
+def _apply_seccomp(machine: str | None = None) -> None:
+    selected_machine = os.uname().machine if machine is None else machine
+    library = _seccomp_library(selected_machine)
     context = library.seccomp_init(_SCMP_ACT_ALLOW)
     if not context:
         raise SetupFailure("seccomp filter allocation failed")
     denied_action = _SCMP_ACT_ERRNO | errno.EPERM
     try:
-        # x86-64 and x32 share AUDIT_ARCH_X86_64.  Adding x32 before any
-        # rules makes libseccomp generate both syscall-number forms instead of
-        # allowing a raw __X32_SYSCALL_BIT bypass of the deny surface.
-        x32_architecture = library.seccomp_arch_resolve_name(b"x32")
-        if x32_architecture == 0:
-            raise SetupFailure("libseccomp cannot resolve the x32 architecture")
-        result = library.seccomp_arch_add(context, x32_architecture)
-        if result != 0:
-            raise SetupFailure(f"cannot add x32 seccomp architecture: {-result}")
+        if selected_machine == "x86_64":
+            # x86-64 and x32 share AUDIT_ARCH_X86_64.  Adding x32 before any
+            # rules makes libseccomp generate both syscall-number forms instead
+            # of allowing a raw __X32_SYSCALL_BIT bypass of the deny surface.
+            x32_architecture = library.seccomp_arch_resolve_name(b"x32")
+            if x32_architecture == 0:
+                raise SetupFailure("libseccomp cannot resolve the x32 architecture")
+            result = library.seccomp_arch_add(context, x32_architecture)
+            if result != 0:
+                raise SetupFailure(f"cannot add x32 seccomp architecture: {-result}")
 
-        for name in sorted(_denied_syscalls()):
+        for name in sorted(_denied_syscalls(selected_machine)):
             number = library.seccomp_syscall_resolve_name(name.encode("ascii"))
             if number < 0:
                 raise SetupFailure(
@@ -559,6 +657,16 @@ def _exact_int(value: object, name: str, *, minimum: int = 0) -> int:
     return value
 
 
+def _cpu_limit_seconds(wall_timeout_seconds: object) -> int:
+    if (
+        type(wall_timeout_seconds) is not float
+        or not math.isfinite(wall_timeout_seconds)
+        or wall_timeout_seconds <= 0
+    ):
+        raise SetupFailure("wall_timeout_seconds is invalid")
+    return max(1, math.ceil(wall_timeout_seconds) - _CPU_WALL_MARGIN_SECONDS)
+
+
 def _validate_config(value: dict[str, object]) -> dict[str, object]:
     expected = {
         "schema_version",
@@ -566,6 +674,7 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         "command_fd",
         "cpu_seconds",
         "cwd_fd",
+        "descriptor_probe_fd",
         "environment",
         "executor_configuration_digest",
         "file_size_bytes",
@@ -573,7 +682,10 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         "memory_bytes",
         "open_files",
         "output_fd",
-        "read_fds",
+        "execute_fds",
+        "read_file_fds",
+        "read_tree_fds",
+        "wall_timeout_seconds",
     }
     if set(value) != expected or value.get("schema_version") != 1:
         raise SetupFailure("launcher configuration schema is unsupported")
@@ -581,6 +693,7 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         "command_fd",
         "cpu_seconds",
         "cwd_fd",
+        "descriptor_probe_fd",
         "file_size_bytes",
         "memory_bytes",
         "open_files",
@@ -593,6 +706,11 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
             "open_files",
         } else 0
         _exact_int(value[key], key, minimum=minimum)
+    expected_cpu_seconds = _cpu_limit_seconds(value["wall_timeout_seconds"])
+    if value["cpu_seconds"] != expected_cpu_seconds:
+        raise SetupFailure(
+            "cpu_seconds does not preserve the required wall-time margin"
+        )
     configuration_digest = value["executor_configuration_digest"]
     if (
         type(configuration_digest) is not str
@@ -614,13 +732,58 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         for key, item in environment.items()
     ):
         raise SetupFailure("environment is invalid")
-    for key in ("read_fds", "launcher_fds"):
+    descriptor_probe_fd = value["descriptor_probe_fd"]
+    if (
+        descriptor_probe_fd < value["open_files"] + 1
+        or descriptor_probe_fd > _CLOSE_RANGE_MAX_FD
+        or environment.get(_DESCRIPTOR_PROBE_ENVIRONMENT_KEY)
+        != str(descriptor_probe_fd)
+    ):
+        raise SetupFailure(
+            "descriptor-closure sentinel binding is invalid"
+        )
+    for key in (
+        "execute_fds",
+        "launcher_fds",
+        "read_file_fds",
+        "read_tree_fds",
+    ):
         descriptors = value[key]
         if type(descriptors) is not list or any(
             type(descriptor) is not int or descriptor < 0
             for descriptor in descriptors
         ):
             raise SetupFailure(f"{key} is invalid")
+        if descriptors != list(dict.fromkeys(descriptors)):
+            raise SetupFailure(f"{key} contains duplicate descriptors")
+    execute_fds = value["execute_fds"]
+    if (
+        value["command_fd"] not in execute_fds
+        or not 1 <= len(execute_fds) <= 2
+    ):
+        raise SetupFailure(
+            "execute_fds must contain the command and at most one ELF interpreter"
+        )
+    rule_fds = (
+        *value["read_file_fds"],
+        *value["read_tree_fds"],
+        *execute_fds,
+    )
+    if len(set(rule_fds)) != len(rule_fds):
+        raise SetupFailure("Landlock descriptor classes must be disjoint")
+    if value["output_fd"] in rule_fds:
+        raise SetupFailure("output descriptor cannot also be a read/execute rule")
+    functional_fds = {
+        value["command_fd"],
+        value["cwd_fd"],
+        value["output_fd"],
+        *value["launcher_fds"],
+        *rule_fds,
+    }
+    if descriptor_probe_fd in functional_fds:
+        raise SetupFailure(
+            "descriptor-closure sentinel overlaps a functional descriptor"
+        )
     return value
 
 
@@ -637,8 +800,93 @@ def _apply_resource_limits(config: dict[str, object]) -> None:
         resource.RLIMIT_FSIZE,
         (file_size_bytes, file_size_bytes),
     )
-    resource.setrlimit(resource.RLIMIT_NOFILE, (open_files, open_files))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def _apply_target_open_file_limit(config: dict[str, object]) -> None:
+    """Install the target limit after descriptor-bound rules are consumed.
+
+    A complete critical closure may require more temporary Landlock rule
+    descriptors than the checker is permitted to open.  Lowering RLIMIT_NOFILE
+    only after those descriptors are closed preserves the target's narrow
+    resource contract without capping the manifest itself.
+    """
+
+    open_files = int(config["open_files"])
+    resource.setrlimit(resource.RLIMIT_NOFILE, (open_files, open_files))
+
+
+def _close_range_except(*preserved_descriptors: int) -> None:
+    """Close every descriptor at or above 3 except the exact preserved set.
+
+    Linux assigns ``close_range`` syscall number 436 on both native x86_64
+    and AArch64.  Explicit gap calls preserve the command descriptor and, for
+    long enough to report successful setup, the status descriptor.  This is a
+    kernel-enforced closure over the descriptor table rather than an
+    enumeration whose result could omit an inherited descriptor.
+    """
+
+    if (
+        not preserved_descriptors
+        or any(
+            type(descriptor) is not int
+            or descriptor < 3
+            or descriptor > _CLOSE_RANGE_MAX_FD
+            for descriptor in preserved_descriptors
+        )
+        or len(set(preserved_descriptors)) != len(preserved_descriptors)
+    ):
+        raise SetupFailure("close_range preserved descriptors are invalid")
+
+    first = 3
+    try:
+        for descriptor in sorted(preserved_descriptors):
+            if first < descriptor:
+                _syscall(
+                    _CLOSE_RANGE,
+                    ctypes.c_uint(first),
+                    ctypes.c_uint(descriptor - 1),
+                    ctypes.c_uint(0),
+                )
+            first = descriptor + 1
+        if first <= _CLOSE_RANGE_MAX_FD:
+            _syscall(
+                _CLOSE_RANGE,
+                ctypes.c_uint(first),
+                ctypes.c_uint(_CLOSE_RANGE_MAX_FD),
+                ctypes.c_uint(0),
+            )
+    except OSError as exc:
+        raise SetupFailure(
+            f"cannot close residual launcher descriptors with close_range: {exc}"
+        ) from exc
+
+
+def _require_open_descriptor_closure_sentinel(descriptor: int) -> None:
+    """Require the exact harmless inherited FIFO immediately before closure."""
+
+    try:
+        metadata = os.fstat(descriptor)
+    except OSError as exc:
+        raise SetupFailure(
+            "descriptor-closure sentinel was not inherited by the launcher"
+        ) from exc
+    if not stat.S_ISFIFO(metadata.st_mode):
+        raise SetupFailure("descriptor-closure sentinel is not a FIFO")
+
+
+def _require_closed_descriptor_closure_sentinel(descriptor: int) -> None:
+    """Require exact EBADF for the inherited sentinel after ``close_range``."""
+
+    try:
+        os.fstat(descriptor)
+    except OSError as exc:
+        if exc.errno == errno.EBADF:
+            return
+        raise SetupFailure(
+            "descriptor-closure sentinel post-check returned an unexpected error"
+        ) from exc
+    raise SetupFailure("descriptor-closure sentinel survived close_range")
 
 
 def _write_status(descriptor: int, payload: dict[str, object]) -> None:
@@ -686,31 +934,65 @@ def _parse_arguments(arguments: list[str]) -> tuple[int, int, str]:
 def main(arguments: list[str] | None = None) -> int:
     status_fd: int | None = None
     try:
-        if os.uname().sysname != "Linux" or os.uname().machine != "x86_64":
-            raise SetupFailure("Linux V2 worker requires a Linux x86_64 process")
+        identity = os.uname()
+        if identity.sysname != "Linux" or identity.machine not in _SUPPORTED_MACHINES:
+            raise SetupFailure(
+                "Linux V2 worker requires a native x86_64 or aarch64 process"
+            )
+        machine = identity.machine
         selected_arguments = list(sys.argv[1:] if arguments is None else arguments)
         if selected_arguments == ["--probe-seccomp"]:
             _set_no_new_privileges()
-            _apply_seccomp()
+            _apply_seccomp(machine)
             os.write(1, b"seccomp-v2-loaded\n")
             return 0
         config_fd, status_fd, config_digest = _parse_arguments(
             selected_arguments
         )
         config = _validate_config(_read_config(config_fd, config_digest))
+        descriptor_probe_fd = int(config["descriptor_probe_fd"])
+        if descriptor_probe_fd in {config_fd, status_fd}:
+            raise SetupFailure(
+                "descriptor-closure sentinel overlaps a launcher control descriptor"
+            )
         os.close(config_fd)
 
         command_fd = int(config["command_fd"])
         cwd_fd = int(config["cwd_fd"])
         output_fd = int(config["output_fd"])
-        read_fds = tuple(int(value) for value in config["read_fds"])  # type: ignore[arg-type]
+        read_file_fds = tuple(
+            int(value) for value in config["read_file_fds"]  # type: ignore[arg-type]
+        )
+        read_tree_fds = tuple(
+            int(value) for value in config["read_tree_fds"]  # type: ignore[arg-type]
+        )
+        execute_fds = tuple(
+            int(value) for value in config["execute_fds"]  # type: ignore[arg-type]
+        )
         os.fchdir(cwd_fd)
         os.umask(0o077)
         _require_unprivileged_identity()
         _set_parent_death_signal()
         _apply_resource_limits(config)
-        landlock_abi = _apply_landlock(read_fds=read_fds, output_fd=output_fd)
-        _apply_seccomp()
+        landlock_abi = _apply_landlock(
+            read_file_fds=read_file_fds,
+            read_tree_fds=read_tree_fds,
+            execute_fds=execute_fds,
+            output_fd=output_fd,
+        )
+        _apply_seccomp(machine)
+
+        # The receipt is truthful only after every inherited or launcher-opened
+        # descriptor not needed by the target has been closed.  The dynamic
+        # inherited FIFO sentinel supplies a positive precondition above the
+        # target RLIMIT_NOFILE and an exact post-close EBADF observation.  In
+        # this single-threaded launcher, the successful sweep leaves exactly
+        # the command and status descriptors at or above 3.  Closing status
+        # after the receipt therefore leaves only the descriptor-bound command.
+        _require_open_descriptor_closure_sentinel(descriptor_probe_fd)
+        _close_range_except(command_fd, status_fd)
+        _require_closed_descriptor_closure_sentinel(descriptor_probe_fd)
+        _apply_target_open_file_limit(config)
 
         _write_status(
             status_fd,
@@ -718,26 +1000,17 @@ def main(arguments: list[str] | None = None) -> int:
                 "schema_version": 1,
                 "status": "controls_installed",
                 "landlock_abi": landlock_abi,
+                "landlock_handled_access_fs": _LANDLOCK_HANDLED_FS,
+                "landlock_handled_access_net": _LANDLOCK_HANDLED_NET,
+                "landlock_scoped": _LANDLOCK_SCOPED,
                 "executor_configuration_digest": config["executor_configuration_digest"],
                 "launch_configuration_digest": config_digest,
                 "memory_semantics": "rlimit-as-virtual-address-space/1",
+                "descriptor_closure": _DESCRIPTOR_CLOSURE,
             },
         )
         os.close(status_fd)
         status_fd = None
-
-        for descriptor in (
-            *tuple(int(value) for value in config["launcher_fds"]),  # type: ignore[arg-type]
-            *read_fds,
-            cwd_fd,
-            output_fd,
-        ):
-            if descriptor == command_fd:
-                continue
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
         if os.execve not in os.supports_fd:
             raise SetupFailure("descriptor-bound execve is unavailable")
         os.set_inheritable(command_fd, False)

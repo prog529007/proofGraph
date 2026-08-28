@@ -1,17 +1,24 @@
 """Versioned Linux executor-successor foundation.
 
 This module does not replace or alter :mod:`proofgraph.executor`.  It defines
-an independently identifiable, fail-closed Linux x86_64 execution boundary
-whose launcher cannot import modules from a request working directory before
-isolation is installed.  It remains authority-ineligible: the explicit
-``qualification_gaps`` are activation blockers, not informational warnings.
+independently identifiable, fail-closed native Linux execution boundaries
+whose launchers cannot import modules from a request working directory before
+isolation is installed.  The historical V2 candidate remains x86_64-specific;
+the ARM64 sibling has separate backend, implementation-profile, and
+configuration-profile identities.  Both low-level executor objects remain
+standalone authority-ineligible: authority is supplied only by the separately
+qualified, approved, activated, one-shot verification runtime.  The explicit
+``qualification_gaps`` are exact backend nonclaims used by profile review;
+baseline review may accept the baseline-scoped items, while a profile that
+claims stronger semantics must close them.
 
-This low-level candidate trusts its caller to select host read paths.  Those
-paths are not yet confined to constructor-bound immutable staging roots, so a
-hostile path-bearing request must not be passed directly to it.  Descriptor
-binding covers the helper and initial target launch; general Landlock read and
-output rules still carry execute permission needed by unresolved runtime
-closures, and therefore do not bind every possible post-launch executable.
+This low-level candidate trusts its caller to select host read files.  Those
+files are constructor-bound by content and filesystem identity; request paths
+are still confined separately by the coordinator-owned runtime.  Configured
+runtime reads must be exact regular files--directory and device grants are
+rejected.  Execute permission is limited to the descriptor-bound command and
+its exact ELF interpreter, while private staged input trees remain readable
+but non-executable.
 
 ``ExecutionRequest.memory_bytes`` has one deliberately narrow meaning here:
 the hard per-process virtual-address-space ceiling installed with
@@ -26,6 +33,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import ctypes
 import errno
+import fcntl
 from functools import lru_cache
 import hashlib
 import json
@@ -40,7 +48,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Final
+from typing import ClassVar, Final
 
 from .canonical import canonical_json_bytes, sha256_digest, validate_digest
 from .errors import IsolationError, SchemaError
@@ -51,6 +59,26 @@ from ._executor_v2_worker import _denied_syscalls as _worker_denied_syscalls
 _WORKER = Path(__file__).resolve().with_name("_executor_v2_worker.py")
 _LANDLOCK_CREATE_RULESET: Final = 444
 _LANDLOCK_CREATE_RULESET_VERSION: Final = 1
+LANDLOCK_V2_MINIMUM_ABI: Final = 6
+LANDLOCK_V2_HANDLED_ACCESS_FS: Final = (1 << 16) - 1
+LANDLOCK_V2_HANDLED_ACCESS_NET: Final = (1 << 0) | (1 << 1)
+LANDLOCK_V2_SCOPED: Final = (1 << 0) | (1 << 1)
+PROOFGRAPH_DESCRIPTOR_PROBE_FD_ENVIRONMENT_KEY: Final = (
+    "PROOFGRAPH_DESCRIPTOR_PROBE_FD"
+)
+LINUX_V2_DESCRIPTOR_CLOSURE: Final = (
+    "linux-close-range-fds-ge-3-dynamic-high-fifo-sentinel-preopen-"
+    "post-ebadf-command-and-status-only-before-receipt/2"
+)
+LINUX_V2_CPU_WALL_MARGIN_SECONDS: Final = 2
+# Linux reports a subprocess terminated by the RLIMIT_CPU hard ceiling as
+# ``-SIGKILL``.  Keep the Linux ABI value explicit so retained evidence can be
+# reviewed on Darwin without consulting the review host's signal table.
+LINUX_V2_CPU_HARD_LIMIT_EXIT_CODE: Final = -9
+LINUX_V2_CPU_LIMIT_SEMANTICS: Final = (
+    "rlimit-cpu-hard-max-one-ceil-wall-timeout-minus-two-seconds-before-"
+    "command-execve/1"
+)
 _SAFE_ALIAS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 _SAFE_ENVIRONMENT_KEY = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _BLOCKED_ENVIRONMENT_KEYS = frozenset(
@@ -71,20 +99,30 @@ _FIXED_ENVIRONMENT_KEYS = frozenset(
         "LANG",
         "LC_ALL",
         "PATH",
+        PROOFGRAPH_DESCRIPTOR_PROBE_FD_ENVIRONMENT_KEY,
         "PROOFGRAPH_OUTPUT_DIR",
+        "PROOFGRAPH_RUN_NONCE",
         "PYTHONHASHSEED",
         "TZ",
     }
 )
 _MAX_IDENTITY_FILE_BYTES: Final = 512 * 1024 * 1024
 _MAX_CONFIG_BYTES: Final = 256 * 1024
+_MAX_CONFIGURED_LANDLOCK_RULES: Final = 4096
 _PROC_PROBE_LIMIT_BYTES: Final = 1024 * 1024
 _QEMU_USER_ENVIRONMENT_KEYS: Final = ("QEMU_CPU", "QEMU_LD_PREFIX")
-_QEMU_USER_MAP_MARKERS: Final = (
-    "qemu-x86_64",
-    "qemu-x86_64-static",
-    "x86_64-binfmt-p",
-)
+_QEMU_USER_MAP_MARKERS: Final[Mapping[str, tuple[str, ...]]] = {
+    "x86_64": (
+        "qemu-x86_64",
+        "qemu-x86_64-static",
+        "x86_64-binfmt-p",
+    ),
+    "aarch64": (
+        "qemu-aarch64",
+        "qemu-aarch64-static",
+        "aarch64-binfmt-p",
+    ),
+}
 _FORBIDDEN_EXECUTION_ROOTS = frozenset(
     {Path("/"), Path("/home"), Path("/root"), Path("/tmp"), Path("/var")}
 )
@@ -105,6 +143,31 @@ _FORBIDDEN_READ_ROOTS = frozenset(
         Path("/var"),
     }
 )
+
+
+def local_executor_v2_cpu_limit_seconds(wall_timeout_seconds: int | float) -> int:
+    """Return the exact hard CPU limit installed for one wall deadline.
+
+    The two-second separation lets qualification distinguish a CPU-limit
+    signal from the parent executor's independent wall-time termination.  The
+    one-second floor keeps every accepted positive wall timeout representable
+    by ``RLIMIT_CPU``.
+    """
+
+    if (
+        isinstance(wall_timeout_seconds, bool)
+        or not isinstance(wall_timeout_seconds, (int, float))
+        or (
+            type(wall_timeout_seconds) is float
+            and not math.isfinite(wall_timeout_seconds)
+        )
+        or wall_timeout_seconds <= 0
+    ):
+        raise SchemaError("wall timeout must be a positive finite number")
+    return max(
+        1,
+        math.ceil(wall_timeout_seconds) - LINUX_V2_CPU_WALL_MARGIN_SECONDS,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,11 +229,20 @@ class LocalExecutorV2Policy:
 
 @dataclass(frozen=True, slots=True)
 class ExecutableBindingV2:
-    """One alias bound to exact x86_64 ELF bytes and runtime roots."""
+    """One alias bound to exact native ELF bytes and runtime paths.
+
+    Every ``runtime_read_paths`` entry names one exact regular dependency.
+    Directories and devices are rejected: an authority-bearing runtime cannot
+    silently acquire bytes outside its retained critical-file manifest.
+    ``runtime_execute_paths`` is narrower still: it must be exactly the
+    selected ELF file's resolved ``PT_INTERP`` loader, or empty for a static
+    executable.
+    """
 
     path: Path
     digest: str
     runtime_read_paths: tuple[Path, ...] = ()
+    runtime_execute_paths: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.path) is not type(Path()) or not self.path.is_absolute():
@@ -178,9 +250,39 @@ class ExecutableBindingV2:
         validate_digest(self.digest)
         if type(self.runtime_read_paths) is not tuple:
             raise SchemaError("runtime_read_paths must be a tuple")
-        for path in self.runtime_read_paths:
+        if type(self.runtime_execute_paths) is not tuple:
+            raise SchemaError("runtime_execute_paths must be a tuple")
+        for path in (*self.runtime_read_paths, *self.runtime_execute_paths):
             if type(path) is not type(Path()) or not path.is_absolute():
-                raise SchemaError("runtime read path must be an exact absolute Path")
+                raise SchemaError("runtime path must be an exact absolute Path")
+        for label, paths in (
+            ("runtime_read_paths", self.runtime_read_paths),
+            ("runtime_execute_paths", self.runtime_execute_paths),
+        ):
+            canonical = tuple(sorted(set(paths), key=lambda item: item.as_posix()))
+            if paths != canonical:
+                raise SchemaError(f"{label} must be path-sorted and unique")
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutorCriticalFileV2:
+    """One exact regular file that may affect a selected executor run."""
+
+    path: Path
+    digest: str
+    executable: bool
+    execute_permitted: bool
+
+    def __post_init__(self) -> None:
+        if type(self.path) is not type(Path()) or not self.path.is_absolute():
+            raise SchemaError("critical executor file path must be absolute")
+        validate_digest(self.digest)
+        if type(self.executable) is not bool:
+            raise SchemaError("critical executor executable flag must be exact")
+        if type(self.execute_permitted) is not bool:
+            raise SchemaError("critical executor execute-permitted flag must be exact")
+        if self.execute_permitted and not self.executable:
+            raise SchemaError("execute permission requires executable file mode")
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +295,8 @@ class LocalExecutorV2CapabilityReport:
     acquiring file capabilities after launch.  The qemu-user field is a
     bounded negative heuristic, not proof of native hardware or host identity.
     """
+
+    required_machine: ClassVar[str] = "x86_64"
 
     machine: str
     kernel_release: str
@@ -207,8 +311,8 @@ class LocalExecutorV2CapabilityReport:
     @property
     def enforceable(self) -> bool:
         return (
-            self.machine == "x86_64"
-            and self.landlock_abi >= 6
+            self.machine == self.required_machine
+            and self.landlock_abi >= LANDLOCK_V2_MINIMUM_ABI
             and self.libseccomp_argument_filtering
             and self.seccomp_filter_probe_passed
             and self.descriptor_execve
@@ -219,11 +323,20 @@ class LocalExecutorV2CapabilityReport:
 
 
 @dataclass(frozen=True, slots=True)
+class LocalExecutorV2Arm64CapabilityReport(LocalExecutorV2CapabilityReport):
+    """Host facts for the distinct native Linux ARM64 V2 boundary."""
+
+    required_machine: ClassVar[str] = "aarch64"
+
+
+@dataclass(frozen=True, slots=True)
 class _PathIdentity:
     path: Path
     device: int
     inode: int
     mode: int
+    uid: int
+    gid: int
 
     def identity_object(self) -> dict[str, object]:
         return {
@@ -231,6 +344,8 @@ class _PathIdentity:
             "device": self.device,
             "inode": self.inode,
             "mode": self.mode,
+            "uid": self.uid,
+            "gid": self.gid,
         }
 
 
@@ -242,6 +357,11 @@ class _FileIdentity:
     inode: int
     mode: int
     size: int
+    uid: int
+    gid: int
+    nlink: int
+    mtime_ns: int
+    ctime_ns: int
 
     def identity_object(self) -> dict[str, object]:
         return {
@@ -251,6 +371,11 @@ class _FileIdentity:
             "inode": self.inode,
             "mode": self.mode,
             "size": self.size,
+            "uid": self.uid,
+            "gid": self.gid,
+            "nlink": self.nlink,
+            "mtime_ns": self.mtime_ns,
+            "ctime_ns": self.ctime_ns,
         }
 
 
@@ -277,7 +402,17 @@ def _stream_file_identity(path: Path, *, label: str) -> _FileIdentity:
                 raise IsolationError(f"{label} exceeds its identity byte cap")
             digest.update(chunk)
         after = os.fstat(descriptor)
-        stable = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+        stable = (
+            "st_dev",
+            "st_ino",
+            "st_mode",
+            "st_uid",
+            "st_gid",
+            "st_nlink",
+            "st_size",
+            "st_mtime_ns",
+            "st_ctime_ns",
+        )
         if any(getattr(before, item) != getattr(after, item) for item in stable):
             raise IsolationError(f"{label} changed while being hashed")
         return _FileIdentity(
@@ -287,12 +422,23 @@ def _stream_file_identity(path: Path, *, label: str) -> _FileIdentity:
             inode=after.st_ino,
             mode=after.st_mode,
             size=after.st_size,
+            uid=after.st_uid,
+            gid=after.st_gid,
+            nlink=after.st_nlink,
+            mtime_ns=after.st_mtime_ns,
+            ctime_ns=after.st_ctime_ns,
         )
     finally:
         os.close(descriptor)
 
 
-def _require_native_x86_64_elf(identity: _FileIdentity, *, label: str) -> None:
+def _require_native_elf(
+    identity: _FileIdentity,
+    *,
+    label: str,
+    elf_machine: int,
+    machine_label: str,
+) -> None:
     if identity.mode & 0o111 == 0:
         raise IsolationError(f"{label} is not executable")
     try:
@@ -305,9 +451,132 @@ def _require_native_x86_64_elf(identity: _FileIdentity, *, label: str) -> None:
         or header[:4] != b"\x7fELF"
         or header[4] != 2
         or header[5] != 1
-        or int.from_bytes(header[18:20], "little") != 62
+        or int.from_bytes(header[18:20], "little") != elf_machine
     ):
-        raise IsolationError(f"{label} must be a native little-endian x86_64 ELF file")
+        raise IsolationError(
+            f"{label} must be a native little-endian {machine_label} ELF file"
+        )
+
+
+def _require_native_x86_64_elf(identity: _FileIdentity, *, label: str) -> None:
+    _require_native_elf(
+        identity,
+        label=label,
+        elf_machine=62,
+        machine_label="x86_64",
+    )
+
+
+def _require_native_aarch64_elf(identity: _FileIdentity, *, label: str) -> None:
+    _require_native_elf(
+        identity,
+        label=label,
+        elf_machine=183,
+        machine_label="aarch64",
+    )
+
+
+def _elf_interpreter_path(identity: _FileIdentity, *, label: str) -> Path | None:
+    """Return one exact ELF64 ``PT_INTERP`` target, if present.
+
+    The executor already requires native 64-bit little-endian ELF.  Parsing
+    the bounded program-header table here lets the launcher grant execute
+    access to the dynamic loader's exact inode without granting it to a whole
+    runtime directory.  The kernel still resolves the embedded path at exec;
+    a path swap to another inode is consequently denied by Landlock.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(identity.path, flags)
+    except OSError as exc:
+        raise IsolationError(f"{label} cannot be opened for ELF inspection") from exc
+    try:
+        before = os.fstat(descriptor)
+        if (
+            before.st_dev != identity.device
+            or before.st_ino != identity.inode
+            or before.st_mode != identity.mode
+            or before.st_size != identity.size
+        ):
+            raise IsolationError(f"{label} changed before ELF inspection")
+        header = os.pread(descriptor, 64, 0)
+        if (
+            len(header) != 64
+            or header[:4] != b"\x7fELF"
+            or header[4] != 2
+            or header[5] != 1
+        ):
+            raise IsolationError(f"{label} is not a supported ELF64 executable")
+        program_offset = int.from_bytes(header[32:40], "little")
+        program_entry_size = int.from_bytes(header[54:56], "little")
+        program_count = int.from_bytes(header[56:58], "little")
+        if program_count == 0:
+            return None
+        if (
+            program_entry_size < 56
+            or program_count > 1024
+            or program_offset > before.st_size
+            or program_entry_size * program_count > before.st_size - program_offset
+        ):
+            raise IsolationError(f"{label} has an invalid ELF program-header table")
+        interpreters: list[Path] = []
+        for index in range(program_count):
+            offset = program_offset + index * program_entry_size
+            program = os.pread(descriptor, 56, offset)
+            if len(program) != 56:
+                raise IsolationError(f"{label} ELF program header was truncated")
+            if int.from_bytes(program[0:4], "little") != 3:  # PT_INTERP
+                continue
+            payload_offset = int.from_bytes(program[8:16], "little")
+            payload_size = int.from_bytes(program[32:40], "little")
+            if (
+                payload_size < 2
+                or payload_size > 4096
+                or payload_offset > before.st_size
+                or payload_size > before.st_size - payload_offset
+            ):
+                raise IsolationError(f"{label} has an invalid ELF interpreter entry")
+            payload = os.pread(descriptor, payload_size, payload_offset)
+            if (
+                len(payload) != payload_size
+                or not payload.endswith(b"\x00")
+                or b"\x00" in payload[:-1]
+            ):
+                raise IsolationError(f"{label} has a malformed ELF interpreter path")
+            try:
+                raw_path = os.fsdecode(payload[:-1])
+            except UnicodeError as exc:
+                raise IsolationError(
+                    f"{label} ELF interpreter path is not decodable"
+                ) from exc
+            candidate = Path(raw_path)
+            if not candidate.is_absolute():
+                raise IsolationError(f"{label} ELF interpreter path is not absolute")
+            try:
+                resolved = candidate.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise IsolationError(f"{label} ELF interpreter is unavailable") from exc
+            interpreters.append(resolved)
+        after = os.fstat(descriptor)
+        stable = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+        if any(getattr(before, field) != getattr(after, field) for field in stable):
+            raise IsolationError(f"{label} changed during ELF inspection")
+        if len(interpreters) > 1:
+            raise IsolationError(f"{label} declares multiple ELF interpreters")
+        return None if not interpreters else interpreters[0]
+    finally:
+        os.close(descriptor)
+
+
+def native_elf_interpreter_v2(path: Path) -> Path | None:
+    """Resolve the exact dynamic loader required by one supported ELF file."""
+
+    if type(path) is not type(Path()) or not path.is_absolute():
+        raise SchemaError("ELF interpreter lookup requires an exact absolute Path")
+    identity = _stream_file_identity(path, label="ELF interpreter source")
+    return _elf_interpreter_path(identity, label="ELF interpreter source")
 
 
 def _path_identity(path: Path, *, label: str, directory: bool | None = None) -> _PathIdentity:
@@ -324,7 +593,28 @@ def _path_identity(path: Path, *, label: str, directory: bool | None = None) -> 
         raise IsolationError(f"{label} must be a directory")
     if directory is False and not stat.S_ISREG(metadata.st_mode):
         raise IsolationError(f"{label} must be a regular file")
-    return _PathIdentity(resolved, metadata.st_dev, metadata.st_ino, metadata.st_mode)
+    return _PathIdentity(
+        resolved,
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+    )
+
+
+def _configured_read_file_identity(path: Path, *, label: str) -> _FileIdentity:
+    """Capture one exact regular read grant and reject path substitutions."""
+
+    path_identity = _path_identity(path, label=label, directory=False)
+    file_identity = _stream_file_identity(path_identity.path, label=label)
+    if (
+        file_identity.device != path_identity.device
+        or file_identity.inode != path_identity.inode
+        or file_identity.mode != path_identity.mode
+    ):
+        raise IsolationError(f"{label} changed while its identity was captured")
+    return file_identity
 
 
 def _recheck_path_identity(identity: _PathIdentity, *, label: str) -> None:
@@ -337,8 +627,11 @@ def _recheck_path_identity(identity: _PathIdentity, *, label: str) -> None:
         raise IsolationError(f"{label} identity drifted")
 
 
-def _landlock_abi() -> int:
-    if not sys.platform.startswith("linux") or os.uname().machine != "x86_64":
+def _landlock_abi(required_machine: str = "x86_64") -> int:
+    if (
+        not sys.platform.startswith("linux")
+        or os.uname().machine != required_machine
+    ):
         return 0
     libc = ctypes.CDLL(None, use_errno=True)
     result = int(
@@ -357,20 +650,30 @@ def _landlock_abi() -> int:
     raise IsolationError(f"cannot query Landlock ABI: {os.strerror(error)}")
 
 
-def _libseccomp_argument_filtering() -> bool:
-    if not sys.platform.startswith("linux"):
+def _libseccomp_argument_filtering(required_machine: str = "x86_64") -> bool:
+    if (
+        not sys.platform.startswith("linux")
+        or os.uname().machine != required_machine
+    ):
         return False
     try:
         library = ctypes.CDLL("libseccomp.so.2", use_errno=True)
         getattr(library, "seccomp_rule_add_array")
-        getattr(library, "seccomp_arch_resolve_name")
-        getattr(library, "seccomp_arch_add")
+        if required_machine == "x86_64":
+            getattr(library, "seccomp_arch_resolve_name")
+            getattr(library, "seccomp_arch_add")
         resolver = library.seccomp_syscall_resolve_name
         resolver.argtypes = [ctypes.c_char_p]
         resolver.restype = ctypes.c_int
     except (OSError, AttributeError):
         return False
-    required = (*_worker_denied_syscalls(), "clone", "clone3", "fcntl", "prctl")
+    required = (
+        *_worker_denied_syscalls(required_machine),
+        "clone",
+        "clone3",
+        "fcntl",
+        "prctl",
+    )
     return all(resolver(name.encode("ascii")) >= 0 for name in required)
 
 
@@ -412,12 +715,17 @@ def _bounded_proc_text(path: Path) -> str | None:
 
 def _known_qemu_user_indicators_absent(
     *,
+    required_machine: str = "x86_64",
     proc_root: Path = Path("/proc"),
     environment: Mapping[str, str] | None = None,
 ) -> bool:
     """Reject known qemu-user shapes without claiming host attestation."""
 
-    if not sys.platform.startswith("linux") or os.uname().machine != "x86_64":
+    if (
+        not sys.platform.startswith("linux")
+        or os.uname().machine != required_machine
+        or required_machine not in _QEMU_USER_MAP_MARKERS
+    ):
         return False
     selected_environment = os.environ if environment is None else environment
     if any(selected_environment.get(name) for name in _QEMU_USER_ENVIRONMENT_KEYS):
@@ -427,7 +735,10 @@ def _known_qemu_user_indicators_absent(
     if maps is None or cpuinfo is None:
         return False
     lowered_maps = maps.lower()
-    if any(marker in lowered_maps for marker in _QEMU_USER_MAP_MARKERS):
+    if any(
+        marker in lowered_maps
+        for marker in _QEMU_USER_MAP_MARKERS[required_machine]
+    ):
         return False
     lowered_cpuinfo = cpuinfo.lower()
     x86_cpu_shape = "vendor_id" in lowered_cpuinfo and "flags" in lowered_cpuinfo
@@ -436,14 +747,76 @@ def _known_qemu_user_indicators_absent(
         or "aarch64" in lowered_cpuinfo
         or "features\t" in lowered_cpuinfo
     )
-    return x86_cpu_shape and not arm_cpu_shape
+    if required_machine == "x86_64":
+        return x86_cpu_shape and not arm_cpu_shape
+    return (
+        "processor" in lowered_cpuinfo
+        and "features" in lowered_cpuinfo
+        and arm_cpu_shape
+        and not x86_cpu_shape
+    )
 
 
-@lru_cache(maxsize=1)
-def _seccomp_filter_probe() -> bool:
-    if not sys.platform.startswith("linux") or os.uname().machine != "x86_64":
+def _reserve_descriptor_closure_sentinel(minimum_descriptor: int) -> int:
+    """Return one harmless FIFO descriptor at or above ``minimum_descriptor``.
+
+    ``F_DUPFD_CLOEXEC`` chooses an unused descriptor without replacing an
+    ambient coordinator descriptor.  The caller passes the returned descriptor
+    explicitly to the launcher, which binds its exact number into the canonical
+    launch configuration and later closes its parent copy after ``Popen``.
+    """
+
+    if type(minimum_descriptor) is not int or minimum_descriptor < 3:
+        raise IsolationError("descriptor-closure sentinel minimum is invalid")
+    if not hasattr(os, "pipe2") or not hasattr(fcntl, "F_DUPFD_CLOEXEC"):
+        raise IsolationError(
+            "atomic descriptor-closure sentinel allocation is unavailable"
+        )
+
+    read_descriptor = write_descriptor = -1
+    sentinel_descriptor = -1
+    try:
+        read_descriptor, write_descriptor = os.pipe2(os.O_CLOEXEC)
+        sentinel_descriptor = int(
+            fcntl.fcntl(
+                read_descriptor,
+                fcntl.F_DUPFD_CLOEXEC,
+                minimum_descriptor,
+            )
+        )
+        if sentinel_descriptor < minimum_descriptor:
+            os.close(sentinel_descriptor)
+            sentinel_descriptor = -1
+            raise IsolationError(
+                "descriptor-closure sentinel was allocated below its minimum"
+            )
+        return sentinel_descriptor
+    except (OSError, OverflowError, ValueError) as exc:
+        if sentinel_descriptor >= 0:
+            try:
+                os.close(sentinel_descriptor)
+            except OSError:
+                pass
+        raise IsolationError(
+            "cannot allocate descriptor-closure sentinel without replacement"
+        ) from exc
+    finally:
+        for descriptor in (read_descriptor, write_descriptor):
+            if descriptor >= 0:
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+
+
+@lru_cache(maxsize=2)
+def _seccomp_filter_probe(required_machine: str = "x86_64") -> bool:
+    if (
+        not sys.platform.startswith("linux")
+        or os.uname().machine != required_machine
+    ):
         return False
-    if not _libseccomp_argument_filtering():
+    if not _libseccomp_argument_filtering(required_machine):
         return False
     try:
         result = subprocess.run(
@@ -476,19 +849,26 @@ def _seccomp_filter_probe() -> bool:
 
 
 class LocalExecutorV2:
-    """Independent experimental successor to the locked ``LocalExecutor``."""
+    """Native x86_64 experimental successor to the locked ``LocalExecutor``."""
 
     interface_version = "core.executor/2"
     isolation_backend = "linux-landlock6-seccomp-rlimit/2"
+    landlock_minimum_abi = LANDLOCK_V2_MINIMUM_ABI
+    landlock_handled_access_fs = LANDLOCK_V2_HANDLED_ACCESS_FS
+    landlock_handled_access_net = LANDLOCK_V2_HANDLED_ACCESS_NET
+    landlock_scoped = LANDLOCK_V2_SCOPED
     memory_semantics = "rlimit-as-virtual-address-space/1"
+    descriptor_closure = LINUX_V2_DESCRIPTOR_CLOSURE
+    native_machine = "x86_64"
+    implementation_profile = "proofgraph.linux-executor-v2-implementation/1"
+    configuration_profile = "proofgraph.linux-executor-v2-configuration/2"
+    capability_report_type = LocalExecutorV2CapabilityReport
     authority_eligible = False
     qualification_gaps = (
         "rlimit-as-is-virtual-address-space-not-rss-or-cgroup-job-memory",
         "no-pid-ipc-user-or-network-namespace-boundary",
         "no-hardware-or-emulation-attestation",
         "python-stdlib-and-dynamic-library-closures-are-not-byte-pinned",
-        "configured-directory-contents-are-not-recursively-identity-bound",
-        "post-launch-exec-within-general-landlock-rules-is-not-byte-bound",
         "request-read-paths-require-a-trusted-caller-and-staging-policy",
         "aggregate-output-cap-is-post-execution-acceptance-not-a-disk-quota",
         "no-job-scoped-aggregate-thread-task-limit",
@@ -496,7 +876,7 @@ class LocalExecutorV2:
         "read-tree-scan-requires-immutable-staging-to-close-toctou",
         "same-inode-executable-mutation-requires-immutable-staging",
         "no-immutable-host-kernel-boot-or-toolchain-attestation",
-        "not-integrated-with-certification-or-distributed-authority",
+        "low-level-executor-alone-has-no-certification-or-authority",
     )
 
     def __init__(
@@ -510,19 +890,34 @@ class LocalExecutorV2:
         self.policy = LocalExecutorV2Policy() if policy is None else policy
         if type(self.policy) is not LocalExecutorV2Policy:
             raise SchemaError("policy must be an exact LocalExecutorV2Policy")
-        if type(system_read_paths) is not tuple or not system_read_paths:
-            raise SchemaError("system_read_paths must be a non-empty tuple")
+        if type(system_read_paths) is not tuple:
+            raise SchemaError("system_read_paths must be a tuple")
+        if any(
+            type(path) is not type(Path()) or not path.is_absolute()
+            for path in system_read_paths
+        ):
+            raise SchemaError("system_read_paths must contain exact absolute Paths")
+        for path in system_read_paths:
+            if path in _FORBIDDEN_READ_ROOTS:
+                raise IsolationError(f"refusing broad system read root: {path}")
         if type(execution_roots) is not tuple or not execution_roots:
             raise SchemaError("execution_roots must be a non-empty tuple")
         if not isinstance(executable_bindings, Mapping) or not executable_bindings:
             raise SchemaError("executable_bindings must be a non-empty mapping")
-        if len(system_read_paths) > 256 or len(execution_roots) > 64:
+        if (
+            len(system_read_paths) > _MAX_CONFIGURED_LANDLOCK_RULES
+            or len(execution_roots) > 64
+        ):
             raise SchemaError("configured path collections exceed their count caps")
         if len(executable_bindings) > 256:
             raise SchemaError("executable bindings exceed their count cap")
 
+        if system_read_paths != tuple(
+            sorted(set(system_read_paths), key=lambda item: item.as_posix())
+        ):
+            raise SchemaError("system_read_paths must be path-sorted and unique")
         self._system_read_paths = tuple(
-            _path_identity(path, label="system read path")
+            _configured_read_file_identity(path, label="system read file")
             for path in system_read_paths
         )
         self._execution_roots = tuple(
@@ -538,8 +933,6 @@ class LocalExecutorV2:
                     "execution root must be current-user-owned and not shared-writable"
                 )
         for identity in self._system_read_paths:
-            if identity.path in _FORBIDDEN_READ_ROOTS:
-                raise IsolationError(f"refusing broad system read root: {identity.path}")
             if any(
                 identity.path == execution.path
                 or identity.path in execution.path.parents
@@ -548,23 +941,67 @@ class LocalExecutorV2:
             ):
                 raise IsolationError("system read path overlaps an execution root")
 
-        bindings: dict[str, tuple[ExecutableBindingV2, _FileIdentity, tuple[_PathIdentity, ...]]] = {}
+        bindings: dict[
+            str,
+            tuple[
+                ExecutableBindingV2,
+                _FileIdentity,
+                tuple[_FileIdentity, ...],
+                tuple[_FileIdentity, ...],
+            ],
+        ] = {}
         for alias, binding in executable_bindings.items():
             if type(alias) is not str or _SAFE_ALIAS.fullmatch(alias) is None or "/" in alias:
                 raise SchemaError(f"unsafe executable alias: {alias!r}")
             if type(binding) is not ExecutableBindingV2:
                 raise SchemaError("executable binding must have the exact V2 type")
-            if len(binding.runtime_read_paths) > 256:
-                raise SchemaError("runtime read paths exceed their count cap")
+            if (
+                len(binding.runtime_read_paths) > _MAX_CONFIGURED_LANDLOCK_RULES
+                or len(binding.runtime_execute_paths) > 8
+            ):
+                raise SchemaError("runtime paths exceed their count cap")
             identity = _stream_file_identity(binding.path, label=f"executable {alias!r}")
             if identity.digest != binding.digest:
                 raise IsolationError(f"executable {alias!r} differs from its digest binding")
-            _require_native_x86_64_elf(identity, label=f"executable {alias!r}")
+            self._require_native_executable(identity, label=f"executable {alias!r}")
             runtime_paths = tuple(
-                _path_identity(path, label=f"runtime path for {alias!r}")
+                _configured_read_file_identity(
+                    path,
+                    label=f"runtime read file for {alias!r}",
+                )
                 for path in binding.runtime_read_paths
             )
-            for runtime in runtime_paths:
+            runtime_executables = tuple(
+                _stream_file_identity(
+                    path,
+                    label=f"runtime executable for {alias!r}",
+                )
+                for path in binding.runtime_execute_paths
+            )
+            expected_interpreter = _elf_interpreter_path(
+                identity,
+                label=f"executable {alias!r}",
+            )
+            expected_execute_paths = (
+                () if expected_interpreter is None else (expected_interpreter,)
+            )
+            observed_execute_paths = tuple(
+                item.path for item in runtime_executables
+            )
+            if observed_execute_paths != expected_execute_paths:
+                raise IsolationError(
+                    f"runtime execute paths for {alias!r} must name exactly its "
+                    "resolved ELF interpreter"
+                )
+            for runtime_executable in runtime_executables:
+                self._require_native_executable(
+                    runtime_executable,
+                    label=f"runtime executable for {alias!r}",
+                )
+            for runtime in (
+                *runtime_paths,
+                *runtime_executables,
+            ):
                 if runtime.path in _FORBIDDEN_READ_ROOTS:
                     raise IsolationError(
                         f"refusing broad runtime read root: {runtime.path}"
@@ -576,14 +1013,50 @@ class LocalExecutorV2:
                     for execution in self._execution_roots
                 ):
                     raise IsolationError("runtime read path overlaps an execution root")
-            bindings[alias] = (binding, identity, runtime_paths)
+            executable_paths = {
+                identity.path,
+                *(item.path for item in runtime_executables),
+            }
+            readable_paths = {
+                *(item.path for item in self._system_read_paths),
+                *(item.path for item in runtime_paths),
+            }
+            if executable_paths & readable_paths:
+                raise IsolationError(
+                    "read-only and executable runtime path classes must be disjoint"
+                )
+            bindings[alias] = (
+                binding,
+                identity,
+                runtime_paths,
+                runtime_executables,
+            )
+        configured_rule_paths = {
+            identity.path for identity in self._system_read_paths
+        }
+        for _binding, _identity, runtime_paths, runtime_executables in bindings.values():
+            configured_rule_paths.update(item.path for item in runtime_paths)
+            configured_rule_paths.update(item.path for item in runtime_executables)
+        if len(configured_rule_paths) > _MAX_CONFIGURED_LANDLOCK_RULES:
+            raise SchemaError("configured Landlock paths exceed their aggregate cap")
         self._bindings = bindings
 
         self._worker_identity = _stream_file_identity(_WORKER, label="V2 worker")
         self._python_identity = _stream_file_identity(
             Path(sys.executable).resolve(strict=True), label="launcher Python"
         )
+        for alias in self._bindings:
+            if len(self.critical_file_inventory(alias)) > _MAX_CONFIGURED_LANDLOCK_RULES:
+                raise SchemaError(
+                    "executor critical-file inventory exceeds the manifest cap"
+                )
         self._configuration_digest = self._compute_configuration_digest()
+
+    @classmethod
+    def _require_native_executable(
+        cls, identity: _FileIdentity, *, label: str
+    ) -> None:
+        _require_native_x86_64_elf(identity, label=label)
 
     @classmethod
     def implementation_digest(cls) -> str:
@@ -608,10 +1081,11 @@ class LocalExecutorV2:
             canonical_json_bytes(
                 {
                     "schema_version": 1,
-                    "profile": "proofgraph.linux-executor-v2-implementation/1",
+                    "profile": cls.implementation_profile,
                     "interface_version": cls.interface_version,
                     "isolation_backend": cls.isolation_backend,
                     "memory_semantics": cls.memory_semantics,
+                    "descriptor_closure": cls.descriptor_closure,
                     "source_digests": source_digests,
                 }
             )
@@ -627,15 +1101,19 @@ class LocalExecutorV2:
             machine = os.uname().machine
             release = os.uname().release
         stable_identity, capability_sets_empty = _unprivileged_process_state()
-        return LocalExecutorV2CapabilityReport(
+        return cls.capability_report_type(
             machine=machine,
             kernel_release=release,
-            landlock_abi=_landlock_abi(),
-            libseccomp_argument_filtering=_libseccomp_argument_filtering(),
-            seccomp_filter_probe_passed=_seccomp_filter_probe(),
+            landlock_abi=_landlock_abi(cls.native_machine),
+            libseccomp_argument_filtering=_libseccomp_argument_filtering(
+                cls.native_machine
+            ),
+            seccomp_filter_probe_passed=_seccomp_filter_probe(cls.native_machine),
             descriptor_execve=os.execve in os.supports_fd,
             known_qemu_user_indicators_absent=(
-                _known_qemu_user_indicators_absent()
+                _known_qemu_user_indicators_absent(
+                    required_machine=cls.native_machine
+                )
             ),
             stable_unprivileged_identity=stable_identity,
             capability_sets_empty=capability_sets_empty,
@@ -645,54 +1123,180 @@ class LocalExecutorV2:
     def configuration_digest(self) -> str:
         return self._configuration_digest
 
-    def _compute_configuration_digest(self) -> str:
+    @property
+    def execution_roots(self) -> tuple[Path, ...]:
+        """Return the exact constructor-bound coordinator staging roots."""
+
+        return tuple(identity.path for identity in self._execution_roots)
+
+    def executable_binding(self, alias: str) -> ExecutableBindingV2:
+        """Return the immutable public command binding for ``alias``."""
+
+        if type(alias) is not str or alias not in self._bindings:
+            raise IsolationError("executable alias is not configured")
+        return self._bindings[alias][0]
+
+    def critical_file_inventory(self, alias: str) -> tuple[ExecutorCriticalFileV2, ...]:
+        """Return the exact regular-file closure exposed to one command.
+
+        The coordinator uses this public, immutable view to require manifest
+        coverage instead of depending on the executor's private tuple layout.
+        Directory metadata and request-owned staged input are intentionally not
+        part of this inventory.
+        """
+
+        if type(alias) is not str or alias not in self._bindings:
+            raise IsolationError("critical-file inventory alias is not configured")
+        (
+            _binding,
+            command,
+            runtime_reads,
+            runtime_executables,
+        ) = self._bindings[alias]
+        sources = (
+            *((identity, False) for identity in self._system_read_paths),
+            *((identity, False) for identity in runtime_reads),
+            (self._worker_identity, False),
+            (self._python_identity, True),
+            (command, True),
+            *((identity, True) for identity in runtime_executables),
+        )
+        by_path: dict[Path, ExecutorCriticalFileV2] = {}
+        for identity, execute_permitted in sources:
+            candidate = ExecutorCriticalFileV2(
+                path=identity.path,
+                digest=identity.digest,
+                executable=bool(identity.mode & 0o111),
+                execute_permitted=execute_permitted,
+            )
+            previous = by_path.get(candidate.path)
+            if previous is None:
+                by_path[candidate.path] = candidate
+                continue
+            if (
+                previous.digest != candidate.digest
+                or previous.executable != candidate.executable
+            ):
+                raise IsolationError("critical executor file identities conflict")
+            if candidate.execute_permitted and not previous.execute_permitted:
+                by_path[candidate.path] = ExecutorCriticalFileV2(
+                    path=previous.path,
+                    digest=previous.digest,
+                    executable=previous.executable,
+                    execute_permitted=True,
+                )
+        return tuple(
+            by_path[path]
+            for path in sorted(by_path, key=lambda item: item.as_posix())
+        )
+
+    def _configuration_identity_object(self) -> dict[str, object]:
+        """Return the complete deployment-specific constructor identity.
+
+        The object is internal while the executor is being constructed.  The
+        public ``configuration_bytes`` view below rechecks all bound paths
+        before exposing its canonical immutable representation to candidate
+        review/persistence code.
+        """
+
         bindings = {
             alias: {
                 "declared_digest": binding.digest,
                 "executable": identity.identity_object(),
                 "runtime_read_paths": [path.identity_object() for path in runtime],
+                "runtime_execute_paths": [
+                    path.identity_object() for path in runtime_executables
+                ],
             }
-            for alias, (binding, identity, runtime) in sorted(self._bindings.items())
+            for alias, (
+                binding,
+                identity,
+                runtime,
+                runtime_executables,
+            ) in sorted(self._bindings.items())
         }
-        return sha256_digest(
-            canonical_json_bytes(
-                {
-                    "schema_version": 1,
-                    "profile": "proofgraph.linux-executor-v2-configuration/1",
-                    "implementation_digest": self.implementation_digest(),
-                    "interface_version": self.interface_version,
-                    "isolation_backend": self.isolation_backend,
-                    "memory_semantics": self.memory_semantics,
-                    "policy": self.policy.as_identity_object(),
-                    "policy_digest": self.policy.digest,
-                    "launcher_python": self._python_identity.identity_object(),
-                    "worker": self._worker_identity.identity_object(),
-                    "system_read_paths": [
-                        path.identity_object() for path in self._system_read_paths
-                    ],
-                    "execution_roots": [
-                        path.identity_object() for path in self._execution_roots
-                    ],
-                    "executable_bindings": bindings,
-                }
-            )
-        )
+        return {
+            "schema_version": 1,
+            "profile": self.configuration_profile,
+            "architecture": self.native_machine,
+            "implementation_digest": self.implementation_digest(),
+            "interface_version": self.interface_version,
+            "isolation_backend": self.isolation_backend,
+            "memory_semantics": self.memory_semantics,
+            "policy": self.policy.as_identity_object(),
+            "policy_digest": self.policy.digest,
+            "launcher_python": self._python_identity.identity_object(),
+            "worker": self._worker_identity.identity_object(),
+            "system_read_paths": [
+                path.identity_object() for path in self._system_read_paths
+            ],
+            "execution_roots": [
+                path.identity_object() for path in self._execution_roots
+            ],
+            "executable_bindings": bindings,
+        }
+
+    def _compute_configuration_digest(self) -> str:
+        return sha256_digest(canonical_json_bytes(self._configuration_identity_object()))
+
+    @property
+    def configuration_bytes(self) -> bytes:
+        """Return an exact reviewable/reconstructible configuration snapshot.
+
+        This is authority-inert data.  Every bound file/directory is rechecked
+        before serialization, and the returned bytes must hash to the same
+        constructor-time ``configuration_digest`` used by execution receipts.
+        """
+
+        self._require_sealed_configuration()
+        payload = canonical_json_bytes(self._configuration_identity_object())
+        if sha256_digest(payload) != self._configuration_digest:
+            raise IsolationError("V2 executor configuration bytes drifted")
+        return payload
 
     def _require_sealed_configuration(self) -> None:
-        for identity in (*self._system_read_paths, *self._execution_roots):
-            _recheck_path_identity(identity, label="configured V2 path")
+        for identity in self._system_read_paths:
+            observed_read = _configured_read_file_identity(
+                identity.path,
+                label="configured V2 read file",
+            )
+            if observed_read != identity:
+                raise IsolationError("configured V2 read file identity drifted")
+        for identity in self._execution_roots:
+            _recheck_path_identity(identity, label="configured V2 execution root")
         observed_worker = _stream_file_identity(_WORKER, label="V2 worker")
         observed_python = _stream_file_identity(
             self._python_identity.path, label="launcher Python"
         )
         if observed_worker != self._worker_identity or observed_python != self._python_identity:
             raise IsolationError("V2 launcher implementation identity drifted")
-        for alias, (binding, expected, runtime_paths) in self._bindings.items():
+        for alias, (
+            binding,
+            expected,
+            runtime_paths,
+            runtime_executables,
+        ) in self._bindings.items():
             observed = _stream_file_identity(binding.path, label=f"executable {alias!r}")
             if observed != expected or observed.digest != binding.digest:
                 raise IsolationError(f"executable {alias!r} identity drifted")
             for runtime in runtime_paths:
-                _recheck_path_identity(runtime, label=f"runtime path for {alias!r}")
+                observed_runtime_read = _configured_read_file_identity(
+                    runtime.path,
+                    label=f"runtime read file for {alias!r}",
+                )
+                if observed_runtime_read != runtime:
+                    raise IsolationError(
+                        f"runtime read file for {alias!r} identity drifted"
+                    )
+            for runtime_executable in runtime_executables:
+                observed_runtime = _stream_file_identity(
+                    runtime_executable.path,
+                    label=f"runtime executable for {alias!r}",
+                )
+                if observed_runtime != runtime_executable:
+                    raise IsolationError(
+                        f"runtime executable for {alias!r} identity drifted"
+                    )
         if self._compute_configuration_digest() != self._configuration_digest:
             raise IsolationError("V2 executor configuration identity drifted")
 
@@ -721,7 +1325,7 @@ class LocalExecutorV2:
             self._require_sealed_configuration()
             report = self.capability_report()
             if report.enforceable:
-                _require_native_x86_64_elf(
+                self._require_native_executable(
                     self._python_identity,
                     label="launcher Python",
                 )
@@ -735,6 +1339,18 @@ class LocalExecutorV2:
     def _validate_request(self, request: ExecutionRequest) -> None:
         if type(request) is not ExecutionRequest:
             raise SchemaError("request must be an exact ExecutionRequest")
+        if (
+            type(request.attempt_id) is not str
+            or not request.attempt_id
+            or "\x00" in request.attempt_id
+        ):
+            raise SchemaError("attempt_id must be a nonempty NUL-free string")
+        try:
+            attempt_id_bytes = request.attempt_id.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise SchemaError("attempt_id contains invalid Unicode") from exc
+        if len(attempt_id_bytes) > 256:
+            raise SchemaError("attempt_id exceeds its byte cap")
         if (
             type(request.network_policy) is not str
             or request.network_policy != "disabled"
@@ -1174,17 +1790,70 @@ class LocalExecutorV2:
             raise IsolationError("V2 launcher status schema is invalid")
         return value
 
+    def _controls_installed_receipt_matches(
+        self,
+        setup_status: dict[str, object] | None,
+        *,
+        launch_configuration_digest: str,
+    ) -> bool:
+        """Match the complete launcher receipt, including fd-table closure."""
+
+        installed_status_fields = {
+            "schema_version",
+            "status",
+            "landlock_abi",
+            "landlock_handled_access_fs",
+            "landlock_handled_access_net",
+            "landlock_scoped",
+            "executor_configuration_digest",
+            "launch_configuration_digest",
+            "memory_semantics",
+            "descriptor_closure",
+        }
+        if setup_status is None or set(setup_status) != installed_status_fields:
+            return False
+        observed_abi = setup_status.get("landlock_abi")
+        integer_fields = (
+            "schema_version",
+            "landlock_abi",
+            "landlock_handled_access_fs",
+            "landlock_handled_access_net",
+            "landlock_scoped",
+        )
+        if (
+            any(type(setup_status.get(field)) is not int for field in integer_fields)
+            or type(observed_abi) is not int
+        ):
+            return False
+        return (
+            setup_status.get("schema_version") == 1
+            and setup_status.get("status") == "controls_installed"
+            and observed_abi >= LANDLOCK_V2_MINIMUM_ABI
+            and setup_status.get("landlock_handled_access_fs")
+            == LANDLOCK_V2_HANDLED_ACCESS_FS
+            and setup_status.get("landlock_handled_access_net")
+            == LANDLOCK_V2_HANDLED_ACCESS_NET
+            and setup_status.get("landlock_scoped") == LANDLOCK_V2_SCOPED
+            and setup_status.get("executor_configuration_digest")
+            == self.configuration_digest
+            and setup_status.get("launch_configuration_digest")
+            == launch_configuration_digest
+            and setup_status.get("memory_semantics") == self.memory_semantics
+            and setup_status.get("descriptor_closure") == self.descriptor_closure
+        )
+
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
         self._validate_request(request)
         self._require_sealed_configuration()
         capabilities = self.capability_report()
         if not capabilities.enforceable:
             raise IsolationError(
-                "host lacks the required Linux x86_64 execution mode, "
-                "Landlock ABI 6, libseccomp filtering, descriptor execve, "
+                f"host lacks the required Linux {self.native_machine} execution mode, "
+                f"Landlock ABI {LANDLOCK_V2_MINIMUM_ABI}, libseccomp filtering, "
+                "descriptor execve, "
                 "or stable unprivileged process state"
             )
-        _require_native_x86_64_elf(
+        self._require_native_executable(
             self._python_identity,
             label="launcher Python",
         )
@@ -1194,7 +1863,14 @@ class LocalExecutorV2:
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
             "PATH": "",
+            PROOFGRAPH_DESCRIPTOR_PROBE_FD_ENVIRONMENT_KEY: "",
             "PROOFGRAPH_OUTPUT_DIR": "",
+            # This value is executor-owned: caller environment validation
+            # rejects the reserved key, while the exact ExecutionRequest
+            # attempt identity is carried into the target process.  V2
+            # authority runtimes use a canonical 256-bit nonce here so an
+            # operational checker can authenticate its semantic envelope.
+            "PROOFGRAPH_RUN_NONCE": request.attempt_id,
             "PYTHONHASHSEED": "0",
             "TZ": "UTC",
         }
@@ -1227,25 +1903,51 @@ class LocalExecutorV2:
                 working, label="working directory", directory=True
             )
             opened.append(working_fd)
-            read_fds: list[int] = [working_fd]
+            read_tree_fds: list[int] = [working_fd]
             for raw in request.input_paths:
                 path, descriptor = self._open_rule(raw, label="input path")
                 opened.append(descriptor)
                 if output == path or output in path.parents:
                     raise IsolationError("output directory contains a read-only input")
-                read_fds.append(descriptor)
-            binding, executable_identity, runtime_paths = self._bindings[request.command[0]]
+                read_tree_fds.append(descriptor)
+            (
+                binding,
+                executable_identity,
+                runtime_paths,
+                runtime_executables,
+            ) = self._bindings[request.command[0]]
             del binding
             command_fd = self._open_executable(
                 executable_identity, label="command executable"
             )
             opened.append(command_fd)
-            read_fds.append(command_fd)
+            execute_fds: list[int] = [command_fd]
+            read_file_fds: list[int] = []
             for configured in (*self._system_read_paths, *runtime_paths):
-                _path, descriptor = self._open_rule(configured.path, label="configured read path")
-                read_fds.append(descriptor)
+                _path, descriptor = self._open_rule(
+                    configured.path,
+                    label="configured read file",
+                    directory=False,
+                )
                 opened.append(descriptor)
-            if len(read_fds) > self.policy.open_files - 12:
+                read_file_fds.append(descriptor)
+            for runtime_executable in runtime_executables:
+                descriptor = self._open_executable(
+                    runtime_executable,
+                    label="runtime executable",
+                )
+                opened.append(descriptor)
+                execute_fds.append(descriptor)
+            rule_fds = tuple(
+                dict.fromkeys(
+                    (
+                        *read_file_fds,
+                        *read_tree_fds,
+                        *execute_fds,
+                    )
+                )
+            )
+            if len(rule_fds) > _MAX_CONFIGURED_LANDLOCK_RULES:
                 raise IsolationError("descriptor-bound read rules exceed their cap")
 
             python_fd = self._open_executable(self._python_identity, label="launcher Python")
@@ -1254,14 +1956,24 @@ class LocalExecutorV2:
             opened.append(worker_fd)
             status_read, status_write = os.pipe()
             opened.extend((status_read, status_write))
+            descriptor_probe_fd = _reserve_descriptor_closure_sentinel(
+                self.policy.open_files + 1
+            )
+            opened.append(descriptor_probe_fd)
+            environment[PROOFGRAPH_DESCRIPTOR_PROBE_FD_ENVIRONMENT_KEY] = str(
+                descriptor_probe_fd
+            )
 
             command = [executable_identity.path.as_posix(), *request.command[1:]]
             config = {
                 "schema_version": 1,
                 "command": command,
                 "command_fd": command_fd,
-                "cpu_seconds": math.ceil(float(request.timeout_seconds)),
+                "cpu_seconds": local_executor_v2_cpu_limit_seconds(
+                    request.timeout_seconds  # type: ignore[arg-type]
+                ),
                 "cwd_fd": working_fd,
+                "descriptor_probe_fd": descriptor_probe_fd,
                 "environment": environment,
                 "executor_configuration_digest": self.configuration_digest,
                 "file_size_bytes": self.policy.max_output_file_bytes,
@@ -1269,7 +1981,10 @@ class LocalExecutorV2:
                 "memory_bytes": request.memory_bytes,
                 "open_files": self.policy.open_files,
                 "output_fd": output_fd,
-                "read_fds": list(dict.fromkeys(read_fds)),
+                "execute_fds": list(dict.fromkeys(execute_fds)),
+                "read_file_fds": list(dict.fromkeys(read_file_fds)),
+                "read_tree_fds": list(dict.fromkeys(read_tree_fds)),
+                "wall_timeout_seconds": float(request.timeout_seconds),
             }
             config_bytes = canonical_json_bytes(config)
             if len(config_bytes) > _MAX_CONFIG_BYTES:
@@ -1316,17 +2031,20 @@ class LocalExecutorV2:
                 pass_fds=tuple(
                     dict.fromkeys(
                         (
-                            *read_fds,
+                            *rule_fds,
                             working_fd,
                             output_fd,
                             python_fd,
                             worker_fd,
                             status_write,
                             config_fd,
+                            descriptor_probe_fd,
                         )
                     )
                 ),
             )
+            os.close(descriptor_probe_fd)
+            opened.remove(descriptor_probe_fd)
             os.close(status_write)
             opened.remove(status_write)
             status_write = -1
@@ -1342,17 +2060,9 @@ class LocalExecutorV2:
             )
             elapsed = time.monotonic() - started
             setup_status = self._read_status(status_read)
-            observed_abi = None if setup_status is None else setup_status.get("landlock_abi")
-            controls_installed = (
-                setup_status is not None
-                and setup_status.get("status") == "controls_installed"
-                and type(observed_abi) is int
-                and observed_abi >= 6
-                and setup_status.get("executor_configuration_digest")
-                == self.configuration_digest
-                and setup_status.get("launch_configuration_digest")
-                == launch_configuration_digest
-                and setup_status.get("memory_semantics") == self.memory_semantics
+            controls_installed = self._controls_installed_receipt_matches(
+                setup_status,
+                launch_configuration_digest=launch_configuration_digest,
             )
             if not controls_installed:
                 exit_status = "sandbox_failure"
@@ -1411,3 +2121,23 @@ class LocalExecutorV2:
                     os.close(descriptor)
                 except OSError:
                     pass
+
+
+class LocalExecutorV2Arm64(LocalExecutorV2):
+    """Distinct native AArch64 sibling of the x86_64 V2 executor."""
+
+    isolation_backend = "linux-arm64-landlock6-seccomp-rlimit/2"
+    native_machine = "aarch64"
+    implementation_profile = (
+        "proofgraph.linux-arm64-executor-v2-implementation/1"
+    )
+    configuration_profile = (
+        "proofgraph.linux-arm64-executor-v2-configuration/2"
+    )
+    capability_report_type = LocalExecutorV2Arm64CapabilityReport
+
+    @classmethod
+    def _require_native_executable(
+        cls, identity: _FileIdentity, *, label: str
+    ) -> None:
+        _require_native_aarch64_elf(identity, label=label)

@@ -207,25 +207,29 @@ gaps are solved. A stable worker execution environment is used only for
 routing; the worker's lease-bound environment claim is explicitly
 unauthenticated. A separate configured verification boundary is supplied by the
 coordinator, and a post-acceptance receipt binds that aggregate only after
-trusted replay and journal acceptance. The boundary does not establish where
-replay ran; an identity-bearing verifier runner is still absent. Those records
-remain structural and authority-inert and do not attest either machine.
+trusted replay and journal acceptance. The boundary record does not establish
+where replay ran. An identity-bearing V2 verifier runtime now exists separately,
+but the distributed coordinator must explicitly invoke it and retain its sealed
+execution evidence; merely carrying its configured identity is insufficient.
+The distributed records remain structural and authority-inert and do not attest
+either machine.
 
 Fresh Linux qualification must replace the locked executor's pre-sandbox
 module launcher with an isolated absolute helper; the experimental branch does
 not rewrite approved historical source identities. An additive,
-authority-ineligible Linux V2 candidate now implements descriptor-bound
-startup plus bounded parent capture/harvesting, but remains outside every
-validator, audit, reproduction, closure, and distributed authority route until
-the freeze, qualification, external review, approval, and activation gates in
-[`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md) are complete. Native
+authority-ineligible low-level Linux V2 executor now implements descriptor-bound
+startup plus bounded parent capture/harvesting. The separate production runtime,
+factory-sealed validation/audit/reproduction evidence, and generation-separated
+closure route are implemented, but they resolve only through an externally
+qualified, approved, and explicitly activated deployment. The distributed
+worker and transport remain outside that authority route. Native
 Darwin reaches the intended Linux guarantee level only after a supported
 isolation design,
 exact resource enforcement, toolchain and OS manifests, adversarial and
 differential qualification, lifecycle testing, a versioned core executor
-successor, and fresh approvals. An immutable Linux VM hosted by a Mac remains a
-separate possible path; only that concrete packaging should be called an
-appliance. Containers and ordinary runtime probes are not appliance
+successor, and fresh approvals. The first production-Mac path is instead the
+separately bound Mac-hosted Linux verifier VM. “Appliance” is not a role or
+authority term, and containers or ordinary runtime probes are not VM
 qualification. See `CROSS_PLATFORM_VERIFICATION.md` for the full gates.
 
 ## Verification evidence

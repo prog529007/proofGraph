@@ -100,6 +100,12 @@ approved packages.
   adversarial tests produce regression evidence and pre-approval qualification
   input only; authority migration remains gated by
   [`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md).
+  ABI 6 is retained because the worker installs both Landlock IPC scopes:
+  external abstract-UNIX connections and signals are denied by the Landlock
+  domain itself. Seccomp also denies socket creation, but deliberately permits
+  threads and is not treated as a substitute for domain-aware signal scoping.
+  ABI 3/4 hosts therefore remain useful development or VM-host environments,
+  but they cannot execute this exact V2 authority profile.
 - Research-only `StrictModel` classes resolve their postponed type annotations
   once at import.  The locked core decoder and every instance-level validation
   still run; only repeated schema reflection is avoided.  No parsed campaign
@@ -219,15 +225,14 @@ not be hidden by relocking approved packages.
    heartbeat/expiry/redelivery, and filesystem-CAS inputs and quarantine. The
    production target is PostgreSQL plus S3/MinIO and pull-based HTTPS with mTLS
    and authorization. Coordinator fencing and failover are not implemented.
-3. Qualify a versioned verifier environment independently on Linux x86-64 and
-   Darwin. Linux remains the historical locked reference; fresh Linux
-   qualification also needs an isolated absolute-launcher successor. Native
-   Darwin begins with the experimental Seatbelt executor and differential
-   shadow runs; production eligibility requires a supported App Sandbox or VM
-   boundary, exact
-   toolchain manifests, fresh package approvals, and the same adversarial and
-   resource-budget gates. Reserve “appliance” for an actual immutable VM image,
-   not a protocol role or runtime probe.
+3. Qualify each versioned verifier deployment independently. Linux V1 remains
+   the historical locked reference; the additive Linux V2 executor, authority
+   runtime, evidence generations, and closure successor now provide the
+   isolated path to qualify. Native Darwin remains a Seatbelt differential
+   shadow. The first production-Mac candidate is the separately bound
+   Mac-hosted Linux verifier VM, with exact image/toolchain identities and the
+   same adversarial and resource-budget gates. “Appliance” is not a ProofGraph
+   role or authority term.
 4. Version action-wave identities before parallelizing independent exploration
    or Lean leaves.  Keep the skeptic, final audit, and independent Lean replay
    as quality barriers.

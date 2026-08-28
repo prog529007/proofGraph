@@ -306,18 +306,20 @@ environment or acceptance provenance onto historical rows.
 Linux x86-64 remains the historical locked verifier reference. Fresh Linux
 qualification must also replace the locked executor's pre-sandbox module
 launcher with an isolated absolute helper; this branch does not mutate approved
-source bytes. The additive Linux V2 candidate implements that startup boundary
-and bounded parent handling, but is explicitly non-authorizing and still needs
-the independent evidence, qualification, approval, and activation chain in
-[`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md). Native Darwin now has a
+source bytes. The additive Linux V2 low-level executor implements that startup
+boundary and bounded parent handling and remains non-authorizing by itself. A
+separate production runtime, exact execution-evidence generations, authority
+resolver, and V2 closure path now exist; they remain inert without the live
+qualification, external approval, and explicit activation chain in
+[`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md). Native Darwin has a
 real authority-ineligible Seatbelt shadow executor and
 differential-observation records, but it is not production-equivalent. The
 worker/verification-boundary contract is
 platform-neutral so
 Darwin can be qualified later without conflating it with a worker or relabelling
 Linux. See `CROSS_PLATFORM_VERIFICATION.md` for the exact gaps and qualification
-gates. Reserve “appliance” for a concrete immutable VM, not these roles or
-records.
+gates. “Appliance” is not a ProofGraph role or authority term; use
+“Mac-hosted Linux verifier VM” for that concrete deployment design.
 
 ## Rollout sequence
 
@@ -329,11 +331,11 @@ records.
    experimental milestone.
 3. **Process split.** Run coordinator and workers as separate local processes
    with no shared journal access. Test crashes and restarts at every boundary.
-4. **Verifier-environment qualification.** Keep Linux x86-64 as the locked
-   reference; run native Darwin only in shadow/differential mode while its
-   supported isolation, resource, toolchain, and lifecycle gaps are closed. A
-   reproducible read-only Linux VM is an optional packaging track, not the
-   verifier role itself.
+4. **Verifier-environment qualification.** Keep Linux x86-64 V1 as the
+   historical locked reference; qualify Linux V2 deployments independently.
+   Run native Darwin only in shadow/differential mode. Qualify the reproducible
+   read-only Linux VM plus its Mac host/runner as the first production-Mac
+   deployment path; neither the VM nor the host becomes a new ProofGraph role.
 5. **Private multi-host canary.** Replace the emulator with PostgreSQL,
    S3/MinIO, and authenticated pull HTTPS. Run disposable campaigns only.
 6. **Operational hardening.** Add quotas, observability, backup/restore,

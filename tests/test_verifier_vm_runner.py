@@ -1,0 +1,778 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from dataclasses import replace
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
+from proofgraph.executor_v2 import LocalExecutorV2Arm64, LocalExecutorV2Policy
+from proofgraph.verification_environment_v2 import (
+    CriticalToolchainFileV2,
+    VerificationEnvironmentManifestV2,
+    critical_toolchain_manifest_digest,
+)
+from proofgraph.verifier_vm import (
+    APPLE_VIRTUALIZATION_BACKEND,
+    VIRTIO_SOCKET_TRANSPORT,
+    LinuxVerifierVMImageManifest,
+    LinuxVerifierVMRunRequest,
+    VerifierVMRunStage,
+)
+from proofgraph.verifier_vm_runner import (
+    LinuxVerifierVMHostPaths,
+    MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE,
+    MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS,
+    MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
+    MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS,
+    MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS,
+    MacOSLinuxVerifierVMHostAdapter,
+    VerifierVMArtifactDrift,
+    VerifierVMRunnerError,
+    VerifierVMRunnerTimeout,
+    _DarwinHostIdentity,
+    _observe_darwin_host_identity,
+    candidate_host_adapter_implementation_digest_v2,
+    run_candidate_enrollment_v2,
+)
+from proofgraph.verifier_vm_enrollment_v2 import (
+    LinuxVerifierVMCandidateRequestV2,
+    LinuxVerifierVMCandidateResponseV2,
+)
+from proofgraph.verifier_vm_image_build_v2 import (
+    LinuxVerifierVMCandidateLaunchPlanV2,
+)
+from proofgraph.verifier_vm_protocol import (
+    LinuxVerifierVMCommandRegistry,
+    LinuxVerifierVMCommandSpec,
+    LinuxVerifierVMExecutableBootstrap,
+    LinuxVerifierVMGuestBootstrap,
+    LinuxVerifierVMInputFile,
+    LinuxVerifierVMRequestEnvelope,
+    linux_verifier_vm_input_blob_digests,
+    linux_verifier_vm_input_tree_digest,
+)
+
+
+_FAKE_RUNNER = r'''#!__PYTHON__
+import hashlib
+import json
+import os
+import pathlib
+import stat
+import sys
+import time
+
+
+def canonical(value):
+    return json.dumps(
+        value,
+        allow_nan=False,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+
+
+def digest(payload):
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+if len(sys.argv) != 3 or sys.argv[1] != "run":
+    raise SystemExit(91)
+launch_path = pathlib.Path(sys.argv[2])
+launch_bytes = launch_path.read_bytes()
+launch = json.loads(launch_bytes.decode("utf-8"))
+if canonical(launch) != launch_bytes:
+    raise SystemExit(92)
+if set(launch) != {
+    "schema_version", "profile", "host_architecture", "guest_architecture",
+    "kernel", "initial_ramdisk", "root_disk", "scratch_path",
+    "scratch_bytes", "cpu_count", "memory_bytes", "guest_port",
+    "kernel_command_line", "request_path", "response_path",
+    "startup_timeout_seconds", "timeout_seconds", "response_grace_seconds",
+    "maximum_response_bytes",
+}:
+    raise SystemExit(93)
+for name in ("kernel", "initial_ramdisk", "root_disk"):
+    if set(launch[name]) != {"path", "digest"}:
+        raise SystemExit(94)
+request_path = pathlib.Path(launch["request_path"])
+response_path = pathlib.Path(launch["response_path"])
+scratch_path = pathlib.Path(launch["scratch_path"])
+if response_path.exists() or response_path.is_symlink():
+    raise SystemExit(95)
+if scratch_path.exists() or scratch_path.is_symlink():
+    raise SystemExit(96)
+if pathlib.Path.cwd().resolve() != launch_path.parent.resolve():
+    raise SystemExit(97)
+if stat.S_IMODE(launch_path.parent.stat().st_mode) != 0o700:
+    raise SystemExit(98)
+if stat.S_IMODE(request_path.stat().st_mode) != 0o600:
+    raise SystemExit(99)
+request_bytes = request_path.read_bytes()
+request = json.loads(request_bytes.decode("utf-8"))
+if canonical(request) != request_bytes:
+    raise SystemExit(100)
+expected_environment = {"HOME", "LANG", "LC_ALL", "PATH", "TMPDIR", "TZ"}
+observed_environment = set(os.environ)
+if (
+    not expected_environment <= observed_environment
+    or observed_environment - expected_environment > {"__CF_USER_TEXT_ENCODING"}
+):
+    raise SystemExit(101)
+
+behavior = "__BEHAVIOR__"
+if behavior == "phase-delay":
+    # Exceed the target budget alone while remaining inside the fixed outer
+    # startup/transport/cleanup envelope.
+    time.sleep(launch["timeout_seconds"] + 0.25)
+if behavior == "timeout":
+    time.sleep(30)
+if behavior == "nonzero":
+    raise SystemExit(7)
+if behavior == "mutate-kernel":
+    with open(launch["kernel"]["path"], "ab") as stream:
+        stream.write(b"mutation")
+if behavior == "mutate-runner":
+    runner_path = pathlib.Path(sys.argv[0])
+    runner_path.chmod(0o700)
+    with runner_path.open("ab") as stream:
+        stream.write(b"# mutation\n")
+    runner_path.chmod(0o500)
+
+scratch_fd = os.open(scratch_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.close(scratch_fd)
+if behavior != "residual-scratch":
+    scratch_path.unlink()
+
+response = canonical({
+    "authority_effect": "none",
+    "environment_keys": sorted(os.environ),
+    "launch": launch,
+    "request": request,
+})
+if behavior == "noncanonical":
+    response = b'{"z": 1, "a": 2}'
+if behavior == "duplicate-json":
+    response = b'{"x":1,"x":2}'
+if behavior == "deep-json":
+    response = b'{"x":' + b'[' * 65 + b'0' + b']' * 65 + b'}'
+if behavior == "unbounded-integer-json":
+    response = b'{"x":9223372036854775808}'
+if behavior == "oversized":
+    response = b"x" * (launch["maximum_response_bytes"] + 1)
+if behavior == "symlink-response":
+    os.symlink(request_path, response_path)
+else:
+    response_fd = os.open(
+        response_path,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    with os.fdopen(response_fd, "wb") as stream:
+        stream.write(response)
+
+status = {
+    "profile": "proofgraph.macos-linux-verifier-vm-runner/1",
+    "response_digest": digest(response if behavior != "symlink-response" else request_bytes),
+}
+sys.stdout.buffer.write(canonical(status) + b"\n")
+sys.stdout.buffer.flush()
+if behavior == "residual-process":
+    child = os.fork()
+    if child == 0:
+        os.close(1)
+        os.close(2)
+        time.sleep(30)
+        os._exit(0)
+'''
+
+
+def _digest(label: str) -> str:
+    return sha256_digest(label.encode("utf-8"))
+
+
+def _write(path: Path, payload: bytes, *, executable: bool = False) -> str:
+    path.write_bytes(payload)
+    path.chmod(0o700 if executable else 0o600)
+    return sha256_digest(payload)
+
+
+class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="pg-vm-adapter-test-")
+        self.root = Path(self.temporary.name)
+        interpreter = Path(sys.executable).as_posix()
+        if "\n" in interpreter or not interpreter.isascii():
+            self.skipTest("test interpreter cannot be represented by a fake shebang")
+        self.interpreter = interpreter
+        runner_bytes = (
+            _FAKE_RUNNER.replace("__PYTHON__", interpreter)
+            .replace("__BEHAVIOR__", "success")
+            .encode("utf-8")
+        )
+        self.runner_path = self.root / "fake-runner"
+        self.kernel_path = self.root / "vmlinuz"
+        self.ramdisk_path = self.root / "initramfs"
+        self.rootfs_path = self.root / "rootfs.raw"
+        runner_digest = _write(self.runner_path, runner_bytes, executable=True)
+        kernel_digest = _write(self.kernel_path, b"kernel")
+        ramdisk_digest = _write(self.ramdisk_path, b"ramdisk")
+        rootfs_digest = _write(self.rootfs_path, b"rootfs")
+        self.image = LinuxVerifierVMImageManifest(
+            host_operating_system="darwin",
+            guest_operating_system="linux",
+            linux_distribution="ubuntu",
+            linux_release="24.04",
+            kernel_release="6.8.0-79-generic",
+            host_architecture="arm64",
+            architecture="aarch64",
+            virtualization_backend=APPLE_VIRTUALIZATION_BACKEND,
+            management_transport=VIRTIO_SOCKET_TRANSPORT,
+            image_build_recipe_digest=_digest("image-build-recipe"),
+            init_lifecycle_digest=_digest("init-lifecycle"),
+            vm_runner_implementation_digest=_digest("runner-source"),
+            vm_runner_executable_digest=runner_digest,
+            kernel_image_digest=kernel_digest,
+            initial_ramdisk_digest=ramdisk_digest,
+            root_filesystem_digest=rootfs_digest,
+            guest_agent_implementation_digest=_digest("guest-agent"),
+            executor_implementation_digest=_digest("executor"),
+            executor_configuration_digest=_digest("executor-config"),
+            runtime_manifest_digest=_digest("runtime"),
+            environment_manifest_digest=_digest("environment"),
+            toolchain_manifest_digest=_digest("toolchain"),
+            command_registry_digest=_digest("commands"),
+            guest_port=22443,
+            kernel_command_line="console=hvc0 panic=-1 ro rdinit=/init",
+            virtual_cpu_count=2,
+            memory_bytes=3 * 1024 * 1024 * 1024,
+            scratch_disk_bytes=64 * 1024 * 1024,
+            root_filesystem_read_only=True,
+            disposable_scratch=True,
+            network_device_present=False,
+            directory_sharing_device_present=False,
+            rosetta_enabled=False,
+            snapshot_resume_enabled=False,
+        ).with_digest()
+        self.paths = LinuxVerifierVMHostPaths(
+            runner=self.runner_path,
+            kernel=self.kernel_path,
+            initial_ramdisk=self.ramdisk_path,
+            root_filesystem=self.rootfs_path,
+        )
+        self.host_identity = _DarwinHostIdentity(
+            kernel_release="25.0.0",
+            product_version="26.0",
+            build_version="25A000",
+            architecture="arm64",
+        )
+        self.host_observer = mock.patch(
+            "proofgraph.verifier_vm_runner._observe_darwin_host_identity",
+            return_value=self.host_identity,
+        )
+        self.observe_host = self.host_observer.start()
+
+    def tearDown(self) -> None:
+        self.host_observer.stop()
+        self.temporary.cleanup()
+
+    def request(
+        self,
+        *,
+        timeout_seconds: int = 5,
+        image: LinuxVerifierVMImageManifest | None = None,
+    ) -> LinuxVerifierVMRunRequest:
+        return LinuxVerifierVMRunRequest.bind(
+            self.image if image is None else image,
+            nonce="01" * 32,
+            subject_digest=_digest("subject"),
+            stage=VerifierVMRunStage.VALIDATION,
+            command_spec_digest=_digest("command"),
+            input_tree_digest=_digest("tree"),
+            input_blob_digests=(_digest("blob"),),
+            timeout_seconds=timeout_seconds,
+            memory_bytes=512 * 1024 * 1024,
+            process_limit=1,
+            max_stdout_bytes=4096,
+            max_stderr_bytes=4096,
+            max_output_file_bytes=4096,
+            max_aggregate_output_bytes=8192,
+            max_output_files=4,
+        )
+
+    def adapter(
+        self,
+        behavior: str = "success",
+        *,
+        paths: LinuxVerifierVMHostPaths | None = None,
+        maximum_response_bytes: int = 64 * 1024,
+    ) -> MacOSLinuxVerifierVMHostAdapter:
+        selected_image = self.image
+        selected_paths = self.paths if paths is None else paths
+        if behavior != "success":
+            runner_path = self.root / f"fake-runner-{behavior}"
+            runner_bytes = (
+                _FAKE_RUNNER.replace("__PYTHON__", self.interpreter)
+                .replace("__BEHAVIOR__", behavior)
+                .encode("utf-8")
+            )
+            runner_digest = _write(runner_path, runner_bytes, executable=True)
+            selected_image = replace(
+                self.image,
+                manifest_digest="",
+                vm_runner_executable_digest=runner_digest,
+            ).with_digest()
+            selected_paths = replace(selected_paths, runner=runner_path)
+        return MacOSLinuxVerifierVMHostAdapter(
+            selected_image,
+            paths=selected_paths,
+            maximum_response_bytes=maximum_response_bytes,
+            temporary_parent=self.root,
+        )
+
+    def test_returns_only_raw_canonical_response_and_exact_launch_binding(self) -> None:
+        adapter = self.adapter()
+        request = self.request()
+        response = adapter.run(request)
+        self.assertIs(type(response), bytes)
+        self.assertEqual(canonical_json_bytes(json.loads(response)), response)
+        decoded = json.loads(response)
+        launch = decoded["launch"]
+        self.assertEqual(launch["profile"], MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE)
+        self.assertEqual(launch["host_architecture"], "arm64")
+        self.assertEqual(launch["guest_architecture"], "aarch64")
+        self.assertNotIn("architecture", launch)
+        self.assertEqual(
+            launch["kernel"],
+            {
+                "digest": self.image.kernel_image_digest,
+                "path": self.kernel_path.as_posix(),
+            },
+        )
+        self.assertEqual(
+            launch["initial_ramdisk"]["digest"],
+            self.image.initial_ramdisk_digest,
+        )
+        self.assertEqual(
+            launch["root_disk"]["digest"], self.image.root_filesystem_digest
+        )
+        self.assertEqual(launch["memory_bytes"], self.image.memory_bytes)
+        self.assertNotEqual(launch["memory_bytes"], request.memory_bytes)
+        self.assertEqual(
+            launch["startup_timeout_seconds"],
+            MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(launch["timeout_seconds"], request.timeout_seconds)
+        self.assertEqual(
+            launch["response_grace_seconds"],
+            MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS,
+        )
+        self.assertEqual(decoded["request"], request.to_dict())
+        self.assertEqual(adapter.authority_effect, "none")
+        self.assertFalse(adapter.qualification_created)
+        self.assertFalse(adapter.closure_created)
+        self.assertFalse(adapter.authoritative_status_created)
+        configuration = json.loads(adapter.configuration_bytes)
+        self.assertEqual(
+            configuration["profile"],
+            MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE,
+        )
+        self.assertEqual(
+            configuration["adapter_implementation"]["digest"],
+            adapter.adapter_implementation_digest,
+        )
+        self.assertEqual(
+            configuration["darwin_host_identity"],
+            self.host_identity.identity_object(),
+        )
+        self.assertEqual(
+            configuration["environment_manifest_digest"],
+            self.image.environment_manifest_digest,
+        )
+        self.assertEqual(configuration["vm_memory_bytes"], self.image.memory_bytes)
+        self.assertEqual(
+            configuration["runner_startup_timeout_seconds"],
+            MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(
+            configuration["runner_response_grace_seconds"],
+            MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS,
+        )
+        self.assertEqual(
+            configuration["runner_cleanup_grace_seconds"],
+            MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS,
+        )
+        self.assertEqual(
+            sha256_digest(adapter.configuration_bytes),
+            adapter.configuration_digest,
+        )
+        self.assertEqual(
+            tuple(self.root.glob("proofgraph-verifier-vm-*")),
+            (),
+        )
+
+    def test_transports_the_exact_byte_carrying_envelope(self) -> None:
+        inputs = (LinuxVerifierVMInputFile.from_payload("proof.bin", b"proof"),)
+        request = LinuxVerifierVMRunRequest.bind(
+            self.image,
+            nonce="09" * 32,
+            subject_digest=_digest("subject"),
+            stage=VerifierVMRunStage.VALIDATION,
+            command_spec_digest=_digest("command"),
+            input_tree_digest=linux_verifier_vm_input_tree_digest(inputs),
+            input_blob_digests=linux_verifier_vm_input_blob_digests(inputs),
+            timeout_seconds=5,
+            memory_bytes=512 * 1024 * 1024,
+            process_limit=1,
+            max_stdout_bytes=4096,
+            max_stderr_bytes=4096,
+            max_output_file_bytes=4096,
+            max_aggregate_output_bytes=8192,
+            max_output_files=4,
+        )
+        envelope = LinuxVerifierVMRequestEnvelope.bind(self.image, request, inputs)
+        response = json.loads(self.adapter().run_envelope(envelope))
+        self.assertEqual(response["request"], envelope.to_dict())
+        self.assertEqual(response["request"]["inputs"][0]["payload_base64"], "cHJvb2Y=")
+
+    def test_fails_on_actual_host_architecture_or_identity_drift(self) -> None:
+        self.observe_host.return_value = replace(
+            self.host_identity,
+            architecture="x86_64",
+        )
+        with self.assertRaisesRegex(VerifierVMRunnerError, "architecture"):
+            self.adapter()
+        self.observe_host.return_value = self.host_identity
+        adapter = self.adapter()
+        self.observe_host.return_value = replace(
+            self.host_identity,
+            build_version="25A001",
+        )
+        with self.assertRaisesRegex(VerifierVMArtifactDrift, "host identity"):
+            adapter.run(self.request())
+        self.observe_host.return_value = self.host_identity
+
+    def test_host_observer_rejects_non_darwin(self) -> None:
+        # Temporarily call through the real observer instead of the portable
+        # fixture; no Darwin label from image JSON can bypass this check.
+        with (
+            mock.patch("proofgraph.verifier_vm_runner.sys.platform", "linux"),
+            mock.patch("proofgraph.verifier_vm_runner.platform.system", return_value="Linux"),
+        ):
+            with self.assertRaisesRegex(VerifierVMRunnerError, "native Darwin"):
+                _observe_darwin_host_identity()
+
+    def test_configuration_digest_covers_operational_inputs_and_fails_on_mutation(self) -> None:
+        adapter = self.adapter()
+        other_image = replace(
+            self.image,
+            manifest_digest="",
+            guest_port=22444,
+        ).with_digest()
+        different_port = MacOSLinuxVerifierVMHostAdapter(
+            other_image,
+            paths=self.paths,
+            maximum_response_bytes=64 * 1024,
+            temporary_parent=self.root,
+        )
+        different_command = self.adapter("noncanonical")
+        self.assertNotEqual(
+            adapter.configuration_digest, different_port.configuration_digest
+        )
+        self.assertNotEqual(
+            adapter.configuration_digest, different_command.configuration_digest
+        )
+        adapter.guest_port = 22445
+        with self.assertRaisesRegex(VerifierVMArtifactDrift, "configuration"):
+            adapter.run(self.request())
+
+    def test_rejects_digest_mismatch_and_symlink_boundaries(self) -> None:
+        wrong_image = replace(
+            self.image,
+            manifest_digest="",
+            kernel_image_digest=_digest("not-the-kernel"),
+        ).with_digest()
+        with self.assertRaises(VerifierVMArtifactDrift):
+            MacOSLinuxVerifierVMHostAdapter(
+                wrong_image,
+                paths=self.paths,
+            )
+
+        kernel_link = self.root / "kernel-link"
+        kernel_link.symlink_to(self.kernel_path)
+        linked_paths = LinuxVerifierVMHostPaths(
+            runner=self.runner_path,
+            kernel=kernel_link,
+            initial_ramdisk=self.ramdisk_path,
+            root_filesystem=self.rootfs_path,
+        )
+        with self.assertRaises(VerifierVMRunnerError):
+            self.adapter(paths=linked_paths)
+
+    def test_rejects_artifact_mutation_after_execution(self) -> None:
+        adapter = self.adapter("mutate-kernel")
+        with self.assertRaises(VerifierVMArtifactDrift):
+            adapter.run(self.request(image=adapter.image_manifest))
+
+    def test_rejects_staged_runner_mutation_after_execution(self) -> None:
+        adapter = self.adapter("mutate-runner")
+        with self.assertRaisesRegex(VerifierVMArtifactDrift, "staged VM runner"):
+            adapter.run(self.request(image=adapter.image_manifest))
+
+    def test_kills_a_timed_out_runner(self) -> None:
+        started = __import__("time").monotonic()
+        with (
+            mock.patch(
+                "proofgraph.verifier_vm_runner."
+                "MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS",
+                1,
+            ),
+            mock.patch(
+                "proofgraph.verifier_vm_runner."
+                "MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS",
+                1,
+            ),
+            mock.patch(
+                "proofgraph.verifier_vm_runner."
+                "MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS",
+                1,
+            ),
+            self.assertRaises(VerifierVMRunnerTimeout),
+        ):
+            adapter = self.adapter("timeout")
+            adapter.run(self.request(timeout_seconds=1, image=adapter.image_manifest))
+        self.assertLess(__import__("time").monotonic() - started, 5)
+        self.assertEqual(tuple(self.root.glob("proofgraph-verifier-vm-*")), ())
+
+    def test_fixed_host_phase_budgets_do_not_consume_target_timeout(self) -> None:
+        adapter = self.adapter("phase-delay")
+        request = self.request(timeout_seconds=1, image=adapter.image_manifest)
+        started = __import__("time").monotonic()
+
+        response = adapter.run(request)
+
+        elapsed = __import__("time").monotonic() - started
+        self.assertGreaterEqual(elapsed, 1.0)
+        self.assertEqual(json.loads(response)["request"]["timeout_seconds"], 1)
+        self.assertEqual(tuple(self.root.glob("proofgraph-verifier-vm-*")), ())
+
+    def test_rejects_residual_scratch_and_process_group_members(self) -> None:
+        cases = (
+            ("residual-scratch", "scratch image after runner exit"),
+            ("residual-process", "residual process-group member"),
+        )
+        for behavior, message in cases:
+            adapter = self.adapter(behavior)
+            with self.subTest(behavior=behavior), self.assertRaisesRegex(
+                VerifierVMRunnerError,
+                message,
+            ):
+                adapter.run(self.request(image=adapter.image_manifest))
+            self.assertEqual(tuple(self.root.glob("proofgraph-verifier-vm-*")), ())
+
+    def test_rejects_nonzero_runner(self) -> None:
+        adapter = self.adapter("nonzero")
+        with self.assertRaisesRegex(VerifierVMRunnerError, "exited nonzero"):
+            adapter.run(self.request(image=adapter.image_manifest))
+
+    def test_rejects_symlink_oversized_and_noncanonical_responses(self) -> None:
+        cases = (
+            ("symlink-response", 64 * 1024, "symlink"),
+            ("oversized", 16 * 1024, "byte cap"),
+            ("noncanonical", 64 * 1024, "canonical"),
+            ("duplicate-json", 64 * 1024, "canonical"),
+            ("deep-json", 64 * 1024, "canonical"),
+            ("unbounded-integer-json", 64 * 1024, "canonical"),
+        )
+        for behavior, maximum, message in cases:
+            adapter = self.adapter(
+                behavior,
+                maximum_response_bytes=maximum,
+            )
+            with self.subTest(behavior=behavior), self.assertRaisesRegex(
+                VerifierVMRunnerError, message
+            ):
+                adapter.run(self.request(image=adapter.image_manifest))
+
+    def test_rejects_a_preexisting_response_before_launch(self) -> None:
+        workspace = self.root / "forced-workspace"
+        workspace.mkdir(mode=0o700)
+        (workspace / "response.json").write_bytes(b"preexisting")
+        (workspace / "response.json").chmod(0o600)
+        with mock.patch(
+            "proofgraph.verifier_vm_runner.tempfile.mkdtemp",
+            return_value=workspace.as_posix(),
+        ), self.assertRaisesRegex(VerifierVMRunnerError, "must not preexist"):
+            self.adapter().run(self.request())
+
+    def test_cleanup_failure_masks_an_otherwise_successful_run(self) -> None:
+        with mock.patch(
+            "proofgraph.verifier_vm_runner.shutil.rmtree",
+            side_effect=OSError("synthetic cleanup failure"),
+        ), self.assertRaisesRegex(VerifierVMRunnerError, "remove.*workspace"):
+            self.adapter().run(self.request())
+
+    def test_candidate_enrollment_invokes_exact_runner_and_retains_launch(self) -> None:
+        command = LinuxVerifierVMCommandSpec(
+            stage=VerifierVMRunStage.VALIDATION,
+            command=("checker", "--locked"),
+        ).with_digest()
+        registry = LinuxVerifierVMCommandRegistry(commands=(command,)).with_digest()
+        binding = LinuxVerifierVMExecutableBootstrap(
+            alias="checker",
+            path="/usr/bin/checker",
+            digest=_digest("checker"),
+            runtime_read_paths=("/usr/lib/runtime.dat",),
+        )
+        critical = (
+            CriticalToolchainFileV2(
+                role="checker",
+                absolute_path="/usr/bin/checker",
+                content_digest=_digest("checker"),
+                size_bytes=7,
+                mode=0o555,
+                owner_uid=0,
+                owner_gid=0,
+                device=254,
+                inode=11,
+                link_count=1,
+                mtime_ns=0,
+                ctime_ns=0,
+                executable=True,
+            ),
+        )
+        environment = VerificationEnvironmentManifestV2(
+            operating_system="linux",
+            architecture="aarch64",
+            kernel_release="6.8.0-79-generic",
+            isolation_backend=LocalExecutorV2Arm64.isolation_backend,
+            executor_interface_digest=_digest("executor-interface"),
+            executor_implementation_digest=_digest("executor-implementation"),
+            executor_configuration_digest=_digest("executor-configuration"),
+            coordinator_runtime_implementation_digest=_digest("guest-agent"),
+            toolchain_manifest_digest=critical_toolchain_manifest_digest(critical),
+            critical_files=critical,
+        ).with_digest()
+        final_bootstrap = LinuxVerifierVMGuestBootstrap(
+            architecture="aarch64",
+            command_registry=registry,
+            environment_manifest=environment,
+            expected_executor_configuration_digest=_digest("executor-configuration"),
+            executable_bindings=(binding,),
+            system_read_paths=(),
+            execution_roots=("/run/proofgraph-scratch/jobs",),
+            scratch_root="/run/proofgraph-scratch/jobs",
+            executor_policy=asdict(LocalExecutorV2Policy()),
+            guest_port=self.image.guest_port,
+        ).with_digest()
+        candidate_bootstrap_digest = _digest("candidate-bootstrap")
+        enrollment_digest = _digest("candidate-enrollment")
+        request = LinuxVerifierVMCandidateRequestV2(
+            enrollment_digest=enrollment_digest,
+            candidate_bootstrap_digest=candidate_bootstrap_digest,
+            nonce="ab" * 32,
+            kernel_image_digest=self.image.kernel_image_digest,
+            candidate_initial_ramdisk_digest=self.image.initial_ramdisk_digest,
+            candidate_root_filesystem_digest=self.image.root_filesystem_digest,
+        ).with_digest()
+        response = LinuxVerifierVMCandidateResponseV2(
+            request_digest=request.request_digest,
+            enrollment_digest=enrollment_digest,
+            candidate_bootstrap_digest=candidate_bootstrap_digest,
+            nonce=request.nonce,
+            boot_id="01234567-89ab-cdef-0123-456789abcdef",
+            architecture="aarch64",
+            kernel_release="6.8.0-79-generic",
+            observer_implementation_digest=_digest("candidate-observer"),
+            final_bootstrap=final_bootstrap,
+        ).with_digest()
+        candidate_runner_path = self.root / "candidate-runner"
+        response_hex = response.to_bytes().hex()
+        candidate_runner = f'''#!{self.interpreter}
+import hashlib
+import json
+import os
+import pathlib
+import sys
+
+def canonical(value):
+    return json.dumps(value, allow_nan=False, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+if len(sys.argv) != 3 or sys.argv[1] != "run":
+    raise SystemExit(91)
+launch_path = pathlib.Path(sys.argv[2])
+launch_bytes = launch_path.read_bytes()
+launch = json.loads(launch_bytes.decode("utf-8"))
+if canonical(launch) != launch_bytes:
+    raise SystemExit(92)
+request_path = pathlib.Path(launch["request_path"])
+request_bytes = request_path.read_bytes()
+if canonical(json.loads(request_bytes.decode("utf-8"))) != request_bytes:
+    raise SystemExit(93)
+scratch_path = pathlib.Path(launch["scratch_path"])
+scratch_fd = os.open(scratch_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.close(scratch_fd)
+scratch_path.unlink()
+response = bytes.fromhex("{response_hex}")
+response_path = pathlib.Path(launch["response_path"])
+response_fd = os.open(response_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(response_fd, "wb") as stream:
+    stream.write(response)
+status = {{
+    "profile": "proofgraph.macos-linux-verifier-vm-runner/1",
+    "response_digest": "sha256:" + hashlib.sha256(response).hexdigest(),
+}}
+sys.stdout.buffer.write(canonical(status) + b"\\n")
+'''.encode("utf-8")
+        candidate_runner_digest = _write(
+            candidate_runner_path,
+            candidate_runner,
+            executable=True,
+        )
+        plan = LinuxVerifierVMCandidateLaunchPlanV2(
+            enrollment_digest=enrollment_digest,
+            request_digest=request.request_digest,
+            candidate_bootstrap_digest=candidate_bootstrap_digest,
+            host_architecture="arm64",
+            architecture="aarch64",
+            runner_path=candidate_runner_path.as_posix(),
+            host_adapter_implementation_digest=(
+                candidate_host_adapter_implementation_digest_v2()
+            ),
+            runner_implementation_digest=_digest("runner-source"),
+            runner_executable_digest=candidate_runner_digest,
+            kernel_path=self.kernel_path.as_posix(),
+            kernel_image_digest=self.image.kernel_image_digest,
+            initial_ramdisk_path=self.ramdisk_path.as_posix(),
+            candidate_initial_ramdisk_digest=self.image.initial_ramdisk_digest,
+            root_filesystem_path=self.rootfs_path.as_posix(),
+            candidate_root_filesystem_digest=self.image.root_filesystem_digest,
+            guest_port=self.image.guest_port,
+            kernel_command_line=self.image.kernel_command_line,
+            virtual_cpu_count=2,
+            vm_memory_bytes=1024 * 1024 * 1024,
+            scratch_disk_bytes=64 * 1024 * 1024,
+            timeout_seconds=5,
+        ).with_digest()
+        receipt = run_candidate_enrollment_v2(
+            plan,
+            request,
+            temporary_parent=self.root,
+        )
+        receipt.require_for(plan, request)
+        self.assertEqual(receipt.response_bytes, response.to_bytes())
+        launch = json.loads(receipt.launch_manifest_bytes)
+        self.assertEqual(launch["memory_bytes"], plan.vm_memory_bytes)
+        self.assertEqual(launch["kernel"]["digest"], plan.kernel_image_digest)
+        self.assertFalse(receipt.transport_authenticated)
+        self.assertFalse(receipt.qualification_created)
+
+
+if __name__ == "__main__":
+    unittest.main()

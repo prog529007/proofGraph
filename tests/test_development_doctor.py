@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import sys
 from unittest.mock import patch
 import tempfile
 import tomllib
@@ -276,6 +277,7 @@ class DevelopmentDoctorTests(unittest.TestCase):
         self.assertIn("make check-portable", mac_job)
         self.assertIn("make check-darwin-portable", mac_job)
         self.assertIn("make check-darwin-seatbelt-experimental", mac_job)
+        self.assertIn("make check-macos-verifier-vm-runner", mac_job)
 
         makefile = (root / "Makefile").read_text(encoding="utf-8")
         portable = makefile.split("PORTABLE_TEST_MODULES :=", maxsplit=1)[1].split(
@@ -286,14 +288,34 @@ class DevelopmentDoctorTests(unittest.TestCase):
         self.assertIn("tests.test_research_experimental_darwin_verifier", portable)
         self.assertIn("check-darwin-portable:", makefile)
         self.assertIn("check-darwin-seatbelt-experimental:", makefile)
+        self.assertIn("check-macos-verifier-vm-runner:", makefile)
+        self.assertIn("-Xswiftc -strict-concurrency=complete", makefile)
         self.assertIn("tests.test_executor_v2", portable)
+        self.assertIn(
+            "tests.test_verification_live_linux_qualification_v2", portable
+        )
         self.assertIn("check-linux-v2-experimental:", makefile)
         linux_v2_make = makefile.split(
-            "check-linux-v2-experimental:\n", maxsplit=1
-        )[1].split("\ncheck-lean:", maxsplit=1)[0]
+            "check-linux-v2-experimental:", maxsplit=1
+        )[1].split("\ncheck-linux-v2-arm64-experimental:", maxsplit=1)[0]
         self.assertIn("sys.exit(not report.enforceable)", linux_v2_make)
         self.assertNotIn("assert report.enforceable", linux_v2_make)
         self.assertIn("tests.test_executor_v2", linux_v2_make)
+        linux_v2_arm64_make = makefile.split(
+            "check-linux-v2-arm64-experimental:", maxsplit=1
+        )[1].split("\ncheck-lean:", maxsplit=1)[0]
+        self.assertIn("LocalExecutorV2Arm64", linux_v2_arm64_make)
+        self.assertIn("sys.exit(not report.enforceable)", linux_v2_arm64_make)
+        self.assertIn("tests.test_executor_v2", linux_v2_arm64_make)
+        live_make = makefile.split(
+            "check-linux-v2-live-qualification:", maxsplit=1
+        )[1].split("\ncheck-lean:", maxsplit=1)[0]
+        self.assertIn(
+            "PROOFGRAPH_REQUIRE_LINUX_V2_LIVE_QUALIFICATION=1", live_make
+        )
+        self.assertIn(
+            "tests.test_verification_live_linux_qualification_v2", live_make
+        )
         self.assertIn("--require linux-x86-64-verifier-runtime", makefile)
         self.assertNotIn("--require mac-production-host", makefile)
         self.assertIn('checks["linux-x86-64"]["available"]', makefile)
@@ -308,12 +330,35 @@ class DevelopmentDoctorTests(unittest.TestCase):
             lean_linux,
         )
 
-        linux_v2 = workflow.split(
+        linux_v2_x86_64 = workflow.split(
             "  linux-v2-experimental:\n", maxsplit=1
+        )[1].split("  linux-v2-arm64-experimental:\n", maxsplit=1)[0]
+        linux_v2_arm64 = workflow.split(
+            "  linux-v2-arm64-experimental:\n", maxsplit=1
         )[1].split("  lean:\n", maxsplit=1)[0]
-        self.assertIn("ubuntu-24.04", linux_v2)
-        self.assertIn("libseccomp2", linux_v2)
-        self.assertIn("make check-linux-v2-experimental", linux_v2)
+        self.assertIn("runs-on: ubuntu-24.04", linux_v2_x86_64)
+        self.assertIn("libseccomp2", linux_v2_x86_64)
+        self.assertIn("strace", linux_v2_x86_64)
+        self.assertIn(
+            "make check-linux-v2-experimental", linux_v2_x86_64
+        )
+        self.assertIn(
+            "make check-linux-v2-live-qualification", linux_v2_x86_64
+        )
+        self.assertIn(
+            "linux-v2-x86-64-live-qualification-input", linux_v2_x86_64
+        )
+        self.assertIn("runs-on: ubuntu-24.04-arm", linux_v2_arm64)
+        self.assertIn('test "$(uname -m)" = aarch64', linux_v2_arm64)
+        self.assertIn(
+            "make check-linux-v2-arm64-experimental", linux_v2_arm64
+        )
+        self.assertIn(
+            "make check-linux-v2-live-qualification", linux_v2_arm64
+        )
+        self.assertIn(
+            "linux-v2-arm64-live-qualification-input", linux_v2_arm64
+        )
 
     def test_linux_v2_strict_gate_survives_python_optimization(self) -> None:
         root = Path(__file__).resolve().parents[1]
@@ -325,8 +370,17 @@ class DevelopmentDoctorTests(unittest.TestCase):
                 "QEMU_CPU": "proofgraph-test-marker",
             }
         )
+        environment["PYTHONPATH"] = (root / "src").as_posix()
         result = subprocess.run(
-            ("make", "check-linux-v2-experimental"),
+            (
+                sys.executable,
+                "-c",
+                "from dataclasses import asdict; import json, sys; "
+                "from proofgraph.executor_v2 import LocalExecutorV2; "
+                "report = LocalExecutorV2.capability_report(); "
+                "print(json.dumps(asdict(report), sort_keys=True)); "
+                "sys.exit(not report.enforceable)",
+            ),
             cwd=root,
             env=environment,
             check=False,

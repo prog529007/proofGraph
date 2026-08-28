@@ -2,8 +2,48 @@
 	test check calibration-registry bootstrap-spider-universal-fixtures \
 	doctor check-frozen-rounds check-lean-declarations check-portable \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
-	check-darwin-seatbelt-experimental check-linux-v2-experimental \
+	check-darwin-seatbelt-experimental check-macos-verifier-vm-runner \
+	check-linux-verifier-vm-guest-init \
+	check-linux-v2-experimental check-linux-v2-arm64-experimental \
+	check-linux-v2-live-qualification \
 	check-cubic3dc-solver
+
+VERIFIER_V2_PORTABLE_TEST_MODULES := \
+	tests.test_executor_v2 \
+	tests.test_verification_authority \
+	tests.test_verification_authority_state_v2 \
+	tests.test_verification_authority_ingestion_v2 \
+	tests.test_verification_deployment_v2 \
+	tests.test_verification_deployment_review_v2 \
+	tests.test_verification_environment_v2 \
+	tests.test_verification_execution_v2 \
+	tests.test_verification_execution_archive_v2 \
+	tests.test_verification_execution_journal_v2 \
+	tests.test_verification_operational_qualification_v2 \
+	tests.test_verification_live_linux_qualification_v2 \
+	tests.test_verification_operator_v2 \
+	tests.test_verification_qualification_v2 \
+	tests.test_verification_runtime_v2 \
+	tests.test_verification_vm_lifecycle_v2 \
+	tests.test_verification_vm_qualification_v2 \
+	tests.test_verification_vm_runtime_v2 \
+	tests.test_verification_qualification_archive_v2 \
+	tests.test_reproduction_v3 \
+	tests.test_closure_v2 \
+	tests.test_verifier_vm \
+	tests.test_verifier_vm_enrollment_v2 \
+	tests.test_verifier_vm_image_build_v2 \
+	tests.test_verifier_vm_guest_init \
+	tests.test_verifier_vm_protocol \
+	tests.test_verifier_vm_runner
+
+LINUX_V2_X86_64_FRAMEWORK_SMOKE_TESTS := \
+	tests.test_verification_qualification_v2.VerificationQualificationV2Tests.test_complete_corpus_produces_authority_inert_retained_report \
+	tests.test_verification_runtime_v2.ProductionVerifierRuntimeV2Tests.test_success_stages_private_bytes_and_returns_sealed_exact_snapshot
+
+LINUX_V2_ARM64_FRAMEWORK_SMOKE_TESTS := \
+	tests.test_verification_qualification_v2.VerificationQualificationV2Tests.test_exact_arm64_executor_uses_its_distinct_profile_and_report \
+	tests.test_verification_runtime_v2.ProductionVerifierRuntimeV2Tests.test_arm64_executor_requires_its_distinct_profile_and_report
 
 PORTABLE_TEST_MODULES := \
 	tests.test_research \
@@ -25,7 +65,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_cubic3dc_problem_package \
 	tests.test_research_distributed_contract \
 	tests.test_research_experimental_darwin_verifier \
-	tests.test_executor_v2 \
+	$(VERIFIER_V2_PORTABLE_TEST_MODULES) \
 	tests.test_research_experimental_sqlite_broker \
 	tests.test_research_verification_environment \
 	tests.test_research_runtime_activity \
@@ -134,14 +174,54 @@ check-darwin-seatbelt-experimental:
 	PYTHONPATH=src python3 -c 'import json; from proofgraph_research._experimental_darwin_verifier import probe_darwin_seatbelt_capabilities; report = probe_darwin_seatbelt_capabilities(); assert report.probe_completed and report.required_shadow_observations_pass; assert not report.authority_eligible and not report.production_equivalent and not report.exact_memory_limit_enforced; print(json.dumps(report.to_dict(), sort_keys=True))'
 	PYTHONPATH=src python3 -m unittest -v tests.test_research_experimental_darwin_verifier
 
+check-macos-verifier-vm-runner:
+	test "$$(uname -s)" = Darwin
+	swift build --package-path tools/macos_verifier_vm \
+		-Xswiftc -strict-concurrency=complete
+	swift test --package-path tools/macos_verifier_vm \
+		-Xswiftc -strict-concurrency=complete
+	swift build --package-path tools/macos_verifier_vm -c release \
+		-Xswiftc -strict-concurrency=complete
+	PYTHONPATH=src python3 -m unittest -v \
+		tests.test_verifier_vm tests.test_verifier_vm_enrollment_v2 \
+		tests.test_verifier_vm_image_build_v2 \
+		tests.test_verifier_vm_guest_init \
+		tests.test_verifier_vm_protocol tests.test_verifier_vm_runner \
+		tests.test_verification_vm_runtime_v2 \
+		tests.test_verification_vm_lifecycle_v2 \
+		tests.test_verification_vm_qualification_v2 \
+		tests.test_verification_qualification_archive_v2
+
+check-linux-verifier-vm-guest-init:
+	test "$$(uname -s)" = Linux
+	$(CC) -std=c11 -D_GNU_SOURCE=1 -Wall -Wextra -Werror \
+		-fsyntax-only \
+		tools/macos_verifier_vm/guest_init/proofgraph_verifier_vm_init.c
+
 check-linux:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox
 	PYTHONPATH=src python3 -m proofgraph.cli sandbox check
 	PYTHONPATH=src python3 -m unittest -v $(LINUX_TEST_MODULES)
 
-check-linux-v2-experimental:
+check-linux-v2-experimental: check-linux-verifier-vm-guest-init
 	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2; report = LocalExecutorV2.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
-	PYTHONPATH=src python3 -m unittest -v tests.test_executor_v2
+	PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 PYTHONPATH=src \
+		python3 -m unittest -v tests.test_executor_v2
+	PYTHONPATH=src python3 -m unittest -v \
+		$(LINUX_V2_X86_64_FRAMEWORK_SMOKE_TESTS)
+
+check-linux-v2-arm64-experimental: check-linux-verifier-vm-guest-init
+	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2Arm64; report = LocalExecutorV2Arm64.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
+	PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 PYTHONPATH=src \
+		python3 -m unittest -v tests.test_executor_v2
+	PYTHONPATH=src python3 -m unittest -v \
+		$(LINUX_V2_ARM64_FRAMEWORK_SMOKE_TESTS)
+
+check-linux-v2-live-qualification:
+	test "$$(uname -s)" = Linux
+	PROOFGRAPH_REQUIRE_LINUX_V2_LIVE_QUALIFICATION=1 PYTHONPATH=src \
+		python3 -m unittest -v \
+		tests.test_verification_live_linux_qualification_v2
 
 check-lean: bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require lean

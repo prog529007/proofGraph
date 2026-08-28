@@ -45,6 +45,7 @@ jobs:
       - run: make check-portable
       - run: make check-darwin-portable
       - run: make check-darwin-seatbelt-experimental
+      - run: make check-macos-verifier-vm-runner
 
   browser:
     name: Chromium UI
@@ -79,7 +80,7 @@ jobs:
       - run: make check-linux
 
   linux-v2-experimental:
-    name: Linux executor V2 / experimental
+    name: Linux executor V2 / x86-64 experimental
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -87,9 +88,50 @@ jobs:
         with:
           python-version: "3.14"
       - run: sudo apt-get update
-      - name: Install Linux V2 runtime prerequisite
-        run: sudo apt-get install --yes libseccomp2
-      - run: make check-linux-v2-experimental
+      - name: Install Linux V2 runtime and guest-init check prerequisites
+        run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace
+      - run: make check-linux-v2-experimental CC=gcc
+      - name: Produce a live x86-64 qualification input (authority-inert)
+        env:
+          PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY: ${{ runner.temp }}/proofgraph-linux-v2-live-qualification
+        run: |
+          install -d -m 0700 "$PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY"
+          make check-linux-v2-live-qualification
+      - name: Retain the round-tripped x86-64 qualification input
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-v2-x86-64-live-qualification-input
+          path: ${{ runner.temp }}/proofgraph-linux-v2-live-qualification
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-v2-arm64-experimental:
+    name: Linux executor V2 / ARM64 experimental
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Require native ARM64 execution
+        run: test "$(uname -m)" = aarch64
+      - run: sudo apt-get update
+      - name: Install Linux V2 runtime and guest-init check prerequisites
+        run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace
+      - run: make check-linux-v2-arm64-experimental CC=gcc
+      - name: Produce a live ARM64 qualification input (authority-inert)
+        env:
+          PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY: ${{ runner.temp }}/proofgraph-linux-v2-live-qualification
+        run: |
+          install -d -m 0700 "$PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY"
+          make check-linux-v2-live-qualification
+      - name: Retain the round-tripped ARM64 qualification input
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-v2-arm64-live-qualification-input
+          path: ${{ runner.temp }}/proofgraph-linux-v2-live-qualification
+          if-no-files-found: error
+          retention-days: 14
 
   lean:
     name: Pinned Lean

@@ -1,0 +1,91 @@
+# Mac-hosted Linux verifier VM runner
+
+This package is the host-side launch boundary for the experimental
+production-candidate Mac profile. It uses Apple's Virtualization.framework directly. It configures
+no network adapter and no host directory share, attaches the digest-bound base
+disk read-only, creates a new bounded scratch disk for every invocation, and
+uses one length-prefixed virtio-socket exchange with the guest agent.
+
+The runner cannot approve or activate a verifier profile. Its response remains
+untrusted material until the coordinator validates the nonce, image/profile
+identity, guest execution record, and exact output bytes through the V2
+authority chain.
+
+Before guest-supplied JSON reaches a record model, the Python host boundary
+enforces the wire byte ceiling, raw and decoded depth/item ceilings,
+duplicate-key rejection, bounded integers, bounded finite wall-time floats,
+and exact canonical re-encoding. Base64 fields that cannot fit their declared
+decoded cap are rejected from encoded length before decoded allocation. The
+qualification importer hashes every retained blob but JSON-decodes only the
+small identity/lifecycle records selected by the report; large response and
+archive blobs go directly to their bounded domain parsers.
+
+Build and apply the virtualization entitlement locally with:
+
+```sh
+swift build --package-path tools/macos_verifier_vm -c release
+codesign --force --sign - \
+  --entitlements tools/macos_verifier_vm/VerifierVM.entitlements \
+  tools/macos_verifier_vm/.build/release/proofgraph-verifier-vm
+```
+
+An ad-hoc signature is appropriate only for development. A production runner
+must use an operator-reviewed signing identity and bind the signed executable's
+exact bytes into its verifier profile.
+
+The launch manifest is a per-run deployment binding, not the stable verifier
+profile. It names exact absolute kernel, initial-ramdisk, and raw root-disk
+paths with `sha256:` digests; a fresh scratch path and byte limit; an explicit
+native Darwin-host/Linux-guest architecture pair (`arm64`/`aarch64` on Apple
+Silicon); CPU and memory allocation; a fixed kernel command line and guest
+port; private request/response paths; a wall timeout; and a response byte cap.
+The guest image and agent are intentionally separate deliverables.
+
+## Lifecycle guarantees and qualification tiers
+
+The runner uses monotonic request and cleanup deadlines, serializes all
+Virtualization.framework state/delegate access on the VM queue, closes a late
+virtio-socket connection after a timed-out connection attempt, and requires a
+positively confirmed VM stop. It removes and rechecks the disposable scratch
+before publishing a response or reporting an ordinary operation failure. The
+Python host adapter gives that cleanup a separately identity-bound 12-second
+grace, supervises the runner in its own process group, and requires the runner
+group, scratch image, and private run workspace to be absent before returning.
+
+Live baseline lifecycle evidence is collected by the fixed qualification run
+from three naturally executable production-image transcripts: successful
+request/confirmed stop, target wall-timeout cleanup, and ordinary verifier
+process-failure cleanup. The archive retains the full requests, responses, lifecycle
+case records, and report; a digest alone is insufficient.
+
+Start failure/timeout, connect failure/timeout and late-close, guest crash, and
+response corruption remain portable runner/adapter regressions or optional
+live-fault exercises using a separately reviewed fault image/helper. They are
+not baseline gates for an immutable healthy production image. Host sleep,
+update/rollback, and power-loss recovery are likewise optional high-assurance
+checks. Portable tests and synthetic fixtures explicitly cannot set live-image
+qualification fields.
+
+The macOS CI lanes compile and test the Swift runner natively on Apple Silicon
+and Intel, but they do not contain a reviewed guest image and therefore do not
+boot or qualify a verifier VM. Only
+`run_and_export_mac_hosted_linux_vm_qualification_evidence_v2` with the exact
+unpatched adapter and reviewed final artifacts can emit the live lifecycle
+input accepted by deployment review.
+
+An optional live-fault exercise must still invoke the unchanged production
+command contract:
+
+```sh
+proofgraph-verifier-vm run /absolute/private/launch-manifest.json
+```
+
+It must use canonical launch/request bytes and a separately content-addressed,
+reviewed fault image/bootstrap whose declared behavior supplies the trigger
+(for example, never listening on the guest port, connecting after the bounded
+deadline, exiting the guest, or emitting a malformed frame). Ambient
+environment switches and hidden production-runner fault hooks are forbidden.
+Until a collector retains that exact fault-image identity, launch manifest,
+runner status, trigger/observation bytes, confirmed termination, and residual
+checks, the corresponding optional case remains unqualified. A nonzero command
+alone or caller-supplied booleans are not live-fault evidence.
