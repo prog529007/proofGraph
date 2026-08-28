@@ -233,6 +233,15 @@
     return digest ? actions.get(digest) || null : null;
   }
 
+  function terminalPollingComplete(snapshot, eventCursor) {
+    const snapshotCursor = snapshot?.cursor;
+    return snapshot?.lifecycle_status === "terminal"
+      && Number.isSafeInteger(snapshotCursor)
+      && snapshotCursor >= 0
+      && Number.isSafeInteger(eventCursor)
+      && eventCursor >= snapshotCursor;
+  }
+
   function replace(node, ...children) {
     node.replaceChildren(...children.filter(Boolean));
   }
@@ -778,6 +787,10 @@
     if (snapshot.incomplete_reason) blockers.push(["Campaign in progress", titleCase(snapshot.incomplete_reason)]);
     (snapshot.attempts || []).forEach((attempt) => {
       if (["failed", "inconclusive", "executing_uncommitted", "selected_not_started"].includes(attempt.status)) {
+        const fact = Array.isArray(attempt.failure_facts) ? attempt.failure_facts[0] : null;
+        const failureDetail = fact
+          ? `${titleCase(fact.stage)} · ${fact.code}${fact.detail ? `: ${fact.detail}` : ""}`
+          : attempt.diagnostic;
         const activity = attempt.journal_committed ? null : activityForAttempt(attempt);
         const status = activity && activity.state === "active"
           ? "Executing live"
@@ -787,7 +800,7 @@
               ? "Execution heartbeat stale"
               : titleCase(attempt.status);
         const detail = attempt.journal_committed
-          ? attempt.incomplete_reason || shortDigest(attempt.action_digest, 18)
+          ? attempt.incomplete_reason || failureDetail || shortDigest(attempt.action_digest, 18)
           : activitySummary(activity);
         blockers.push([`Step ${attempt.ordinal}: ${status}`, detail]);
       }
@@ -886,6 +899,17 @@
       section.append(element("h4", "", "Reason codes"));
       const list = element("ul", "reason-list");
       value.reason_codes.forEach((reason) => list.append(element("li", "", reason)));
+      section.append(list);
+      children.push(section);
+    }
+    if (Array.isArray(value.failure_facts) && value.failure_facts.length) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Failure facts"));
+      const list = element("ul", "reason-list");
+      value.failure_facts.forEach((fact) => {
+        const detail = fact.detail ? ` · ${fact.detail}` : "";
+        list.append(element("li", "", `${titleCase(fact.stage)} · ${fact.code}${detail}`));
+      });
       section.append(list);
       children.push(section);
     }
@@ -1141,7 +1165,13 @@
   async function start() {
     bindInteractions();
     await refresh({ initial: true, force: true });
-    window.setInterval(() => refresh(), POLL_MS);
+    window.setInterval(() => {
+      // A campaign terminal is immutable only after the event stream has
+      // caught up to the exact snapshot prefix. Snapshot and event requests
+      // run concurrently, so the terminal snapshot can legitimately arrive
+      // with an older event page during the same refresh.
+      if (!terminalPollingComplete(state.snapshot, state.eventCursor)) refresh();
+    }, POLL_MS);
   }
 
   start();

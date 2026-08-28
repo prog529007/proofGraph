@@ -236,6 +236,10 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         self.assertEqual(style_headers["cache-control"], "no-cache")
         self.assertTrue(script_body)
         self.assertTrue(style_body)
+        self.assertIn(
+            b"!terminalPollingComplete(state.snapshot, state.eventCursor)",
+            script_body,
+        )
 
         inventory = _ElementInventory()
         inventory.feed(index_body.decode("utf-8"))
@@ -284,6 +288,8 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b'requestJson("/api/v1/live-view")',
             b'activity.state === "stale"',
             b'"live \xc2\xb7 non-authoritative"',
+            b"attempt.failure_facts",
+            b'"Failure facts"',
         ):
             self.assertIn(interaction_contract, script_body)
         self.assertNotIn(b'requestJson("/api/v1/activity")', script_body)
@@ -401,7 +407,11 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                             'const readiness = latestRootResearchReadiness({root_question_digest: "root", actions: [{action_digest: "audit", action_kind: "audit-cubic3dc-poc", strategy_id: "audit-cubic3dc-poc-v2", decision_ordinal: 9}], assessments: [{assessment_digest: "assessment", subject_claim_digest: "root", action_digest: "audit", kind: "ready_for_certification", diagnostic: "clear skeptic report passed"}]});',
                             'const blockedReadiness = latestRootResearchReadiness({root_question_digest: "root", actions: [{action_digest: "audit", action_kind: "audit-cubic3dc-poc", strategy_id: "audit-cubic3dc-poc-v2", decision_ordinal: 9}], assessments: [{assessment_digest: "blocked", subject_claim_digest: "root", action_digest: "audit", kind: "inconclusive", diagnostic: "the skeptic report blocked certification readiness"}]});',
                             'const resolvedEventAction = actionForEvent({action_digests: ["promotion"]}, new Map([["promotion", {action_kind: "promote-cubic3dc-certificate", strategy_id: "promote-cubic3dc-certificate-v1"}]]));',
-                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind}));',
+                            'const terminalCaughtUp = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10);',
+                            'const terminalEventsBehind = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 9);',
+                            'const openCaughtUp = terminalPollingComplete({lifecycle_status: "in_progress", cursor: 10}, 10);',
+                            'const malformedCursor = terminalPollingComplete({lifecycle_status: "terminal", cursor: "invalid"}, 10);',
+                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind, terminalCaughtUp, terminalEventsBehind, openCaughtUp, malformedCursor}));',
                         )
                     ),
                 ),
@@ -457,6 +467,10 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                 semantics["resolvedEventAction"],
                 "promote-cubic3dc-certificate",
             )
+            self.assertTrue(semantics["terminalCaughtUp"])
+            self.assertFalse(semantics["terminalEventsBehind"])
+            self.assertFalse(semantics["openCaughtUp"])
+            self.assertFalse(semantics["malformedCursor"])
 
         head_status, head_headers, head_body = self.request("/", method="HEAD")
         self.assertEqual(head_status, 200)

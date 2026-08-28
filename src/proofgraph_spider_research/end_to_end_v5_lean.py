@@ -17,7 +17,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-import resource
 import time
 from typing import Any, ClassVar, Final
 
@@ -35,6 +34,7 @@ from proofgraph.research import (
     wrap_worker_outputs,
 )
 from proofgraph.storage import ContentAddressedStore
+from proofgraph_research.resource_usage import process_peak_memory_bytes
 from proofgraph_research.models import (
     CheckedResearchAttempt,
     ProposedResearchAction,
@@ -926,11 +926,6 @@ def reconstruct_v5_lean_check_action_from_cas(
     return ProposedResearchAction(canonical.binding, canonical.envelope)
 
 
-def _process_peak_memory_bytes() -> int:
-    usage = resource.getrusage(resource.RUSAGE_SELF)
-    return max(0, int(usage.ru_maxrss)) * 1024
-
-
 class V5DeterministicLeanAttemptExecutor:
     """ResearchAttemptExecutor for exact v5 leaf and assembly actions."""
 
@@ -948,7 +943,7 @@ class V5DeterministicLeanAttemptExecutor:
         store: ContentAddressedStore,
         *,
         monotonic_ns: Callable[[], int] = time.monotonic_ns,
-        peak_memory_bytes: Callable[[], int] = _process_peak_memory_bytes,
+        peak_memory_bytes: Callable[[], int] = process_peak_memory_bytes,
     ) -> None:
         if not isinstance(store, ContentAddressedStore):
             _fail("v5 Lean attempt executor requires a content-addressed store")

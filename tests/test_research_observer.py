@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import fields
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes
 from proofgraph.ledger import SQLiteLedger
+from proofgraph.models import StrictModel
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.components import (
     InProcessResearchExecutor,
@@ -16,7 +21,9 @@ from proofgraph_research.models import ProposedResearchAction
 from proofgraph_research.protocols import coordinator_derivation_identity_digest
 from proofgraph_research.observer import (
     RESEARCH_OBSERVATION_AUTHORITY,
+    ResearchObservationIntegrityError,
     ResearchObserver,
+    project_research_failure_facts,
 )
 from proofgraph_spider_research.experiment import (
     RUNTIME_LEDGER_NAME,
@@ -30,6 +37,28 @@ from proofgraph_spider_research.experiment import (
 )
 
 
+def strict_model_ids(value: object) -> frozenset[int]:
+    """Return every force-mutable model identity in one public object graph."""
+
+    result: set[int] = set()
+
+    def visit(item: object) -> None:
+        if isinstance(item, StrictModel):
+            result.add(id(item))
+            for field in fields(item):
+                visit(getattr(item, field.name))
+        elif isinstance(item, Mapping):
+            for key, nested in item.items():
+                visit(key)
+                visit(nested)
+        elif isinstance(item, (tuple, list)):
+            for nested in item:
+                visit(nested)
+
+    visit(value)
+    return frozenset(result)
+
+
 class ResearchObserverTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
@@ -40,6 +69,33 @@ class ResearchObserverTests(unittest.TestCase):
         ledger = SQLiteLedger(self.root / RUNTIME_LEDGER_NAME)
         store = FilesystemContentAddressedStore(self.root / RUNTIME_STORE_NAME)
         return ledger, store, ResearchJournal(ledger, store)
+
+    def test_failure_facts_are_a_deterministic_observer_only_projection(self) -> None:
+        diagnostic = (
+            "worker-status:timed_out;resource-budget:max_wall_time_ms;"
+            "checker-failed:RuntimeError"
+        )
+        facts = project_research_failure_facts(diagnostic)
+        self.assertEqual(
+            tuple((item.stage, item.code, item.detail) for item in facts),
+            (
+                ("worker", "worker-status", "timed_out"),
+                ("resource", "resource-budget", "max_wall_time_ms"),
+                ("checker", "checker-failed", "RuntimeError"),
+            ),
+        )
+        self.assertTrue(all(item.authority_effect == "none" for item in facts))
+        self.assertTrue(all(item.retry_policy_effect == "none" for item in facts))
+        self.assertEqual(project_research_failure_facts(""), ())
+        unclassified = project_research_failure_facts("free form diagnostic")
+        self.assertEqual(unclassified[0].stage, "unclassified")
+        self.assertEqual(unclassified[0].code, "unclassified-diagnostic")
+        self.assertEqual(unclassified[0].detail, "free form diagnostic")
+        bounded = project_research_failure_facts(
+            ";".join("worker-failed:X" for _ in range(70))
+        )
+        self.assertEqual(len(bounded), 64)
+        self.assertIn(";worker-failed:X", bounded[-1].detail or "")
 
     def test_terminal_snapshot_exposes_the_complete_non_authoritative_run(self) -> None:
         result = run_exact16_experiment(self.root)
@@ -63,6 +119,11 @@ class ResearchObserverTests(unittest.TestCase):
         self.assertEqual(len(snapshot.attempts), 5)
         self.assertTrue(all(item.journal_committed for item in snapshot.attempts))
         self.assertTrue(all(item.status == "completed" for item in snapshot.attempts))
+        self.assertTrue(all(item.diagnostic is None for item in snapshot.attempts))
+        self.assertTrue(all(item.failure_facts is None for item in snapshot.attempts))
+        for attempt in snapshot.attempts:
+            self.assertNotIn("diagnostic", attempt.to_dict())
+            self.assertNotIn("failure_facts", attempt.to_dict())
         self.assertEqual(len(snapshot.checks), 5)
         self.assertTrue(all(item.journal_committed for item in snapshot.checks))
         self.assertTrue(all(item.verdict == "valid_candidate" for item in snapshot.checks))
@@ -97,7 +158,17 @@ class ResearchObserverTests(unittest.TestCase):
         self.addCleanup(ledger.close)
         observer = ResearchObserver(journal, campaign_digest=result.spec.campaign_digest)
 
-        all_events = observer.events()
+        with (
+            mock.patch.object(
+                observer, "_project", wraps=observer._project
+            ) as project,
+            mock.patch.object(observer, "_events", wraps=observer._events) as events,
+        ):
+            all_events = observer.events()
+            repeated = observer.events()
+        self.assertEqual(repeated, all_events)
+        self.assertEqual(project.call_count, 1)
+        self.assertEqual(events.call_count, 1)
         event_types = tuple(item.event_type for item in all_events)
         self.assertEqual(event_types.count("campaign_seeded"), 1)
         self.assertEqual(event_types.count("campaign_started"), 1)
@@ -131,7 +202,181 @@ class ResearchObserverTests(unittest.TestCase):
                 self.assertEqual(cursor, page.tail_cursor)
                 break
         self.assertEqual(tuple(paged), all_events)
-        self.assertEqual(observer.event_page(after_cursor=cursor).events, ())
+        with (
+            mock.patch.object(
+                observer,
+                "_project",
+                side_effect=AssertionError("empty tail rebuilt its projection"),
+            ),
+            mock.patch.object(
+                observer,
+                "_events",
+                side_effect=AssertionError("empty tail rebuilt its events"),
+            ),
+        ):
+            empty = observer.event_page(after_cursor=cursor)
+        self.assertEqual(empty.events, ())
+        self.assertEqual(empty.next_cursor, empty.tail_cursor)
+
+    def test_projection_and_event_caches_are_thread_safe_and_immutable(self) -> None:
+        result = run_exact16_experiment(self.root)
+        ledger, _, journal = self.open_runtime()
+        self.addCleanup(ledger.close)
+        observer = ResearchObserver(journal, campaign_digest=result.spec.campaign_digest)
+
+        def read_observer(index: int) -> bytes:
+            if index % 2:
+                value = observer.snapshot().to_dict()
+            else:
+                value = {
+                    "schema_version": 1,
+                    "events": [item.to_dict() for item in observer.events()],
+                }
+            return canonical_json_bytes(value)
+
+        with (
+            mock.patch.object(
+                observer, "_project", wraps=observer._project
+            ) as project,
+            mock.patch.object(observer, "_events", wraps=observer._events) as events,
+            ThreadPoolExecutor(max_workers=8) as pool,
+        ):
+            results = tuple(pool.map(read_observer, range(16)))
+        self.assertEqual(len(set(results[::2])), 1)
+        self.assertEqual(len(set(results[1::2])), 1)
+        self.assertEqual(project.call_count, 1)
+        self.assertEqual(events.call_count, 1)
+
+        projection = observer._projection_for(observer._index.entries())
+        action_digest = next(iter(projection.actions))
+        actions = projection.actions
+        with self.assertRaises(TypeError):
+            actions[action_digest] = actions[action_digest]  # type: ignore[index]
+
+    def test_public_models_cannot_poison_cached_observation_state(self) -> None:
+        result = run_exact16_experiment(self.root)
+        ledger, _, journal = self.open_runtime()
+        self.addCleanup(ledger.close)
+        observer = ResearchObserver(journal, campaign_digest=result.spec.campaign_digest)
+
+        snapshot = observer.snapshot()
+        events = observer.events()
+        projection = observer._cached_projection
+        assert projection is not None
+        event_templates = observer._events_for(projection)
+        expected_snapshot = canonical_json_bytes(snapshot.to_dict())
+        expected_events = canonical_json_bytes(
+            {
+                "schema_version": 1,
+                "events": [event.to_dict() for event in events],
+            }
+        )
+
+        object.__setattr__(snapshot, "lifecycle_status", "in_progress")
+        object.__setattr__(
+            snapshot.artifacts[0],
+            "payload_digest",
+            "sha256:" + "0" * 64,
+        )
+        object.__setattr__(events[0], "event_type", "campaign_terminal")
+        object.__setattr__(events[0].record, "kind", "poisoned")
+
+        with (
+            mock.patch.object(
+                observer,
+                "_project",
+                side_effect=AssertionError("public mutation rebuilt the projection"),
+            ),
+            mock.patch.object(
+                observer,
+                "_events",
+                side_effect=AssertionError("public mutation rebuilt the events"),
+            ),
+        ):
+            fresh_snapshot = observer.snapshot()
+            fresh_events = observer.events()
+
+        self.assertIsNot(fresh_snapshot, snapshot)
+        self.assertIsNot(fresh_snapshot.artifacts[0], snapshot.artifacts[0])
+        self.assertIsNot(fresh_events[0], events[0])
+        self.assertIsNot(fresh_events[0].record, events[0].record)
+        snapshot_ids = strict_model_ids(snapshot)
+        fresh_snapshot_ids = strict_model_ids(fresh_snapshot)
+        template_snapshot_ids = strict_model_ids(projection.snapshot)
+        self.assertTrue(snapshot_ids.isdisjoint(fresh_snapshot_ids))
+        self.assertTrue(snapshot_ids.isdisjoint(template_snapshot_ids))
+        self.assertTrue(fresh_snapshot_ids.isdisjoint(template_snapshot_ids))
+        event_ids = strict_model_ids(events)
+        fresh_event_ids = strict_model_ids(fresh_events)
+        template_event_ids = strict_model_ids(event_templates)
+        self.assertTrue(event_ids.isdisjoint(fresh_event_ids))
+        self.assertTrue(event_ids.isdisjoint(template_event_ids))
+        self.assertTrue(fresh_event_ids.isdisjoint(template_event_ids))
+        self.assertEqual(
+            canonical_json_bytes(fresh_snapshot.to_dict()),
+            expected_snapshot,
+        )
+        self.assertEqual(
+            canonical_json_bytes(
+                {
+                    "schema_version": 1,
+                    "events": [event.to_dict() for event in fresh_events],
+                }
+            ),
+            expected_events,
+        )
+        self.assertEqual(
+            canonical_json_bytes(projection.snapshot.to_dict()),
+            expected_snapshot,
+        )
+        self.assertEqual(
+            canonical_json_bytes(
+                {
+                    "schema_version": 1,
+                    "events": [event.to_dict() for event in event_templates],
+                }
+            ),
+            expected_events,
+        )
+
+    def test_cached_projection_revalidates_ordinary_and_quarantined_cas(self) -> None:
+        result = run_exact16_experiment(self.root)
+        ledger, store, journal = self.open_runtime()
+        self.addCleanup(ledger.close)
+        observer = ResearchObserver(journal, campaign_digest=result.spec.campaign_digest)
+        observer.snapshot()
+        projection = observer._cached_projection
+        assert projection is not None
+
+        def blob_path(digest_value: str, *, quarantined: bool) -> Path:
+            hexadecimal = digest_value.removeprefix("sha256:")
+            namespace = (
+                store.layout.quarantine if quarantined else store.layout.objects
+            )
+            return namespace / hexadecimal[:2] / hexadecimal[2:]
+
+        quarantine_digest, quarantine_payload = next(
+            iter(projection.quarantined_blob_payloads.items())
+        )
+        blob_path(quarantine_digest, quarantined=True).unlink()
+        with self.assertRaisesRegex(
+            ResearchObservationIntegrityError,
+            "missing quarantined research blob",
+        ):
+            observer.snapshot()
+        store.put_quarantined(
+            quarantine_payload,
+            expected_id=quarantine_digest,
+        )
+        observer.snapshot()
+
+        ordinary_digest = projection.ordinary_blob_digests[0]
+        blob_path(ordinary_digest, quarantined=False).unlink()
+        with self.assertRaisesRegex(
+            ResearchObservationIntegrityError,
+            "missing ordinary research blob",
+        ):
+            observer.snapshot()
 
     def test_open_decision_and_partial_components_are_never_reported_as_committed(self) -> None:
         self.root.mkdir(parents=True)
@@ -177,6 +422,23 @@ class ResearchObserverTests(unittest.TestCase):
         self.assertEqual(selected_snapshot.attempts[0].status, "selected_not_started")
         self.assertFalse(selected_snapshot.attempts[0].journal_committed)
         self.assertEqual(selected_snapshot.uncommitted_components, ())
+
+        open_input_digest = decision.input_blob_digests[0]
+        open_input_payload = store.get(open_input_digest)
+        open_input_hexadecimal = open_input_digest.removeprefix("sha256:")
+        open_input_path = (
+            store.layout.objects
+            / open_input_hexadecimal[:2]
+            / open_input_hexadecimal[2:]
+        )
+        open_input_path.unlink()
+        with self.assertRaisesRegex(
+            ResearchObservationIntegrityError,
+            "missing ordinary research blob",
+        ):
+            observer.snapshot()
+        self.assertEqual(store.put(open_input_payload), open_input_digest)
+        observer.snapshot()
 
         registry = ResearchComponentRegistry(
             workers={SPIDER_DFS_WORKER_IDENTITY: SpiderDFSWorker(store)},

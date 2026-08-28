@@ -11,6 +11,7 @@ from proofgraph.canonical import sha256_digest
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.campaign import ResearchAttemptExecutor
 from proofgraph_research.models import ResearchCheckVerdict
+from proofgraph_research.resource_usage import process_peak_memory_bytes
 from proofgraph_spider_research import end_to_end_lean as v4_lean
 from proofgraph_spider_research import end_to_end_v5_lean as v5_lean
 from proofgraph_spider_research.end_to_end_wire import LeanGoal, lean_command_digest
@@ -329,6 +330,12 @@ class V5LeanGoalContractTests(unittest.TestCase):
 
 
 class V5LeanExecutionTests(unittest.TestCase):
+    def test_default_memory_sampler_is_platform_aware(self) -> None:
+        defaults = v5_lean.V5DeterministicLeanAttemptExecutor.__init__.__kwdefaults__
+        self.assertIsNotNone(defaults)
+        assert defaults is not None
+        self.assertIs(defaults["peak_memory_bytes"], process_peak_memory_bytes)
+
     def test_leaf_with_prior_checked_support_runs_and_replays_from_cas(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = _Fixture(

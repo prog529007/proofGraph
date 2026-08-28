@@ -35,10 +35,9 @@ from proofgraph_spider_research.end_to_end_live import (
     SpiderLiveCodexBoundaryManifest,
 )
 
-from proofgraph_cubic3dc.search import find_three_decomposition
-
 from .adapter import (
     Cubic3DCResearchCampaignAdapter,
+    VerifiedLazyCubic3DCFinder,
     cubic3dc_fallback_implementation_identity,
     cubic3dc_fallback_stage_body,
     cubic3dc_finder_implementation_identity,
@@ -404,9 +403,15 @@ def _execution_stack(
     promotion_checker = Cubic3DCCertificatePromotionChecker(package)
     register(promotion_worker, promotion_checker, static=True)
 
+    # NumPy and SciPy belong only to execution of the explicit deterministic
+    # finder route. Launch construction and live candidate promotion do not
+    # import them; the callable verifies its bound source when first invoked.
     fallback_worker = Cubic3DCCertificateFallbackWorker(
         store,
-        find_three_decomposition,
+        VerifiedLazyCubic3DCFinder(
+            plan.finder_implementation_digest,
+            package,
+        ),
         plan.finder_implementation_digest,
         package,
     )

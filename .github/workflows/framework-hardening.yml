@@ -1,0 +1,205 @@
+name: Framework hardening
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framework-hardening-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: Portable / Python 3.14
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: make check-portable
+
+  browser:
+    name: Chromium UI
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --disable-pip-version-check -e '.[browser-tests]'
+      - run: python -m playwright install --with-deps chromium
+      - run: make check-browser
+
+  linux-sandbox:
+    name: Linux isolation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: sudo apt-get update
+      - name: Install Linux sandbox prerequisites
+        shell: bash
+        run: |
+          sudo apt-get install --yes bubblewrap libseccomp2 apparmor-profiles
+          sudo install -o root -g root -m 0644 \
+            /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+            /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser --replace \
+            /etc/apparmor.d/bwrap-userns-restrict
+      - run: make check-linux
+
+  lean:
+    name: Pinned Lean
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+      - name: Stage production Lean filesystem layout
+        shell: bash
+        run: |
+          toolchain="$(tr -d '\r\n' < lean-toolchain)"
+          toolchain_directory="${toolchain//\//--}"
+          toolchain_directory="${toolchain_directory//:/---}"
+          source_lean="$(readlink -f "$(elan which lean)")"
+          source_root="$(dirname "$(dirname "$source_lean")")"
+          test "$(basename "$source_root")" = "$toolchain_directory"
+          sudo install -d -m 0755 /root/.elan/bin /root/.elan/toolchains
+          sudo test ! -e "/root/.elan/toolchains/$toolchain_directory"
+          sudo cp -a "$source_root" \
+            "/root/.elan/toolchains/$toolchain_directory"
+          sudo install -m 0755 "$(command -v elan)" /root/.elan/bin/elan
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lake
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lean
+          sudo chmod 0711 /root
+          sudo chmod -R a+rX /root/.elan
+          test -x "/root/.elan/toolchains/$toolchain_directory/bin/lake"
+          test "$(readlink -f /usr/local/bin/lake)" = /root/.elan/bin/elan
+      - name: Resolve Lean-role runtime compiler
+        shell: bash
+        run: |
+          compiler="$(command -v gcc)"
+          compiler="$(readlink -f "$compiler")"
+          test -f "$compiler"
+          test -x "$compiler"
+          test ! -L "$compiler"
+          printf 'PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
+      - run: make check-lean
+
+  lean-linux:
+    name: Pinned Lean / Linux isolation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+      - name: Stage production Lean filesystem layout
+        shell: bash
+        run: |
+          toolchain="$(tr -d '\r\n' < lean-toolchain)"
+          toolchain_directory="${toolchain//\//--}"
+          toolchain_directory="${toolchain_directory//:/---}"
+          source_lean="$(readlink -f "$(elan which lean)")"
+          source_root="$(dirname "$(dirname "$source_lean")")"
+          test "$(basename "$source_root")" = "$toolchain_directory"
+          sudo install -d -m 0755 /root/.elan/bin /root/.elan/toolchains
+          sudo test ! -e "/root/.elan/toolchains/$toolchain_directory"
+          sudo cp -a "$source_root" \
+            "/root/.elan/toolchains/$toolchain_directory"
+          sudo install -m 0755 "$(command -v elan)" /root/.elan/bin/elan
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lake
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lean
+          sudo chmod 0711 /root
+          sudo chmod -R a+rX /root/.elan
+          test -x "/root/.elan/toolchains/$toolchain_directory/bin/lake"
+          test "$(readlink -f /usr/local/bin/lake)" = /root/.elan/bin/elan
+      - run: sudo apt-get update
+      - name: Install Linux sandbox prerequisites
+        shell: bash
+        run: |
+          sudo apt-get install --yes bubblewrap libseccomp2 apparmor-profiles
+          sudo install -o root -g root -m 0644 \
+            /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+            /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser --replace \
+            /etc/apparmor.d/bwrap-userns-restrict
+      - name: Resolve Lean-role runtime compiler
+        shell: bash
+        run: |
+          compiler="$(command -v gcc)"
+          compiler="$(readlink -f "$compiler")"
+          test -f "$compiler"
+          test -x "$compiler"
+          test ! -L "$compiler"
+          printf 'PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
+      - run: make check-lean-linux
+
+  cubic3dc-solver:
+    name: Cubic3DC solver / pinned runtime
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+      - name: Stage production Lean filesystem layout
+        shell: bash
+        run: |
+          toolchain="$(tr -d '\r\n' < lean-toolchain)"
+          toolchain_directory="${toolchain//\//--}"
+          toolchain_directory="${toolchain_directory//:/---}"
+          source_lean="$(readlink -f "$(elan which lean)")"
+          source_root="$(dirname "$(dirname "$source_lean")")"
+          test "$(basename "$source_root")" = "$toolchain_directory"
+          sudo install -d -m 0755 /root/.elan/bin /root/.elan/toolchains
+          sudo test ! -e "/root/.elan/toolchains/$toolchain_directory"
+          sudo cp -a "$source_root" \
+            "/root/.elan/toolchains/$toolchain_directory"
+          sudo install -m 0755 "$(command -v elan)" /root/.elan/bin/elan
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lake
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lean
+          sudo chmod 0711 /root
+          sudo chmod -R a+rX /root/.elan
+          test -x "/root/.elan/toolchains/$toolchain_directory/bin/lake"
+          test "$(readlink -f /usr/local/bin/lake)" = /root/.elan/bin/elan
+      - run: sudo apt-get update
+      - name: Install Linux sandbox prerequisites
+        shell: bash
+        run: |
+          sudo apt-get install --yes bubblewrap libseccomp2 apparmor-profiles
+          sudo install -o root -g root -m 0644 \
+            /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+            /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser --replace \
+            /etc/apparmor.d/bwrap-userns-restrict
+      - name: Resolve Lean-role runtime compiler
+        shell: bash
+        run: |
+          compiler="$(command -v gcc)"
+          compiler="$(readlink -f "$compiler")"
+          test -f "$compiler"
+          test -x "$compiler"
+          test ! -L "$compiler"
+          printf 'PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
+      - run: >-
+          python -m pip install --disable-pip-version-check
+          --only-binary=:all: -e '.[cubic3dc-solver]'
+      - run: make check-cubic3dc-solver

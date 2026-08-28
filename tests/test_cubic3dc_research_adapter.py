@@ -527,6 +527,7 @@ class Cubic3DCResearchCampaignAdapterTests(unittest.TestCase):
                     ).binding.action_kind
                     for item in result.journal_state.step_terminals
                 )
+                self.assertIsNone(adapter._lookup_context.value)
         return result, action_kinds, tuple(executor.exploration_strategy_inputs)
 
     def test_exact_twelve_stage_campaign_reaches_formal_chain_audit(self) -> None:

@@ -15,9 +15,13 @@ captured journal records and CAS bytes.
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
+import threading
+from types import MappingProxyType
 from typing import ClassVar, TypeVar
 
 from proofgraph.canonical import (
@@ -43,6 +47,7 @@ from proofgraph.research import (
 )
 from proofgraph.storage import BlobNotFound
 
+from ._schema_cache import resolve_strict_model_annotations
 from .journal import (
     ACTION_RECORD_KIND,
     CAMPAIGN_SPEC_RECORD_KIND,
@@ -105,6 +110,41 @@ _ATTEMPT_STATUSES = frozenset(
         item.value for item in ResearchStepOutcome
     )}
 )
+_FAILURE_CODE_RE = re.compile(r"\A[a-z][a-z0-9-]{0,63}\Z")
+_MAX_FAILURE_FACTS = 64
+_FAILURE_STAGES = frozenset(
+    {
+        "checker",
+        "resource",
+        "retention",
+        "runtime",
+        "submission",
+        "telemetry",
+        "unclassified",
+        "worker",
+    }
+)
+_FAILURE_STAGE_BY_CODE = {
+    "checker-failed": "checker",
+    "lean-checker-failed": "checker",
+    "resource-budget": "resource",
+    "observation-exceeds-node-output-budget": "resource",
+    "declared-outputs-omitted": "resource",
+    "channel-limit-exceeded": "resource",
+    "hard-wall-timeout": "resource",
+    "telemetry-outside-node-budget": "resource",
+    "retention-failed": "retention",
+    "submission-wrap-failed": "submission",
+    "observation-build-failed": "telemetry",
+    "partial-telemetry": "telemetry",
+    "peak-memory-measurement-failed": "telemetry",
+    "telemetry-unavailable": "telemetry",
+    "worker-failed": "worker",
+    "worker-boundary-failed": "worker",
+    "worker-status": "worker",
+    "lean-worker-failed": "worker",
+    "scratch-materialization-failed": "worker",
+}
 
 
 class ResearchObservationError(ProofGraphError):
@@ -146,6 +186,64 @@ def _authority(
         raise SchemaValidationError("research observation authority constants changed")
     if closure_created is not False or authoritative_status_created is not False:
         raise SchemaValidationError("research observation cannot create authority")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResearchFailureObservation(StrictModel):
+    """One structured, non-authoritative view of a telemetry diagnostic."""
+
+    schema_version: int = SCHEMA_VERSION
+    source: str = "telemetry_diagnostic"
+    stage: str
+    code: str
+    detail: str | None = None
+    authority_effect: str = NO_AUTHORITY
+    retry_policy_effect: str = "none"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.source != "telemetry_diagnostic":
+            raise SchemaValidationError("research failure observation source changed")
+        if self.stage not in _FAILURE_STAGES:
+            raise SchemaValidationError("research failure observation stage is unsupported")
+        if _FAILURE_CODE_RE.fullmatch(self.code) is None:
+            raise SchemaValidationError("research failure observation code is invalid")
+        if self.detail is not None:
+            _nonempty(self.detail, "ResearchFailureObservation.detail")
+        if self.authority_effect != NO_AUTHORITY or self.retry_policy_effect != "none":
+            raise SchemaValidationError(
+                "research failure observation cannot affect authority or retries"
+            )
+
+
+def project_research_failure_facts(
+    diagnostic: str,
+) -> tuple[ResearchFailureObservation, ...]:
+    """Parse display facts from an existing diagnostic without changing it."""
+
+    if type(diagnostic) is not str:
+        raise TypeError("research diagnostic must be exact text")
+    if not diagnostic:
+        return ()
+    facts: list[ResearchFailureObservation] = []
+    # Keep an adversarial 64 KiB diagnostic from expanding into thousands of
+    # observer objects. The final fact retains the unsplit diagnostic suffix.
+    for segment in diagnostic.split(";", _MAX_FAILURE_FACTS - 1):
+        candidate, separator, remainder = segment.partition(":")
+        if _FAILURE_CODE_RE.fullmatch(candidate) is None:
+            code = "unclassified-diagnostic"
+            detail = segment or None
+        else:
+            code = candidate
+            detail = remainder if separator and remainder else None
+        facts.append(
+            ResearchFailureObservation(
+                stage=_FAILURE_STAGE_BY_CODE.get(code, "unclassified"),
+                code=code,
+                detail=detail,
+            )
+        )
+    return tuple(facts)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -272,6 +370,8 @@ class ResearchAttemptObservation(StrictModel):
     output_blob_digests: tuple[str, ...] = ()
     telemetry_digest: str | None = None
     telemetry_outcome: str | None = None
+    diagnostic: str | None = None
+    failure_facts: tuple[ResearchFailureObservation, ...] | None = None
     measurement_state: str | None = None
     measured_wall_time_ms: int | None = None
     peak_memory_bytes: int | None = None
@@ -317,6 +417,18 @@ class ResearchAttemptObservation(StrictModel):
             value = getattr(self, name)
             if value is not None:
                 _nonnegative(value, f"ResearchAttemptObservation.{name}")
+        if self.diagnostic is None:
+            if self.failure_facts is not None:
+                raise SchemaValidationError(
+                    "research failure facts require a telemetry diagnostic"
+                )
+        else:
+            _nonempty(self.diagnostic, "ResearchAttemptObservation.diagnostic")
+            expected_facts = project_research_failure_facts(self.diagnostic)
+            if self.failure_facts != expected_facts:
+                raise SchemaValidationError(
+                    "research failure facts differ from the telemetry diagnostic"
+                )
         if self.journal_committed:
             if self.step_terminal_digest is None or self.delta_digest is None:
                 raise SchemaValidationError("committed research attempt lacks terminal/delta")
@@ -744,22 +856,47 @@ class ResearchEventPage(StrictModel):
 ModelT = TypeVar("ModelT", bound=StrictModel)
 
 
+def _fresh_model_from_template(
+    template: ModelT,
+    model_type: type[ModelT],
+) -> ModelT:
+    """Reconstruct one public model without exposing cache-owned objects."""
+
+    if type(template) is not model_type:
+        raise ResearchObservationIntegrityError(
+            "cached observation model changed concrete type"
+        )
+    try:
+        model = model_type.from_dict(template.to_dict())
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise ResearchObservationIntegrityError(
+            "cached observation model could not be reconstructed"
+        ) from exc
+    if type(model) is not model_type:
+        raise ResearchObservationIntegrityError(
+            "cached observation model changed concrete type"
+        )
+    return model
+
+
 @dataclass(frozen=True, slots=True)
 class _Projection:
     entries: tuple[ObservationAppendEntry, ...]
-    records: dict[str, CanonicalRecord]
+    records: Mapping[str, CanonicalRecord]
     journal_state: ResearchJournalState
     state: ResearchStateView
-    actions: dict[str, ProposedResearchAction]
-    envelopes: dict[str, ResearchNodeEnvelope]
-    submissions: dict[str, ResearchSubmission]
-    telemetries: dict[str, ResearchNodeTelemetry]
-    checks: dict[str, ResearchCheckResult]
-    deltas: dict[str, ResearchGraphDelta]
+    actions: Mapping[str, ProposedResearchAction]
+    envelopes: Mapping[str, ResearchNodeEnvelope]
+    submissions: Mapping[str, ResearchSubmission]
+    telemetries: Mapping[str, ResearchNodeTelemetry]
+    checks: Mapping[str, ResearchCheckResult]
+    deltas: Mapping[str, ResearchGraphDelta]
     relevant_record_ids: frozenset[str]
-    record_ordinals: dict[str, tuple[int, ...]]
-    record_action_digests: dict[str, tuple[str, ...]]
+    record_ordinals: Mapping[str, tuple[int, ...]]
+    record_action_digests: Mapping[str, tuple[str, ...]]
     committed_component_ids: frozenset[str]
+    ordinary_blob_digests: tuple[str, ...]
+    quarantined_blob_payloads: Mapping[str, bytes]
     snapshot: ResearchObservationSnapshot
 
 
@@ -801,6 +938,11 @@ class ResearchObserver:
                 "requested research campaign is absent from the captured ledger"
             )
         self._campaign_digest = requested
+        self._cache_lock = threading.RLock()
+        self._cached_projection: _Projection | None = None
+        self._cached_events: tuple[
+            _Projection, tuple[ResearchObservationEvent, ...]
+        ] | None = None
 
     @property
     def campaign_digest(self) -> str:
@@ -817,7 +959,10 @@ class ResearchObserver:
     def snapshot(self) -> ResearchObservationSnapshot:
         """Return a deterministic view of one exact captured ledger prefix."""
 
-        return self._project(self._index.entries()).snapshot
+        return _fresh_model_from_template(
+            self._projection_for(self._index.entries()).snapshot,
+            ResearchObservationSnapshot,
+        )
 
     def terminal_dossier(self) -> ResearchTerminalDossier | None:
         """Return the final research-only dossier, or ``None`` while incomplete."""
@@ -849,7 +994,7 @@ class ResearchObserver:
                 f"{MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES}"
             )
 
-        projection = self._project(self._index.entries())
+        projection = self._projection_for(self._index.entries())
         snapshot = projection.snapshot
         roles: set[str] = set()
         media_types: set[str] = set()
@@ -910,7 +1055,7 @@ class ResearchObserver:
         """Return a stable cursor only when the record belongs to this campaign."""
 
         requested = validate_digest(record_id)
-        projection = self._project(self._index.entries())
+        projection = self._projection_for(self._index.entries())
         if requested not in projection.relevant_record_ids:
             raise KeyError(requested)
         return self._index.cursor_for(requested)
@@ -951,9 +1096,24 @@ class ResearchObserver:
         tail = 0 if not entries else entries[-1].cursor
         if after_cursor > tail:
             raise ValueError(f"after_cursor {after_cursor} is beyond observation tail {tail}")
-        projection = self._project(entries)
+        if after_cursor == tail:
+            # Project a new prefix once even when the requested page is empty.
+            # Later empty-tail polls reuse the immutable semantic projection
+            # while still revalidating every referenced CAS payload.
+            self._projection_for(entries)
+            return ResearchEventPage(
+                campaign_digest=self.campaign_digest,
+                after_cursor=after_cursor,
+                next_cursor=tail,
+                tail_cursor=tail,
+                has_more=False,
+                events=(),
+            )
+        projection = self._projection_for(entries)
         available = tuple(
-            event for event in self._events(projection) if event.cursor > after_cursor
+            event
+            for event in self._events_for(projection)
+            if event.cursor > after_cursor
         )
         has_more = limit is not None and len(available) > limit
         selected = available if limit is None else available[:limit]
@@ -964,8 +1124,61 @@ class ResearchObserver:
             next_cursor=next_cursor,
             tail_cursor=tail,
             has_more=has_more,
-            events=selected,
+            events=tuple(
+                _fresh_model_from_template(
+                    event,
+                    ResearchObservationEvent,
+                )
+                for event in selected
+            ),
         )
+
+    def _projection_for(
+        self,
+        entries: tuple[ObservationAppendEntry, ...],
+    ) -> _Projection:
+        """Return the immutable projection for one already-validated prefix."""
+
+        with self._cache_lock:
+            cached = self._cached_projection
+            if cached is not None and cached.entries == entries:
+                self._revalidate_cached_payloads(cached)
+                return cached
+            projected = self._project(entries)
+            self._cached_projection = projected
+            self._cached_events = None
+            return projected
+
+    def _revalidate_cached_payloads(self, projection: _Projection) -> None:
+        """Recheck every CAS fact omitted by immutable projection reuse."""
+
+        for digest_value in projection.ordinary_blob_digests:
+            _ordinary_blob(self.journal, digest_value)
+        for digest_value, expected in projection.quarantined_blob_payloads.items():
+            try:
+                payload = self.journal.store.get_quarantined(digest_value)
+            except (KeyError, OSError, ValueError) as exc:
+                raise ResearchObservationIntegrityError(
+                    f"missing quarantined research blob {digest_value}"
+                ) from exc
+            if payload != expected:
+                raise ResearchObservationIntegrityError(
+                    "quarantined research bytes differ from the submission"
+                )
+
+    def _events_for(
+        self,
+        projection: _Projection,
+    ) -> tuple[ResearchObservationEvent, ...]:
+        """Return private event templates for one cached projection."""
+
+        with self._cache_lock:
+            cached = self._cached_events
+            if cached is not None and cached[0] is projection:
+                return cached[1]
+            events = self._events(projection)
+            self._cached_events = (projection, events)
+            return events
 
     @staticmethod
     def _campaign_specs(
@@ -1248,25 +1461,65 @@ class ResearchObserver:
             relevant=frozenset(relevant),
             committed_component_ids=frozenset(committed_component_ids),
         )
+        ordinary_blob_digests = tuple(
+            sorted(
+                {
+                    *(artifact.payload_digest for artifact in state.artifacts),
+                    *state.opaque_observation_digests,
+                    *(
+                        digest_value
+                        for decision in journal_state.decisions
+                        for digest_value in decision.input_blob_digests
+                    ),
+                    *(
+                        digest_value
+                        for terminal in journal_state.step_terminals
+                        for digest_value in terminal.ordinary_blob_digests
+                    ),
+                }
+            )
+        )
+        quarantined_blob_payloads: dict[str, bytes] = {}
+        for terminal in journal_state.step_terminals:
+            if terminal.submission_digest is None:
+                continue
+            submission = submissions[terminal.submission_digest]
+            for output in submission.outputs:
+                prior = quarantined_blob_payloads.get(output.payload_digest)
+                if prior is not None and prior != output.payload:
+                    raise ResearchObservationIntegrityError(
+                        "captured submissions conflict at one output digest"
+                    )
+                quarantined_blob_payloads[output.payload_digest] = output.payload
         return _Projection(
             entries=entries,
-            records=records,
+            records=MappingProxyType(records),
             journal_state=journal_state,
             state=state,
-            actions=actions,
-            envelopes=envelopes,
-            submissions=submissions,
-            telemetries=telemetries,
-            checks=checks,
-            deltas=deltas,
+            actions=MappingProxyType(actions),
+            envelopes=MappingProxyType(envelopes),
+            submissions=MappingProxyType(submissions),
+            telemetries=MappingProxyType(telemetries),
+            checks=MappingProxyType(checks),
+            deltas=MappingProxyType(deltas),
             relevant_record_ids=frozenset(relevant),
-            record_ordinals={
-                key: tuple(sorted(value)) for key, value in record_ordinals.items()
-            },
-            record_action_digests={
-                key: tuple(sorted(value)) for key, value in record_actions.items()
-            },
+            record_ordinals=MappingProxyType(
+                {
+                    key: tuple(sorted(value))
+                    for key, value in record_ordinals.items()
+                }
+            ),
+            record_action_digests=MappingProxyType(
+                {
+                    key: tuple(sorted(value))
+                    for key, value in record_actions.items()
+                }
+            ),
             committed_component_ids=frozenset(committed_component_ids),
+            ordinary_blob_digests=ordinary_blob_digests,
+            quarantined_blob_payloads=MappingProxyType(
+                quarantined_blob_payloads
+            ),
             snapshot=snapshot,
         )
 
@@ -1372,6 +1625,7 @@ class ResearchObserver:
                 else submissions[terminal.submission_digest]
             )
             telemetry = telemetries[terminal.telemetry_digest]
+            diagnostic = telemetry.diagnostic or None
             components = tuple(
                 sorted(
                     {
@@ -1398,6 +1652,12 @@ class ResearchObserver:
                     ),
                     telemetry_digest=terminal.telemetry_digest,
                     telemetry_outcome=telemetry.outcome,
+                    diagnostic=diagnostic,
+                    failure_facts=(
+                        None
+                        if diagnostic is None
+                        else project_research_failure_facts(diagnostic)
+                    ),
                     measurement_state=telemetry.measurement_state,
                     measured_wall_time_ms=telemetry.wall_time_ms,
                     peak_memory_bytes=telemetry.peak_memory_bytes,
@@ -1836,6 +2096,21 @@ def _record_ref(record: CanonicalRecord) -> ObservationRecordRef:
     )
 
 
+resolve_strict_model_annotations(
+    ResearchResourceTotals,
+    ResearchFailureObservation,
+    ResearchActionObservation,
+    ResearchAttemptObservation,
+    ResearchCheckObservation,
+    ResearchDeltaObservation,
+    ResearchTerminalDossier,
+    ResearchPayloadPreview,
+    ResearchObservationSnapshot,
+    ResearchObservationEvent,
+    ResearchEventPage,
+)
+
+
 __all__ = [
     "MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES",
     "RESEARCH_OBSERVATION_AUTHORITY",
@@ -1845,6 +2120,7 @@ __all__ = [
     "ResearchCheckObservation",
     "ResearchDeltaObservation",
     "ResearchEventPage",
+    "ResearchFailureObservation",
     "ResearchObservationError",
     "ResearchObservationEvent",
     "ResearchObservationIntegrityError",
@@ -1853,4 +2129,5 @@ __all__ = [
     "ResearchPayloadPreview",
     "ResearchResourceTotals",
     "ResearchTerminalDossier",
+    "project_research_failure_facts",
 ]

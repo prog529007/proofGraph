@@ -27,6 +27,7 @@ from .journal import (
     ResearchStepOutcome,
     ResearchStepTerminal,
     ResearchStopReason,
+    reduce_research_journal,
     research_frontier_digest,
 )
 from .distributed_contract import (
@@ -118,14 +119,65 @@ class ResearchCampaignRunner:
     ) -> ResearchCampaignResult:
         """Start or resume *spec* until a deterministic stop condition."""
 
+        self._require_configuration(spec, initial_graph, adapter)
+        self._require_seed_payloads(initial_graph)
+        self.journal.persist_initial_graph(initial_graph)
+        self.journal.append_campaign(spec)
+
+        # Establish one authoritative cold projection when the runner opens.
+        # Journal append methods continue to verify every durable transition;
+        # the immutable projections below only avoid rereading and semantically
+        # replaying the complete prefix again at the top of every local step.
+        journal_state = self.journal.resume(spec.campaign_digest)
+        state = self._replay_state(journal_state)
         while True:
-            prepared = self.advance_to_open_decision(spec, initial_graph, adapter)
-            if type(prepared) is ResearchCampaignResult:
-                return prepared
-            decision = prepared
-            journal_state = self.journal.resume(spec.campaign_digest)
-            state = self._replay_state(journal_state)
-            self._execute_open_decision(state, decision, adapter)
+            if journal_state.campaign_terminal is not None:
+                return ResearchCampaignResult(
+                    spec,
+                    state,
+                    journal_state,
+                    journal_state.campaign_terminal,
+                )
+
+            if journal_state.open_decision is None:
+                stop_reason = _budget_stop_reason(journal_state)
+                if stop_reason is not None:
+                    return self._seal(journal_state, state, stop_reason)
+                decision_or_stop = self._propose_and_commit_decision(
+                    journal_state,
+                    state,
+                    adapter,
+                )
+                if decision_or_stop is None:
+                    return self._seal(
+                        journal_state,
+                        state,
+                        ResearchStopReason.NO_ACTIONS,
+                    )
+                if type(decision_or_stop) is ResearchStopReason:
+                    return self._seal(journal_state, state, decision_or_stop)
+                decision = decision_or_stop
+                journal_state = reduce_research_journal(
+                    journal_state.spec,
+                    journal_state.initial_graph,
+                    (*journal_state.decisions, decision),
+                    journal_state.step_terminals,
+                )
+            else:
+                decision = journal_state.open_decision
+
+            terminal, state = self._execute_open_decision(
+                state,
+                decision,
+                adapter,
+            )
+            journal_state = reduce_research_journal(
+                journal_state.spec,
+                journal_state.initial_graph,
+                journal_state.decisions,
+                (*journal_state.step_terminals, terminal),
+            )
+            self._require_projection_match(journal_state, state)
 
     def advance_to_open_decision(
         self,
@@ -244,7 +296,7 @@ class ResearchCampaignRunner:
             journal_state.open_decision,
             adapter,
             attempt,
-        )
+        )[0]
 
     def accept_work_completion(
         self,
@@ -514,7 +566,7 @@ class ResearchCampaignRunner:
         state: ResearchStateView,
         decision: ResearchStepDecision,
         adapter: ResearchDomainAdapter,
-    ) -> None:
+    ) -> tuple[ResearchStepTerminal, ResearchStateView]:
         self._require_decision_derivation_identity(decision, adapter)
         action = self.journal.load_proposed_action(decision.selected_action_digest)
         resolved_inputs = self._resolved_inputs(action)
@@ -526,7 +578,7 @@ class ResearchCampaignRunner:
         attempt = self.attempt_executor.execute(action, resolved_inputs)
         if type(attempt) is not CheckedResearchAttempt:
             raise ResearchCampaignError("attempt executor returned another type")
-        self._commit_open_attempt(state, decision, adapter, attempt)
+        return self._commit_open_attempt(state, decision, adapter, attempt)
 
     def _commit_open_attempt(
         self,
@@ -534,7 +586,7 @@ class ResearchCampaignRunner:
         decision: ResearchStepDecision,
         adapter: ResearchDomainAdapter,
         attempt: CheckedResearchAttempt,
-    ) -> ResearchStepTerminal:
+    ) -> tuple[ResearchStepTerminal, ResearchStateView]:
         """Coordinator-local derivation and terminal construction."""
 
         self._require_decision_derivation_identity(decision, adapter)
@@ -651,7 +703,34 @@ class ResearchCampaignRunner:
             charged_wall_time_ms=charged_wall_time_ms,
         ).with_digest()
         self.journal.append_step_terminal(terminal)
-        return terminal
+        self._require_replay_payloads(
+            state,
+            decision,
+            terminal,
+            attempt,
+            derived.delta,
+        )
+        return terminal, _apply_delta(
+            state,
+            attempt,
+            derived.delta,
+            outcome=outcome,
+            resulting_frontier_digest=terminal.resulting_frontier_digest,
+        )
+
+    @staticmethod
+    def _require_projection_match(
+        journal_state: ResearchJournalState,
+        state: ResearchStateView,
+    ) -> None:
+        if (
+            state.frontier_digest != journal_state.frontier_digest
+            or state.completed_steps != journal_state.completed_steps
+            or state.failed_steps != journal_state.failed_steps
+        ):
+            raise ResearchCampaignError(
+                "incremental state differs from the verified journal projection"
+            )
 
     def _resolved_inputs(
         self,

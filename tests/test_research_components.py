@@ -113,7 +113,7 @@ class ResearchComponentTests(unittest.TestCase):
         preexisting_hwm = 1 << 30
         ticks = iter((0, 1_000_000))
         with patch(
-            "proofgraph_research.components._process_peak_memory_bytes",
+            "proofgraph_research.components.process_peak_memory_bytes",
             side_effect=(preexisting_hwm, preexisting_hwm + 4096),
         ) as process_hwm:
             executor = InProcessResearchExecutor(

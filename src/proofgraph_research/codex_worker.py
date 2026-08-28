@@ -2525,49 +2525,64 @@ object required by the schema.
     def _parse_events(self, payload: bytes) -> _EventFacts:
         if not payload:
             raise ValueError("event stream is empty")
-        events: list[dict[str, Any]] = []
+        event_count = 0
+        failed = False
+        completed: dict[str, Any] | None = None
+        tools: dict[str, str] = {}
+        anonymous = 0
+        item_error: str | None = None
+        # bytes.splitlines() is implemented in C and materially faster than a
+        # Python byte scanner.  Parsed event objects are still folded directly
+        # below instead of retaining a second full in-memory collection.
         for raw_line in payload.splitlines():
             if not raw_line:
                 continue
             if len(raw_line) > self.config.max_event_bytes:
                 raise ValueError("event exceeds its byte cap")
             event = self._strict_event_object(raw_line)
-            if type(event.get("type")) is not str:
+            event_type = event.get("type")
+            if type(event_type) is not str:
                 raise ValueError("event type is missing")
-            events.append(event)
-            if len(events) > self.config.max_event_count:
+            event_count += 1
+            if event_count > self.config.max_event_count:
                 raise ValueError("event count exceeds its cap")
-        if not events:
-            raise ValueError("event stream contains no objects")
-        if any(event["type"] in {"error", "turn.failed"} for event in events):
-            raise ValueError("Codex event stream reports failure")
-        completed = [event for event in events if event["type"] == "turn.completed"]
-        if not completed:
-            raise ValueError("Codex event stream has no completed turn")
-
-        tools: dict[str, str] = {}
-        anonymous = 0
-        for event in events:
-            if event["type"] not in {"item.started", "item.completed"}:
+            if event_type in {"error", "turn.failed"}:
+                failed = True
+            if event_type == "turn.completed":
+                completed = event
+            if event_type not in {"item.started", "item.completed"}:
+                continue
+            if item_error is not None:
                 continue
             item = event.get("item")
             if type(item) is not dict or type(item.get("type")) is not str:
-                raise ValueError("Codex item event is malformed")
+                item_error = "Codex item event is malformed"
+                continue
             item_type = item["type"]
             if item_type in _NON_TOOL_ITEM_TYPES:
                 continue
             tool_id = _TOOL_ITEM_TYPES.get(item_type)
             if tool_id is None:
-                raise ValueError(f"unknown Codex item type {item_type!r}")
+                item_error = f"unknown Codex item type {item_type!r}"
+                continue
             identity = item.get("id")
             if type(identity) is not str or not identity:
                 anonymous += 1
-                identity = f"anonymous:{anonymous}:{event['type']}"
+                identity = f"anonymous:{anonymous}:{event_type}"
             previous = tools.get(identity)
             if previous is not None and previous != tool_id:
-                raise ValueError("Codex item identity changed type")
+                item_error = "Codex item identity changed type"
+                continue
             tools[identity] = tool_id
-        usage = completed[-1].get("usage")
+        if event_count == 0:
+            raise ValueError("event stream contains no objects")
+        if failed:
+            raise ValueError("Codex event stream reports failure")
+        if completed is None:
+            raise ValueError("Codex event stream has no completed turn")
+        if item_error is not None:
+            raise ValueError(item_error)
+        usage = completed.get("usage")
         token_fields: dict[str, int | None] = {
             "input_tokens": None,
             "cached_input_tokens": None,
@@ -2584,7 +2599,7 @@ object required by the schema.
                 token_fields[key] = value
         tool_ids = tuple(tools[key] for key in sorted(tools))
         return _EventFacts(
-            count=len(events),
+            count=event_count,
             tool_ids=tool_ids,
             network_requests=sum(item == CODEX_WEB_SEARCH_TOOL for item in tool_ids),
             input_tokens=token_fields["input_tokens"],

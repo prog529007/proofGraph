@@ -19,7 +19,6 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import re
-import resource
 import selectors
 import shutil
 import signal
@@ -58,6 +57,7 @@ from proofgraph_research.models import (
     ResearchCheckVerdict,
     bind_check_outcome,
 )
+from proofgraph_research.resource_usage import process_peak_memory_bytes
 
 from .end_to_end_wire import (
     LEAN_CHECK_OBSERVATION_MEDIA_TYPE,
@@ -142,6 +142,27 @@ _TOOLCHAIN_MAX_FILE_BYTES: Final[int] = 1 << 30
 _TOOLCHAIN_MAX_TOTAL_FILE_BYTES: Final[int] = 8 << 30
 _TOOLCHAIN_MAX_IDENTITY_BYTES: Final[int] = 16 << 20
 _TOOLCHAIN_IDENTITY_CACHE_MAX_ENTRIES: Final[int] = 8
+_PYTHON_LDD: Final[Path] = Path("/usr/bin/ldd")
+_PYTHON_LDD_TIMEOUT_SECONDS: Final[int] = 10
+_PYTHON_LDD_STREAM_BYTES: Final[int] = 64 * 1024
+_PYTHON_LDD_MAX_DEPENDENCIES: Final[int] = 64
+_PYTHON_LDD_DEPENDENCY = re.compile(
+    rb"\A\s*(?:[^\s]+\s+=>\s+)?(/[^\s()]+)\s+\(0x[0-9a-fA-F]+\)\s*\Z"
+)
+_PYTHON_LDD_VDSO = re.compile(
+    rb"\A\s*linux-(?:vdso|gate)\.so(?:\.[0-9]+)?\s+"
+    rb"\(0x[0-9a-fA-F]+\)\s*\Z"
+)
+_PYTHON_STATIC_LDD_MESSAGES: Final[frozenset[bytes]] = frozenset(
+    {b"statically linked", b"not a dynamic executable"}
+)
+_PYTHON_LDD_ENVIRONMENT: Final[dict[str, str]] = {
+    "HOME": "/nonexistent",
+    "LANG": "C",
+    "LC_ALL": "C",
+    "PATH": "/usr/bin:/bin",
+    "TZ": "UTC",
+}
 
 _ARCHIVE_FILE_MODES: Final[frozenset[int]] = frozenset({0o644, 0o755})
 _LEAN_NAME = re.compile(
@@ -828,6 +849,99 @@ def _toolchain_tree_identity(root: Path) -> _CachedToolchainTreeIdentity:
     return computed
 
 
+def _parse_python_ldd_dependencies(
+    *,
+    stdout: bytes,
+    stderr: bytes,
+    returncode: int,
+) -> tuple[Path, ...]:
+    """Return exact dynamic-loader files required by this CPython."""
+
+    if (
+        len(stdout) > _PYTHON_LDD_STREAM_BYTES
+        or len(stderr) > _PYTHON_LDD_STREAM_BYTES
+    ):
+        raise IsolationError("Python ldd inspection exceeded its output bound")
+    stripped_stdout = stdout.strip()
+    stripped_stderr = stderr.strip()
+    static_message = stripped_stdout or stripped_stderr
+    if (
+        static_message in _PYTHON_STATIC_LDD_MESSAGES
+        and (not stripped_stdout or not stripped_stderr)
+        and returncode in {0, 1}
+    ):
+        return ()
+    if returncode != 0 or stripped_stderr:
+        raise IsolationError("Python ldd inspection failed")
+
+    dependencies: list[Path] = []
+    for line in stdout.splitlines():
+        if not line.strip() or _PYTHON_LDD_VDSO.fullmatch(line):
+            continue
+        if b"=> not found" in line:
+            raise IsolationError(
+                "Python has an unresolved shared-library dependency"
+            )
+        match = _PYTHON_LDD_DEPENDENCY.fullmatch(line)
+        if match is None:
+            raise IsolationError("Python produced unrecognized ldd output")
+        try:
+            raw_path = match.group(1).decode("utf-8", errors="strict")
+            dependency = Path(raw_path).resolve(strict=True)
+        except (OSError, RuntimeError, UnicodeError) as exc:
+            raise IsolationError(
+                "Python shared-library dependency does not resolve"
+            ) from exc
+        if not dependency.is_file():
+            raise IsolationError(
+                "Python shared-library dependency is not a regular file"
+            )
+        dependencies.append(dependency)
+        if len(dependencies) > _PYTHON_LDD_MAX_DEPENDENCIES:
+            raise IsolationError(
+                "Python shared-library dependency count exceeded its bound"
+            )
+    if not dependencies:
+        raise IsolationError(
+            "Python was neither a recognized static nor dynamic binary"
+        )
+    return tuple(sorted(set(dependencies), key=lambda item: item.as_posix()))
+
+
+def _python_interpreter_shared_libraries() -> tuple[Path, ...]:
+    """Discover the exact Linux loader closure without granting its parent."""
+
+    if sys.platform != "linux":
+        return ()
+    try:
+        ldd = _PYTHON_LDD.resolve(strict=True)
+        interpreter = Path(sys.executable).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise IsolationError("Python dependency inspector does not resolve") from exc
+    if not ldd.is_file() or not os.access(ldd, os.X_OK):
+        raise IsolationError("Python dependency inspector is not executable")
+    if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
+        raise IsolationError("Python interpreter is not executable")
+    try:
+        result = subprocess.run(
+            (ldd.as_posix(), interpreter.as_posix()),
+            cwd=ldd.parent,
+            env=dict(_PYTHON_LDD_ENVIRONMENT),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=_PYTHON_LDD_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise IsolationError("Python ldd inspection could not run") from exc
+    return _parse_python_ldd_dependencies(
+        stdout=result.stdout,
+        stderr=result.stderr,
+        returncode=result.returncode,
+    )
+
+
 class _BoundedLeanExecutor(LocalExecutor):
     """LocalExecutor sandbox construction with ceiling-aware pipe capture."""
 
@@ -849,6 +963,7 @@ class _BoundedLeanExecutor(LocalExecutor):
             Path("/dev/urandom"),
             Path("/root/.elan"),
             Path(sysconfig.get_path("stdlib")),
+            *_python_interpreter_shared_libraries(),
         )
         selected: list[Path] = []
         for candidate in candidates:
@@ -1964,11 +2079,6 @@ def build_lean_check_action(
     return ProposedResearchAction(binding, envelope, (goal_blob,))
 
 
-def _process_peak_memory_bytes() -> int:
-    usage = resource.getrusage(resource.RUSAGE_SELF)
-    return max(0, int(usage.ru_maxrss)) * 1024
-
-
 class DeterministicLeanAttemptExecutor:
     """Adapt the exact Lean worker/checker pair to the campaign runner."""
 
@@ -1986,7 +2096,7 @@ class DeterministicLeanAttemptExecutor:
         store: ContentAddressedStore,
         *,
         monotonic_ns: Callable[[], int] = time.monotonic_ns,
-        peak_memory_bytes: Callable[[], int] = _process_peak_memory_bytes,
+        peak_memory_bytes: Callable[[], int] = process_peak_memory_bytes,
     ) -> None:
         if not isinstance(store, ContentAddressedStore):
             _fail("Lean attempt executor requires a content-addressed store")

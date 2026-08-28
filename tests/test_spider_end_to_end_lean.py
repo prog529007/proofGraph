@@ -5,6 +5,7 @@ import io
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -16,6 +17,7 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.errors import IsolationError
 from proofgraph.interfaces import ExecutionRequest, ExecutionResult
 from proofgraph.research import wrap_worker_outputs
+from proofgraph.sandbox import SandboxCapabilities
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.campaign import ResearchAttemptExecutor
 from proofgraph_research.models import ResearchCheckVerdict
@@ -359,8 +361,118 @@ class DeterministicLeanActionTests(unittest.TestCase):
             process_limit=None,
             network_policy="disabled",
         )
-        with self.assertRaisesRegex(IsolationError, "undeclared ambient inputs"):
+        with (
+            patch.object(
+                end_to_end_lean,
+                "sandbox_capabilities",
+                return_value=SandboxCapabilities(
+                    landlock_abi=6,
+                    seccomp=True,
+                    filesystem_isolation=True,
+                    network_isolation=True,
+                    resource_limits=True,
+                ),
+            ),
+            self.assertRaisesRegex(IsolationError, "undeclared ambient inputs"),
+        ):
             end_to_end_lean._BoundedLeanExecutor().execute(request)
+
+    def test_setup_python_loader_closure_grants_only_exact_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ldd = root / "usr/bin/ldd"
+            interpreter = (
+                root
+                / "opt/hostedtoolcache/Python/3.14.7/x64/bin/python3.14"
+            )
+            libpython = (
+                root
+                / "opt/hostedtoolcache/Python/3.14.7/x64/lib"
+                / "libpython3.14.so.1.0"
+            )
+            libc = root / "lib/libc.so.6"
+            for path in (ldd, interpreter, libpython, libc):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture\n")
+            ldd.chmod(0o755)
+            interpreter.chmod(0o755)
+            result = subprocess.CompletedProcess(
+                args=(ldd.as_posix(), interpreter.as_posix()),
+                returncode=0,
+                stdout=(
+                    f"libpython3.14.so.1.0 => {libpython} (0x1a)\n"
+                    f"libc.so.6 => {libc} (0x2b)\n"
+                ).encode(),
+                stderr=b"",
+            )
+
+            with (
+                patch.object(end_to_end_lean.sys, "platform", "linux"),
+                patch.object(
+                    end_to_end_lean.sys,
+                    "executable",
+                    interpreter.as_posix(),
+                ),
+                patch.object(end_to_end_lean, "_PYTHON_LDD", ldd),
+                patch.object(
+                    end_to_end_lean.subprocess,
+                    "run",
+                    return_value=result,
+                ) as run,
+            ):
+                dependencies = (
+                    end_to_end_lean._python_interpreter_shared_libraries()
+                )
+
+            self.assertEqual(
+                dependencies,
+                tuple(
+                    sorted(
+                        (libc.resolve(), libpython.resolve()),
+                        key=lambda item: item.as_posix(),
+                    )
+                ),
+            )
+            self.assertNotIn(libpython.parent.resolve(), dependencies)
+            run.assert_called_once_with(
+                (ldd.resolve().as_posix(), interpreter.resolve().as_posix()),
+                cwd=ldd.resolve().parent,
+                env=dict(end_to_end_lean._PYTHON_LDD_ENVIRONMENT),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=end_to_end_lean._PYTHON_LDD_TIMEOUT_SECONDS,
+                check=False,
+            )
+
+            with patch.object(
+                end_to_end_lean,
+                "_python_interpreter_shared_libraries",
+                return_value=(libpython.resolve(),),
+            ):
+                paths = end_to_end_lean._BoundedLeanExecutor.sealed_system_paths()
+                executor = end_to_end_lean._BoundedLeanExecutor()
+                executor.require_sealed_configuration()
+            self.assertIn(libpython.resolve(), paths)
+            self.assertNotIn(libpython.parent.resolve(), paths)
+
+    def test_python_loader_closure_rejects_unresolved_and_broad_entries(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(IsolationError, "unresolved"):
+            end_to_end_lean._parse_python_ldd_dependencies(
+                stdout=b"libpython3.14.so.1.0 => not found\n",
+                stderr=b"",
+                returncode=0,
+            )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(IsolationError, "regular file"):
+                end_to_end_lean._parse_python_ldd_dependencies(
+                    stdout=f"{root} (0x1a)\n".encode(),
+                    stderr=b"",
+                    returncode=0,
+                )
 
     def test_nonproduction_identity_is_cheap_but_lean_names_fail_closed(
         self,
@@ -396,7 +508,7 @@ class DeterministicLeanActionTests(unittest.TestCase):
 
     def test_production_identity_binds_pinned_toolchain_tree_and_shim(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             invocation_root = root / "invocation"
             invocation_root.mkdir()
             elan = invocation_root / "elan"
@@ -426,9 +538,15 @@ class DeterministicLeanActionTests(unittest.TestCase):
             lean.chmod(0o755)
             command = end_to_end_lean.PINNED_LEAN_PRODUCTION_COMMAND
             shim_digest = sha256_digest(elan.read_bytes())
+            executor = end_to_end_lean._BoundedLeanExecutor()
 
             with (
                 patch.object(end_to_end_lean, "_PINNED_ELAN_HOME", elan_home),
+                patch.object(
+                    end_to_end_lean,
+                    "_BoundedLeanExecutor",
+                    return_value=executor,
+                ),
                 patch.object(
                     end_to_end_lean.shutil,
                     "which",
@@ -442,7 +560,6 @@ class DeterministicLeanActionTests(unittest.TestCase):
                     ),
                 ),
             ):
-                executor = end_to_end_lean._BoundedLeanExecutor()
                 self.assertEqual(
                     executor._resolve_command(command),
                     (lake.as_posix(), "build", "ProofGraphSpiderUniversal"),

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.research import ResearchNodeEnvelope, wrap_worker_outputs
@@ -25,6 +26,7 @@ from proofgraph_research.codex_worker import (
     CodexWorkerTelemetry,
 )
 from proofgraph_research.models import ResearchCheckVerdict
+import proofgraph_spider_research.end_to_end_codex as codex_module
 from proofgraph_spider_research.end_to_end_codex import (
     CODEX_ROLE_CONSTRUCTOR,
     CODEX_ROLE_FALSIFIER,
@@ -429,6 +431,19 @@ class SpiderCodexRoleTaskTests(unittest.TestCase):
             baseline.binding.checker_identity_digest,
             changed_role.binding.checker_identity_digest,
         )
+        baseline_task = _task(baseline)
+        with mock.patch.object(
+            codex_module,
+            "_CODEX_WORKER_SOURCE_DIGEST",
+            _digest("changed generic Codex worker source"),
+        ):
+            self.assertNotEqual(
+                spider_codex_worker_identity(
+                    baseline_task,
+                    baseline.envelope,
+                ),
+                baseline.binding.worker_identity_digest,
+            )
 
     def test_task_wire_and_role_specific_paths_fail_closed(self) -> None:
         action, _ = _action(CODEX_ROLE_FORMALIZER)

@@ -12,6 +12,27 @@ from .semantics import coloring_from_red_bits, complete_edges, red_bits
 MAX_CANONICALIZATION_VERTICES = 8
 
 
+def _upper_triangle_bit_weights(
+    vertex_count: int,
+) -> tuple[tuple[int, ...], ...]:
+    """Return big-endian bit weights for lexicographically ordered edges."""
+
+    edge_total = vertex_count * (vertex_count - 1) // 2
+    rows = [[0] * vertex_count for _ in range(vertex_count)]
+    weight = 1 << (edge_total - 1) if edge_total else 0
+    for left in range(vertex_count):
+        for right in range(left + 1, vertex_count):
+            rows[left][right] = weight
+            weight >>= 1
+    return tuple(tuple(row) for row in rows)
+
+
+_BIT_WEIGHTS_BY_VERTEX_COUNT = tuple(
+    _upper_triangle_bit_weights(vertex_count)
+    for vertex_count in range(MAX_CANONICALIZATION_VERTICES + 1)
+)
+
+
 def relabel_coloring(
     coloring: CompleteTwoColoring, old_to_new: tuple[int, ...]
 ) -> CompleteTwoColoring:
@@ -47,16 +68,30 @@ def canonicalize_coloring(
         raise RamseySafetyLimitError(
             "colour canonicalization is capped at 8 vertices"
         )
-    best_bits: str | None = None
+    edge_total = coloring.vertex_count * (coloring.vertex_count - 1) // 2
+    bit_weights = _BIT_WEIGHTS_BY_VERTEX_COUNT[coloring.vertex_count]
+    best_mask: int | None = None
     best_permutation: tuple[int, ...] | None = None
     for permutation in permutations(range(coloring.vertex_count)):
-        candidate = relabel_coloring(coloring, permutation)
-        candidate_bits = red_bits(candidate)
-        if best_bits is None or candidate_bits < best_bits:
-            best_bits = candidate_bits
+        candidate_mask = 0
+        for source_left, source_right in coloring.red_edges:
+            target_left = permutation[source_left]
+            target_right = permutation[source_right]
+            if target_left > target_right:
+                target_left, target_right = target_right, target_left
+            candidate_mask |= bit_weights[target_left][target_right]
+            # Adding further set bits can only increase this unsigned mask.
+            if best_mask is not None and candidate_mask > best_mask:
+                break
+        # Fixed-width binary strings and their unsigned integer values have
+        # the same order.  Permutations are generated lexicographically and
+        # ties deliberately do not replace the first minimizer.
+        if best_mask is None or candidate_mask < best_mask:
+            best_mask = candidate_mask
             best_permutation = permutation
     # itertools.permutations has one empty permutation at n=0.
-    assert best_bits is not None and best_permutation is not None
+    assert best_mask is not None and best_permutation is not None
+    best_bits = "" if edge_total == 0 else f"{best_mask:0{edge_total}b}"
     canonical = coloring_from_red_bits(coloring.vertex_count, best_bits)
     certificate = ColorCanonicalizationCertificate(
         source_payload_digest=coloring.payload_digest,

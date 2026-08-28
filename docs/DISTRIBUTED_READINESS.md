@@ -1,18 +1,20 @@
 # Distributed Research Readiness
 
-Status: the single-writer pre-transport contract and finite causal research
-loop are implemented. The two-run live gate closed successfully on 2026-08-24.
+Status: the single-writer pre-transport contract, finite causal research loop,
+and experimental local durable broker are implemented. The two-run live gate
+closed successfully on 2026-08-24, and the broker/performance line was
+integrated for the first distributed POC on 2026-08-28.
 Focused native-solver and remote source-handoff repairs prompted by the live
 evidence and pre-transport review passed the required post-change repository
 gate at `c4c94b6`: 1,776 tests in 4,394.719 seconds, `OK`, with two deliberate
-opt-in skips. ProofGraph is ready to start--but has not yet implemented--the
-first distributed POC.
+opt-in skips. ProofGraph is now implementing--but does not yet provide--the
+first process-split or multi-host distributed POC.
 
-ProofGraph does not yet provide a distributed runtime, and distributed
-implementation has not started. The intended topology has one state-writing
-campaign coordinator and any number of authority-inert workers. Only the
-coordinator may hold a `ResearchJournal` or append campaign records. The
-single-writer contract for that topology is implemented and tested. The
+The intended topology has one state-writing campaign coordinator and any
+number of authority-inert workers. Only the coordinator may hold a
+`ResearchJournal` or append campaign records. The single-writer contract and a
+single-machine SQLite/filesystem-CAS transport emulator for that topology are
+implemented and tested. The
 readiness rule required both the non-pristine batch-1 recovery rerun and the
 prospectively frozen, disjoint batch-2 run to complete without an
 orchestration, binding, replay, or authority-boundary defect that invalidated
@@ -25,6 +27,9 @@ audits are the acceptance evidence, not merely the terminal status.
 The full retained chronology, mathematical outputs, resource observations,
 and digest inventory are in
 [`SPIDER_EXACT41_EXPERIMENTS.md`](SPIDER_EXACT41_EXPERIMENTS.md).
+The experimental implementation and intended deployment mapping are specified
+in [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md).
+A local durable broker is not yet a tested process-split or multi-host runtime.
 
 ## Implemented single-writer contract
 
@@ -124,6 +129,25 @@ Lean action resolves the exact goal and source. No shared checkout, manual
 ordinary-CAS preload, or hidden worker filesystem is needed. Component
 identities cover the direct semantic source closure used to construct and
 check those outputs.
+
+## Experimental broker and future transport work
+
+The experimental branch implements `ExperimentalSQLiteResearchBroker` around
+the existing canonical work boundary. It is a single-machine emulator for
+atomic leases, heartbeat, expiry, redelivery, restart-persistent idempotency,
+completion retention, acknowledgement, dead-letter behavior, and full durable
+state/CAS integrity checks. Worker output payloads are written and revalidated
+in quarantine. A private coordinator composition enforces broker-result
+reconstruction, journal acceptance, then non-authoritative acknowledgement in
+that order. It uses filesystem CAS and retains one statically exclusive
+coordinator. It does not add network transport or coordinator fencing, and the
+private APIs have no compatibility guarantee.
+
+The intended production mapping is PostgreSQL for broker/control state,
+S3/MinIO for digest-addressed ordinary and quarantine bytes, and pull-based
+HTTPS workers authenticated with mTLS and explicit application authorization.
+That mapping remains design work until it has a service implementation and
+multi-host fault-injection evidence.
 
 ## Live campaign evidence and the closed gate
 
@@ -440,3 +464,10 @@ explicitly, and the exact-host verifier remains fail-closed when the recorded
 snapshot differs from the current VM. The live spider gate was separate and is
 closed by the independently audited batch-1 and batch-2 campaigns recorded
 here.
+
+On the experimental branch, 17 durable-broker tests cover restart persistence,
+concurrent and deterministic claims, lease fencing at lock and CAS boundaries,
+redelivery/dead-letter behavior, canonical/CAS/schema integrity, and real
+coordinator accept/crash/replay/acknowledge recovery with exact local terminal
+and frontier parity. The broader research suite excluding host-specific Codex
+worker fixtures passes 122 tests.

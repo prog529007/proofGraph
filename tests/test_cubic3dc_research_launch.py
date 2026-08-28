@@ -28,6 +28,7 @@ from proofgraph_cubic3dc_research.adapter import (
     STAGE_LEAN_ASSEMBLY,
     STAGE_LEAN_LEAF,
     Cubic3DCResearchCampaignAdapter,
+    VerifiedLazyCubic3DCFinder,
 )
 from proofgraph_cubic3dc_research.codex import (
     Cubic3DCLiveCodexExecutorFactory,
@@ -48,7 +49,6 @@ from proofgraph_cubic3dc_research.launch import (
     prepare_cubic3dc_lean_base_archive,
     prepare_cubic3dc_launch,
 )
-import proofgraph_cubic3dc_research.launch as cubic3dc_launch_module
 from proofgraph_cubic3dc_research.problem import (
     load_cubic3dc_problem_package,
 )
@@ -205,8 +205,8 @@ class Cubic3DCResearchLaunchTests(unittest.TestCase):
     def test_batch3_prepare_and_reopen_are_target_free_and_package_bound(self) -> None:
         package = load_cubic3dc_problem_package(ROOT, BATCH3_ROOT)
         with patch.object(
-            cubic3dc_launch_module,
-            "find_three_decomposition",
+            VerifiedLazyCubic3DCFinder,
+            "__call__",
             side_effect=AssertionError("batch3 finder must not run during preflight"),
         ):
             launch = prepare_cubic3dc_launch(

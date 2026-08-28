@@ -74,7 +74,7 @@ def find_three_decomposition(
     color_variable_count = 3 * edge_count
     pattern_start = color_variable_count
     flow_start = pattern_start + order
-    variable_count = flow_start + 2 * edge_count
+    variable_count = flow_start + edge_count
     integer_variable_count = flow_start
 
     def color(edge_index: int, color_index: int) -> int:
@@ -83,11 +83,8 @@ def find_three_decomposition(
     def pattern(vertex: int) -> int:
         return pattern_start + vertex
 
-    def forward_flow(edge_index: int) -> int:
-        return flow_start + 2 * edge_index
-
-    def reverse_flow(edge_index: int) -> int:
-        return flow_start + 2 * edge_index + 1
+    def flow(edge_index: int) -> int:
+        return flow_start + edge_index
 
     incident: list[list[int]] = [[] for _ in range(order)]
     for edge_index, (left, right) in enumerate(edges):
@@ -147,6 +144,10 @@ def find_three_decomposition(
         )
 
     # Connectivity plus n-1 green edges is exactly the spanning-tree condition.
+    # One signed variable per canonically oriented edge represents the net flow.
+    # The paired bounds below force that flow to zero unless the edge is green;
+    # this is equivalent to two nonnegative directed flows, with half the
+    # continuous variables.
     add_constraint(
         tuple((color(edge_index, _GREEN), 1.0) for edge_index in range(edge_count)),
         float(order - 1),
@@ -156,12 +157,12 @@ def find_three_decomposition(
     for edge_index in range(edge_count):
         green = color(edge_index, _GREEN)
         add_constraint(
-            ((forward_flow(edge_index), 1.0), (green, -flow_capacity)),
+            ((flow(edge_index), 1.0), (green, -flow_capacity)),
             -np.inf,
             0.0,
         )
         add_constraint(
-            ((reverse_flow(edge_index), 1.0), (green, -flow_capacity)),
+            ((flow(edge_index), -1.0), (green, -flow_capacity)),
             -np.inf,
             0.0,
         )
@@ -171,12 +172,10 @@ def find_three_decomposition(
         for edge_index in incident[vertex]:
             left, right = edges[edge_index]
             if vertex == left:
-                balance.append((forward_flow(edge_index), 1.0))
-                balance.append((reverse_flow(edge_index), -1.0))
+                balance.append((flow(edge_index), 1.0))
             else:
                 assert vertex == right
-                balance.append((reverse_flow(edge_index), 1.0))
-                balance.append((forward_flow(edge_index), -1.0))
+                balance.append((flow(edge_index), -1.0))
         required = float(order - 1 if vertex == 0 else -1)
         add_constraint(tuple(balance), required, required)
 
@@ -193,6 +192,7 @@ def find_three_decomposition(
 
     variable_lower = np.zeros(variable_count, dtype=float)
     variable_upper = np.ones(variable_count, dtype=float)
+    variable_lower[flow_start:] = -flow_capacity
     variable_upper[flow_start:] = flow_capacity
     integrality = np.zeros(variable_count, dtype=np.uint8)
     integrality[:integer_variable_count] = 1

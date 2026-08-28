@@ -42,6 +42,7 @@ from proofgraph.research import (
 )
 from proofgraph.storage import ContentAddressedStore
 
+from ._schema_cache import resolve_strict_model_annotations
 from .models import (
     CheckedResearchAttempt,
     DerivedResearchDelta,
@@ -762,6 +763,8 @@ ModelT = TypeVar(
     ResearchGraphDelta,
 )
 
+_BlobReadCache = dict[tuple[bool, str], int]
+
 
 class ResearchJournal:
     """Single-writer append API with fail-closed deterministic replay."""
@@ -1084,6 +1087,7 @@ class ResearchJournal:
             step_terminals,
             campaign_terminals,
         )
+        blob_cache: _BlobReadCache = {}
         prior_output_bytes = 0
         prior_wall_time_ms = 0
         for index, decision in enumerate(state.decisions):
@@ -1092,10 +1096,15 @@ class ResearchJournal:
                 decision,
                 prior_output_bytes=prior_output_bytes,
                 prior_wall_time_ms=prior_wall_time_ms,
+                blob_cache=blob_cache,
             )
             if index < len(state.step_terminals):
                 terminal = state.step_terminals[index]
-                self._require_terminal_components(decision, terminal)
+                self._require_terminal_components(
+                    decision,
+                    terminal,
+                    blob_cache=blob_cache,
+                )
                 prior_output_bytes += terminal.charged_output_bytes
                 prior_wall_time_ms += terminal.charged_wall_time_ms
         return state
@@ -1121,7 +1130,9 @@ class ResearchJournal:
         *,
         prior_output_bytes: int,
         prior_wall_time_ms: int,
+        blob_cache: _BlobReadCache | None = None,
     ) -> None:
+        verified_blobs = {} if blob_cache is None else blob_cache
         if decision.campaign_digest != spec.campaign_digest:
             raise ResearchJournalIntegrityError("decision names another campaign")
         selected_binding: ResearchActionBinding | None = None
@@ -1172,9 +1183,17 @@ class ResearchJournal:
                 "decision input bytes differ from selected target/contexts"
             )
         for digest_value in decision.input_blob_digests:
-            self._require_blob(digest_value, quarantined=False)
+            self._require_blob(
+                digest_value,
+                quarantined=False,
+                blob_cache=verified_blobs,
+            )
         new_input_bytes = sum(
-            len(self._require_blob(digest_value, quarantined=False))
+            self._require_blob(
+                digest_value,
+                quarantined=False,
+                blob_cache=verified_blobs,
+            )
             for digest_value in decision.new_input_blob_digests
         )
         if (
@@ -1198,7 +1217,10 @@ class ResearchJournal:
         self,
         decision: ResearchStepDecision,
         terminal: ResearchStepTerminal,
+        *,
+        blob_cache: _BlobReadCache | None = None,
     ) -> None:
+        verified_blobs = {} if blob_cache is None else blob_cache
         attempt = self.load_checked_attempt(
             action_digest=decision.selected_action_digest,
             submission_digest=terminal.submission_digest,
@@ -1270,14 +1292,22 @@ class ResearchJournal:
                 "research terminal ordinary bytes differ from inputs/derived/materialized bytes"
             )
         new_input_bytes = sum(
-            len(self._require_blob(value, quarantined=False))
+            self._require_blob(
+                value,
+                quarantined=False,
+                blob_cache=verified_blobs,
+            )
             for value in decision.new_input_blob_digests
         )
         submission_bytes = 0 if submission is None else sum(
             item.size_bytes for item in submission.outputs
         )
         derived_bytes = sum(
-            len(self._require_blob(value, quarantined=False))
+            self._require_blob(
+                value,
+                quarantined=False,
+                blob_cache=verified_blobs,
+            )
             for value in terminal.derived_blob_digests
         )
         if (
@@ -1303,11 +1333,29 @@ class ResearchJournal:
                 "research terminal wall-time charge differs from telemetry"
             )
         for digest_value in terminal.ordinary_blob_digests:
-            self._require_blob(digest_value, quarantined=False)
+            self._require_blob(
+                digest_value,
+                quarantined=False,
+                blob_cache=verified_blobs,
+            )
         for digest_value in terminal.quarantined_blob_digests:
-            self._require_blob(digest_value, quarantined=True)
+            self._require_blob(
+                digest_value,
+                quarantined=True,
+                blob_cache=verified_blobs,
+            )
 
-    def _require_blob(self, digest_value: str, *, quarantined: bool) -> bytes:
+    def _require_blob(
+        self,
+        digest_value: str,
+        *,
+        quarantined: bool,
+        blob_cache: _BlobReadCache,
+    ) -> int:
+        cache_key = (quarantined, digest_value)
+        cached_size = blob_cache.get(cache_key)
+        if cached_size is not None:
+            return cached_size
         try:
             payload = (
                 self.store.get_quarantined(digest_value)
@@ -1323,7 +1371,9 @@ class ResearchJournal:
             raise ResearchJournalIntegrityError(
                 f"research blob bytes differ from {digest_value}"
             )
-        return payload
+        payload_size = len(payload)
+        blob_cache[cache_key] = payload_size
+        return payload_size
 
     def _append_model(self, kind: str, model: object) -> CanonicalRecord:
         identity_field = getattr(type(model), "IDENTITY_FIELD", None)
@@ -1397,6 +1447,15 @@ class ResearchJournal:
                 f"{kind} ledger identity differs from its model identity"
             )
         return model
+
+
+resolve_strict_model_annotations(
+    ResearchInitialGraph,
+    ResearchCampaignSpec,
+    ResearchStepDecision,
+    ResearchStepTerminal,
+    ResearchCampaignTerminal,
+)
 
 
 __all__ = [

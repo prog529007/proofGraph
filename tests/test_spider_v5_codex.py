@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.models import ProposedResearchAction, ResearchCheckVerdict
+import proofgraph_spider_research.end_to_end_v5_codex as v5_codex_module
 from proofgraph_spider_research.end_to_end_codex import (
     CODEX_ROLE_CONSTRUCTOR,
     CODEX_ROLE_FALSIFIER,
@@ -188,6 +190,20 @@ class FourTwosV5CodexTaskTests(unittest.TestCase):
         self.assertTrue(
             all("v5" in item.binding.action_kind for item in actions)
         )
+
+        baseline = actions[0]
+        with mock.patch.object(
+            v5_codex_module,
+            "_CODEX_WORKER_SOURCE_DIGEST",
+            _digest("changed generic v5 Codex worker source"),
+        ):
+            self.assertNotEqual(
+                four_twos_v5_codex_worker_identity(
+                    _task(baseline),
+                    baseline.envelope,
+                ),
+                baseline.binding.worker_identity_digest,
+            )
 
     def test_task_wire_fails_closed_on_spec_and_authority_mutation(self) -> None:
         action, _ = _action(CODEX_ROLE_FORMALIZER)

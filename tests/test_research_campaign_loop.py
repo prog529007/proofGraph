@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.ledger import SQLiteLedger
@@ -43,6 +44,7 @@ from proofgraph_research.models import (
     ResearchCheckVerdict,
     ResearchGraphDelta,
 )
+from proofgraph_research.observer import ResearchObserver
 
 
 def digest(label: str) -> str:
@@ -321,6 +323,28 @@ class ResearchCampaignLoopTests(unittest.TestCase):
         self.assertEqual(repeated, result)
         self.assertEqual(calls, ["research-step-0", "research-step-1"])
         self.assertEqual(adapter.proposed_at_steps, [0, 1, 2])
+
+    def test_live_run_replays_only_at_open_and_seal(self) -> None:
+        calls: list[str] = []
+        adapter = TwoStepAdapter()
+        spec = self.spec()
+        runner = ResearchCampaignRunner(self.journal, self.executor(calls))
+
+        with patch.object(
+            runner,
+            "_replay_state",
+            wraps=runner._replay_state,
+        ) as replay:
+            result = runner.run(spec, self.initial_graph, adapter)
+
+        # Every durable append still validates through ResearchJournal.  The
+        # semantic graph is reconstructed cold once when opening and once when
+        # sealing, rather than once again after every completed step.
+        self.assertEqual(replay.call_count, 2)
+        cold_state = runner._replay_state(
+            self.journal.resume(spec.campaign_digest)
+        )
+        self.assertEqual(result.state, cold_state)
 
     def test_open_decision_resumes_without_reproposing_the_step(self) -> None:
         calls: list[str] = []
@@ -703,6 +727,24 @@ class ResearchCampaignLoopTests(unittest.TestCase):
         self.assertEqual(result.journal_state.step_terminals[0].outcome.value, "failed")
         self.assertEqual(result.state.claims, ())
         self.assertEqual(result.state.edges, ())
+
+        snapshot = ResearchObserver(
+            self.journal,
+            campaign_digest=spec.campaign_digest,
+        ).snapshot()
+        observed = snapshot.attempts[0]
+        self.assertEqual(observed.diagnostic, "worker-failed:RuntimeError")
+        self.assertIsNotNone(observed.failure_facts)
+        assert observed.failure_facts is not None
+        self.assertEqual(
+            (
+                observed.failure_facts[0].stage,
+                observed.failure_facts[0].code,
+                observed.failure_facts[0].detail,
+            ),
+            ("worker", "worker-failed", "RuntimeError"),
+        )
+        self.assertEqual(self.journal.resume(spec.campaign_digest), result.journal_state)
 
     def test_output_limit_is_reserved_before_any_worker_or_candidate_blob_write(self) -> None:
         calls: list[str] = []
