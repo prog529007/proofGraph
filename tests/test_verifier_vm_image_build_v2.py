@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import replace
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ from proofgraph.verifier_vm_image_build_v2 import (
     LinuxVerifierVMInitBuildContractV2,
     LinuxVerifierVMInitCompilePlanV2,
     LinuxVerifierVMInitLifecycleV2,
+    LinuxVerifierVMRootAssemblyPlanV2,
     REVIEWED_INIT_SOURCE_DIGEST,
     VerifierVMImageBuildV2Error,
     build_initramfs_v2,
@@ -613,6 +615,23 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         self.assertFalse(plan.output_observed)
         self.assertFalse(output.exists())
         self.assertFalse(work.exists())
+        self.assertEqual(
+            LinuxVerifierVMInitCompilePlanV2.from_bytes(plan.to_bytes()),
+            plan,
+        )
+
+    def test_init_plan_rejects_symlink_alias_into_staged_inputs(self) -> None:
+        source_alias = self.base / "source-alias"
+        source_alias.symlink_to(self.fixture.source, target_is_directory=True)
+        with self.assertRaisesRegex(
+            VerifierVMImageBuildV2Error, "outside the staged input"
+        ):
+            init_compile_plan_v2(
+                self.fixture.spec,
+                source_directory=self.fixture.source,
+                output_path=source_alias / "unexpected-output",
+                work_directory=self.base / "outside-work",
+            )
 
     def test_init_build_preflight_rejects_source_and_toolchain_drift(self) -> None:
         source = self.fixture.source / "inputs/proofgraph_verifier_vm_init.c"
@@ -808,6 +827,17 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         self.assertEqual(plan.allowed_write_paths, (output.as_posix(),))
         self.assertFalse(output.exists())
         self.assertFalse(sort_file.exists())
+        plan_payload = plan.to_bytes()
+        self.assertEqual(
+            LinuxVerifierVMRootAssemblyPlanV2.from_bytes(plan_payload),
+            plan,
+        )
+        with mock.patch(
+            "proofgraph.verifier_vm_image_build_v2.MAX_BUILD_SPEC_BYTES",
+            len(plan_payload) - 1,
+        ):
+            with self.assertRaisesRegex(SchemaValidationError, "byte cap"):
+                plan.to_bytes()
 
         with mock.patch(
             "proofgraph.verifier_vm_image_build_v2.MAX_ROOT_SORT_FILE_BYTES", 2
@@ -827,6 +857,37 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
                 source_directory=self.fixture.source,
                 output_path=output,
                 sort_file_path=self.base / "root.sort",
+            )
+        with self.assertRaisesRegex(
+            VerifierVMImageBuildV2Error, "outside the staged input"
+        ):
+            root_filesystem_assembly_plan_v2(
+                self.fixture.spec,
+                source_directory=self.fixture.source,
+                output_path=self.fixture.source / "root.squashfs",
+                sort_file_path=self.base / "outside.sort",
+            )
+        with self.assertRaisesRegex(
+            VerifierVMImageBuildV2Error, "outside the staged input"
+        ):
+            root_filesystem_assembly_plan_v2(
+                self.fixture.spec,
+                source_directory=self.fixture.source,
+                output_path=self.base / "outside.squashfs",
+                sort_file_path=self.fixture.source / "root.sort",
+            )
+        real = self.base / "real-output-parent"
+        real.mkdir()
+        alias = self.base / "output-parent-alias"
+        alias.symlink_to(real, target_is_directory=True)
+        with self.assertRaisesRegex(
+            VerifierVMImageBuildV2Error, "resolve to disjoint"
+        ):
+            root_filesystem_assembly_plan_v2(
+                self.fixture.spec,
+                source_directory=self.fixture.source,
+                output_path=real / "same-path",
+                sort_file_path=alias / "same-path",
             )
 
     def test_verify_artifacts_and_create_inert_image_manifest(self) -> None:
@@ -1026,6 +1087,21 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             check=False,
         )
 
+    def _load_builder_tool(self):
+        repository = Path(__file__).resolve().parents[1]
+        module_name = f"proofgraph_vm_builder_test_{id(self)}"
+        spec = importlib.util.spec_from_file_location(
+            module_name,
+            repository / "tools/build_proofgraph_verifier_vm_image.py",
+        )
+        if spec is None or spec.loader is None:
+            raise AssertionError("cannot load verifier VM image builder")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        self.addCleanup(sys.modules.pop, module_name, None)
+        spec.loader.exec_module(module)
+        return module
+
     def test_cli_malformed_spec_fails_without_masking_schema_error(self) -> None:
         malformed = self.base / "malformed.json"
         malformed.write_bytes(b"{}")
@@ -1082,6 +1158,7 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         spec_path.chmod(0o400)
         output = self.base / "planned-init"
         work = self.base / "planned-work"
+        record_output = self.base / "init-compile-plan.json"
         result = self._run_cli(
             "plan-init",
             "--spec",
@@ -1092,19 +1169,291 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             output.as_posix(),
             "--work-directory",
             work.as_posix(),
+            "--record-output",
+            record_output.as_posix(),
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
-        plan = json.loads(result.stdout)
-        self.assertEqual(plan["profile"], "proofgraph.verifier-vm-init-compile-plan/2")
-        self.assertEqual(plan["authority_effect"], "none")
-        self.assertFalse(plan["execution_performed"])
-        self.assertFalse(plan["output_observed"])
+        summary = json.loads(result.stdout)
+        plan = LinuxVerifierVMInitCompilePlanV2.from_bytes(record_output.read_bytes())
         self.assertEqual(
-            plan["expected_output_digest"],
+            summary["profile"],
+            "proofgraph.verifier-vm-init-compile-plan-output/2",
+        )
+        self.assertEqual(summary["authority_effect"], "none")
+        self.assertFalse(summary["execution_performed"])
+        self.assertEqual(summary["plan_digest"], plan.plan_digest)
+        self.assertEqual(summary["record_path"], record_output.as_posix())
+        self.assertEqual(stat.S_IMODE(record_output.stat().st_mode), 0o400)
+        self.assertFalse(plan.execution_performed)
+        self.assertFalse(plan.output_observed)
+        self.assertEqual(
+            plan.expected_output_digest,
             self.fixture.spec.static_init.content_digest,
         )
         self.assertFalse(output.exists())
         self.assertFalse(work.exists())
+
+    def test_cli_plan_root_persists_exact_record_and_sort_file(self) -> None:
+        spec_path = self.base / "root-plan-spec.json"
+        spec_path.write_bytes(self.fixture.spec.to_bytes())
+        spec_path.chmod(0o400)
+        output = self.base / "planned-root.squashfs"
+        sort_file = self.base / "planned-root.sort"
+        record_output = self.base / "root-assembly-plan.json"
+        result = self._run_cli(
+            "plan-root",
+            "--spec",
+            spec_path.as_posix(),
+            "--source-directory",
+            self.fixture.source.as_posix(),
+            "--output",
+            output.as_posix(),
+            "--sort-file",
+            sort_file.as_posix(),
+            "--record-output",
+            record_output.as_posix(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
+        summary = json.loads(result.stdout)
+        plan = LinuxVerifierVMRootAssemblyPlanV2.from_bytes(record_output.read_bytes())
+        self.assertEqual(
+            summary["profile"],
+            "proofgraph.verifier-vm-root-assembly-plan-output/2",
+        )
+        self.assertEqual(summary["authority_effect"], "none")
+        self.assertFalse(summary["execution_performed"])
+        self.assertTrue(summary["sort_file_materialized"])
+        self.assertEqual(summary["plan_digest"], plan.plan_digest)
+        self.assertEqual(summary["record_path"], record_output.as_posix())
+        self.assertEqual(summary["sort_file_path"], sort_file.as_posix())
+        self.assertEqual(
+            sort_file.read_bytes(),
+            base64.b64decode(plan.sort_file_base64.encode("ascii"), validate=True),
+        )
+        self.assertEqual(stat.S_IMODE(record_output.stat().st_mode), 0o400)
+        self.assertEqual(stat.S_IMODE(sort_file.stat().st_mode), 0o400)
+        self.assertFalse(output.exists())
+
+    def test_cli_plan_root_rejects_symlink_aliased_outputs(self) -> None:
+        spec_path = self.base / "aliased-root-plan-spec.json"
+        spec_path.write_bytes(self.fixture.spec.to_bytes())
+        spec_path.chmod(0o400)
+        real = self.base / "aliased-real-parent"
+        real.mkdir()
+        alias = self.base / "aliased-parent-link"
+        alias.symlink_to(real, target_is_directory=True)
+        record_output = self.base / "aliased-root-plan.json"
+        result = self._run_cli(
+            "plan-root",
+            "--spec",
+            spec_path.as_posix(),
+            "--source-directory",
+            self.fixture.source.as_posix(),
+            "--output",
+            (real / "same-path").as_posix(),
+            "--sort-file",
+            (alias / "same-path").as_posix(),
+            "--record-output",
+            record_output.as_posix(),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"paths must be disjoint", result.stderr)
+        self.assertFalse((real / "same-path").exists())
+        self.assertFalse(record_output.exists())
+
+    def test_cli_plan_root_rolls_back_sort_file_if_record_publish_fails(self) -> None:
+        spec_path = self.base / "rollback-root-plan-spec.json"
+        spec_path.write_bytes(self.fixture.spec.to_bytes())
+        spec_path.chmod(0o400)
+        sort_file = self.base / "rollback-root.sort"
+        record_output = self.base / "preexisting-root-plan.json"
+        record_output.write_bytes(b"preserve-existing-record")
+        record_output.chmod(0o400)
+        result = self._run_cli(
+            "plan-root",
+            "--spec",
+            spec_path.as_posix(),
+            "--source-directory",
+            self.fixture.source.as_posix(),
+            "--output",
+            (self.base / "rollback-root.squashfs").as_posix(),
+            "--sort-file",
+            sort_file.as_posix(),
+            "--record-output",
+            record_output.as_posix(),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(sort_file.exists())
+        self.assertEqual(record_output.read_bytes(), b"preserve-existing-record")
+
+    def test_plan_root_publication_rejects_sort_rename_between_writes(self) -> None:
+        tool = self._load_builder_tool()
+        sort_file = self.base / "rename-race.sort"
+        displaced = self.base / "rename-race.displaced"
+        record_output = self.base / "rename-race-plan.json"
+        real_open = os.open
+        attacked = False
+
+        def attacking_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal attacked
+            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+            if path == record_output.name and flags & os.O_CREAT and not attacked:
+                attacked = True
+                sort_file.rename(displaced)
+            return descriptor
+
+        with mock.patch.object(tool.os, "open", side_effect=attacking_open):
+            with self.assertRaisesRegex(
+                VerifierVMImageBuildV2Error,
+                "output|pathname",
+            ):
+                tool._write_new_private_set(
+                    ((sort_file, b"sort-evidence"), (record_output, b"record"))
+                )
+        self.assertTrue(attacked)
+        self.assertFalse(record_output.exists())
+        self.assertFalse(sort_file.exists())
+        self.assertEqual(displaced.read_bytes(), b"sort-evidence")
+
+    def test_plan_root_publication_rejects_sort_unlink_between_writes(self) -> None:
+        tool = self._load_builder_tool()
+        sort_file = self.base / "unlink-race.sort"
+        record_output = self.base / "unlink-race-plan.json"
+        real_open = os.open
+        attacked = False
+
+        def attacking_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal attacked
+            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+            if path == record_output.name and flags & os.O_CREAT and not attacked:
+                attacked = True
+                sort_file.unlink()
+            return descriptor
+
+        with mock.patch.object(tool.os, "open", side_effect=attacking_open):
+            with self.assertRaises(VerifierVMImageBuildV2Error):
+                tool._write_new_private_set(
+                    ((sort_file, b"sort-evidence"), (record_output, b"record"))
+                )
+        self.assertTrue(attacked)
+        self.assertFalse(record_output.exists())
+        self.assertFalse(sort_file.exists())
+
+    def test_plan_root_publication_preserves_sort_substitute_on_rollback(self) -> None:
+        tool = self._load_builder_tool()
+        sort_file = self.base / "substitute-race.sort"
+        displaced = self.base / "substitute-race.displaced"
+        record_output = self.base / "substitute-race-plan.json"
+        substitute = b"same-user-adversary-substitute"
+        real_open = os.open
+        attacked = False
+
+        def attacking_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal attacked
+            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+            if path == record_output.name and flags & os.O_CREAT and not attacked:
+                attacked = True
+                sort_file.rename(displaced)
+                sort_file.write_bytes(substitute)
+                sort_file.chmod(0o400)
+            return descriptor
+
+        with mock.patch.object(tool.os, "open", side_effect=attacking_open):
+            with self.assertRaises(VerifierVMImageBuildV2Error):
+                tool._write_new_private_set(
+                    ((sort_file, b"sort-evidence"), (record_output, b"record"))
+                )
+        self.assertTrue(attacked)
+        self.assertFalse(record_output.exists())
+        self.assertEqual(sort_file.read_bytes(), substitute)
+        self.assertEqual(displaced.read_bytes(), b"sort-evidence")
+
+    def test_plan_root_member_close_failure_retracts_completion_first(self) -> None:
+        tool = self._load_builder_tool()
+        sort_file = self.base / "close-race.sort"
+        record_output = self.base / "close-race-plan.json"
+        real_open = os.open
+        real_close = os.close
+        real_unlink = os.unlink
+        sort_descriptor = -1
+        failed = False
+        unlinked: list[str] = []
+
+        def tracking_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal sort_descriptor
+            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+            if path == sort_file.name and flags & os.O_CREAT:
+                sort_descriptor = descriptor
+            return descriptor
+
+        def failing_close(descriptor):
+            nonlocal failed
+            if descriptor == sort_descriptor and not failed:
+                failed = True
+                real_close(descriptor)
+                raise OSError("injected member close failure")
+            return real_close(descriptor)
+
+        def recording_unlink(path, *args, **kwargs):
+            unlinked.append(os.fspath(path))
+            return real_unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(tool.os, "open", side_effect=tracking_open),
+            mock.patch.object(tool.os, "close", side_effect=failing_close),
+            mock.patch.object(tool.os, "unlink", side_effect=recording_unlink),
+        ):
+            with self.assertRaisesRegex(
+                VerifierVMImageBuildV2Error,
+                "member could not be closed",
+            ):
+                tool._write_new_private_set(
+                    ((sort_file, b"sort-evidence"), (record_output, b"record"))
+                )
+        self.assertTrue(failed)
+        self.assertEqual(unlinked[-2:], [record_output.name, sort_file.name])
+        self.assertFalse(record_output.exists())
+        self.assertFalse(sort_file.exists())
+
+    def test_single_record_parent_close_failure_retracts_record(self) -> None:
+        tool = self._load_builder_tool()
+        record_output = self.base / "parent-close-plan.json"
+        real_open = os.open
+        real_close = os.close
+        parent_descriptor = -1
+        failed = False
+
+        def tracking_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal parent_descriptor
+            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+            if (
+                isinstance(path, Path)
+                and path == self.base.resolve()
+                and flags & getattr(os, "O_DIRECTORY", 0)
+                and parent_descriptor < 0
+            ):
+                parent_descriptor = descriptor
+            return descriptor
+
+        def failing_close(descriptor):
+            nonlocal failed
+            if descriptor == parent_descriptor and not failed:
+                failed = True
+                real_close(descriptor)
+                raise OSError("injected parent close failure")
+            return real_close(descriptor)
+
+        with (
+            mock.patch.object(tool.os, "open", side_effect=tracking_open),
+            mock.patch.object(tool.os, "close", side_effect=failing_close),
+        ):
+            with self.assertRaisesRegex(
+                VerifierVMImageBuildV2Error,
+                "parent could not be closed",
+            ):
+                tool._write_new_private(record_output, b"completion record")
+        self.assertTrue(failed)
+        self.assertFalse(record_output.exists())
 
     def test_cli_manifest_requires_and_verifies_exact_artifacts(self) -> None:
         chain = self._two_phase_build()
@@ -1171,18 +1520,54 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
         chain = self._two_phase_build()
         final_spec = chain["final_spec"]
         image = self._final_image(chain)
-        init_plan = init_compile_plan_v2(
-            final_spec,
-            source_directory=self.fixture.source,
-            output_path=self.base / "cli-review-init-output",
-            work_directory=self.base / "cli-review-init-work",
+        paths: dict[str, Path] = {}
+        final_spec_path = self.base / "cli-final-spec.json"
+        final_spec_path.write_bytes(final_spec.to_bytes())
+        final_spec_path.chmod(0o400)
+        paths["final-spec"] = final_spec_path
+
+        init_plan_path = self.base / "cli-init-compile-plan.json"
+        init_result = self._run_cli(
+            "plan-init",
+            "--spec",
+            final_spec_path.as_posix(),
+            "--source-directory",
+            self.fixture.source.as_posix(),
+            "--output",
+            (self.base / "cli-review-init-output").as_posix(),
+            "--work-directory",
+            (self.base / "cli-review-init-work").as_posix(),
+            "--record-output",
+            init_plan_path.as_posix(),
         )
-        root_plan = root_filesystem_assembly_plan_v2(
-            final_spec,
-            source_directory=self.fixture.source,
-            output_path=self.base / "cli-review-root-output",
-            sort_file_path=self.base / "cli-review-root-sort",
+        self.assertEqual(
+            init_result.returncode, 0, init_result.stderr.decode("utf-8")
         )
+        LinuxVerifierVMInitCompilePlanV2.from_bytes(init_plan_path.read_bytes())
+        paths["init-compile-plan"] = init_plan_path
+
+        root_plan_path = self.base / "cli-root-assembly-plan.json"
+        root_sort_path = self.base / "cli-review-root.sort"
+        root_result = self._run_cli(
+            "plan-root",
+            "--spec",
+            final_spec_path.as_posix(),
+            "--source-directory",
+            self.fixture.source.as_posix(),
+            "--output",
+            (self.base / "cli-review-root-output").as_posix(),
+            "--sort-file",
+            root_sort_path.as_posix(),
+            "--record-output",
+            root_plan_path.as_posix(),
+        )
+        self.assertEqual(
+            root_result.returncode, 0, root_result.stderr.decode("utf-8")
+        )
+        LinuxVerifierVMRootAssemblyPlanV2.from_bytes(root_plan_path.read_bytes())
+        self.assertTrue(root_sort_path.is_file())
+        paths["root-assembly-plan"] = root_plan_path
+
         records = {
             "provisional-spec": self.fixture.spec,
             "candidate-artifacts": chain["candidate_artifacts"],
@@ -1190,14 +1575,10 @@ class VerifierVMImageBuildV2Tests(unittest.TestCase):
             "launch-plan": chain["launch_plan"],
             "run-receipt": chain["run_receipt"],
             "observation": chain["observation"],
-            "final-spec": final_spec,
             "final-binding": chain["binding"],
-            "init-compile-plan": init_plan,
-            "root-assembly-plan": root_plan,
             "final-artifacts": chain["final_artifacts"],
             "image-manifest": image,
         }
-        paths: dict[str, Path] = {}
         for name, record in records.items():
             path = self.base / f"cli-{name}.json"
             path.write_bytes(record.to_bytes())

@@ -59,16 +59,20 @@ PYTHONPATH=src python3 tools/build_proofgraph_verifier_vm_image.py plan-init \
   --spec /absolute/build-spec.json \
   --source-directory /absolute/staged-inputs \
   --work-directory /private/output/fresh-init-work \
-  --output /private/output/proofgraph-verifier-init
+  --output /private/output/proofgraph-verifier-init \
+  --record-output /private/output/init-compile-plan-v2.json
 ```
 
 The plan binds the reviewed source digest, complete toolchain-tree digest,
 static compiler digest, target triple, flags, clean environment, allowed
 read/write paths, expected output, and external network/filesystem isolation
-requirements. It has `execution_performed=false` and creates nothing. An
-operator must create the private work directory, enforce the plan, normalize
-the resulting executable to the recipe-bound mode, and re-stage and rehash the
-exact output before image construction.
+requirements. The command writes the exact canonical plan record as a new
+private read-only file. It has `execution_performed=false`; neither the planned
+work directory nor executable is created. An operator must enforce that record
+in a fresh isolated builder, normalize the resulting executable to the
+recipe-bound mode, and re-stage and rehash the exact output before image
+construction. Standard output is only a status summary and is not a substitute
+for the canonical record.
 
 Root-image construction deliberately emits a plan instead of executing it:
 
@@ -77,14 +81,21 @@ PYTHONPATH=src python3 tools/build_proofgraph_verifier_vm_image.py plan-root \
   --spec /absolute/build-spec.json \
   --source-directory /absolute/staged-inputs \
   --sort-file /private/output/root.sort \
-  --output /private/output/root.squashfs
+  --output /private/output/root.squashfs \
+  --record-output /private/output/root-assembly-plan-v2.json
 ```
 
-The returned record includes the exact argv, clean environment, sort-file
-bytes, allowed read/write paths, and expected output identity. An operator must
-materialize the sort file and run the command in a fresh Linux sandbox that
-enforces both the declared filesystem view and no network. The build tool will
-not silently fall back to an installed or dynamically linked packager.
+The command writes the exact canonical plan record and materializes its exact
+recipe-bound sort-file bytes as new private read-only files. The plan includes
+the exact argv, clean environment, allowed read/write paths, and expected output
+identity. An operator must run that command in a fresh Linux sandbox that
+enforces both the declared filesystem view and no network. The root image is
+not created by `plan-root`, and the build tool will not silently fall back to an
+installed or dynamically linked packager. Standard output is only a status
+summary and is not a substitute for either retained file. The sort file is
+durably published first and the canonical plan record last; treat the plan
+record as the completion marker and discard an orphan sort file after an
+interrupted command.
 
 After construction, `verify` rehashes all three launch artifacts. `manifest`
 can then map their already-sealed identities into the existing inert

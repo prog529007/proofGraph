@@ -2,15 +2,19 @@
 """Authority-inert utility for verifier VM enrollment and image building.
 
 Build commands never download inputs or run the external root-filesystem
-packager.  ``plan-root`` prints the exact command/support bytes for an
-independently enforced networkless Linux build sandbox.  The explicitly named
-``run-candidate`` command is the sole live command: it invokes the exact bound
-Swift runner for one provisional, non-authorizing enrollment boot.
+packager.  ``plan-root`` persists the exact command record and sort-file bytes
+for an independently enforced networkless Linux build sandbox.  The explicitly
+named ``run-candidate`` command is the sole live execution command: it invokes
+the exact bound Swift runner for one provisional, non-authorizing enrollment
+boot.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import stat
@@ -132,28 +136,143 @@ def _load_record(path: Path, cls, *, label: str, maximum_bytes: int = MAX_BUILD_
     return cls.from_bytes(payload)
 
 
-def _write_new_private(path: Path, payload: bytes) -> None:
+def _stable_file_identity(metadata: os.stat_result) -> tuple[int, ...]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+        metadata.st_nlink,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _stable_directory_identity(metadata: os.stat_result) -> tuple[int, ...]:
+    # Directory link counts are not portable: APFS changes st_nlink when a
+    # regular child is added, while Linux generally reserves it for subdirs.
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PinnedPrivateParent:
+    requested_path: Path
+    resolved_path: Path
+    descriptor: int
+    rollback_descriptor: int
+    identity: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _CreatedPrivateOutput:
+    path: Path
+    parent: _PinnedPrivateParent
+    descriptor: int
+    identity: tuple[int, int]
+    payload: bytes
+
+
+def _open_pinned_private_parent(path: Path) -> _PinnedPrivateParent:
     try:
-        parent = path.parent.resolve(strict=True)
-        metadata = parent.stat(follow_symlinks=False)
+        resolved = path.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise VerifierVMImageBuildV2Error("output parent is unavailable") from exc
+    parent_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    parent_flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = -1
+    rollback_descriptor = -1
+    try:
+        descriptor = os.open(resolved, parent_flags)
+        rollback_descriptor = os.dup(descriptor)
+        parent_metadata = os.fstat(descriptor)
+        rollback_metadata = os.fstat(rollback_descriptor)
+        named_parent_metadata = resolved.stat(follow_symlinks=False)
+        if (
+            not stat.S_ISDIR(parent_metadata.st_mode)
+            or _stable_directory_identity(parent_metadata)
+            != _stable_directory_identity(rollback_metadata)
+            or _stable_directory_identity(parent_metadata)
+            != _stable_directory_identity(named_parent_metadata)
+            or parent_metadata.st_uid != os.geteuid()
+            or parent_metadata.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        ):
+            raise VerifierVMImageBuildV2Error(
+                "output parent must be current-user-owned, stable, and private"
+            )
+        return _PinnedPrivateParent(
+            requested_path=path,
+            resolved_path=resolved,
+            descriptor=descriptor,
+            rollback_descriptor=rollback_descriptor,
+            identity=_stable_directory_identity(parent_metadata),
+        )
+    except BaseException:
+        if rollback_descriptor >= 0:
+            try:
+                os.close(rollback_descriptor)
+            except OSError:
+                pass
+        if descriptor >= 0:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        raise
+
+
+def _require_pinned_private_parent_stable(parent: _PinnedPrivateParent) -> None:
+    try:
+        resolved = parent.requested_path.resolve(strict=True)
+        named = parent.resolved_path.stat(follow_symlinks=False)
+        descriptor = os.fstat(parent.descriptor)
+        rollback = os.fstat(parent.rollback_descriptor)
+    except (OSError, RuntimeError) as exc:
+        raise VerifierVMImageBuildV2Error(
+            "output parent changed during durable publication"
+        ) from exc
     if (
-        not stat.S_ISDIR(metadata.st_mode)
-        or metadata.st_uid != os.geteuid()
-        or metadata.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        resolved != parent.resolved_path
+        or _stable_directory_identity(named) != parent.identity
+        or _stable_directory_identity(descriptor) != parent.identity
+        or _stable_directory_identity(rollback) != parent.identity
+        or descriptor.st_uid != os.geteuid()
+        or descriptor.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
     ):
         raise VerifierVMImageBuildV2Error(
-            "output parent must be current-user-owned and private"
+            "output parent changed during durable publication"
         )
-    destination = parent / path.name
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
-    flags |= getattr(os, "O_NOFOLLOW", 0)
+
+
+def _create_private_output(
+    path: Path,
+    payload: bytes,
+    parent: _PinnedPrivateParent,
+) -> _CreatedPrivateOutput:
+    _require_pinned_private_parent_stable(parent)
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
+    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     descriptor = -1
-    created = False
     try:
-        descriptor = os.open(destination, flags, 0o400)
-        created = True
+        descriptor = os.open(path.name, flags, 0o600, dir_fd=parent.descriptor)
+        initial = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(initial.st_mode)
+            or initial.st_uid != os.geteuid()
+            or initial.st_nlink != 1
+            or initial.st_size != 0
+        ):
+            raise VerifierVMImageBuildV2Error(
+                "new output has an unsafe filesystem identity"
+            )
+        identity = (initial.st_dev, initial.st_ino)
         os.fchmod(descriptor, 0o400)
         view = memoryview(payload)
         while view:
@@ -162,19 +281,268 @@ def _write_new_private(path: Path, payload: bytes) -> None:
                 raise VerifierVMImageBuildV2Error("short write while creating output")
             view = view[written:]
         os.fsync(descriptor)
+        output = _CreatedPrivateOutput(
+            path=path,
+            parent=parent,
+            descriptor=descriptor,
+            identity=identity,
+            payload=payload,
+        )
+        _require_created_private_output_stable(output)
+        os.fsync(parent.descriptor)
+        return output
     except BaseException:
         if descriptor >= 0:
-            os.close(descriptor)
-            descriptor = -1
-        if created:
             try:
-                destination.unlink()
-            except FileNotFoundError:
+                observed = os.stat(
+                    path.name,
+                    dir_fd=parent.descriptor,
+                    follow_symlinks=False,
+                )
+                opened = os.fstat(descriptor)
+                if (
+                    stat.S_ISREG(observed.st_mode)
+                    and (observed.st_dev, observed.st_ino)
+                    == (opened.st_dev, opened.st_ino)
+                ):
+                    os.unlink(path.name, dir_fd=parent.descriptor)
+                    os.fsync(parent.descriptor)
+            except OSError:
+                pass
+            try:
+                os.close(descriptor)
+            except OSError:
                 pass
         raise
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
+
+
+def _require_created_private_output_stable(output: _CreatedPrivateOutput) -> None:
+    _require_pinned_private_parent_stable(output.parent)
+    try:
+        before = os.fstat(output.descriptor)
+        named = os.stat(
+            output.path.name,
+            dir_fd=output.parent.descriptor,
+            follow_symlinks=False,
+        )
+    except OSError as exc:
+        raise VerifierVMImageBuildV2Error(
+            "written output pathname changed during durable publication"
+        ) from exc
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or before.st_uid != os.geteuid()
+        or before.st_nlink != 1
+        or before.st_size != len(output.payload)
+        or stat.S_IMODE(before.st_mode) != 0o400
+        or (before.st_dev, before.st_ino) != output.identity
+        or _stable_file_identity(named) != _stable_file_identity(before)
+    ):
+        raise VerifierVMImageBuildV2Error(
+            "written output has an unsafe filesystem identity"
+        )
+    os.lseek(output.descriptor, 0, os.SEEK_SET)
+    remaining = len(output.payload)
+    digest = hashlib.sha256()
+    while remaining:
+        chunk = os.read(output.descriptor, min(remaining, 1024 * 1024))
+        if not chunk:
+            raise VerifierVMImageBuildV2Error("output readback ended early")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    if os.read(output.descriptor, 1):
+        raise VerifierVMImageBuildV2Error("output grew during readback")
+    after = os.fstat(output.descriptor)
+    final_named = os.stat(
+        output.path.name,
+        dir_fd=output.parent.descriptor,
+        follow_symlinks=False,
+    )
+    if (
+        _stable_file_identity(before) != _stable_file_identity(after)
+        or _stable_file_identity(final_named) != _stable_file_identity(after)
+        or f"sha256:{digest.hexdigest()}" != sha256_digest(output.payload)
+    ):
+        raise VerifierVMImageBuildV2Error("output changed during readback")
+    _require_pinned_private_parent_stable(output.parent)
+
+
+def _retract_created_private_outputs(
+    created: list[_CreatedPrivateOutput],
+    *,
+    use_rollback_descriptors: bool,
+) -> None:
+    """Retract in reverse order, so the completion record disappears first."""
+
+    for output in reversed(created):
+        parent_descriptor = (
+            output.parent.rollback_descriptor
+            if use_rollback_descriptors
+            else output.parent.descriptor
+        )
+        try:
+            observed = os.stat(
+                output.path.name,
+                dir_fd=parent_descriptor,
+                follow_symlinks=False,
+            )
+            if (
+                stat.S_ISREG(observed.st_mode)
+                and (observed.st_dev, observed.st_ino) == output.identity
+            ):
+                os.unlink(output.path.name, dir_fd=parent_descriptor)
+                os.fsync(parent_descriptor)
+        except OSError:
+            pass
+
+
+def _write_new_private(
+    path: Path,
+    payload: bytes,
+) -> tuple[Path, str, tuple[int, int]]:
+    return _write_new_private_set(((path, payload),))[0]
+
+
+def _require_disjoint_paths(*paths: Path) -> None:
+    try:
+        parts = tuple(
+            (path, PurePosixPath(path.resolve(strict=False).as_posix()).parts)
+            for path in paths
+        )
+    except (OSError, RuntimeError) as exc:
+        raise VerifierVMImageBuildV2Error("cannot resolve operator output path") from exc
+    for index, (left, left_parts) in enumerate(parts):
+        for right, right_parts in parts[index + 1 :]:
+            if (
+                left_parts[: len(right_parts)] == right_parts
+                or right_parts[: len(left_parts)] == left_parts
+            ):
+                raise VerifierVMImageBuildV2Error(
+                    f"output paths must be disjoint: {left} and {right}"
+                )
+
+
+def _require_outputs_outside_directory(directory: Path, *paths: Path) -> None:
+    try:
+        root = directory.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise VerifierVMImageBuildV2Error("source directory is unavailable") from exc
+    root_parts = PurePosixPath(root.as_posix()).parts
+    for path in paths:
+        try:
+            parent = path.parent.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise VerifierVMImageBuildV2Error("output parent is unavailable") from exc
+        destination_parts = PurePosixPath((parent / path.name).as_posix()).parts
+        if destination_parts[: len(root_parts)] == root_parts:
+            raise VerifierVMImageBuildV2Error(
+                "operator outputs must be outside the staged input directory"
+            )
+
+
+def _write_new_private_set(
+    outputs: tuple[tuple[Path, bytes], ...],
+) -> tuple[tuple[Path, str, tuple[int, int]], ...]:
+    """Publish an evidence set with its final member as the completion record.
+
+    Every parent and created inode remains pinned until every member is durable
+    and the complete named set has passed a final readback.  Any publication or
+    publication-critical close failure retracts the final member first.
+    """
+
+    if not outputs:
+        raise VerifierVMImageBuildV2Error("publication set must not be empty")
+    _require_disjoint_paths(*(path for path, _payload in outputs))
+    parents: list[_PinnedPrivateParent] = []
+    created: list[_CreatedPrivateOutput] = []
+    failure: BaseException | None = None
+    close_cause: OSError | None = None
+    retracted = False
+    try:
+        for path, _payload in outputs:
+            parents.append(_open_pinned_private_parent(path.parent))
+        for (path, payload), parent in zip(outputs, parents, strict=True):
+            created.append(_create_private_output(path, payload, parent))
+
+        # The last create above publishes the completion-record name.  Only
+        # after it is durable do we validate the entire set as one snapshot.
+        for parent in parents:
+            os.fsync(parent.descriptor)
+        for output in created:
+            _require_created_private_output_stable(output)
+        for parent in parents:
+            _require_pinned_private_parent_stable(parent)
+    except BaseException as exc:
+        failure = exc
+
+    if failure is not None:
+        _retract_created_private_outputs(
+            created,
+            use_rollback_descriptors=False,
+        )
+        retracted = True
+
+    # Member close failures are publication failures.  Parent descriptors are
+    # deliberately still live here, so the named set can still be retracted.
+    for output in reversed(created):
+        try:
+            os.close(output.descriptor)
+        except OSError as exc:
+            if close_cause is None:
+                close_cause = exc
+    if failure is None and close_cause is not None:
+        _retract_created_private_outputs(
+            created,
+            use_rollback_descriptors=False,
+        )
+        retracted = True
+        failure = VerifierVMImageBuildV2Error(
+            "output member could not be closed after durable publication"
+        )
+
+    # Each primary parent descriptor is paired with an already-open rollback
+    # descriptor.  Thus a primary parent-close failure cannot leave a record
+    # that the command reports as unsuccessfully published.
+    parent_close_cause: OSError | None = None
+    for parent in reversed(parents):
+        try:
+            os.close(parent.descriptor)
+        except OSError as exc:
+            if parent_close_cause is None:
+                parent_close_cause = exc
+    if failure is None and parent_close_cause is not None:
+        _retract_created_private_outputs(
+            created,
+            use_rollback_descriptors=True,
+        )
+        retracted = True
+        failure = VerifierVMImageBuildV2Error(
+            "output parent could not be closed after durable publication"
+        )
+        close_cause = parent_close_cause
+    elif failure is not None and not retracted:
+        _retract_created_private_outputs(
+            created,
+            use_rollback_descriptors=True,
+        )
+
+    # These descriptors exist only to make rollback possible after the primary
+    # close.  Their close status cannot change already-completed fsyncs, and a
+    # failure here cannot turn an unsuccessful publication into a success.
+    for parent in reversed(parents):
+        try:
+            os.close(parent.rollback_descriptor)
+        except OSError:
+            pass
+
+    if failure is not None:
+        if close_cause is not None:
+            raise failure from close_cause
+        raise failure
+    return tuple(
+        (output.parent.resolved_path, output.path.name, output.identity)
+        for output in created
+    )
 
 
 def _print_json(value: object) -> None:
@@ -202,11 +570,13 @@ def _parser() -> argparse.ArgumentParser:
     _common(init_plan)
     init_plan.add_argument("--output", required=True, type=_absolute_path)
     init_plan.add_argument("--work-directory", required=True, type=_absolute_path)
+    init_plan.add_argument("--record-output", required=True, type=_absolute_path)
 
     plan = commands.add_parser("plan-root")
     _common(plan)
     plan.add_argument("--output", required=True, type=_absolute_path)
     plan.add_argument("--sort-file", required=True, type=_absolute_path)
+    plan.add_argument("--record-output", required=True, type=_absolute_path)
 
     verify = commands.add_parser("verify")
     _common(verify)
@@ -339,22 +709,72 @@ def main(argv: tuple[str, ...] | None = None) -> int:
         )
         return 0
     if arguments.command == "plan-init":
+        _require_disjoint_paths(
+            arguments.output,
+            arguments.work_directory,
+            arguments.record_output,
+        )
+        _require_outputs_outside_directory(
+            arguments.source_directory,
+            arguments.record_output,
+        )
         plan = init_compile_plan_v2(
             spec,
             source_directory=arguments.source_directory,
             output_path=arguments.output,
             work_directory=arguments.work_directory,
         )
-        _print_json(plan.to_dict())
+        _write_new_private(arguments.record_output, plan.to_bytes())
+        _print_json(
+            {
+                "authority_effect": "none",
+                "execution_performed": False,
+                "expected_output_digest": plan.expected_output_digest,
+                "plan_digest": plan.plan_digest,
+                "profile": "proofgraph.verifier-vm-init-compile-plan-output/2",
+                "record_path": arguments.record_output.as_posix(),
+            }
+        )
         return 0
     if arguments.command == "plan-root":
+        _require_disjoint_paths(
+            arguments.output,
+            arguments.sort_file,
+            arguments.record_output,
+        )
+        _require_outputs_outside_directory(
+            arguments.source_directory,
+            arguments.sort_file,
+            arguments.record_output,
+        )
         plan = root_filesystem_assembly_plan_v2(
             spec,
             source_directory=arguments.source_directory,
             output_path=arguments.output,
             sort_file_path=arguments.sort_file,
         )
-        _print_json(plan.to_dict())
+        sort_payload = base64.b64decode(
+            plan.sort_file_base64.encode("ascii"), validate=True
+        )
+        _write_new_private_set(
+            (
+                (arguments.sort_file, sort_payload),
+                (arguments.record_output, plan.to_bytes()),
+            )
+        )
+        _print_json(
+            {
+                "authority_effect": "none",
+                "execution_performed": False,
+                "expected_output_digest": plan.expected_output_digest,
+                "plan_digest": plan.plan_digest,
+                "profile": "proofgraph.verifier-vm-root-assembly-plan-output/2",
+                "record_path": arguments.record_output.as_posix(),
+                "sort_file_digest": plan.sort_file_digest,
+                "sort_file_materialized": True,
+                "sort_file_path": arguments.sort_file.as_posix(),
+            }
+        )
         return 0
     if arguments.command == "verify":
         verification = verify_image_artifacts_record_v2(

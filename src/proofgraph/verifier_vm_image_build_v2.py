@@ -132,10 +132,10 @@ MAX_CANDIDATE_RUN_RECEIPT_BYTES: Final = 32 * 1024 * 1024
 MAX_BUILD_REVIEW_BLOB_BYTES: Final = 64 * 1024 * 1024
 MAX_BUILD_REVIEW_BUNDLE_BYTES: Final = 256 * 1024 * 1024
 MAX_BUILD_REVIEW_PAYLOAD_BYTES: Final = 160 * 1024 * 1024
-# A sort file is embedded in a build-spec-sized canonical record.  Keep an
-# explicit decoded ceiling as well so direct model construction cannot ask the
-# trusted build coordinator to decode an unbounded base64 string.
-MAX_ROOT_SORT_FILE_BYTES: Final = MAX_BUILD_SPEC_BYTES
+# A sort file is base64-embedded in a build-spec-sized canonical record.  Leave
+# a full MiB for the record fields after the 4/3 expansion; ``to_bytes`` still
+# enforces the exact final boundary.
+MAX_ROOT_SORT_FILE_BYTES: Final = (MAX_BUILD_SPEC_BYTES * 3 // 4) - 1024 * 1024
 _MAX_BUILD_JSON_ITEMS: Final = 8_000_000
 _READ_CHUNK_BYTES: Final = 1024 * 1024
 _SUPPORTED_ARCHITECTURES = frozenset({"x86_64", "aarch64"})
@@ -1308,7 +1308,10 @@ class LinuxVerifierVMInitCompilePlanV2(StrictModel):
         _require_inert(self, profile=VM_INIT_COMPILE_PLAN_PROFILE)
 
     def to_bytes(self) -> bytes:
-        return _canonical_record_bytes(self)
+        payload = _canonical_record_bytes(self)
+        if len(payload) > MAX_BUILD_SPEC_BYTES:
+            raise SchemaValidationError("init compile plan exceeds its byte cap")
+        return payload
 
     @classmethod
     def from_bytes(cls, payload: bytes) -> "LinuxVerifierVMInitCompilePlanV2":
@@ -1424,7 +1427,10 @@ class LinuxVerifierVMRootAssemblyPlanV2(StrictModel):
         _require_inert(self, profile=VM_ROOT_ASSEMBLY_PLAN_PROFILE)
 
     def to_bytes(self) -> bytes:
-        return _canonical_record_bytes(self)
+        payload = _canonical_record_bytes(self)
+        if len(payload) > MAX_BUILD_SPEC_BYTES:
+            raise SchemaValidationError("root assembly plan exceeds its byte cap")
+        return payload
 
     @classmethod
     def from_bytes(cls, payload: bytes) -> "LinuxVerifierVMRootAssemblyPlanV2":
@@ -3598,8 +3604,15 @@ def init_compile_plan_v2(
             raise VerifierVMImageBuildV2Error(f"cannot inspect {label}") from exc
         else:
             raise VerifierVMImageBuildV2Error(f"{label} must not preexist")
-    output_parts = PurePosixPath(output_path.as_posix()).parts
-    work_parts = PurePosixPath(work_directory.as_posix()).parts
+    try:
+        resolved_output_path = output_path.resolve(strict=False)
+        resolved_work_directory = work_directory.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise VerifierVMImageBuildV2Error(
+            "cannot resolve init build write path"
+        ) from exc
+    output_parts = PurePosixPath(resolved_output_path.as_posix()).parts
+    work_parts = PurePosixPath(resolved_work_directory.as_posix()).parts
     if (
         output_parts[: len(work_parts)] == work_parts
         or work_parts[: len(output_parts)] == output_parts
@@ -3707,6 +3720,34 @@ def root_filesystem_assembly_plan_v2(
             raise VerifierVMImageBuildV2Error(f"cannot inspect {label} path") from exc
         else:
             raise VerifierVMImageBuildV2Error(f"{label} path must not preexist")
+    try:
+        staged_root = source_directory.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise VerifierVMImageBuildV2Error("source directory is unavailable") from exc
+    staged_parts = PurePosixPath(staged_root.as_posix()).parts
+    resolved_writes: list[tuple[Path, tuple[str, ...]]] = []
+    for path in (output_path, sort_file_path):
+        try:
+            resolved_path = path.resolve(strict=False)
+        except (OSError, RuntimeError) as exc:
+            raise VerifierVMImageBuildV2Error(
+                "cannot resolve root build write path"
+            ) from exc
+        path_parts = PurePosixPath(resolved_path.as_posix()).parts
+        resolved_writes.append((resolved_path, path_parts))
+        if path_parts[: len(staged_parts)] == staged_parts:
+            raise VerifierVMImageBuildV2Error(
+                "root build writes must be outside the staged input directory"
+            )
+    left, left_parts = resolved_writes[0]
+    right, right_parts = resolved_writes[1]
+    if (
+        left_parts[: len(right_parts)] == right_parts
+        or right_parts[: len(left_parts)] == left_parts
+    ):
+        raise VerifierVMImageBuildV2Error(
+            f"root output and sort file must resolve to disjoint paths: {left} and {right}"
+        )
     source_root = _path_under(
         source_directory,
         checked.root_tree.source_path,
@@ -3739,7 +3780,7 @@ def root_filesystem_assembly_plan_v2(
         "-sort",
         sort_file_path.as_posix(),
     )
-    return LinuxVerifierVMRootAssemblyPlanV2(
+    plan = LinuxVerifierVMRootAssemblyPlanV2(
         recipe_digest=checked.recipe_digest,
         root_tree_digest=checked.root_tree.tree_digest,
         root_packager_digest=checked.root_packager.content_digest,
@@ -3767,6 +3808,8 @@ def root_filesystem_assembly_plan_v2(
         ),
         allowed_write_paths=(output_path.as_posix(),),
     ).with_digest()
+    plan.to_bytes()
+    return plan
 
 
 def _require_artifact(
