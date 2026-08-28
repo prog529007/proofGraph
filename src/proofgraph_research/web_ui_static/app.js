@@ -21,6 +21,7 @@
     "connection-status", "copy-preview", "cursor-value", "dossier-content",
     "dossier-panel", "execution-lane", "filter-search", "filter-status",
     "filter-type", "fit-graph", "frontier-count", "frontier-list",
+    "fleet-consumers", "fleet-state", "fleet-summary", "fleet-work-list",
     "graph-camera", "graph-edges", "graph-empty", "graph-nodes",
     "graph-viewport", "inspector-heading", "inspector-kicker",
     "lifecycle-badge", "lifecycle-detail", "load-error",
@@ -33,6 +34,7 @@
   const state = {
     snapshot: null,
     activity: null,
+    fleet: null,
     events: [],
     eventCursor: 0,
     selected: null,
@@ -233,13 +235,14 @@
     return digest ? actions.get(digest) || null : null;
   }
 
-  function terminalPollingComplete(snapshot, eventCursor) {
+  function terminalPollingComplete(snapshot, eventCursor, fleet) {
     const snapshotCursor = snapshot?.cursor;
     return snapshot?.lifecycle_status === "terminal"
       && Number.isSafeInteger(snapshotCursor)
       && snapshotCursor >= 0
       && Number.isSafeInteger(eventCursor)
-      && eventCursor >= snapshotCursor;
+      && eventCursor >= snapshotCursor
+      && (!fleet || fleet.polling_complete === true);
   }
 
   function replace(node, ...children) {
@@ -301,11 +304,13 @@
       ]);
       const snapshot = liveView.snapshot;
       const activity = liveView.activity;
-      if (!snapshot || !activity || liveView.campaign_digest !== snapshot.campaign_digest) {
+      const fleet = liveView.fleet;
+      if (!snapshot || !activity || !fleet || liveView.campaign_digest !== snapshot.campaign_digest) {
         throw new Error("live campaign view is malformed");
       }
       state.snapshot = snapshot;
       state.activity = activity;
+      state.fleet = fleet;
       state.events.push(...eventResult.events);
       if (state.events.length > 3000) state.events.splice(0, state.events.length - 3000);
       state.eventCursor = eventResult.cursor;
@@ -329,6 +334,7 @@
     renderResources();
     renderFrontier();
     renderGraph();
+    renderFleet();
     renderTimeline();
     renderResearchReadiness();
     renderDossier();
@@ -759,6 +765,82 @@
     dom["research-readiness-detail"].textContent = readiness.detail;
   }
 
+  function fleetStatusCopy(row) {
+    if (row.expiry_transition_due) {
+      return ["Expiry transition due", "Lease elapsed; broker sweep will retry or exhaust delivery."];
+    }
+    const descriptions = {
+      pending: ["Pending", "Waiting for an eligible worker"],
+      leased: ["Leased", row.lease_consumer_id ? `Running on ${row.lease_consumer_id}` : "Worker lease active"],
+      completed: ["Staged", "Completion is durable and awaiting coordinator import"],
+      acknowledged: ["Imported", "Coordinator reported journal import complete"],
+      dead_letter: ["Delivery exhausted", "No mathematical conclusion is implied"]
+    };
+    return descriptions[row.durable_status] || [titleCase(row.durable_status), "Operational transport state"];
+  }
+
+  function renderFleet() {
+    const fleet = state.fleet;
+    if (!fleet || fleet.state !== "available") {
+      const label = fleet && fleet.state === "unavailable" ? "Unavailable" : "Not configured";
+      dom["fleet-state"].textContent = label;
+      dom["fleet-state"].className = "badge badge-neutral";
+      replace(dom["fleet-work-list"], element("li", "fleet-empty", label === "Unavailable"
+        ? "The delivery database cannot be observed; the mathematical graph remains available."
+        : "No distributed queue is attached to this campaign view."));
+      replace(dom["fleet-consumers"], element("li", "fleet-empty", "Consumers appear after their first lease."));
+      dom["fleet-summary"].querySelectorAll("b").forEach((node) => { node.textContent = "0"; });
+      return;
+    }
+    const counts = fleet.counts || {};
+    const settled = Number(counts.pending || 0) === 0
+      && Number(counts.leased || 0) === 0
+      && Number(counts.completed || 0) === 0;
+    dom["fleet-state"].textContent = settled ? "Settled" : "Active";
+    dom["fleet-state"].className = `badge ${settled ? "badge-terminal" : "badge-live"}`;
+    const values = [counts.pending, counts.leased, counts.completed, counts.acknowledged, counts.dead_letter];
+    dom["fleet-summary"].querySelectorAll("b").forEach((node, index) => {
+      node.textContent = String(Number(values[index] || 0));
+    });
+
+    const rows = Array.isArray(fleet.work_rows) ? fleet.work_rows : [];
+    if (!rows.length) {
+      replace(dom["fleet-work-list"], element("li", "fleet-empty", "No delivery rows for this campaign."));
+    } else {
+      replace(dom["fleet-work-list"], ...rows.map((row) => {
+        const [label, detail] = fleetStatusCopy(row);
+        const item = element("li", "fleet-work");
+        item.dataset.status = row.expiry_transition_due ? "expired" : row.durable_status;
+        const heading = element("div", "fleet-work-heading");
+        heading.append(
+          element("strong", "", `Work #${row.sequence}`),
+          element("span", "fleet-status-label", label)
+        );
+        const retry = Math.max(0, Number(row.delivery_count || 0) - 1);
+        item.append(
+          heading,
+          element("p", "", detail),
+          element("small", "", `${row.delivery_count}/${row.max_deliveries} deliveries${retry ? ` · ${retry} retries` : ""}`)
+        );
+        return item;
+      }));
+    }
+
+    const consumers = Array.isArray(fleet.observed_consumers) ? fleet.observed_consumers : [];
+    if (!consumers.length) {
+      replace(dom["fleet-consumers"], element("li", "fleet-empty", "No consumer has retained lease history yet."));
+    } else {
+      replace(dom["fleet-consumers"], ...consumers.map((consumer) => {
+        const item = element("li", "fleet-consumer");
+        item.append(
+          element("strong", "", consumer.consumer_id),
+          element("span", "", `${consumer.leased_work_count} leased · ${consumer.completed_work_count} staged · ${consumer.acknowledged_work_count} imported`)
+        );
+        return item;
+      }));
+    }
+  }
+
   function renderDossier() {
     const dossier = state.snapshot.terminal_dossier;
     dom["dossier-panel"].dataset.terminal = dossier ? "true" : "false";
@@ -1170,7 +1252,7 @@
       // caught up to the exact snapshot prefix. Snapshot and event requests
       // run concurrently, so the terminal snapshot can legitimately arrive
       // with an older event page during the same refresh.
-      if (!terminalPollingComplete(state.snapshot, state.eventCursor)) refresh();
+      if (!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet)) refresh();
     }, POLL_MS);
   }
 

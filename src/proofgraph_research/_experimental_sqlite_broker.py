@@ -815,6 +815,64 @@ class ExperimentalSQLiteResearchBroker:
             lease.input_blobs,
         )
 
+    def resume_lease(
+        self,
+        consumer_id: str,
+        generation: int,
+        lease_token: str,
+        work_digest: str,
+        *,
+        allow_completed: bool = False,
+    ) -> ExperimentalResearchLease:
+        """Reconstruct one current lease from its bounded wire credential.
+
+        Remote heartbeat and completion requests should not have to echo the
+        complete action and all input bytes.  The opaque credential identifies
+        durable broker state; this method reconstructs and revalidates that
+        exact state and its ordinary inputs before returning the normal lease
+        object used by ``heartbeat`` and ``complete``.
+        """
+
+        consumer = _consumer_id(consumer_id)
+        current_generation = _bounded_positive(generation, "lease generation")
+        _decode_lease_token(lease_token)
+        work_id = _canonical_digest(work_digest, "work digest")
+        if type(allow_completed) is not bool:
+            raise ExperimentalBrokerError("allow_completed must be an exact bool")
+        expired = False
+        lease: ExperimentalResearchLease | None = None
+        with self._transaction() as connection:
+            now = self._now()
+            row = self._row_for_work(connection, work_id)
+            self._validate_row_lifecycle(row)
+            if row["status"] == "leased" and int(row["lease_expires_ns"]) <= now:
+                self._expire_row(connection, row, now)
+                expired = True
+            else:
+                completed = row["status"] in ("completed", "acknowledged")
+                if row["status"] != "leased" and not (
+                    allow_completed and completed
+                ):
+                    raise ExperimentalBrokerLeaseLost(
+                        "work is not held by this lease"
+                    )
+                work, action = self._pair_from_row(row)
+                inputs = self._ordinary_inputs(work.input_blob_digests)
+                lease = ExperimentalResearchLease(
+                    consumer,
+                    current_generation,
+                    lease_token,
+                    int(row["lease_expires_ns"]),
+                    work,
+                    action,
+                    inputs,
+                )
+                self._require_current_lease(row, lease, completed=completed)
+        if expired:
+            raise ExperimentalBrokerLeaseLost("lease expired before reconstruction")
+        assert lease is not None
+        return lease
+
     def complete(
         self,
         lease: ExperimentalResearchLease,

@@ -29,6 +29,10 @@ from proofgraph.errors import ProofGraphError
 from proofgraph.ledger import SQLiteLedger
 from proofgraph.storage import BlobNotFound, FilesystemContentAddressedStore
 
+from ._experimental_fleet_projection import (
+    ExperimentalFleetProjectionError,
+    ExperimentalSQLiteFleetObserver,
+)
 from .journal import ResearchJournal
 from .observer import (
     MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES,
@@ -98,6 +102,7 @@ class ResearchWebUIApplication:
         static_root: str | Path | None = None,
         runtime_activity_path: str | Path | None = None,
         runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
+        fleet_observer: ExperimentalSQLiteFleetObserver | None = None,
     ) -> None:
         if type(observer) is not ResearchObserver:
             raise TypeError("observer must be an exact ResearchObserver")
@@ -117,6 +122,11 @@ class ResearchWebUIApplication:
             campaign_digest=observer.campaign_digest,
             stale_after_ms=runtime_activity_stale_after_ms,
         )
+        if fleet_observer is not None and type(
+            fleet_observer
+        ) is not ExperimentalSQLiteFleetObserver:
+            raise TypeError("fleet observer has wrong type")
+        self.fleet_observer = fleet_observer
 
     def health(self) -> dict[str, Any]:
         return {
@@ -125,6 +135,7 @@ class ResearchWebUIApplication:
             "campaign_digest": self.observer.campaign_digest,
             "ok": True,
             "runtime_activity_configured": self.runtime_activity.path is not None,
+            "distributed_fleet_configured": self.fleet_observer is not None,
             "schema_version": SCHEMA_VERSION,
             "service": WEB_UI_SERVICE,
             "version": WEB_UI_VERSION,
@@ -136,6 +147,10 @@ class ResearchWebUIApplication:
     def live_view(self) -> dict[str, Any]:
         """Return one exact ledger projection plus its disposable activity view."""
 
+        # Broker acknowledgement follows journal import. Reading fleet first
+        # avoids pairing a newly acknowledged delivery with an older open
+        # journal snapshot. The two stores remain explicitly non-atomic.
+        fleet = self.fleet()
         snapshot = self.observer.snapshot()
         return {
             "authority": RESEARCH_OBSERVATION_AUTHORITY,
@@ -146,6 +161,56 @@ class ResearchWebUIApplication:
             "schema_version": SCHEMA_VERSION,
             "snapshot": snapshot.to_dict(),
             "activity": self.runtime_activity.view(snapshot).to_dict(),
+            "fleet": fleet,
+        }
+
+    def fleet(self) -> dict[str, Any]:
+        """Return bounded delivery state without changing broker lifecycle."""
+
+        common: dict[str, Any] = {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "campaign_digest": self.observer.campaign_digest,
+            "closure_created": False,
+            "configured": self.fleet_observer is not None,
+            "cross_store_atomic": False,
+            "schema_version": SCHEMA_VERSION,
+        }
+        if self.fleet_observer is None:
+            return {
+                **common,
+                "polling_complete": True,
+                "reason_code": "distributed_fleet_not_configured",
+                "state": "unconfigured",
+            }
+        try:
+            snapshot = self.fleet_observer.observe(
+                campaign_digest=self.observer.campaign_digest
+            )
+        except (ExperimentalFleetProjectionError, OSError):
+            return {
+                **common,
+                # A configured source may be transiently unavailable while a
+                # broker transaction, restart, or path remount is in flight.
+                # Keep a terminal page polling until the operator can observe
+                # an actual settled queue rather than freezing on uncertainty.
+                "polling_complete": False,
+                "reason_code": "distributed_fleet_unavailable",
+                "state": "unavailable",
+            }
+        counts = snapshot.counts
+        return {
+            **common,
+            **snapshot.to_dict(),
+            "campaign_digest": self.observer.campaign_digest,
+            "configured": True,
+            "cross_store_atomic": False,
+            "polling_complete": (
+                counts.pending == 0 and counts.leased == 0 and counts.completed == 0
+            ),
+            "reason_code": "",
+            "state": "available",
         }
 
     def events(self, query: str) -> dict[str, Any]:
@@ -313,6 +378,14 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     200,
                     self.server.application.live_view(),
+                    head_only=head_only,
+                )
+                return
+            if path == "/api/v1/fleet":
+                _require_no_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.fleet(),
                     head_only=head_only,
                 )
                 return
@@ -547,6 +620,7 @@ def create_server(
     observation_index_path: str | Path | None = None,
     runtime_activity_path: str | Path | None = None,
     runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
+    distributed_state_path: str | Path | None = None,
     static_root: str | Path | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = 0,
@@ -570,6 +644,11 @@ def create_server(
             static_root=static_root,
             runtime_activity_path=runtime_activity_path,
             runtime_activity_stale_after_ms=runtime_activity_stale_after_ms,
+            fleet_observer=(
+                None
+                if distributed_state_path is None
+                else ExperimentalSQLiteFleetObserver(distributed_state_path)
+            ),
         )
         return ResearchWebUIServer(
             (validated_host, validated_port),
@@ -589,6 +668,7 @@ def serve(
     observation_index_path: str | Path | None = None,
     runtime_activity_path: str | Path | None = None,
     runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
+    distributed_state_path: str | Path | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = DEFAULT_WEB_UI_PORT,
 ) -> None:
@@ -601,6 +681,7 @@ def serve(
         observation_index_path=observation_index_path,
         runtime_activity_path=runtime_activity_path,
         runtime_activity_stale_after_ms=runtime_activity_stale_after_ms,
+        distributed_state_path=distributed_state_path,
         host=host,
         port=port,
     )
@@ -620,6 +701,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--campaign", required=True)
     parser.add_argument("--observation-index", type=Path)
     parser.add_argument("--runtime-activity", type=Path)
+    parser.add_argument("--distributed-state", type=Path)
     parser.add_argument(
         "--runtime-activity-stale-after-ms",
         default=DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
@@ -641,6 +723,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             observation_index_path=args.observation_index,
             runtime_activity_path=args.runtime_activity,
             runtime_activity_stale_after_ms=args.runtime_activity_stale_after_ms,
+            distributed_state_path=args.distributed_state,
             host=args.host,
             port=args.port,
         )

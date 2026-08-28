@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import hashlib
 from html.parser import HTMLParser
 import http.client
@@ -15,6 +16,9 @@ import unittest
 from proofgraph.canonical import canonical_json_bytes
 from proofgraph.ledger import SQLiteLedger
 from proofgraph.storage import FilesystemContentAddressedStore
+from proofgraph_research._experimental_fleet_projection import (
+    ExperimentalSQLiteFleetObserver,
+)
 from proofgraph_research.codex_worker import CodexWorkerProgress
 from proofgraph_research.components import (
     InProcessResearchExecutor,
@@ -36,6 +40,7 @@ from proofgraph_spider_research.experiment import (
     prepare_exact16_experiment,
     run_exact16_experiment,
 )
+from tests import test_research_experimental_fleet_projection as fleet_fixtures
 
 
 class _ElementInventory(HTMLParser):
@@ -86,6 +91,7 @@ class _HTTPServerFixture:
         campaign_digest: str,
         observation_index_path: Path,
         runtime_activity_path: Path | None = None,
+        distributed_state_path: Path | None = None,
     ) -> None:
         self.server = create_server(
             ledger_path=ledger_path,
@@ -93,6 +99,7 @@ class _HTTPServerFixture:
             campaign_digest=campaign_digest,
             observation_index_path=observation_index_path,
             runtime_activity_path=runtime_activity_path,
+            distributed_state_path=distributed_state_path,
             host="127.0.0.1",
             port=0,
         )
@@ -237,7 +244,7 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         self.assertTrue(script_body)
         self.assertTrue(style_body)
         self.assertIn(
-            b"!terminalPollingComplete(state.snapshot, state.eventCursor)",
+            b"!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet)",
             script_body,
         )
 
@@ -261,6 +268,10 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             "show-unselected",
             "refresh-button",
             "fit-graph",
+            "fleet-state",
+            "fleet-summary",
+            "fleet-work-list",
+            "fleet-consumers",
         }
         self.assertTrue(expected_ids.issubset(inventory.ids))
         self.assertEqual(len(inventory.ids), len(set(inventory.ids)))
@@ -286,6 +297,9 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b'addEventListener("visibilitychange"',
             b"document.hidden",
             b'requestJson("/api/v1/live-view")',
+            b'fleet.polling_complete === true',
+            b'"Completion is durable and awaiting coordinator import"',
+            b'"No mathematical conclusion is implied"',
             b'activity.state === "stale"',
             b'"live \xc2\xb7 non-authoritative"',
             b"attempt.failure_facts",
@@ -411,7 +425,9 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                             'const terminalEventsBehind = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 9);',
                             'const openCaughtUp = terminalPollingComplete({lifecycle_status: "in_progress", cursor: 10}, 10);',
                             'const malformedCursor = terminalPollingComplete({lifecycle_status: "terminal", cursor: "invalid"}, 10);',
-                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind, terminalCaughtUp, terminalEventsBehind, openCaughtUp, malformedCursor}));',
+                            'const fleetPending = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: false});',
+                            'const fleetSettled = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true});',
+                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind, terminalCaughtUp, terminalEventsBehind, openCaughtUp, malformedCursor, fleetPending, fleetSettled}));',
                         )
                     ),
                 ),
@@ -471,6 +487,8 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             self.assertFalse(semantics["terminalEventsBehind"])
             self.assertFalse(semantics["openCaughtUp"])
             self.assertFalse(semantics["malformedCursor"])
+            self.assertFalse(semantics["fleetPending"])
+            self.assertTrue(semantics["fleetSettled"])
 
         head_status, head_headers, head_body = self.request("/", method="HEAD")
         self.assertEqual(head_status, 200)
@@ -565,6 +583,25 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         self.assertTrue(health["ok"])
         self.assertEqual(health["campaign_digest"], self.result.spec.campaign_digest)
         self.assertEqual(health["authority_effect"], "none")
+        self.assertFalse(health["distributed_fleet_configured"])
+        fleet_status, _, fleet_body = self.request("/api/v1/fleet")
+        self.assertEqual(fleet_status, 200)
+        fleet = json.loads(fleet_body)
+        self.assertEqual(fleet["state"], "unconfigured")
+        self.assertTrue(fleet["polling_complete"])
+        self.assertEqual(fleet["authority_effect"], "none")
+
+        self.server.application.fleet_observer = ExperimentalSQLiteFleetObserver(
+            self.root / "missing-broker.sqlite3"
+        )
+        try:
+            unavailable_status, _, unavailable_body = self.request("/api/v1/fleet")
+        finally:
+            self.server.application.fleet_observer = None
+        self.assertEqual(unavailable_status, 200)
+        unavailable = json.loads(unavailable_body)
+        self.assertEqual(unavailable["state"], "unavailable")
+        self.assertFalse(unavailable["polling_complete"])
 
         with self.assertRaises(ValueError):
             create_server(
@@ -575,6 +612,80 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                 host="0.0.0.0",
                 port=0,
             )
+
+
+class ResearchWebUIFleetTests(_HTTPServerFixture, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temporary.name) / "fleet-ui-runtime"
+        cls.result = run_exact16_experiment(cls.root)
+        cls.ledger_path = cls.root / RUNTIME_LEDGER_NAME
+        cls.store_path = cls.root / RUNTIME_STORE_NAME
+        cls.observation_index_path = cls.root / "web-observation.sqlite3"
+        cls.fleet_fixture = fleet_fixtures.ExperimentalFleetProjectionTests(
+            methodName="runTest"
+        )
+        cls.fleet_fixture.setUp()
+        cls.fleet_work = replace(
+            cls.fleet_fixture.work,
+            work_digest="",
+            campaign_digest=cls.result.spec.campaign_digest,
+        ).with_digest()
+        cls.fleet_fixture.broker.publish(
+            cls.fleet_work,
+            cls.fleet_fixture.action,
+        )
+        cls.lease = cls.fleet_fixture.broker.claim(
+            "ui-observed-worker",
+            cls.fleet_fixture.action.binding.worker_identity_digest,
+            cls.fleet_fixture.action.binding.checker_identity_digest,
+        )
+        assert cls.lease is not None
+        cls.start_server(
+            cls,
+            ledger_path=cls.ledger_path,
+            store_path=cls.store_path,
+            campaign_digest=cls.result.spec.campaign_digest,
+            observation_index_path=cls.observation_index_path,
+            distributed_state_path=cls.fleet_fixture.database,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.stop_server(cls)
+        cls.fleet_fixture.tearDown()
+        cls.temporary.cleanup()
+
+    def test_fleet_route_and_live_view_are_read_only_authority_inert_views(self) -> None:
+        status, headers, body = self.request("/api/v1/fleet")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["cache-control"], "no-store")
+        fleet = json.loads(body)
+        self.assertEqual(fleet["state"], "available")
+        self.assertTrue(fleet["configured"])
+        self.assertFalse(fleet["cross_store_atomic"])
+        self.assertFalse(fleet["polling_complete"])
+        self.assertEqual(fleet["authority_effect"], "none")
+        self.assertEqual(fleet["campaign_digest"], self.result.spec.campaign_digest)
+        self.assertEqual(fleet["counts"]["leased"], 1)
+        self.assertEqual(fleet["work_rows"][0]["durable_status"], "leased")
+        self.assertEqual(
+            fleet["observed_consumers"][0]["consumer_id"],
+            "ui-observed-worker",
+        )
+
+        live_status, _, live_body = self.request("/api/v1/live-view")
+        self.assertEqual(live_status, 200)
+        live = json.loads(live_body)
+        self.assertEqual(live["fleet"]["counts"], fleet["counts"])
+        self.assertEqual(live["fleet"]["state"], "available")
+        self.assertEqual(
+            live["snapshot"]["campaign_digest"],
+            live["fleet"]["campaign_digest"],
+        )
+        bad_status, _, _ = self.request("/api/v1/fleet?mutation=1")
+        self.assertEqual(bad_status, 400)
 
 
 class ResearchWebUILiveTests(_HTTPServerFixture, unittest.TestCase):

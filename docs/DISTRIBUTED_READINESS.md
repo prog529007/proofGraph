@@ -1,20 +1,24 @@
 # Distributed Research Readiness
 
 Status: the single-writer pre-transport contract, finite causal research loop,
-and experimental local durable broker are implemented. The two-run live gate
-closed successfully on 2026-08-24, and the broker/performance line was
-integrated for the first distributed POC on 2026-08-28.
+durable broker, and first fenced single-host process-split POC are implemented.
+The two-run live gate closed successfully on 2026-08-24; the reviewed
+performance/broker line was reconciled into `dev/distributed-poc-integrated` at
+`f72d6db` on 2026-08-28; and the follow-up canonical wire, authenticated HTTP,
+worker, three-worker-process smoke, and fleet UI seams are now present in that
+worktree.
 Focused native-solver and remote source-handoff repairs prompted by the live
 evidence and pre-transport review passed the required post-change repository
 gate at `c4c94b6`: 1,776 tests in 4,394.719 seconds, `OK`, with two deliberate
-opt-in skips. ProofGraph is now implementing--but does not yet provide--the
-first process-split or multi-host distributed POC.
+opt-in skips. ProofGraph now provides the first same-host process-split
+rehearsal. It does not yet provide a multi-host runtime, a general distributed
+launcher, high availability, or multi-writer campaign semantics.
 
-The intended topology has one state-writing campaign coordinator and any
-number of authority-inert workers. Only the coordinator may hold a
-`ResearchJournal` or append campaign records. The single-writer contract and a
-single-machine SQLite/filesystem-CAS transport emulator for that topology are
-implemented and tested. The
+The topology has one state-writing campaign coordinator and any number of
+authority-inert workers. Only the coordinator may hold a `ResearchJournal` or
+append campaign records. The single-writer contract and a single-host
+SQLite/filesystem-CAS transport for that topology are implemented and tested
+with three spawned worker processes over authenticated loopback HTTP. The
 readiness rule required both the non-pristine batch-1 recovery rerun and the
 prospectively frozen, disjoint batch-2 run to complete without an
 orchestration, binding, replay, or authority-boundary defect that invalidated
@@ -29,7 +33,8 @@ and digest inventory are in
 [`SPIDER_EXACT41_EXPERIMENTS.md`](SPIDER_EXACT41_EXPERIMENTS.md).
 The experimental implementation and intended deployment mapping are specified
 in [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md).
-A local durable broker is not yet a tested process-split or multi-host runtime.
+The result is a tested process split on one Linux host, not a multi-host
+deployment or three independent failure domains.
 
 ## Implemented single-writer contract
 
@@ -130,24 +135,55 @@ ordinary-CAS preload, or hidden worker filesystem is needed. Component
 identities cover the direct semantic source closure used to construct and
 check those outputs.
 
-## Experimental broker and future transport work
+## Implemented single-host distributed POC
 
-The experimental branch implements `ExperimentalSQLiteResearchBroker` around
-the existing canonical work boundary. It is a single-machine emulator for
-atomic leases, heartbeat, expiry, redelivery, restart-persistent idempotency,
-completion retention, acknowledgement, dead-letter behavior, and full durable
-state/CAS integrity checks. Worker output payloads are written and revalidated
-in quarantine. A private coordinator composition enforces broker-result
-reconstruction, journal acceptance, then non-authoritative acknowledgement in
-that order. It uses filesystem CAS and retains one statically exclusive
-coordinator. It does not add network transport or coordinator fencing, and the
-private APIs have no compatibility guarantee.
+`ExperimentalSQLiteResearchBroker` preserves the existing canonical work
+boundary while adding atomic leases, heartbeat, expiry, redelivery,
+restart-persistent idempotency, completion retention, acknowledgement,
+dead-letter behavior, and durable state/CAS integrity checks. Worker outputs
+are written and revalidated in quarantine. The coordinator composition keeps
+the required order: broker-result reconstruction, journal acceptance, then
+non-authoritative acknowledgement.
 
-The intended production mapping is PostgreSQL for broker/control state,
+The same-host process split adds four deliberately narrow layers:
+
+1. `CoordinatorFence` takes an exclusive POSIX process lock, advances a durable
+   epoch, rejects forked/closed/superseded handles, and guards supported
+   publication, request service, completion acceptance, and journal import.
+2. `WorkBundle` and `CompletionBundle` carry the exact stripped action/input
+   manifest and every checked-attempt component under bounded canonical JSON
+   profiles. Input bytes transfer separately and are rehashed.
+3. The pull HTTP service bearer-authenticates a managed principal, authorizes
+   its configured worker/checker route, binds every lease credential to the
+   coordinator epoch, and exposes claim, input, heartbeat, and completion.
+   Plain HTTP is loopback-only; non-loopback requires an injected TLS context.
+   This is TLS-capable transport, not implemented mTLS identity or remote
+   bootstrap attestation.
+4. `DistributedWorkerAgent` uses no journal or coordinator path. It downloads
+   into an independently rehashed cache, heartbeats during the pinned
+   executor/checker call, fsyncs canonical completion bytes to an independent
+   spool, and retries transient completion submission.
+
+The no-model smoke keeps the fenced coordinator/service in the parent and
+spawns three worker processes with distinct caches and spools. They claim three
+separate campaign orders, complete them through HTTP, and the coordinator
+imports all three with exact local terminal/frontier parity before
+acknowledgement. That closes the single-host process-split milestone; it does
+not test separate hosts, shared network storage, host-loss recovery, or a live
+model-backed research campaign on this transport.
+
+The existing web UI can attach the broker database with
+`--distributed-state`. Its fleet endpoint opens SQLite in `mode=ro`, filters to
+the viewed campaign, and displays exact lifecycle counts, bounded deterministic
+work rows, retries, expiry-transition debt, dead letters, and observed
+consumers. It does not register or infer live workers, expire leases, expose
+credentials/payloads/paths/diagnostics, or combine journal and broker state
+atomically. Every fleet field remains operational and authority-inert.
+
+A later multi-host mapping may use PostgreSQL for broker/control state,
 S3/MinIO for digest-addressed ordinary and quarantine bytes, and pull-based
-HTTPS workers authenticated with mTLS and explicit application authorization.
-That mapping remains design work until it has a service implementation and
-multi-host fault-injection evidence.
+HTTPS with mTLS and explicit application authorization. None of those services
+is implemented by the current POC.
 
 ## Live campaign evidence and the closed gate
 
@@ -336,84 +372,76 @@ No third live campaign is required: the two fixes concern an exact no-model
 boundary capability and the deterministically exercised completion-acceptance
 seam, not stochastic research behavior.
 
-## First fenced-coordinator distributed POC
+## Current distributed boundary and next experiment
 
-The next milestone is a research POC, not a production service. It should
-preserve the implemented evidence boundary while adding only what the first
-multi-VM experiment needs. Freeze its threat model first: managed trusted VMs,
-the exact-spider adapter, one coordinator host, and no public workers,
-multi-writer journal, automated failover, or shared global lemma authority.
-An authenticated VM principal is not a worker/checker code digest; the
-coordinator must map each principal to an allowlisted, pinned bootstrap,
-repository, toolchain, and sandbox manifest.
+The milestone's threat model is managed logical workers on one trusted Linux
+host, one coordinator, no public contributor service, no multi-writer journal,
+no automatic failover, and no transport-created lemma authority. Within that
+scope, the fence, durable SQLite lifecycle, decision-first idempotent
+publication/import order, canonical work/completion bundles, separately
+rehashed inputs, pinned worker loop, three-worker-process no-model smoke, and
+operational fleet UI are implemented.
 
-The direct implementation sequence is:
-
-1. Acquire an exclusive process-lifetime lock on the coordinator data
-   directory and advance a durable coordinator epoch. Check the epoch and an
-   opaque lease token on publication, completion acceptance, and journal append
-   so a stale process cannot mutate state. This is operational transport
-   metadata and must not silently rewrite canonical mathematical work identity.
-2. Build a coordinator-owned SQLite work service behind authenticated HTTPS.
-   `pending -> leased -> completed -> accepted/dead-letter` plus server-clock
-   lease, heartbeat, expiry, redelivery, immutable conflict retention, and
-   restart-persistent idempotency are enough for this POC; an external broker
-   is unnecessary.
-3. Add decision-first reconciliation: durably append the journal decision,
-   then idempotently publish it; restart scans republish open decisions. Durably
-   stage the complete inbound bundle and returned bytes before acknowledging
-   receipt, accept it into the journal, then acknowledge the queue record.
-   Exact completion retry after a committed terminal remains idempotent.
-4. Define one canonical network bundle containing the work order, stripped
-   action, and digest/size input manifest, and one containing the completion
-   plus exact submission, telemetry, checker, and output components. Enforce
-   wire byte limits before canonical parsing, exact hashes, replay protection,
-   and immutable conflict rules. `ResearchWorkCompletion` alone contains
-   references and is not a complete durable transport payload.
-5. Serve ordinary coordinator inputs by digest. A worker cache rehashes every
-   download; returned bytes enter only durable staging/quarantine and never
-   ordinary CAS before acceptance. The existing acceptance/persistence path
-   remains the only materialization boundary.
-6. Build the pinned worker loop: advertise capability, claim, heartbeat,
-   execute, check, and complete using scratch-only local state. A remote checker
-   is acceptable only under this managed-VM threat model; untrusted contributor
-   attestation is later work.
-7. Fault-inject every state boundary: crash after decision/before publish,
-   after inbound completion/before terminal, and after terminal/before queue
-   acknowledgement; coordinator restart/fence loss; lease expiry/late
-   duplicate; conflicting completion; CAS truncation/wrong digest; adapter
-   identity mismatch; and worker death/heartbeat loss.
-8. Run a deterministic two- or three-VM no-model smoke, then one inexpensive
-   live routed campaign. Project queue, lease, worker, retry, and dead-letter
-   state into the existing UI before the expensive full experiment.
-9. Normalize advisory work keys for relevant graph automorphisms before the
-   broad run so equal-arm spider symmetries do not duplicate VM effort. Keep
-   equivalence, novelty, and hint-quality scheduling authority-inert.
-
-The first distributed implementation should retain one fenced coordinator and
-move only authority-inert execution across the transport. Fencing here means
-rejecting stale coordinator mutations; it does not imply automatic coordinator
+The coordinator's configured principal records a bootstrap-manifest digest and
+allowlists exact worker/checker identities. Bearer possession does not attest
+that a remote machine actually booted those bytes; mTLS workload identity and
+remote bootstrap/toolchain attestation remain multi-host work. Likewise,
+fencing means rejecting stale supported mutations, not automatic coordinator
 failover or multiple writers.
+
+The implementation retains one important worker-restart limitation. A worker
+fsyncs canonical completion bytes before submitting them, but the spool does
+not retain the lease credential and startup does not scan/replay spooled
+entries. An in-process transient HTTP failure is retried; a process crash after
+spooling but before receipt instead loses the credential, lets the lease
+expire, and reruns the immutable order. That recovery is safe and at-least-once
+but may repeat expensive research. Generation-keyed spool names retain a
+different stochastic redelivery without overwriting the first attempt, but
+neither restores the lost credential. A minimal credential-bound restart
+outbox should be added before relying on the POC for long model calls.
+
+The branch reconciliation is also complete for the work needed here. Merge
+`f72d6db` joins the green research checkpoint with the reviewed
+`dev/framework-performance` history, including the measured observer,
+campaign, Ramsey, cubic, and parser hot paths and the Linux/Darwin peak-memory
+conversion fix. The source performance branch and the separate compatibility
+and calibration branches remain preserved; no friend's branch was deleted or
+silently flattened. Mac execution support is useful future work but is not a
+dependency of this Linux/POSIX POC.
 
 The current journal permits exactly one open `ResearchStepDecision` per
 campaign, and the runner publishes only its selected action. The first
-transport rehearsal can therefore be intentionally serial without changing
-authority semantics. To use `N` VMs in the first genuine multi-worker
-experiment, the recommended direct path is for the one coordinator to manage
-multiple pinned child campaign or lemma shards under a coordinator-owned
-portfolio manifest, each with one open order, over a shared immutable artifact
-pool. Exact digest and semantic-scope checks govern reuse; a parent coordinator
-action explicitly validates and joins checked child artifacts. Merely sharing
-CAS bytes creates no lemma authority. Extending one campaign to a canonical
-batch of concurrent open decisions is a later explicit journal-semantics
-change, not something the queue may infer. Multi-writer journals, automated
-coordinator failover, and transport-level mathematical authority remain
-separate design problems.
+transport rehearsal is therefore serial within each campaign. The smoke gets
+parallelism from three independent campaigns, not three future nodes on one
+frontier. To use multiple workers before changing journal semantics, the one
+coordinator can manage pinned child campaign or lemma shards under an explicit
+portfolio manifest, each with one open order. Exact digest and semantic-scope
+checks must govern reuse, and a parent coordinator action must explicitly
+validate and join checked child artifacts. Merely sharing CAS bytes creates no
+lemma authority. A canonical batch of concurrent decisions within one campaign
+is a later explicit journal-semantics change, not something the queue may infer.
 
 The Cubic adapter's current declared coordinator digest does not enumerate an
 imported semantic source closure as completely as the exact-spider adapter's
-inventory. Scope the first transport POC to exact spider; strengthen Cubic's
-declared closure before advertising Cubic work as distributed-capable.
+inventory. Scope the first model-backed transport experiment to exact spider;
+strengthen Cubic's declared closure before advertising Cubic work as
+distributed-capable.
+
+The direct next steps are intentionally research-facing:
+
+1. Add a small pinned launcher/configuration surface for one coordinator and a
+   bounded set of same-host workers; do not generalize deployment machinery.
+2. Persist the lease credential with spooled completion bytes and replay that
+   outbox safely across worker restart, or deliberately use only short fixture
+   work until this gap is closed.
+3. Route one inexpensive bounded exact-spider campaign through the transport,
+   attach the fleet UI, and retain local-versus-transported journal/frontier and
+   quarantine evidence.
+4. Inject coordinator/worker interruption at decision/publish,
+   spool/completion, completion/import, and import/acknowledgement boundaries.
+5. Use those data to tune leases and worker packing on the current VM. Only
+   then decide whether the next useful jump is a second physical host or
+   symmetry-aware child-campaign sharding.
 
 ## Later production hardening
 
@@ -437,6 +465,20 @@ Focused regression coverage exercises:
 
 - canonical work/completion round trips and authority invariants;
 - concurrent local claims and conflicting completions;
+- exclusive coordinator locking across spawned processes, durable epoch
+  advance, and closed/forked/superseded-handle rejection;
+- strict bounded work/completion wire decoding, manifest rehashing, and nested
+  component/work substitution rejection;
+- bearer authentication, principal route authorization, epoch-bound remote
+  leases, loopback-only plaintext, and the non-loopback TLS requirement;
+- independent worker caches, fsynced completion spools, heartbeat, transient
+  completion retries, and idle termination;
+- three spawned workers completing three campaigns through the service, then
+  exact coordinator import with local terminal/frontier parity;
+- campaign-filtered `mode=ro` fleet observation that reports overdue leases
+  without expiring them and does not disclose transport secrets or payloads;
+- the web UI's operational queue/consumer projection and explicit
+  non-authoritative, cross-store-non-atomic status;
 - exact work reconstruction at the coordinator acceptance seam;
 - rejection of an in-flight result after an adapter-identity upgrade without
   closing the open journal decision;
@@ -469,5 +511,13 @@ On the experimental branch, 17 durable-broker tests cover restart persistence,
 concurrent and deterministic claims, lease fencing at lock and CAS boundaries,
 redelivery/dead-letter behavior, canonical/CAS/schema integrity, and real
 coordinator accept/crash/replay/acknowledge recovery with exact local terminal
-and frontier parity. The broader research suite excluding host-specific Codex
-worker fixtures passes 122 tests.
+and frontier parity. On 2026-08-28, `make check-distributed-poc` ran 54 fence,
+wire, broker, HTTP, worker, three-process-smoke, Exact-Spider transport,
+fleet-projection, and web UI tests in 13.990 seconds and passed. The
+post-integration portable lane then passed 329 tests in 107.237 seconds, the
+Linux isolation/runtime lane passed 51 tests in 352.471 seconds, and the
+combined Lean/Linux Cubic and Exact-Spider launcher lane passed 14 tests in
+59.907 seconds. The browser lane was not run because this VM does not currently
+have the optional Playwright package or Chromium profile. These working-tree
+lanes supplement, rather than rewrite, the last 1,776-test repository-wide gate
+recorded above.

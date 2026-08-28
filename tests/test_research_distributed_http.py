@@ -1,0 +1,325 @@
+from __future__ import annotations
+
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
+import unittest
+
+from proofgraph_research.distributed_http import (
+    DistributedHTTPClient,
+    DistributedHTTPError,
+    DistributedWorkerPrincipal,
+    FencedBrokerService,
+    MAX_CLAIM_RESPONSE_BYTES,
+    create_distributed_server,
+    serve_in_thread,
+)
+from proofgraph_research.distributed_runtime import CoordinatorFence
+from proofgraph_research.distributed_wire import CompletionBundle
+
+from tests import test_research_experimental_sqlite_broker as broker_fixtures
+
+
+class _AdversarialPeer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(
+        self,
+        mode: str,
+        *,
+        redirect_url: str = "",
+    ) -> None:
+        self.mode = mode
+        self.redirect_url = redirect_url
+        self.authorization_headers: list[str] = []
+        super().__init__(("127.0.0.1", 0), _AdversarialPeerHandler)
+
+
+class _AdversarialPeerHandler(BaseHTTPRequestHandler):
+    server: _AdversarialPeer
+
+    def log_message(self, format: str, *args: object) -> None:
+        del format, args
+
+    def do_POST(self) -> None:
+        authorization = self.headers.get("Authorization")
+        if authorization is not None:
+            self.server.authorization_headers.append(authorization)
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 0:
+            self.rfile.read(length)
+        if self.server.mode == "redirect":
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", self.server.redirect_url)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if self.server.mode == "oversized":
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(MAX_CLAIM_RESPONSE_BYTES + 1))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+
+def _serve_peer(peer: _AdversarialPeer) -> tuple[threading.Thread, str]:
+    thread = threading.Thread(target=peer.serve_forever, daemon=True)
+    thread.start()
+    host, port = peer.server_address[:2]
+    return thread, f"http://{host}:{port}"
+
+
+class DistributedHTTPTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fixture = broker_fixtures.ExperimentalSQLiteBrokerTests(
+            methodName="runTest"
+        )
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.tearDown)
+        self.fixture._publish()
+
+        self.fence = CoordinatorFence.acquire(self.fixture.root / "runtime")
+        self.addCleanup(self.fence.close)
+        self.principal = DistributedWorkerPrincipal(
+            principal_id="worker-principal-1",
+            bearer_token="A" * 64,
+            bootstrap_manifest_digest=broker_fixtures.digest("worker-bootstrap"),
+            capabilities=(
+                (
+                    self.fixture.action.binding.worker_identity_digest,
+                    self.fixture.action.binding.checker_identity_digest,
+                ),
+            ),
+        )
+        service = FencedBrokerService(self.fixture.broker, self.fence)
+        self.server = create_distributed_server(
+            "127.0.0.1",
+            0,
+            service,
+            (self.principal,),
+        )
+        self.thread, base_url = serve_in_thread(self.server)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.client = DistributedHTTPClient(base_url, self.principal.bearer_token)
+
+    def test_authenticated_claim_inputs_heartbeat_and_idempotent_completion(self) -> None:
+        with self.assertRaises(DistributedHTTPError) as unauthorized:
+            DistributedHTTPClient(self.client.base_url, "B" * 64).claim(
+                "worker-1",
+                self.fixture.action.binding.worker_identity_digest,
+                self.fixture.action.binding.checker_identity_digest,
+            )
+        self.assertEqual(unauthorized.exception.status, 401)
+
+        with self.assertRaises(DistributedHTTPError) as forbidden:
+            self.client.claim(
+                "worker-1",
+                broker_fixtures.digest("unregistered-worker"),
+                self.fixture.action.binding.checker_identity_digest,
+            )
+        self.assertEqual(forbidden.exception.status, 403)
+
+        grant = self.client.claim(
+            "worker-1",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        self.assertIsNotNone(grant)
+        assert grant is not None
+        self.assertEqual(grant.credential.coordinator_epoch, self.fence.epoch.epoch)
+        self.assertEqual(
+            grant.work_bundle.work_order.work_digest,
+            self.fixture.work.work_digest,
+        )
+
+        inputs = {
+            item.payload_digest: self.client.input_blob(grant, item.payload_digest)
+            for item in grant.work_bundle.input_manifest
+        }
+        self.assertEqual(grant.work_bundle.require_input_payloads(inputs), inputs)
+        extended = self.client.heartbeat(grant)
+        self.assertGreaterEqual(extended.lease_expires_ns, grant.lease_expires_ns)
+
+        attempt = self.fixture._attempt(extended.work_bundle.action)
+        bundle = CompletionBundle.bind(extended.work_bundle, attempt)
+        completion_digest = self.client.complete(extended, bundle)
+        self.assertEqual(completion_digest, bundle.completion.completion_digest)
+        self.assertEqual(self.client.complete(extended, bundle.to_bytes()), completion_digest)
+        conflicting = CompletionBundle.bind(
+            extended.work_bundle,
+            self.fixture._attempt(
+                extended.work_bundle.action,
+                diagnostic="conflicting-retry",
+            ),
+        )
+        with self.assertRaises(DistributedHTTPError) as conflict:
+            self.client.complete(extended, conflicting)
+        self.assertEqual(
+            (conflict.exception.status, conflict.exception.reason_code),
+            (409, "completion_conflict"),
+        )
+        result = self.fixture.broker.result(self.fixture.work.work_digest)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.attempt, attempt)
+
+    def test_empty_queue_epoch_rejection_and_non_loopback_requires_tls(self) -> None:
+        with self.assertRaises(DistributedHTTPError) as ambiguous_principal:
+            DistributedWorkerPrincipal(
+                principal_id="ambiguous:principal",
+                bearer_token="C" * 64,
+                bootstrap_manifest_digest=broker_fixtures.digest(
+                    "ambiguous-bootstrap"
+                ),
+                capabilities=self.principal.capabilities,
+            )
+        self.assertEqual(
+            ambiguous_principal.exception.reason_code,
+            "invalid_principal_id",
+        )
+        with self.assertRaises(DistributedHTTPError) as ambiguous_consumer:
+            self.client.claim(
+                "ambiguous:consumer",
+                self.fixture.action.binding.worker_identity_digest,
+                self.fixture.action.binding.checker_identity_digest,
+            )
+        self.assertEqual(
+            ambiguous_consumer.exception.reason_code,
+            "invalid_consumer_id",
+        )
+
+        grant = self.client.claim(
+            "worker-1",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        self.assertIsNotNone(grant)
+        self.assertIsNone(
+            self.client.claim(
+                "worker-2",
+                self.fixture.action.binding.worker_identity_digest,
+                self.fixture.action.binding.checker_identity_digest,
+            )
+        )
+        assert grant is not None
+        stale = type(grant.credential)(
+            coordinator_epoch=grant.credential.coordinator_epoch + 1,
+            consumer_id=grant.credential.consumer_id,
+            generation=grant.credential.generation,
+            lease_token=grant.credential.lease_token,
+            work_digest=grant.credential.work_digest,
+        )
+        stale_grant = type(grant)(stale, grant.lease_expires_ns, grant.work_bundle)
+        with self.assertRaises(DistributedHTTPError) as lost:
+            self.client.heartbeat(stale_grant)
+        self.assertEqual((lost.exception.status, lost.exception.reason_code), (409, "lease_lost"))
+
+        with self.assertRaises(DistributedHTTPError) as insecure:
+            create_distributed_server(
+                "0.0.0.0",
+                0,
+                FencedBrokerService(self.fixture.broker, self.fence),
+                (self.principal,),
+            )
+        self.assertEqual(insecure.exception.reason_code, "tls_required_for_non_loopback")
+
+    def test_expired_lease_redelivers_and_stale_remote_capability_is_rejected(self) -> None:
+        first = self.client.claim(
+            "worker-1",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.fixture.clock.value = first.lease_expires_ns
+        second = self.client.claim(
+            "worker-2",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        self.assertIsNotNone(second)
+        assert second is not None
+        self.assertEqual(second.credential.generation, first.credential.generation + 1)
+        with self.assertRaises(DistributedHTTPError) as stale:
+            self.client.input_blob(first, first.work_bundle.input_manifest[0].payload_digest)
+        self.assertEqual(
+            (stale.exception.status, stale.exception.reason_code),
+            (409, "lease_lost"),
+        )
+        bundle = CompletionBundle.bind(
+            second.work_bundle,
+            self.fixture._attempt(second.work_bundle.action),
+        )
+        self.assertEqual(
+            self.client.complete(second, bundle),
+            bundle.completion.completion_digest,
+        )
+
+    def test_client_rejects_remote_plaintext_redirects_and_oversized_bodies(
+        self,
+    ) -> None:
+        with self.assertRaises(DistributedHTTPError) as plaintext:
+            DistributedHTTPClient("http://192.0.2.1:8080", "D" * 64)
+        self.assertEqual(
+            plaintext.exception.reason_code,
+            "plaintext_requires_loopback",
+        )
+
+        sink = _AdversarialPeer("sink")
+        sink_thread, sink_url = _serve_peer(sink)
+        redirect = _AdversarialPeer(
+            "redirect",
+            redirect_url=f"{sink_url}/credential-sink",
+        )
+        redirect_thread, redirect_url = _serve_peer(redirect)
+        try:
+            redirect_client = DistributedHTTPClient(redirect_url, "R" * 64)
+            with self.assertRaises(DistributedHTTPError) as redirected:
+                redirect_client.claim(
+                    "worker-redirect-test",
+                    self.fixture.action.binding.worker_identity_digest,
+                    self.fixture.action.binding.checker_identity_digest,
+                )
+            self.assertEqual(redirected.exception.status, HTTPStatus.FOUND)
+            self.assertEqual(
+                redirect.authorization_headers,
+                ["Bearer " + "R" * 64],
+            )
+            self.assertEqual(sink.authorization_headers, [])
+        finally:
+            redirect.shutdown()
+            redirect.server_close()
+            redirect_thread.join(timeout=5)
+            sink.shutdown()
+            sink.server_close()
+            sink_thread.join(timeout=5)
+
+        oversized = _AdversarialPeer("oversized")
+        oversized_thread, oversized_url = _serve_peer(oversized)
+        try:
+            oversized_client = DistributedHTTPClient(oversized_url, "O" * 64)
+            with self.assertRaises(DistributedHTTPError) as too_large:
+                oversized_client.claim(
+                    "worker-response-cap-test",
+                    self.fixture.action.binding.worker_identity_digest,
+                    self.fixture.action.binding.checker_identity_digest,
+                )
+            self.assertEqual(
+                (too_large.exception.status, too_large.exception.reason_code),
+                (502, "response_too_large"),
+            )
+        finally:
+            oversized.shutdown()
+            oversized.server_close()
+            oversized_thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

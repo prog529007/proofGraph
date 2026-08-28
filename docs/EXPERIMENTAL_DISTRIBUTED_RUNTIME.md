@@ -1,7 +1,9 @@
 # Experimental distributed research runtime
 
-Status: experimental design and local-emulator milestone integrated into
-`dev/distributed-poc-integrated` as of 2026-08-28.
+Status: the first single-host, process-split distributed POC is implemented on
+`dev/distributed-poc-integrated` as of 2026-08-28. Its interfaces and SQLite
+state remain experimental and private; this is not a multi-host or production
+readiness claim.
 
 This document defines the first distributed shape for ProofGraph. It extends
 the canonical pre-transport seam in `DISTRIBUTED_READINESS.md`; it does not
@@ -15,22 +17,24 @@ production-readiness claim.
 
 ## Decision
 
-Use a single authority-owning coordinator and a pull-based pool of
-authority-inert workers. Make the local prototype durable with SQLite and the
-existing filesystem content-addressed store. Map the same control and data
-planes to PostgreSQL and S3-compatible storage for a future multi-host
-deployment.
+Use a single authority-owning, process-fenced coordinator and a pull-based pool
+of authority-inert workers. The implemented POC keeps the coordinator journal,
+broker, and ordinary/quarantine stores on one Linux host; workers cross an
+authenticated HTTP boundary and use independent local caches and completion
+spools. SQLite and the filesystem CAS are deliberate single-host choices. A
+future multi-host experiment may map the same control and data planes to a
+network database and object store without changing mathematical authority.
 
 ```text
-                        control plane
-  one coordinator  <->  durable broker  <->  worker/checker pool
-         |                    |                    |
-         |                    +--- lease only ----+
-         |
-         +----------- digest-addressed CAS ----------------+
+                          loopback HTTP
+  fenced coordinator  <->  durable broker  <->  worker processes
+         |                      |                     |
+         |                      +---- lease only -----+
+         |                                            |
+         +--- coordinator filesystem CAS     cache + durable spool
          |
   single-writer research journal
-  coordinator derivation and terminal append
+  coordinator derivation, promotion, and terminal append
 ```
 
 Only the coordinator owns campaign state. A broker decides who may attempt an
@@ -38,13 +42,13 @@ immutable order for a bounded time, but a lease has no mathematical authority.
 A worker never receives a `ResearchJournal`, never derives a graph delta, and
 never appends or promotes campaign state.
 
-## Implemented local milestone
+## Implemented single-host milestone
 
-The private `ExperimentalSQLiteResearchBroker` implements the single-machine
-control-plane emulator. It is deliberately not exported as a stable
-`proofgraph_research` API. It provides durable `publish`, atomic `claim`,
-conditional `heartbeat`, exact `complete`, coordinator `acknowledge`, result and
-state inspection, counts, and a full integrity check.
+The private `ExperimentalSQLiteResearchBroker` implements the durable work
+state. It is deliberately not exported as a stable `proofgraph_research` API.
+It provides durable `publish`, atomic `claim`, conditional `heartbeat`, exact
+`complete`, coordinator `acknowledge`, result and state inspection, counts, and
+a full integrity check.
 
 Its persisted lifecycle is
 `pending -> leased -> completed -> acknowledged`; an expired final delivery
@@ -58,44 +62,115 @@ Acknowledgement is transport bookkeeping reported by the coordinator; the
 broker cannot independently prove that a journal terminal was appended, and
 the acknowledgement itself carries no mathematical authority.
 
-The private `ExperimentalDistributedResearchCoordinator` is the supported
-local composition for publication and import. Its import path first asks the
-broker to reconstruct and revalidate the work, completion, attempt, and
-quarantine bytes; it then calls the existing coordinator-owned journal
-acceptance seam and acknowledges only after that call returns. A retry after a
-crash repeats those two independently idempotent operations in the same order.
+The private `ExperimentalDistributedResearchCoordinator` composes publication
+and import. `FencedDistributedResearchCoordinator` wraps both operations in a
+`CoordinatorFence`: an exclusive POSIX process lock, acquiring-PID check,
+opaque lifetime capability, and durable monotonically advancing SQLite epoch.
+Restart reconciliation reconstructs the one durable open decision and
+idempotently republishes it. Completion import first asks the broker to
+reconstruct and revalidate the work, completion, attempt, and quarantine bytes;
+it then calls the existing coordinator-owned journal acceptance seam and
+acknowledges only after that call returns. A retry after a crash repeats those
+two independently idempotent operations in the same order. The fence rejects a
+second live coordinator and stale lifetime/worker credentials, but it does not
+elect or automatically start a successor.
 
-SQLite transactions arbitrate concurrent broker objects and local processes;
-the existing filesystem CAS supplies digest-verified input and quarantine
+`WorkBundle` and `CompletionBundle` implement the canonical network aggregates.
+The work bundle carries the exact work order, stripped action, and a sorted
+digest/size input manifest; input bytes transfer separately and are rehashed.
+The completion bundle carries every submission, telemetry, checker, and
+completion component needed to reconstruct the checked attempt. Both profiles
+are authority-inert, enforce byte and structural caps before strict canonical
+JSON parsing, reject duplicate or extra fields, and cross-check all nested
+identities against the originating work.
+
+`FencedBrokerService`, `DistributedHTTPClient`, and the small HTTP server expose
+claim, input fetch, heartbeat, and completion. Every work operation requires a
+bearer-authenticated managed principal whose server-side configuration records
+a bootstrap-manifest digest and allowlists the advertised worker/checker
+identity pair. The bearer proves possession of the configured token; the POC
+does not remotely attest that the process actually booted the recorded
+manifest. Plain HTTP is accepted only on loopback. A caller may inject an
+`SSLContext`, and the server refuses a non-loopback bind without TLS;
+client-certificate identity and mTLS authorization are not implemented.
+
+`DistributedWorkerAgent` has no journal, coordinator store path, broker handle,
+or adapter. It claims a supported route, rehashes every cache hit and download,
+runs the pinned attempt executor/checker, fsyncs the exact completion bundle to
+its own spool, heartbeats while executing, and retries transient completion
+submission. The current spool deliberately stores completion bytes only. It
+does not persist the lease credential or scan/resubmit old entries on process
+restart, so a crash after spooling but before receipt still relies on lease
+expiry and a fresh execution. Spool names include the lease generation, so a
+stochastic redelivery retains both attempts without conflict, but the original
+completion still cannot be resubmitted automatically. Restart-safe
+credential/outbox handling is a known gap before expensive work.
+
+The no-model process smoke keeps the coordinator/service in its parent process
+and starts three independently spawned worker processes, each with a distinct
+cache and spool. The workers claim three separate campaigns concurrently,
+durably stage their completions, and the fenced coordinator imports all three.
+Every imported terminal and frontier is compared with a local acceptance path
+before the broker rows become `acknowledged`. This is real same-host process
+isolation and transport, not a claim about three VMs or three failure domains.
+
+A domain integration regression also advances the Exact-Spider adapter to a
+real Lean-preparation action, executes that action with the adapter's synthetic
+test executor behind the authenticated HTTP worker boundary and an independent
+CAS, imports the returned source archive, and proves that the next exact Lean
+action resolves those transported bytes. This closes the domain payload and
+causal-handoff seam without claiming that a live Codex/Lean campaign has yet
+run through the process launcher.
+
+The read-only fleet projection and web UI expose exact campaign-filtered counts,
+bounded deterministic delivery rows, observed consumer labels, retries,
+expired-but-not-yet-transitioned leases, and dead letters. The observer opens
+SQLite in `mode=ro`, never performs lease expiry, reports persisted status
+separately from `lease_expired`/`expiry_transition_due`, and omits credentials,
+hashes, payloads, paths, and diagnostics. The journal snapshot and broker view
+come from separate stores and are explicitly reported as non-atomic and
+authority-inert.
+
+SQLite transactions arbitrate broker state across threads and processes; the
+coordinator filesystem CAS supplies digest-verified ordinary and quarantine
 bytes. The broker never opens a journal, derives a delta, promotes an object, or
-appends a terminal. It is a durable protocol emulator, not an HTTPS service or
-a multi-host runtime.
+appends a terminal. The implemented service is a single-host POC, not a
+multi-host runtime.
+
+The integration merge `f72d6db` reconciled the green research line with the
+reviewed `dev/framework-performance` line without deleting either source
+branch. It retains the measured research/observer/Ramsey/cubic hot-path work
+and the Linux/Darwin peak-memory conversion fix. The separate compatibility and
+calibration branches remain preserved rather than being merged wholesale; the
+current distributed runtime itself is intentionally Linux/POSIX scoped.
 
 ## Deployment mapping
 
-| Concern | Single-machine experiment | Intended production mapping |
+| Concern | Implemented single-host POC | Later multi-host mapping |
 | --- | --- | --- |
-| campaign authority | one coordinator process | one operator-selected coordinator deployment |
+| campaign authority | one POSIX-locked coordinator with durable epoch | one operator-selected, fenced coordinator deployment |
 | broker/control state | SQLite | PostgreSQL |
-| ordinary and quarantine bytes | filesystem CAS | S3 or MinIO, with distinct ordinary and quarantine access paths |
-| worker transport | direct local calls or local processes | worker-pull HTTPS API |
-| service identity | local test identity | mTLS workload identity plus application authorization |
-| concurrency | workers across independent campaigns | horizontally scaled pull workers across campaigns |
+| ordinary and quarantine bytes | coordinator filesystem CAS; per-worker filesystem cache/spool | S3 or MinIO, with distinct ordinary and quarantine access paths |
+| worker transport | bearer-authenticated loopback HTTP; injectable TLS context | authenticated HTTPS worker-pull API |
+| service identity | managed principal plus allowlisted bootstrap and worker/checker routes | mTLS workload identity plus application authorization |
+| concurrency | three spawned workers across three independent fixture campaigns | horizontally scaled pull workers across campaigns |
+| operations view | campaign-filtered read-only SQLite fleet projection in the existing UI | authenticated metrics/event projection |
 
-SQLite is the emulator, not the proposed multi-host database. Filesystem CAS is
-the emulator, not a shared-filesystem dependency. The production control plane
-should use PostgreSQL transactions for claim, lease, completion, and
-idempotency state. Large inputs and outputs should travel through S3-compatible
-object storage, while broker rows and HTTPS messages carry bounded canonical
-records and digests rather than arbitrary payloads.
+SQLite is the single-host control database, not a proposed shared multi-host
+database. The filesystem CAS is coordinator-local; workers obtain inputs over
+the service and do not share its path. A later multi-host control plane will
+need a network-transactional broker and shared object service. Large inputs and
+outputs should then travel through digest-addressed object storage while broker
+rows and HTTPS messages retain bounded canonical records and references.
 
-Workers should pull work. This avoids public inbound worker endpoints, lets
-workers advertise a supported worker identity, and makes capacity and
-backpressure explicit. Every pull, heartbeat, object grant, and completion must
-be authenticated over HTTPS with mTLS. Authorization must independently check
-the tenant or campaign scope and the exact worker and checker identities bound
-by the work order. A valid service identity or lease is never evidence that a
-mathematical result is valid.
+Workers already pull work. This avoids inbound worker endpoints, lets workers
+advertise a supported identity pair, and makes an empty queue explicit. The POC
+authenticates every work operation with a bearer principal and independently
+checks its allowlisted worker/checker route. Before a multi-host run, transport
+must use authenticated TLS with deliberate certificate and principal handling;
+the present injectable TLS context is transport encryption support, not an
+mTLS identity implementation. A valid service identity or lease is never
+evidence that a mathematical result is valid.
 
 ## Authority and byte flow
 
@@ -168,29 +243,40 @@ that is part of this experiment.
 
 ## Coordinator availability boundary
 
-There is one statically exclusive coordinator. The prototype has no true
-coordinator lease, epoch, leader election, failover, or fencing. Operationally
-starting two coordinators is unsupported; a broker lease cannot fence writes to
-a separate SQLite journal.
+There is one statically exclusive coordinator. The implemented
+`CoordinatorFence` takes a process-lifetime POSIX lock, advances a durable
+epoch on each acquisition, verifies its acquiring PID and opaque lifetime
+capability, and guards supported publication, broker service, completion
+acceptance, and journal import operations. A second process cannot acquire the
+same coordinator directory while the owner is live; a successor gets the next
+epoch after release, and credentials from an earlier epoch fail closed.
 
-Production coordinator failover must not be simulated with an expiring row in
-the broker. It requires a versioned journal successor whose coordinator epoch
-and compare-and-append transition are enforced in the same PostgreSQL
-transaction. Until that exists, PostgreSQL and S3/MinIO improve worker
-distribution and durability but do not make the coordinator highly available.
+This is stale-process fencing, not high availability. There is no leader
+election, health-based takeover, automatic failover, replicated journal, or
+multi-writer transition. Code that bypasses the supported fenced composition
+is outside the POC contract. A future failover protocol cannot be simulated by
+adding an expiring broker row: it needs a versioned journal successor whose
+coordinator epoch and compare-and-append transition share one durable
+arbitration boundary.
 
-## Security and resource requirements
+## Security and resource boundary
+
+The POC already enforces strict canonical request profiles, exact content
+lengths, bounded control/completion bodies, bearer authentication, route
+authorization, lease generation/token checks, coordinator epoch checks, and
+TLS for any non-loopback bind. Errors return bounded reason codes without
+reflecting internal exceptions. These controls are sufficient for managed
+same-host logical workers; they are not a public-service security claim.
 
 Before any untrusted or Internet-reachable deployment, the transport must add:
 
 - mTLS service identity and authorization scoped to campaign, worker identity,
-  checker identity, and permitted object operations;
+  checker identity, and permitted object operations (the current generic TLS
+  context and bearer allowlist do not provide this);
 - short-lived, least-privilege object grants, with separate ordinary-read and
   quarantine-write permissions and no worker promotion permission;
-- digest and size verification after every upload and download;
-- replay protection bound to the lease generation/token and canonical profile;
-- bounded request and object sizes, admission control, rate limits, queue
-  quotas, and tenant resource accounting;
+- admission control, rate limits, queue quotas, and tenant resource accounting
+  beyond the current message and object byte caps;
 - schema/profile negotiation that never reinterprets an existing digest; and
 - audit logs and metrics for claim age, lease loss, redelivery, dead letters,
   CAS mismatch, identity mismatch, rejection, import, and acknowledgement.
@@ -201,26 +287,55 @@ checker output trusted.
 
 ## Rollout sequence
 
-1. **Contract preservation.** Keep the existing canonical work/completion and
-   coordinator-acceptance tests green.
-2. **Local durable emulator.** Implement SQLite broker state and filesystem CAS
-   on one machine, including restarts, concurrent claims, expiry, redelivery,
-   conflicts, dead letters, and integrity revalidation. This is the current
-   experimental milestone.
-3. **Process split.** Run coordinator and workers as separate local processes
-   with no shared journal access. Test crashes and restarts at every boundary.
-4. **Private multi-host canary.** Replace the emulator with PostgreSQL,
-   S3/MinIO, and authenticated pull HTTPS. Run disposable campaigns only.
-5. **Operational hardening.** Add quotas, observability, backup/restore,
-   rolling-version negotiation, and deliberate fault injection before longer
-   campaigns.
-6. **Separate future protocol work.** Design coordinator fencing/failover and
-   within-campaign action waves as versioned successors, not incremental flags
-   on this prototype.
+1. **Contract preservation -- complete.** Canonical work/completion and
+   coordinator acceptance remain the authority boundary.
+2. **Local durable broker -- complete.** SQLite and filesystem CAS cover
+   restart, concurrent claims, expiry, redelivery, conflicts, dead letters,
+   reconstruction, and integrity revalidation.
+3. **Fenced single-host process split -- complete for a no-model fixture.** The
+   coordinator lifetime is fenced; canonical bundles cross authenticated
+   loopback HTTP; three spawned workers use independent caches/spools; imports
+   reproduce local terminal/frontier results; the UI projects fleet state.
+4. **Research campaign rehearsal -- next.** Wire the pinned exact-spider
+   executor into this topology and run a bounded inexpensive campaign on this
+   host. The generic coordinator/worker launch harness is still test-level, so
+   this step also needs a small explicit launcher/configuration surface.
+5. **Private multi-host canary -- later.** Add a shared transactional broker,
+   shared digest-addressed object service, and fully configured authenticated
+   TLS. Run disposable campaigns before longer research.
+6. **Separate protocol work -- later.** Design automatic coordinator failover,
+   multi-writer semantics (if ever needed), and within-campaign action waves as
+   versioned successors rather than flags on this prototype.
 
 Each phase must preserve exact local-versus-transported terminal/frontier
 parity for deterministic fixtures. Passing a later phase does not broaden the
 mathematical authority of workers or transport components.
+
+## Local verification and UI attachment
+
+The complete distributed POC gate, including the three-worker process smoke,
+Exact-Spider source handoff, broker/fence/wire adversarial tests, and fleet UI,
+runs without a model or external service:
+
+```bash
+make check-distributed-poc
+```
+
+For a persisted campaign, the existing read-only UI accepts the broker SQLite
+database through `--distributed-state`:
+
+```bash
+PYTHONPATH=src python3 -m proofgraph_research.web_ui \
+  --ledger CAMPAIGN_LEDGER.sqlite3 \
+  --store CAMPAIGN_STORE \
+  --campaign "$PROOFGRAPH_CAMPAIGN_DIGEST" \
+  --distributed-state BROKER.sqlite3
+```
+
+The UI opens the broker in SQLite `mode=ro`; attaching it cannot claim, expire,
+retry, import, or acknowledge work. The test harness is currently the runnable
+distributed entry point. There is not yet a general-purpose service/worker CLI
+or deployment manifest, and this document does not invent one.
 
 ## Crash and fault matrix
 
@@ -233,6 +348,7 @@ mathematical authority of workers or transport components.
 | input is missing or corrupt | execution does not start; claim rolls back and the order stays pending; durable error-event recording is not implemented yet |
 | worker dies while uploading | partial/unverified bytes are unusable; retry must verify complete content |
 | process dies after quarantine write but before completion commit | unreferenced CAS bytes remain non-authoritative; the active lease can expire and redeliver |
+| worker dies after fsynced spool but before completion receipt | completion bytes survive locally, but the current spool lacks the lease credential/restart replay loop; lease expiry redelivers the order into a new generation, retaining both attempt spools if bytes differ |
 | completion is retried | exact material is idempotent; conflicting material fails closed |
 | stale worker completes after redelivery | stale lease is rejected even if its bytes would otherwise validate |
 | coordinator dies before journal import | retained completion is imported again |
@@ -241,18 +357,23 @@ mathematical authority of workers or transport components.
 | quarantine object is missing or corrupt | the supported coordinator import path fails during broker reconstruction, before promotion or journal append |
 | schema or implementation identity changes in flight | old completion fails closed under the new coordinator build |
 | delivery budget is exhausted | order becomes `dead_letter`; no mathematical negative result is inferred |
-| two coordinators are started | unsupported configuration; no failover or fencing claim is made |
+| two coordinators are started | the second lock acquisition fails; after release a successor advances the epoch and earlier credentials are stale; no automatic failover is claimed |
 
-The current emulator suite covers durable publish and live-lease reopen,
-concurrent claims, deterministic routing order, heartbeat and expiry,
-redelivery and stale generations, dead letters, input loss/corruption rollback,
+The current suite covers durable publish and live-lease reopen, concurrent
+claims, deterministic routing order, heartbeat and expiry, redelivery and
+stale remote generations, dead letters, input loss/corruption rollback,
 missing quarantine bytes, completion conflict/retry, schema/profile tampering,
-exact local-versus-broker terminal/frontier parity, and a real journal
-accept/crash/replay/acknowledge cycle. Before the local process-split phase it
-still needs an actual heartbeat/expiry race, corrupt-quarantine coverage, and
-durable transport error events. The PostgreSQL/S3/HTTPS phases need the same
-matrix plus connection loss, clock skew, credential expiry, database failover,
-object-store inconsistency/error, and rolling-version tests.
+exclusive locking and epoch advance across spawned processes, strict/capped
+wire decoding, authentication and route rejection, independent worker
+cache/spool behavior, exact local-versus-broker terminal/frontier parity, a
+real journal accept/crash/replay/acknowledge cycle, the three-worker-process
+smoke, and non-mutating fleet observation. It still needs a deliberately raced
+heartbeat/expiry test, a restart replay protocol for spooled credentials and
+completion bytes, durable transport error events, and crash injection in the
+actual HTTP/process harness at every matrix boundary. Multi-host storage and
+transport later need connection loss, clock skew, credential expiry, database
+failover, object-store error/consistency, certificate, and rolling-version
+tests.
 
 ## Explicit nonclaims
 
@@ -261,16 +382,19 @@ This experiment does not claim:
 - a production distributed service or tested multi-machine deployment;
 - exactly-once work, deterministic reruns of stochastic workers, or a global
   transaction spanning journal, broker, and object store;
-- coordinator failover, fencing, leader election, or multi-writer safety;
-- parallel actions within one campaign frontier;
+- coordinator failover, leader election, high availability, replicated state,
+  or multi-writer safety (single-host stale-process fencing is implemented);
+- more than one open decision or parallel future actions within one campaign
+  frontier;
 - worker, checker, broker, transport, database, or object-store authority over
   ProofGraph claims;
-- automatic trust from mTLS identity, a successful upload, or a completed
-  lease;
+- automatic trust from bearer/TLS identity, a successful upload, or a
+  completed lease;
 - compatibility guarantees for the experimental persistence or wire schema;
+- restart resubmission of a spooled completion after its in-memory lease
+  credential is lost;
 - remote solver/toolchain interchangeability without a versioned,
-  toolchain-bound component identity; or
-- suitability of this branch as a base for mainline or other agents.
+  toolchain-bound component identity.
 
 The milestone is narrower: lock down a recoverable transport control plane
 without moving the discovery and certification moat out of the coordinator and

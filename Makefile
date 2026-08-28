@@ -2,7 +2,7 @@
 	test check calibration-registry bootstrap-spider-universal-fixtures \
 	doctor check-frozen-rounds check-lean-declarations check-portable \
 	check-browser check-linux check-lean check-lean-linux \
-	check-cubic3dc-solver
+	check-cubic3dc-solver check-distributed-poc
 
 PORTABLE_TEST_MODULES := \
 	tests.test_research \
@@ -23,11 +23,18 @@ PORTABLE_TEST_MODULES := \
 	tests.test_cubic3dc_optional_solver_imports \
 	tests.test_cubic3dc_problem_package \
 	tests.test_research_distributed_contract \
+	tests.test_research_distributed_http \
+	tests.test_research_distributed_process_smoke \
+	tests.test_research_distributed_runtime \
+	tests.test_research_distributed_wire \
+	tests.test_research_distributed_worker \
+	tests.test_research_experimental_fleet_projection \
 	tests.test_research_experimental_sqlite_broker \
 	tests.test_research_runtime_activity \
 	tests.test_research_schema_cache \
 	tests.test_research_strategy \
 	tests.test_spider_exact_batch_adapter \
+	tests.test_spider_exact_batch_distributed_transport \
 	tests.test_spider_exact_batch_codex \
 	tests.test_spider_exact_batch_package \
 	tests.test_spider_exact_batch_wire_seed \
@@ -91,6 +98,18 @@ CUBIC3DC_SOLVER_TEST_MODULES := \
 	tests.test_cubic3dc_research_lean \
 	tests.test_cubic3dc_search
 
+DISTRIBUTED_POC_TEST_MODULES := \
+	tests.test_research_distributed_contract \
+	tests.test_research_distributed_wire \
+	tests.test_research_distributed_runtime \
+	tests.test_research_experimental_sqlite_broker \
+	tests.test_research_distributed_http \
+	tests.test_research_distributed_worker \
+	tests.test_research_distributed_process_smoke \
+	tests.test_research_experimental_fleet_projection \
+	tests.test_spider_exact_batch_distributed_transport \
+	tests.test_research_web_ui
+
 test: bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -m unittest discover -s tests -v
 
@@ -137,6 +156,10 @@ check-cubic3dc-solver:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require lean
 	PYTHONPATH=src python3 -m unittest -v $(CUBIC3DC_SOLVER_TEST_MODULES)
+
+check-distributed-poc:
+	PYTHONPATH=src python3 -m compileall -q src tests tools
+	PYTHONPATH=src python3 -m unittest -v $(DISTRIBUTED_POC_TEST_MODULES)
 
 calibration-registry:
 	PYTHONPATH=src python3 -B tools/check_calibration_registry.py \

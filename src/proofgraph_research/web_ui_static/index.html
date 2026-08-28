@@ -222,6 +222,37 @@
             </div>
           </section>
 
+          <section class="panel fleet-panel" aria-labelledby="fleet-heading">
+            <div class="panel-heading fleet-heading-row">
+              <div>
+                <p class="eyebrow">Operational · no mathematical authority</p>
+                <h2 id="fleet-heading">Distributed execution</h2>
+              </div>
+              <span id="fleet-state" class="badge badge-neutral">Not configured</span>
+            </div>
+            <div id="fleet-summary" class="fleet-summary" aria-label="Delivery queue totals">
+              <span><b>0</b> pending</span>
+              <span><b>0</b> leased</span>
+              <span><b>0</b> staged</span>
+              <span><b>0</b> imported</span>
+              <span><b>0</b> exhausted</span>
+            </div>
+            <div class="fleet-columns">
+              <div>
+                <h3>Delivery queue</h3>
+                <ol id="fleet-work-list" class="fleet-work-list">
+                  <li class="fleet-empty">No distributed queue is attached to this view.</li>
+                </ol>
+              </div>
+              <div>
+                <h3>Observed consumers</h3>
+                <ul id="fleet-consumers" class="fleet-consumers">
+                  <li class="fleet-empty">Consumers appear after their first lease.</li>
+                </ul>
+              </div>
+            </div>
+          </section>
+
           <section class="panel timeline-panel" aria-labelledby="timeline-heading">
             <div class="panel-heading timeline-heading-row">
               <div>
