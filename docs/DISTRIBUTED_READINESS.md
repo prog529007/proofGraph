@@ -8,15 +8,19 @@ performance/broker line was reconciled into `dev/distributed-poc-integrated` at
 worker, three-worker-process smoke, and fleet UI seams are now present in that
 worktree. The follow-up pinned Exact-Spider same-host launcher,
 credential-bound restart outbox, and focused injected-restart fault matrix are
-also implemented and fixture-tested.
+also implemented, fixture-tested, and live-exercised.
 Focused native-solver and remote source-handoff repairs prompted by the live
 evidence and pre-transport review passed the required post-change repository
 gate at `c4c94b6`: 1,776 tests in 4,394.719 seconds, `OK`, with two deliberate
 opt-in skips. ProofGraph now provides the first same-host process-split
-rehearsal and a problem-specific launch surface. No live model-backed campaign
-has yet been run through that distributed launcher. ProofGraph does not yet
-provide a multi-host runtime, a general deployment/worker CLI, high
-availability, or multi-writer campaign semantics.
+rehearsal and a problem-specific launch surface. On 2026-08-28, distributed
+V1 retained an expired-token failure with exact transport parity, and V2 then
+completed all reachable Exact-Spider routes with four authenticated Codex
+calls, two checked candidates, two passing Lean leaves, and an honest
+inconclusive root. The complete evidence and nonclaims are in
+[`SPIDER_EXACT41_DISTRIBUTED_POC.md`](SPIDER_EXACT41_DISTRIBUTED_POC.md).
+ProofGraph does not yet provide a multi-host runtime, a general
+deployment/worker CLI, high availability, or multi-writer campaign semantics.
 
 The topology has one state-writing campaign coordinator and any number of
 authority-inert workers. Only the coordinator may hold a `ResearchJournal` or
@@ -178,8 +182,10 @@ spawns three worker processes with distinct caches and spools. They claim three
 separate campaign orders, complete them through HTTP, and the coordinator
 imports all three with exact local terminal/frontier parity before
 acknowledgement. That closes the single-host process-split milestone; it does
-not test separate hosts, shared network storage, host-loss recovery, or a live
-model-backed research campaign on this transport.
+not by itself test separate hosts, shared network storage, host-loss recovery,
+or model research. The later V1/V2 Exact-Spider runs add live model evidence,
+but remain clean same-host invocations and therefore do not broaden the other
+claims.
 
 The pinned Exact-Spider launcher now provides the problem-specific rehearsal
 surface that was previously missing. The invoking process owns the fenced
@@ -190,8 +196,10 @@ and an immutable result-free bootstrap. Its durable exact-match topology binds
 the endpoint, paths, budgets, worker count, and complete 11-route inventory
 (static routes, live exploration, skeptic, and deterministic Lean). It
 reconciles an open journal decision and completed broker rows before advancing.
-This launcher is fixture-tested; this document does not claim that its first
-live distributed campaign has happened.
+The launcher is fixture-tested and has now run two retained live campaigns.
+V1 proved that failed live output remains safely checked and replayable; V2
+completed its reachable workflow. Neither clean run exercised launcher
+restart recovery, and neither is a multi-host result.
 
 A real launch must pin a fixed nonzero loopback port in the topology before
 preparation. Port `0` is for tests only. The actual service URL and bearer
@@ -212,6 +220,15 @@ It is not a collaboration control plane: worker membership is fixed per
 launcher invocation, and dynamic join/drain, credential enrollment, campaign
 pause/cancel/prioritization, operator steering, and rich worker collaboration
 views remain post-POC work.
+
+Live activity is still worker-local rather than aggregated into the
+coordinator observer. During a long model call, the UI can show a leased broker
+order but not a unified stream of the worker's local activity events. The
+fleet projection must also interpret lease timestamps together with lifecycle
+state: a past lease deadline on an `acknowledged` row is historical attribution,
+not an operationally expired order. A future typed projection should reserve
+`lease_expired` for currently actionable lease state rather than deriving it
+from the clock alone.
 
 A later multi-host mapping may use PostgreSQL for broker/control state,
 S3/MinIO for digest-addressed ordinary and quarantine bytes, and pull-based
@@ -474,29 +491,36 @@ the queue may infer.
 
 The Cubic adapter's current declared coordinator digest does not enumerate an
 imported semantic source closure as completely as the exact-spider adapter's
-inventory. Scope the first model-backed transport experiment to exact spider;
-strengthen Cubic's declared closure before advertising Cubic work as
-distributed-capable.
+inventory. The first model-backed transport experiments were therefore
+correctly scoped to Exact-Spider. Strengthen Cubic's declared closure before
+advertising Cubic work as distributed-capable.
 
 The direct next steps are intentionally research-facing:
 
-1. Choose an unused fixed nonzero loopback port and freeze the Exact-Spider
-   topology, worker count, bounds, bootstrap, and UI attachment paths before
-   the first real run. Port `0` remains test-only.
-2. Route one inexpensive bounded Exact-Spider campaign through the launcher,
-   attach the read-only fleet UI from another process while it runs, and retain
-   local-versus-transported journal/frontier, broker, quarantine, topology,
-   outbox, and per-invocation telemetry evidence. This run has not happened
-   yet.
-3. Use those data to tune leases and worker packing on the current VM, keeping
-   in mind that the current workers are failover/route competitors rather than
-   parallel actions within the campaign.
-4. After the research rehearsal, add targeted real-process interruption tests
-   where they buy evidence, including descendant cleanup, without turning the
-   POC into a deployment platform.
-5. Only
-   then decide whether the next useful jump is a second physical host or
-   symmetry-aware child-campaign sharding.
+1. Add a bounded model-backed authentication canary before another expensive
+   campaign. The retained filesystem/initialization probe deliberately does
+   not invoke the model and therefore could not have caught V1's expired token.
+2. Begin the private multi-host canary with static membership: keep one
+   authority-owning coordinator, pre-enroll a fixed remote worker set, and add
+   the minimum shared transactional broker, digest-addressed object service,
+   and authenticated TLS/workload identity required by that topology.
+3. Preserve exact local-versus-transported acceptance parity and run
+   disposable bounded campaigns before longer research. Do not infer public
+   contributor safety or production availability from the canary.
+4. After static coordinator authority and remote security are demonstrated,
+   design a versioned join/drain and credential-enrollment protocol. Dynamic
+   membership must not be smuggled in as direct broker mutation.
+5. Add typed UI steering only after those coordinator-owned commands have
+   canonical requests, authorization, and audit records. Worker activity
+   aggregation and lifecycle-correct lease display can be improved earlier as
+   read-only projections.
+6. For useful parallel research, choose explicitly between a portfolio of
+   independent campaigns and symmetry-aware child-campaign shards with an
+   authoritative parent join. A second physical host does not make the current
+   one-open-decision frontier parallel.
+7. Add targeted real-process interruption tests where they buy evidence,
+   including descendant cleanup, without turning the POC into a deployment
+   platform.
 
 ## Later production hardening
 

@@ -4,9 +4,13 @@ Status: the first single-host, process-split distributed POC, its pinned
 Exact-Spider campaign launcher, restart-safe worker completion outbox, and
 focused crash-boundary regressions are implemented on
 `dev/distributed-poc-integrated` as of 2026-08-28. Its interfaces and SQLite
-state remain experimental and private. The launcher has been exercised with
-result-free fixtures; no live model-backed distributed research run is claimed
-here, and this is not a multi-host or production-readiness claim.
+state remain experimental and private. In addition to result-free fixtures,
+the launcher has now been exercised by two retained live model-backed
+Exact-Spider runs: V1 proved transport/parity while exposing an expired-token
+failure, and V2 completed every reachable workflow route with four successful
+Codex calls and two passing Lean leaves. The exact results and nonclaims are in
+[`SPIDER_EXACT41_DISTRIBUTED_POC.md`](SPIDER_EXACT41_DISTRIBUTED_POC.md).
+This remains a same-host POC, not a multi-host or production-readiness claim.
 
 This document defines the first distributed shape for ProofGraph. It extends
 the canonical pre-transport seam in `DISTRIBUTED_READINESS.md`; it does not
@@ -331,21 +335,25 @@ checker output trusted.
 2. **Local durable broker -- complete.** SQLite and filesystem CAS cover
    restart, concurrent claims, expiry, redelivery, conflicts, dead letters,
    reconstruction, and integrity revalidation.
-3. **Fenced single-host process split -- complete for no-model fixtures.** The
-   coordinator lifetime is fenced; canonical bundles cross authenticated
-   loopback HTTP; spawned workers use independent caches/outboxes; imports
-   reproduce local terminal/frontier results; the UI projects fleet state.
+3. **Fenced single-host process split -- complete.** The coordinator lifetime
+   is fenced; canonical bundles cross authenticated loopback HTTP; spawned
+   workers use independent caches/outboxes; imports reproduce local
+   terminal/frontier results; and the UI projects fleet state. No-model
+   fixtures cover isolation and concurrency, while the two live Exact-Spider
+   runs cover failed and successful model outcomes.
 4. **Pinned Exact-Spider launcher and restart recovery -- implemented and
-   fixture-tested.** One coordinator invocation owns a fixed spawn-based fleet,
+   live-exercised.** One coordinator invocation owns a fixed spawn-based fleet,
    all 11 routes, exact topology, bounded loop, credential-bound worker outbox,
    and coordinator decision/completion reconciliation. Focused injected-restart
-   tests cover the durable commit boundaries. This is not a claim that the live
-   distributed experiment has run.
-5. **Research campaign rehearsal -- next.** Select a fixed nonzero loopback
-   port, run one bounded inexpensive Exact-Spider campaign on this host, attach
-   the read-only fleet UI from a separate process, and retain broker, journal,
-   topology, outbox, telemetry, and local-versus-transported parity evidence.
-6. **Private multi-host canary -- later.** Add a shared transactional broker,
+   tests cover the durable commit boundaries. V1 and V2 exercised the launcher
+   without claiming that their clean invocations tested restart recovery.
+5. **Research campaign rehearsal -- complete.** V1 retained a checked
+   authentication failure without losing transport parity; V2 used a fixed
+   nonzero port, attached the separate read-only UI, completed its reachable
+   Exact-Spider workflow, and retained broker, journal, CAS, per-invocation
+   telemetry, and exact local-shadow evidence. See the
+   [experiment report](SPIDER_EXACT41_DISTRIBUTED_POC.md).
+6. **Private multi-host canary -- next.** Add a shared transactional broker,
    shared digest-addressed object service, and fully configured authenticated
    TLS. Run disposable campaigns before longer research.
 7. **Separate protocol work -- later.** Design automatic coordinator failover,
@@ -355,6 +363,13 @@ checker output trusted.
 Each phase must preserve exact local-versus-transported terminal/frontier
 parity for deterministic fixtures. Passing a later phase does not broaden the
 mathematical authority of workers or transport components.
+
+The multi-host order is deliberate. First preserve static coordinator
+authority and secure a fixed, pre-enrolled remote worker set. Only after that
+can a versioned join/drain and credential-enrollment protocol change fleet
+membership safely. Typed UI steering belongs after those mutations have
+canonical coordinator-owned commands and audit records; the observer must not
+invent a control protocol by writing broker rows directly.
 
 ## Local verification and UI attachment
 
@@ -384,6 +399,15 @@ retry, import, or acknowledge work. The runnable campaign surface is the pinned
 `run_exact_spider_distributed_launch` library API, not a general-purpose
 service/worker CLI or deployment manifest. Real-run code must supply a fixed
 nonzero port; launcher tests alone use port `0`.
+
+The current live-activity file is worker-local. The launcher does not aggregate
+each worker's in-progress activity into the coordinator UI, so a long live node
+may remain visible only as leased broker work until its completion is imported.
+Likewise, a persisted lease deadline earlier than the observation time is
+historical data: an `acknowledged` row is terminal transport history and must
+not be presented as operationally `lease_expired`. Operational expiry applies
+only to a currently leased order whose conditional lease transition is still
+relevant.
 
 ## Launcher lifetime and operational limits
 
@@ -483,8 +507,8 @@ This experiment does not claim:
 - compatibility guarantees for the experimental persistence or wire schema;
 - remote solver/toolchain interchangeability without a versioned,
   toolchain-bound component identity;
-- a completed live model-backed run through the new Exact-Spider distributed
-  launcher; or
+- a universal or root-conjunction proof merely because V2 completed its
+  reachable model-backed workflow; or
 - dynamic worker joining, operator steering, or a rich distributed
   collaboration UI.
 
