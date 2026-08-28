@@ -33,7 +33,6 @@ from proofgraph.models import (
 from proofgraph.verification_authority import (
     BASELINE_VERIFIER_CAPABILITIES,
     VerifierProfileV2,
-    VerifierQualificationV2,
 )
 from proofgraph.verification_deployment_review_v2 import (
     DeploymentReviewConclusionV2,
@@ -47,7 +46,6 @@ from proofgraph.verification_deployment_review_v2 import (
     NativeRuntimeClosureBasisV2,
     NativePreControlRuntimeClosureReviewV2,
     ReviewedVerifierDeploymentV4,
-    qualify_reviewed_verifier_deployment_v4,
     review_native_pre_control_runtime_closure_v2,
 )
 from proofgraph.verification_deployment_v2 import (
@@ -1188,7 +1186,7 @@ def make_reviewed_native_deployment_v2(
         reviewer_conclusion=DeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE,
         reviewed_by=reviewed_by,
         reviewed_at=reviewed_at,
-        reviewer_statement="Independent declarative closure review completed for this fixture.",
+        reviewer_statement="Explicit declarative closure review completed for this fixture.",
     )
     qualification_archive_digest = fixture_digest(f"{label}-archive")
     qualification_archive_manifest_digest = fixture_digest(
@@ -1270,24 +1268,11 @@ def make_reviewed_native_deployment_v2(
         reviewer_conclusion=DeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE,
         reviewed_by=reviewed_by,
         reviewed_at=reviewed_at,
-        reviewer_statement="Independent deployment review completed for this fixture.",
+        reviewer_statement="Explicit deployment review completed for this fixture.",
         native_qualification_output_manifest=output_manifest.to_dict(),
         native_runtime_closure_review=closure,
         **native_operational_evidence,
     ).with_digest()
-
-
-def make_qualification_for_review_v2(
-    review: ReviewedVerifierDeploymentV4,
-    *,
-    qualified_by: str = "qualification-service",
-    qualified_at: str = "2026-01-01T00:00:00Z",
-) -> VerifierQualificationV2:
-    return qualify_reviewed_verifier_deployment_v4(
-        review,
-        qualified_by=qualified_by,
-        qualified_at=qualified_at,
-    )
 
 
 @lru_cache(maxsize=1)
@@ -1549,7 +1534,7 @@ def make_reviewed_mac_deployment_v2(
         reviewer_conclusion=DeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE,
         reviewed_by=reviewed_by,
         reviewed_at=reviewed_at,
-        reviewer_statement="Independent Mac host, build, and boot closure review completed.",
+        reviewer_statement="Explicit Mac host, build, and boot closure review completed.",
         host_attestation_digest=None,
     )
     qualification_archive_digest = fixture_digest(f"{label}-archive")
@@ -1635,7 +1620,7 @@ def make_reviewed_mac_deployment_v2(
             reviewer_conclusion=DeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE,
             reviewed_by=reviewed_by,
             reviewed_at=reviewed_at,
-            reviewer_statement="Independent Mac host, build, and boot closure review completed.",
+            reviewer_statement="Explicit Mac host, build, and boot closure review completed.",
             mac_qualification_output_manifest=output_manifest.to_dict(),
             mac_build_review_bundle=reviewed,
             mac_host_runtime_closure_basis_evidence=host_basis,

@@ -5,9 +5,13 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+import sys
 import tempfile
 import unittest
 from unittest import mock
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.executor_v2 import LocalExecutorV2, LocalExecutorV2Policy
@@ -15,13 +19,12 @@ from proofgraph.verification_authority import (
     VerifierAuthorityResolverV2,
 )
 from proofgraph.verification_authority_controller_v2 import (
-    issue_verifier_activation_v2,
-    issue_verifier_approval_v2,
-    issue_verifier_qualification_v2,
+    issue_verifier_approval_v3,
+    issue_verifier_revocation_v3,
 )
 from proofgraph.verification_authority_state_v2 import (
-    author_verifier_authority_state_v2,
-    parse_verifier_authority_state_checkpoint_v2,
+    author_verifier_authority_state_v3,
+    parse_verifier_authority_state_checkpoint_v3,
 )
 from proofgraph.verification_runtime_v2 import (
     ProductionVerifierRuntimeV2,
@@ -83,40 +86,23 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             memory_bytes=128 * 1024 * 1024,
             request_environment={"MODE": "strict"},
         )
-        qualification = issue_verifier_qualification_v2(
+        approval = issue_verifier_approval_v3(
             review,
-            qualified_by="bootstrap-qualification-issuer",
-            qualified_at="2026-08-27T10:00:00Z",
-        )
-        approval = issue_verifier_approval_v2(
-            review,
-            qualification,
+            run,
             certification_scope_digest=_digest("bootstrap-native-scope"),
             approved_by="bootstrap-approval-certifier",
             approved_at="2026-08-27T11:00:00Z",
             valid_from="2026-08-27T11:00:00Z",
             valid_until="2026-09-27T11:00:00Z",
         )
-        activation = issue_verifier_activation_v2(
-            review,
-            qualification,
-            approval,
-            run,
-            activated_by="bootstrap-deployment-activator",
-            activated_at="2026-08-27T12:00:00Z",
-        )
         cls.native_review = review
         cls.native_executor = executor
         cls.native_run = run
         cls.native_records = (
             candidate.profile,
-            qualification,
             approval,
-            activation,
         )
-        cls.native_qualification = qualification
         cls.native_approval = approval
-        cls.native_activation = activation
 
         from tests.test_verification_vm_runtime_v2 import (
             MacHostedLinuxVerifierRuntimeV2Tests,
@@ -129,12 +115,9 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         cls.mac_review = active.deployment_review
         cls.mac_records = (
             active.profile,
-            active.qualification,
             active.approval,
-            active.activation,
         )
         cls.mac_approval = active.approval
-        cls.mac_activation = active.activation
         cls.mac_run = mac.run_configuration
         cls.mac_command = mac.command
         cls.mac_reviewed_build_chain = mac.reviewed_build_chain
@@ -169,17 +152,14 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         key: bytes,
         authority_id: str,
         approval_digest: str,
-        activation_digest: str,
     ) -> tuple[bytes, bytes]:
-        return author_verifier_authority_state_v2(
+        return author_verifier_authority_state_v3(
             authentication_key=key,
             authority_id=authority_id,
             issued_at=self.issued_at,
             valid_from=self.valid_from,
             valid_until=self.valid_until,
-            trusted_approval_digests=(approval_digest,),
-            enabled_activation_digests=(activation_digest,),
-            ever_enabled_activation_digests=(activation_digest,),
+            enabled_approval_digests=(approval_digest,),
             trusted_revocation_digests=(),
         )
 
@@ -190,25 +170,22 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         *,
         key: bytes,
         approval_digest: str,
-        activation_digest: str,
         issued_at: str | None = None,
         valid_from: str | None = None,
     ) -> tuple[bytes, bytes]:
-        return author_verifier_authority_state_v2(
+        return author_verifier_authority_state_v3(
             authentication_key=key,
             previous_snapshot_bytes=snapshot,
             previous_checkpoint_bytes=checkpoint,
             issued_at=self.issued_at if issued_at is None else issued_at,
             valid_from=self.valid_from if valid_from is None else valid_from,
             valid_until=self.valid_until,
-            trusted_approval_digests=(approval_digest,),
-            enabled_activation_digests=(activation_digest,),
-            ever_enabled_activation_digests=(activation_digest,),
+            enabled_approval_digests=(approval_digest,),
             trusted_revocation_digests=(),
         )
 
     def _checkpoint_digest(self, checkpoint: bytes, key: bytes) -> str:
-        return parse_verifier_authority_state_checkpoint_v2(
+        return parse_verifier_authority_state_checkpoint_v3(
             checkpoint,
             authentication_key=key,
         ).checkpoint_digest
@@ -220,7 +197,6 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         records,
         reviews,
         approval_digest: str,
-        activation_digest: str,
         mac_chain=None,
         one_shot: bool = False,
     ):
@@ -230,7 +206,6 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             key=key,
             authority_id=authority_id,
             approval_digest=approval_digest,
-            activation_digest=activation_digest,
         )
         selected_records = _OneShotIterable(records) if one_shot else records
         selected_reviews = _OneShotIterable(reviews) if one_shot else reviews
@@ -263,7 +238,6 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             records=self.native_records,
             reviews=(self.native_review,),
             approval_digest=self.native_approval.approval_digest,
-            activation_digest=self.native_activation.activation_digest,
             one_shot=one_shot,
         )
 
@@ -273,7 +247,6 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             records=self.mac_records,
             reviews=(self.mac_review,),
             approval_digest=self.mac_approval.approval_digest,
-            activation_digest=self.mac_activation.activation_digest,
             mac_chain=self.mac_reviewed_build_chain,
         )
 
@@ -282,9 +255,9 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         calls: list[tuple[object, str, dict[str, object]]] = []
         real = VerifierAuthorityResolverV2.resolve_for_issuance
 
-        def capture(resolver, activation_digest, **fields):
-            calls.append((resolver, activation_digest, fields))
-            return real(resolver, activation_digest, **fields)
+        def capture(resolver, approval_digest, **fields):
+            calls.append((resolver, approval_digest, fields))
+            return real(resolver, approval_digest, **fields)
 
         patcher = mock.patch.object(
             VerifierAuthorityResolverV2,
@@ -294,15 +267,15 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         )
         return patcher, calls
 
-    def _assert_resolver_fields(self, call, activation, review, run) -> None:
-        _resolver, activation_digest, fields = call
-        self.assertEqual(activation_digest, activation.activation_digest)
+    def _assert_resolver_fields(self, call, approval, review, run) -> None:
+        _resolver, approval_digest, fields = call
+        self.assertEqual(approval_digest, approval.approval_digest)
         self.assertEqual(
             fields,
             {
                 "minimum_assurance_tier": review.assurance_tier,
                 "certification_scope_digest": (
-                    activation.certification_scope_digest
+                    approval.certification_scope_digest
                 ),
                 "operating_system": review.operating_system,
                 "architecture": review.architecture,
@@ -321,7 +294,6 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             key=key,
             authority_id=self._authority_id("newest-mismatch"),
             approval_digest=self.native_approval.approval_digest,
-            activation_digest=self.native_activation.activation_digest,
         )
         with self.assertRaisesRegex(
             VerificationProductionBootstrapV2Error,
@@ -398,7 +370,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         substitutions = (
             ("_resolver", other._resolver),
             ("_state_store", other._state_store),
-            ("_activation_by_digest", other._activation_by_digest),
+            ("_approval_by_digest", other._approval_by_digest),
         )
         for index, (field, replacement) in enumerate(substitutions):
             bootstrap, _key, _authority, _snapshot, _checkpoint = (
@@ -416,9 +388,9 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             self._native_bootstrap("sealed-mapping")
         )
         with self.assertRaises(TypeError):
-            bootstrap._activation_by_digest[  # type: ignore[index]
-                self.native_activation.activation_digest
-            ] = self.native_activation
+            bootstrap._approval_by_digest[  # type: ignore[index]
+                self.native_approval.approval_digest
+            ] = self.native_approval
 
     def test_bootstrap_detects_resolver_internal_store_substitution(self) -> None:
         bootstrap, _key, _authority, _snapshot, _checkpoint = (
@@ -441,29 +413,11 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
     def test_missing_selected_records_fail_bootstrap_closed(self) -> None:
         cases = (
             (
-                "activation",
-                tuple(
-                    item
-                    for item in self.native_records
-                    if item is not self.native_activation
-                ),
-                (self.native_review,),
-            ),
-            (
                 "approval",
                 tuple(
                     item
                     for item in self.native_records
                     if item is not self.native_approval
-                ),
-                (self.native_review,),
-            ),
-            (
-                "qualification",
-                tuple(
-                    item
-                    for item in self.native_records
-                    if item is not self.native_qualification
                 ),
                 (self.native_review,),
             ),
@@ -487,7 +441,70 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
                     records=records,
                     reviews=reviews,
                     approval_digest=self.native_approval.approval_digest,
-                    activation_digest=self.native_activation.activation_digest,
+                )
+
+    def test_revocation_target_requires_its_transitive_chain(self) -> None:
+        revocation = issue_verifier_revocation_v3(
+            self.native_review,
+            self.native_approval,
+            reason="retire never-enabled approval",
+            revoked_by="bootstrap-owner",
+            revoked_at=self.valid_from,
+            effective_at=self.valid_from,
+        )
+
+        def bootstrap_with(records, reviews, *, label: str):
+            key = self._key(label)
+            snapshot, checkpoint = author_verifier_authority_state_v3(
+                authentication_key=key,
+                authority_id=self._authority_id(label),
+                issued_at=self.issued_at,
+                valid_from=self.valid_from,
+                valid_until=self.valid_until,
+                enabled_approval_digests=(),
+                trusted_revocation_digests=(revocation.revocation_digest,),
+            )
+            return bootstrap_production_verifier_authority_v2(
+                records=records,
+                deployment_reviews=reviews,
+                snapshot_bytes=snapshot,
+                checkpoint_bytes=checkpoint,
+                authentication_key=key,
+                expected_newest_checkpoint_digest=self._checkpoint_digest(
+                    checkpoint,
+                    key,
+                ),
+            )
+
+        full_records = (*self.native_records, revocation)
+        complete = bootstrap_with(
+            full_records,
+            (self.native_review,),
+            label="revocation-complete-chain",
+        )
+        self.assertEqual(complete.current_sequence, 0)
+
+        missing_cases = (
+            (
+                "profile",
+                tuple(
+                    record
+                    for record in full_records
+                    if record is not self.native_review.candidate.profile
+                ),
+                (self.native_review,),
+            ),
+            ("review", full_records, ()),
+        )
+        for label, records, reviews in missing_cases:
+            with self.subTest(missing=label), self.assertRaisesRegex(
+                VerificationProductionBootstrapV2Error,
+                "record chain is not fully materialized",
+            ):
+                bootstrap_with(
+                    records,
+                    reviews,
+                    label=f"revocation-missing-{label}",
                 )
 
     def test_refresh_accepts_successor_and_rejects_rollback_or_other_lineage(
@@ -501,7 +518,6 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             genesis_checkpoint,
             key=key,
             approval_digest=self.native_approval.approval_digest,
-            activation_digest=self.native_activation.activation_digest,
         )
         self.assertEqual(
             bootstrap.refresh_authority_state(
@@ -533,21 +549,13 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             self.issued_at.removesuffix("Z") + "+00:00"
         ) + timedelta(seconds=1)
         alternate_genesis, alternate_checkpoint = (
-            author_verifier_authority_state_v2(
+            author_verifier_authority_state_v3(
                 authentication_key=key,
                 authority_id=authority_id,
                 issued_at=self._timestamp(shifted),
                 valid_from=self._timestamp(shifted),
                 valid_until=self.valid_until,
-                trusted_approval_digests=(
-                    self.native_approval.approval_digest,
-                ),
-                enabled_activation_digests=(
-                    self.native_activation.activation_digest,
-                ),
-                ever_enabled_activation_digests=(
-                    self.native_activation.activation_digest,
-                ),
+                enabled_approval_digests=(self.native_approval.approval_digest,),
                 trusted_revocation_digests=(),
             )
         )
@@ -557,7 +565,6 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
                 alternate_checkpoint,
                 key=key,
                 approval_digest=self.native_approval.approval_digest,
-                activation_digest=self.native_activation.activation_digest,
                 issued_at=self._timestamp(shifted),
                 valid_from=self._timestamp(shifted),
             )
@@ -579,21 +586,15 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             self._native_bootstrap("refresh-unmaterialized")
         )
         missing_approval = _digest("refresh-missing-approval")
-        successor, checkpoint = author_verifier_authority_state_v2(
+        successor, checkpoint = author_verifier_authority_state_v3(
             authentication_key=key,
             previous_snapshot_bytes=genesis,
             previous_checkpoint_bytes=genesis_checkpoint,
             issued_at=self.issued_at,
             valid_from=self.valid_from,
             valid_until=self.valid_until,
-            trusted_approval_digests=tuple(
+            enabled_approval_digests=tuple(
                 sorted((self.native_approval.approval_digest, missing_approval))
-            ),
-            enabled_activation_digests=(
-                self.native_activation.activation_digest,
-            ),
-            ever_enabled_activation_digests=(
-                self.native_activation.activation_digest,
             ),
             trusted_revocation_digests=(),
         )
@@ -633,7 +634,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             resolver_patch,
         ):
             plan = bootstrap.prepare_native_execution(
-                self.native_activation.activation_digest,
+                self.native_approval.approval_digest,
                 authority_root=self.root,
                 command=self.native_run.command,
                 timeout_seconds=self.native_run.timeout_seconds,
@@ -651,7 +652,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         self.assertEqual(len(resolver_calls), 1)
         self._assert_resolver_fields(
             resolver_calls[0],
-            self.native_activation,
+            self.native_approval,
             self.native_review,
             self.native_run,
         )
@@ -664,7 +665,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         object.__setattr__(plan, "run_configuration", substituted)
         with self.assertRaisesRegex(
             VerificationProductionBootstrapV2Error,
-            "differs from the resolved activation",
+            "differs from the resolved approval",
         ):
             plan.execute(
                 subject_digest=_digest("native-plan-subject"),
@@ -702,7 +703,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             resolver_patch,
         ):
             plan = bootstrap.prepare_macos_vm_execution(
-                self.mac_activation.activation_digest,
+                self.mac_approval.approval_digest,
                 vm_stage=VerifierVMRunStage.VALIDATION,
                 command_spec_digest=self.mac_command.command_spec_digest,
                 timeout_seconds=self.mac_run.timeout_seconds,
@@ -743,7 +744,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         self.assertEqual(len(resolver_calls), 1)
         self._assert_resolver_fields(
             resolver_calls[0],
-            self.mac_activation,
+            self.mac_approval,
             self.mac_review,
             self.mac_run,
         )
@@ -760,7 +761,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         object.__setattr__(plan, "run_configuration", substituted)
         with self.assertRaisesRegex(
             VerificationProductionBootstrapV2Error,
-            "differs from the resolved activation",
+            "differs from the resolved approval",
         ):
             plan.execute(
                 subject_digest=_digest("mac-plan-subject"),

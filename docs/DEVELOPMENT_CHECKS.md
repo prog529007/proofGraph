@@ -73,7 +73,7 @@ rather than trusting the package's open-ended lower-bound declaration.
   also requires the reviewed Linux guest PID1 C source to pass native
   `-Wall -Wextra -Werror` syntax checking and runs focused in-process
   qualification/runtime harness smoke tests. Those harness tests create no
-  durable qualification, approval, or activation. The C check does not build
+  durable verifier approval or authenticated state enablement. The C check does not build
   the locked static-musl artifact or boot an image. Passing is regression
   evidence and qualification input, not authority or host attestation.
 - `make check-linux-v2-arm64-experimental` applies the same fail-closed native
@@ -106,8 +106,8 @@ rather than trusting the package's open-ended lower-bound declaration.
   cleanup. Runtime tracing is liveness discovery rather than proof of closure
   completeness, so the retained trace record fixes
   `closure_completeness=not-established` and cannot satisfy the separate
-  closure-review input. This target creates no qualification issuance,
-  approval, activation, authority state, or host attestation.
+  closure-review input. This target creates no `ReviewedVerifierDeploymentV4`,
+  `VerifierApprovalV3`, authority-state change, or host attestation.
 
   Retain the three live-Linux outputs explicitly with a fresh empty directory:
 
@@ -171,11 +171,11 @@ required lane to skipped tests.
 The Darwin lanes establish native portable capability, exercise the
 authority-ineligible shadow executor, and compile/test the Mac-hosted Linux VM
 control plane plus its producer/reviewer evidence boundaries. They do not
-change or wrap the locked core executor, qualify
-native Darwin verification, boot the locked guest artifact, exercise a
-physical laptop's lifecycle, or certify any deployment. “Appliance” is not a
-ProofGraph role or authority term; neither an ordinary Docker/Colima container
-nor these runtime checks qualify a Mac-hosted Linux verifier VM. See
+change or wrap the locked core executor, create a native Darwin deployment
+review or approval, boot the locked guest artifact, exercise a physical
+laptop's lifecycle, or certify any deployment. “Appliance” is not a ProofGraph
+role or authority term; neither an ordinary Docker/Colima container nor these
+runtime checks review or approve a Mac-hosted Linux verifier VM. See
 [`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md).
 
 The performance branch's pinned-Lean lane runs all Ramsey wire, semantic, CNF,

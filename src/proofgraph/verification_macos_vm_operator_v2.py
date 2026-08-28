@@ -9,8 +9,8 @@ runs the existing live qualification harness, replays the retained archive,
 recaptures the deployment, and publishes an exact private directory whose
 manifest is written last.
 
-Nothing in this module creates a deployment review, qualification, approval,
-activation, authority-state change, claim transition, or journal entry.
+Nothing in this module creates a deployment review, approval, authority-state
+change, claim transition, or journal entry.
 Signing, host-runtime closure, build provenance, and host attestation remain
 independent reviewer inputs rather than producer-authored facts.
 """

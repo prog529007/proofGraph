@@ -1,15 +1,14 @@
 """Authority-side runtime for a Darwin-hosted native Linux verifier VM.
 
 The VM image, guest agent, and virtio-socket transport remain authority-inert.
-This module is the trusted coordinator boundary that combines an already
-qualified and externally activated Darwin host profile with one exact VM
-deployment, sends a locked request envelope, validates all returned evidence,
-retains the exact bytes, and bridges only a factory-sealed successful run into
-the V2 stage-evidence layer.
+This module is the trusted coordinator boundary that combines an exact reviewed
+VM deployment with an authority-state-enabled approval, sends a locked request
+envelope, validates all returned evidence, retains the exact bytes, and bridges
+only a factory-sealed successful run into the V2 stage-evidence layer.
 
-Nothing here creates qualification, approval, activation, closure, or claim
-status.  A compromised trusted interpreter is outside this in-process identity
-boundary, just as it is for the local Linux V2 runtime.
+Nothing here creates a deployment review, approval, authority-state transition,
+closure, or claim status.  A compromised trusted interpreter is outside this
+in-process identity boundary, just as it is for the local Linux V2 runtime.
 """
 
 from __future__ import annotations
@@ -91,7 +90,7 @@ MAC_HOSTED_LINUX_VERIFIER_ISOLATION_BACKEND: Final = (
     "apple-virtualization-linux-vm/2"
 )
 MAC_HOSTED_LINUX_VM_RAW_EXECUTION_V2_PROFILE: Final = (
-    "proofgraph.mac-hosted-linux-vm-raw-execution-v2/1"
+    "proofgraph.mac-hosted-linux-vm-raw-execution-v2/2"
 )
 MAC_HOSTED_LINUX_VM_ISOLATION_POLICY_V2_PROFILE: Final = (
     "proofgraph.mac-hosted-linux-vm-isolation-policy-v2/2"
@@ -179,6 +178,8 @@ def mac_hosted_linux_verifier_runtime_v2_implementation_digest() -> str:
             "interfaces.py",
             "models.py",
             "verification_authority.py",
+            "verification_authority_state_v2.py",
+            "verification_deployment_review_v2.py",
             "verification_environment_v2.py",
             "verification_runtime_v2.py",
             "verification_vm_runtime_v2.py",
@@ -611,10 +612,11 @@ class MacHostedLinuxVMExecutionV2:
             "schema_version": 1,
             "profile": MAC_HOSTED_LINUX_VM_RAW_EXECUTION_V2_PROFILE,
             "profile_digest": active.profile.profile_digest,
-            "qualification_digest": active.qualification.qualification_digest,
+            "deployment_review_digest": (
+                active.deployment_review.deployment_review_digest
+            ),
             "approval_digest": active.approval.approval_digest,
-            "activation_digest": active.activation.activation_digest,
-            "certification_scope_digest": active.activation.certification_scope_digest,
+            "certification_scope_digest": active.approval.certification_scope_digest,
             "authority_timestamp": active.authority_timestamp,
             "subject_digest": self.subject_digest,
             "stage": self.stage,
@@ -752,20 +754,20 @@ class MacHostedLinuxVMExecutionV2:
                 "Mac/VM executable is outside the active checker identities"
             )
         if self.host_configuration_digest != (
-            active.activation.deployment_configuration_digest
+            active.deployment_review.deployment_configuration_digest
         ):
             raise MacHostedLinuxVerifierRuntimeV2Error(
-                "Mac/VM host configuration differs from activation"
+                "Mac/VM host configuration differs from the reviewed deployment"
             )
-        if self.run_configuration.digest != active.activation.run_configuration_digest:
+        if self.run_configuration.digest != active.approval.run_configuration_digest:
             raise MacHostedLinuxVerifierRuntimeV2Error(
-                "Mac/VM run configuration differs from activation"
+                "Mac/VM run configuration differs from the approval"
             )
         if self.capability_report_digest != (
-            active.qualification.capability_report_digest
+            active.deployment_review.capability_report_digest
         ):
             raise MacHostedLinuxVerifierRuntimeV2Error(
-                "Mac/VM fresh capabilities differ from qualification"
+                "Mac/VM fresh capabilities differ from the reviewed deployment"
             )
         if self.snapshot_digest != sha256_digest(
             canonical_json_bytes(self.identity_object())
@@ -895,10 +897,11 @@ def _raw_execution_values_for_bridge(
     return {
         "nonce": request.nonce,
         "profile_digest": active.profile.profile_digest,
-        "qualification_digest": active.qualification.qualification_digest,
+        "deployment_review_digest": (
+            active.deployment_review.deployment_review_digest
+        ),
         "approval_digest": active.approval.approval_digest,
-        "activation_digest": active.activation.activation_digest,
-        "certification_scope_digest": active.activation.certification_scope_digest,
+        "certification_scope_digest": active.approval.certification_scope_digest,
         "authority_timestamp": active.authority_timestamp,
         "subject_digest": checked.subject_digest,
         "stage": checked.stage,
@@ -931,7 +934,7 @@ def _raw_execution_values_for_bridge(
         "capability_report_digest": checked.capability_report_digest,
         "capability_report": capability_snapshot,
         "required_capabilities": active.profile.required_capabilities,
-        "verified_capabilities": active.qualification.verified_capabilities,
+        "verified_capabilities": active.deployment_review.verified_capabilities,
         "input_tree_digest_before": envelope.input_tree_digest,
         "input_tree_digest_after": envelope.input_tree_digest,
         "inputs": _captured_inputs(envelope),
@@ -1166,19 +1169,19 @@ class MacHostedLinuxVerifierRuntimeV2:
             raise MacHostedLinuxVerifierRuntimeV2Error(
                 "selected guest checker is outside the active profile"
             )
-        if active.activation.deployment_configuration_digest != (
+        if active.deployment_review.deployment_configuration_digest != (
             self.deployment_configuration_digest
         ):
             raise MacHostedLinuxVerifierRuntimeV2Error(
                 "active deployment differs from the exact Darwin host configuration"
             )
-        if active.activation.environment_manifest_digest != (
+        if active.deployment_review.environment_manifest_digest != (
             self.environment_manifest_digest
         ):
             raise MacHostedLinuxVerifierRuntimeV2Error(
                 "active environment differs from the exact Linux guest image"
             )
-        if active.activation.run_configuration_digest != run.digest:
+        if active.approval.run_configuration_digest != run.digest:
             raise MacHostedLinuxVerifierRuntimeV2Error(
                 "active run configuration differs from the locked VM request"
             )
@@ -1409,7 +1412,7 @@ class MacHostedLinuxVerifierRuntimeV2:
             envelope,
             response_bytes,
         )
-        if capability_report_digest != active.qualification.capability_report_digest:
+        if capability_report_digest != active.deployment_review.capability_report_digest:
             raise MacHostedLinuxVerifierRuntimeV2Error(
                 "fresh VM capabilities do not match the qualified deployment"
             )
@@ -1516,10 +1519,11 @@ def _mac_vm_identity_from_values(values: Mapping[str, object]) -> dict[str, obje
         "schema_version": 1,
         "profile": MAC_HOSTED_LINUX_VM_RAW_EXECUTION_V2_PROFILE,
         "profile_digest": active.profile.profile_digest,
-        "qualification_digest": active.qualification.qualification_digest,
+        "deployment_review_digest": (
+            active.deployment_review.deployment_review_digest
+        ),
         "approval_digest": active.approval.approval_digest,
-        "activation_digest": active.activation.activation_digest,
-        "certification_scope_digest": active.activation.certification_scope_digest,
+        "certification_scope_digest": active.approval.certification_scope_digest,
         "authority_timestamp": active.authority_timestamp,
         "subject_digest": values["subject_digest"],
         "stage": values["stage"],

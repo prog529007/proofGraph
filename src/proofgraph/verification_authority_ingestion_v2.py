@@ -26,23 +26,19 @@ from ._verification_mode_gated_publication_v2 import (
     publish_mode_gated_file_v2,
 )
 from .verification_authority import (
-    VERIFIER_ACTIVATION_V2_RECORD_TYPE,
-    VERIFIER_APPROVAL_V2_RECORD_TYPE,
+    VERIFIER_APPROVAL_V3_RECORD_TYPE,
     VERIFIER_PROFILE_V2_RECORD_TYPE,
-    VERIFIER_QUALIFICATION_V2_RECORD_TYPE,
-    VERIFIER_REVOCATION_V2_RECORD_TYPE,
-    VerifierActivationV2,
-    VerifierApprovalV2,
+    VERIFIER_REVOCATION_V3_RECORD_TYPE,
+    VerifierApprovalV3,
     VerifierAuthorityError,
     VerifierAuthorityResolverV2,
     VerifierProfileV2,
-    VerifierQualificationV2,
-    VerifierRevocationV2,
+    VerifierRevocationV3,
 )
 from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 from .verification_authority_state_v2 import (
-    TrustedVerifierAuthorityStateStoreV2,
-    require_trusted_verifier_authority_state_store_v2,
+    TrustedVerifierAuthorityStateStoreV3,
+    require_trusted_verifier_authority_state_store_v3,
 )
 
 
@@ -57,27 +53,21 @@ _READ_CHUNK_BYTES: Final = 64 * 1024
 
 VerifierAuthorityRecordV2: TypeAlias = (
     VerifierProfileV2
-    | VerifierQualificationV2
-    | VerifierApprovalV2
-    | VerifierActivationV2
-    | VerifierRevocationV2
+    | VerifierApprovalV3
+    | VerifierRevocationV3
 )
 VerifierAuthorityRecordClassV2: TypeAlias = (
     type[VerifierProfileV2]
-    | type[VerifierQualificationV2]
-    | type[VerifierApprovalV2]
-    | type[VerifierActivationV2]
-    | type[VerifierRevocationV2]
+    | type[VerifierApprovalV3]
+    | type[VerifierRevocationV3]
 )
 
 
 _RECORD_CLASS_BY_TYPE = MappingProxyType(
     {
         VERIFIER_PROFILE_V2_RECORD_TYPE: VerifierProfileV2,
-        VERIFIER_QUALIFICATION_V2_RECORD_TYPE: VerifierQualificationV2,
-        VERIFIER_APPROVAL_V2_RECORD_TYPE: VerifierApprovalV2,
-        VERIFIER_ACTIVATION_V2_RECORD_TYPE: VerifierActivationV2,
-        VERIFIER_REVOCATION_V2_RECORD_TYPE: VerifierRevocationV2,
+        VERIFIER_APPROVAL_V3_RECORD_TYPE: VerifierApprovalV3,
+        VERIFIER_REVOCATION_V3_RECORD_TYPE: VerifierRevocationV3,
     }
 )
 _RECORD_TYPE_BY_CLASS = MappingProxyType(
@@ -671,12 +661,12 @@ def assemble_verifier_authority_resolver_v2(
     *,
     records: Iterable[VerifierAuthorityRecordV2],
     deployment_reviews: Iterable[ReviewedVerifierDeploymentV4],
-    authority_state_store: TrustedVerifierAuthorityStateStoreV2,
+    authority_state_store: TrustedVerifierAuthorityStateStoreV3,
 ) -> VerifierAuthorityResolverV2:
     """Assemble a resolver without deriving trust from ingested records.
 
-    Approval, activation, and revocation records in ``records`` do not add
-    their own digests to authority state.  The HMAC key used by the external
+    Approval and revocation records in ``records`` do not add their own
+    digests to authority state.  The HMAC key used by the external
     writer is never accepted here and must remain in the trusted coordinator,
     outside workers, VMs, transports, requests, records, and archives.
     """
@@ -693,7 +683,7 @@ def assemble_verifier_authority_resolver_v2(
     )
     try:
         exact_authority_state_store = (
-            require_trusted_verifier_authority_state_store_v2(
+            require_trusted_verifier_authority_state_store_v3(
                 authority_state_store
             )
         )
@@ -720,16 +710,12 @@ def assemble_verifier_authority_resolver_v2(
             )
 
     profiles: list[VerifierProfileV2] = []
-    qualifications: list[VerifierQualificationV2] = []
-    approvals: list[VerifierApprovalV2] = []
-    activations: list[VerifierActivationV2] = []
-    revocations: list[VerifierRevocationV2] = []
+    approvals: list[VerifierApprovalV3] = []
+    revocations: list[VerifierRevocationV3] = []
     collections = {
         VerifierProfileV2: profiles,
-        VerifierQualificationV2: qualifications,
-        VerifierApprovalV2: approvals,
-        VerifierActivationV2: activations,
-        VerifierRevocationV2: revocations,
+        VerifierApprovalV3: approvals,
+        VerifierRevocationV3: revocations,
     }
     for record in exact_records:
         record_class = _require_record_class(record)
@@ -742,9 +728,7 @@ def assemble_verifier_authority_resolver_v2(
         return VerifierAuthorityResolverV2(
             profiles=profiles,
             deployment_reviews=exact_reviews,
-            qualifications=qualifications,
             approvals=approvals,
-            activations=activations,
             revocations=revocations,
             authority_state_store=exact_authority_state_store,
         )

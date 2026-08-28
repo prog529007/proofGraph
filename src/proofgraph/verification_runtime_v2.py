@@ -68,7 +68,7 @@ LOCAL_LINUX_V2_ISOLATION_POLICY_PROFILE = (
 LOCAL_LINUX_V2_NETWORK_POLICY_PROFILE = (
     "proofgraph.local-linux-v2-network-policy/1"
 )
-RAW_VERIFIER_EXECUTION_V2_PROFILE = "proofgraph.raw-verifier-execution-v2/2"
+RAW_VERIFIER_EXECUTION_V2_PROFILE = "proofgraph.raw-verifier-execution-v2/3"
 LOCAL_LINUX_EXECUTION_ORIGIN_V2 = "linux-local"
 MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2 = "darwin-hosted-linux-vm"
 
@@ -113,6 +113,8 @@ def verification_runtime_v2_implementation_digest() -> str:
             "verification_runtime_v2.py",
             "verification_environment_v2.py",
             "verification_authority.py",
+            "verification_authority_state_v2.py",
+            "verification_deployment_review_v2.py",
             "canonical.py",
             "errors.py",
             "interfaces.py",
@@ -312,8 +314,8 @@ class ExecutorCapabilitySnapshotV2:
     """Canonical exact facts returned by one fresh V2 capability probe.
 
     These are run-local kernel/launcher facts.  They do not purport to rerun or
-    replace the broader retained qualification suite represented by
-    ``VerifierQualificationV2.verified_capabilities``.
+    replace the broader retained qualification suite represented by the
+    bound ``ReviewedVerifierDeploymentV4.verified_capabilities``.
     """
 
     report_type: str
@@ -635,7 +637,7 @@ def local_executor_v2_capability_report_digest(
 
 @dataclass(frozen=True, slots=True)
 class VerifierRunConfigurationV2:
-    """The exact request policy selected by one V2 activation."""
+    """The exact request policy bound by one V3 verifier approval."""
 
     command: tuple[str, ...]
     timeout_seconds: int
@@ -776,9 +778,8 @@ class RawVerifierExecutionV2:
     snapshot_digest: str
     nonce: str
     profile_digest: str
-    qualification_digest: str
+    deployment_review_digest: str
     approval_digest: str
-    activation_digest: str
     certification_scope_digest: str
     authority_timestamp: str
     subject_digest: str
@@ -852,9 +853,8 @@ class RawVerifierExecutionV2:
             "profile": RAW_VERIFIER_EXECUTION_V2_PROFILE,
             "nonce": self.nonce,
             "profile_digest": self.profile_digest,
-            "qualification_digest": self.qualification_digest,
+            "deployment_review_digest": self.deployment_review_digest,
             "approval_digest": self.approval_digest,
-            "activation_digest": self.activation_digest,
             "certification_scope_digest": self.certification_scope_digest,
             "authority_timestamp": self.authority_timestamp,
             "subject_digest": self.subject_digest,
@@ -934,9 +934,8 @@ class RawVerifierExecutionV2:
         for label, value in (
             ("snapshot_digest", self.snapshot_digest),
             ("profile_digest", self.profile_digest),
-            ("qualification_digest", self.qualification_digest),
+            ("deployment_review_digest", self.deployment_review_digest),
             ("approval_digest", self.approval_digest),
-            ("activation_digest", self.activation_digest),
             ("certification_scope_digest", self.certification_scope_digest),
             ("subject_digest", self.subject_digest),
             ("command_digest", self.command_digest),
@@ -1019,7 +1018,7 @@ class RawVerifierExecutionV2:
             )
         if not set(self.required_capabilities).issubset(self.verified_capabilities):
             raise VerifierRuntimeV2Error(
-                "snapshot qualification omits profile-required capabilities"
+                "snapshot deployment review omits profile-required capabilities"
             )
         if type(self.inputs) is not tuple or any(
             type(item) is not CapturedVerifierFileV2 for item in self.inputs
@@ -1211,9 +1210,8 @@ class _RawExecutionIdentitySeal:
     reference: weakref.ReferenceType[RawVerifierExecutionV2]
     snapshot_digest: str
     profile_digest: str
-    qualification_digest: str
+    deployment_review_digest: str
     approval_digest: str
-    activation_digest: str
     subject_digest: str
     run_configuration_identity: int
     capability_report_identity: int
@@ -1248,9 +1246,8 @@ def _register_runtime_issued_raw_execution(
         reference=reference,
         snapshot_digest=raw.snapshot_digest,
         profile_digest=raw.profile_digest,
-        qualification_digest=raw.qualification_digest,
+        deployment_review_digest=raw.deployment_review_digest,
         approval_digest=raw.approval_digest,
-        activation_digest=raw.activation_digest,
         subject_digest=raw.subject_digest,
         run_configuration_identity=id(raw.run_configuration),
         capability_report_identity=id(raw.capability_report),
@@ -1291,17 +1288,15 @@ def require_runtime_issued_raw_execution(raw: object) -> RawVerifierExecutionV2:
         expected = (
             seal.snapshot_digest,
             seal.profile_digest,
-            seal.qualification_digest,
+            seal.deployment_review_digest,
             seal.approval_digest,
-            seal.activation_digest,
             seal.subject_digest,
         )
     observed = (
         raw.snapshot_digest,
         raw.profile_digest,
-        raw.qualification_digest,
+        raw.deployment_review_digest,
         raw.approval_digest,
-        raw.activation_digest,
         raw.subject_digest,
     )
     if observed != expected:
@@ -1774,7 +1769,8 @@ class ProductionVerifierRuntimeV2:
     ) -> tuple[str, str, str]:
         executor_type = type(self._executor)
         profile = active.profile
-        activation = active.activation
+        deployment_review = active.deployment_review
+        approval = active.approval
         if active.historical_resolution:
             raise VerifierRuntimeV2Error(
                 "historical verifier resolution cannot issue a new execution"
@@ -1811,35 +1807,35 @@ class ProductionVerifierRuntimeV2:
             )
         executor_configuration_digest = self._executor.configuration_digest
         if (
-            activation.deployment_configuration_digest
+            deployment_review.deployment_configuration_digest
             != executor_configuration_digest
         ):
             raise VerifierRuntimeV2Error(
                 "active deployment configuration does not match the executor"
             )
-        if activation.run_configuration_digest != run_configuration.digest:
+        if approval.run_configuration_digest != run_configuration.digest:
             raise VerifierRuntimeV2Error(
                 "active run configuration does not match the fixed request"
             )
-        if active.qualification.capability_report_digest != capability_report_digest:
+        if deployment_review.capability_report_digest != capability_report_digest:
             raise VerifierRuntimeV2Error(
-                "fresh capability report does not match the qualified deployment"
+                "fresh capability report does not match the reviewed deployment"
             )
         if not set(profile.required_capabilities).issubset(
-            active.qualification.verified_capabilities
+            deployment_review.verified_capabilities
         ):
             raise VerifierRuntimeV2Error(
-                "qualification does not cover every profile-required capability"
+                "deployment review does not cover every profile-required capability"
             )
         if CRITICAL_CLOSURE_EXACT_CAPABILITY not in (
-            active.qualification.verified_capabilities
+            deployment_review.verified_capabilities
         ):
             raise VerifierRuntimeV2Error(
-                "qualification does not assert exact declared critical closure"
+                "deployment review does not assert exact declared critical closure"
             )
         manifest = self._environment_manifest
         if (
-            active.activation.environment_manifest_digest
+            deployment_review.environment_manifest_digest
             != manifest.environment_manifest_digest
         ):
             raise VerifierRuntimeV2Error(
@@ -2095,11 +2091,12 @@ class ProductionVerifierRuntimeV2:
             snapshot_values: dict[str, object] = {
                 "nonce": nonce,
                 "profile_digest": active.profile.profile_digest,
-                "qualification_digest": active.qualification.qualification_digest,
+                "deployment_review_digest": (
+                    active.deployment_review.deployment_review_digest
+                ),
                 "approval_digest": active.approval.approval_digest,
-                "activation_digest": active.activation.activation_digest,
                 "certification_scope_digest": (
-                    active.activation.certification_scope_digest
+                    active.approval.certification_scope_digest
                 ),
                 "authority_timestamp": active.authority_timestamp,
                 "subject_digest": subject_digest,
@@ -2125,7 +2122,7 @@ class ProductionVerifierRuntimeV2:
                 "runtime_implementation_digest": runtime_implementation_digest,
                 "executor_configuration_digest": executor_configuration_digest,
                 "deployment_configuration_digest": (
-                    active.activation.deployment_configuration_digest
+                    active.deployment_review.deployment_configuration_digest
                 ),
                 "run_configuration_digest": run_configuration.digest,
                 "environment_manifest_digest": (
@@ -2146,7 +2143,7 @@ class ProductionVerifierRuntimeV2:
                 "capability_report": capability_snapshot,
                 "required_capabilities": active.profile.required_capabilities,
                 "verified_capabilities": (
-                    active.qualification.verified_capabilities
+                    active.deployment_review.verified_capabilities
                 ),
                 "input_tree_digest_before": capture_before.tree_digest,
                 "input_tree_digest_after": capture_after.tree_digest,

@@ -37,7 +37,7 @@ from proofgraph.verification_execution_journal_v2 import (
     verify_execution_evidence_journal_v2,
 )
 from tests.verification_authority_state_v2_fixtures import (
-    make_authority_state_store_v2,
+    make_authority_state_store_v3,
 )
 
 
@@ -246,30 +246,14 @@ class VerificationExecutionJournalV2Tests(unittest.TestCase):
                     )
                     for item in actives
                 }.values(),
-                qualifications={
-                    item.qualification.qualification_digest: item.qualification
-                    for item in actives
-                }.values(),
                 approvals={
                     item.approval.approval_digest: item.approval for item in actives
                 }.values(),
-                activations={
-                    item.activation.activation_digest: item.activation
-                    for item in actives
-                }.values(),
-                authority_state_store=make_authority_state_store_v2(
-                    approvals=tuple(
-                        sorted(
-                            {
-                                item.approval.approval_digest
-                                for item in actives
-                            }
-                        )
-                    ),
+                authority_state_store=make_authority_state_store_v3(
                     enabled=tuple(
                         sorted(
                             {
-                                item.activation.activation_digest
+                                item.approval.approval_digest
                                 for item in actives
                             }
                         )

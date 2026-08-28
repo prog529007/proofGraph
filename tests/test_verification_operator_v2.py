@@ -12,17 +12,19 @@ import unittest
 from unittest import mock
 
 from proofgraph.canonical import sha256_digest
-from proofgraph.verification_authority import VerifierApprovalV2
+from proofgraph.verification_authority_controller_v2 import (
+    issue_verifier_approval_v3,
+)
 from proofgraph.verification_authority_ingestion_v2 import (
     write_verifier_authority_record_v2,
 )
+from proofgraph.verification_runtime_v2 import VerifierRunConfigurationV2
 from proofgraph.verification_deployment_review_v2 import (
     write_reviewed_verifier_deployment_v4,
 )
 from tests.verification_deployment_review_v2_fixtures import (
     fixture_digest,
     make_fixture_native_candidate_v2,
-    make_qualification_for_review_v2,
     make_reviewed_native_deployment_v2,
 )
 
@@ -128,20 +130,30 @@ class VerificationOperatorV2Tests(unittest.TestCase):
             evidence_digests=(fixture_digest("operator-approval-evidence"),),
             label="operator-approval-inspection",
         )
-        qualification = make_qualification_for_review_v2(review)
-        approval = VerifierApprovalV2(
-            profile_digest=candidate.profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            assurance_tier=candidate.profile.assurance_tier,
-            operating_system=candidate.profile.operating_system,
-            architecture=candidate.profile.architecture,
-            isolation_backend=candidate.profile.isolation_backend,
+        run = VerifierRunConfigurationV2(
+            command=("checker", "candidate.json"),
+            timeout_seconds=10,
+            memory_bytes=128 * 1024 * 1024,
+            process_limit=1,
+            network_policy="disabled",
+            max_stdout_bytes=1024,
+            max_stderr_bytes=1024,
+            max_output_file_bytes=4096,
+            max_aggregate_output_bytes=8192,
+            max_output_entries=8,
+            request_environment=(),
+            cache_policy="disabled",
+            fresh_nonce_required=True,
+        )
+        approval = issue_verifier_approval_v3(
+            review,
+            run,
             certification_scope_digest=sha256_digest(b"operator inspection scope"),
-            approved_by="independent-approval-reviewer",
+            approved_by="repository-owner",
             approved_at="2026-08-27T12:00:00Z",
             valid_from="2026-08-27T12:00:00Z",
             valid_until="2026-09-27T12:00:00Z",
-        ).with_digest()
+        )
         repository = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary).resolve() / "approval.json"
@@ -164,11 +176,15 @@ class VerificationOperatorV2Tests(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         summary = json.loads(completed.stdout.decode("utf-8"))
+        self.assertEqual(
+            summary["artifact"],
+            "proofgraph.verifier-authority-record-inspection/2",
+        )
         self.assertEqual(summary["record_digest"], approval.approval_digest)
         self.assertEqual(summary["identity_field"], "approval_digest")
         self.assertEqual(summary["authority_effect"], "none-by-file-presence")
         self.assertTrue(summary["external_trust_required"])
-        self.assertFalse(summary["external_enablement_required"])
+        self.assertTrue(summary["external_enablement_required"])
         self.assertFalse(summary["trusted_by_this_inspection"])
         self.assertFalse(summary["enabled_by_this_inspection"])
 

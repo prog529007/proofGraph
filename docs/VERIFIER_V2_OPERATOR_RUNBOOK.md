@@ -1,8 +1,8 @@
 # Experimental V2 verifier operator runbook
 
 Status: experimental baseline-candidate workflow on
-`dev/framework-performance`. Nothing described here is a qualification,
-approval, activation, trust root, or mainline deployment.
+`dev/framework-performance`. Nothing described here is an approval, trusted
+authority-state selection, production authorization, or mainline deployment.
 
 ## What the operator path now does
 
@@ -25,8 +25,8 @@ Both candidates:
 - retain the exact semantic `ValidatorRegistry` and `AcceptancePolicy`;
 - separate framework/core implementation digests from domain implementation
   digests;
-- state `authority_effect: none` and explicitly state that no qualification,
-  approval, activation, or trust-allowlist change occurred; and
+- state `authority_effect: none` and explicitly state that no approval or
+  authority-state change occurred; and
 - can be exclusively persisted and stability-checked with mode `0400`.
 
 The native candidate additionally retains the complete canonical executor
@@ -43,7 +43,7 @@ The `run_and_export_*_qualification_evidence_v2` functions recompose the
 candidate from the current live deployment and require exact candidate
 equality before running the existing fixed corpus. They return (and may
 exclusively write) a reviewable, authority-inert qualification evidence archive.
-They deliberately do not construct `VerifierQualificationV2`.
+They deliberately do not construct a verifier approval.
 
 The experimental native-Linux production-host wrapper described in
 [`NATIVE_LINUX_V2_QUALIFICATION_OPERATOR.md`](NATIVE_LINUX_V2_QUALIFICATION_OPERATOR.md)
@@ -81,23 +81,27 @@ non-authority fields. Its `review-set` command requires candidate and
 qualification identities to agree; for Mac/VM candidates it also requires the
 exact build-review bundle and checks the image/bootstrap/host implementation
 links. `authority-record` deliberately reports that file presence neither
-trusts an approval nor enables an activation. These comparisons remain
+trusts nor enables an approval. These comparisons remain
 authority-inert.
 
 `verification_deployment_review_v2` now provides the bounded canonical
 reviewed-deployment record and its exclusive persistence APIs. A separate
 reviewer uses it to bind the exact candidate, qualification archive,
 platform-specific completion manifest, runtime closure evidence, and reviewer
-conclusion. The named qualification issuer can then issue the corresponding
-`VerifierQualificationV2`; this still creates no approval or activation.
+conclusion in one `ReviewedVerifierDeploymentV4`. The owner can then use
+`issue_verifier_approval_v3` to bind that exact review, one certification
+scope, one validity window, and one exact `VerifierRunConfigurationV2` in a
+single `VerifierApprovalV3`. The review and approval are distinct records, but
+the framework does not require separate reviewer and owner identities.
 `verification_authority_ingestion_v2` provides bounded canonical persistence
-and loading for the five authority-record types. Its writer freezes and exactly
-reads a final-name mode-`0600` inode reserved with `O_EXCL`, closes write access,
-and uses the same one-way mode-`0400` commit gate. It never deletes a name on
+and loading for the profile, V3 approval, and V3 revocation record types. Its
+writer freezes and exactly reads a final-name mode-`0600` inode reserved with
+`O_EXCL`, closes write access, and uses the same one-way mode-`0400` commit
+gate. It never deletes a name on
 failure: incomplete mode-`0600` residues are rejected, while post-gate errors
 are preserved and require independent replay. Its resolver
 assembly API requires an exact process-sealed
-`TrustedVerifierAuthorityStateStoreV2` and never derives trust from loaded
+`TrustedVerifierAuthorityStateStoreV3` and never derives trust from loaded
 files or caller-provided naked digest sets.
 
 `verification_authority_state_v2` verifies one canonical complete-replacement
@@ -108,6 +112,14 @@ it with coordinator-only key material, verify the matching snapshot bytes, and
 then create the process store. File presence, a self-digest, successful parsing,
 or a checkpoint copied from the same rollbackable directory is not that trust
 decision.
+
+The V3 state contains currently enabled approval digests, cumulative approval
+lifecycles, and trusted approval-wide revocation digests. Each lifecycle is the
+half-open interval `[enabled_at, disabled_at)`; a null `disabled_at` is the only
+currently enabled form. Removing an approval in an exactly linked successor
+closes it permanently. The same approval digest cannot be enabled again; issue
+a fresh approval for any later authorization. Historical review checks the
+execution timestamp against that exact interval.
 
 ## Execution-journal custody
 
@@ -260,7 +272,7 @@ This is not a route to silently read unpinned bytes: Landlock grants access
 only to the declared exact regular files, so an omitted dependency fails the
 constrained run. The gap is primarily operational coverage/availability and
 evidence that the actual constrained checker semantics were exercised. It is
-not itself an approval/activation decision or a hidden authority gate.
+not itself an approval decision or a hidden authority gate.
 
 Accordingly every candidate record says:
 
@@ -301,66 +313,68 @@ not demonstrate this operational coverage.
 
 After successful candidate capture and live qualification evidence export,
 authority is still absent. The repository owner must arrange all of the
-following through explicit review/qualification, certification, and deployment
-operation responsibilities. The approval certifier must be distinct from both
-the deployment reviewer and the named qualification issuer, and the activation
-operator must be distinct from all three:
+following through explicit evidence review, owner approval, authority-state,
+and deployment-operation responsibilities. The framework does not introduce
+additional authority principals and does not require the deployment reviewer
+and approval owner to be different people:
 
 1. review the declared critical closure, constrained corpus coverage, and the
    exact candidate/profile;
 2. review the retained semantic/adversarial qualification evidence;
 3. persist a canonical `ReviewedVerifierDeploymentV4` with
-   `write_reviewed_verifier_deployment_v4`, then use the offline
-   `verification_authority_controller_v2` boundary to derive the transitively
-   bound `VerifierQualificationV2` with its actual qualification-issuer
-   identity and durably publish it with `write_verifier_authority_record_v2`;
-4. use a distinct identity to issue a separate scope- and time-bounded
-   `VerifierApprovalV2`, and durably publish that exact authority record;
-5. use a fourth identity to issue a separate `VerifierActivationV2` for an
-   exact deployment and run configuration, and durably publish that exact
-   authority record;
-6. have the offline authority controller author the next exactly linked,
-   short-leased complete state containing the trusted approval, the currently
-   enabled and ever-enabled activation, and the complete cumulative revocation
-   set, together with its detached checkpoint. Durably publish the returned
+   `write_reviewed_verifier_deployment_v4`;
+4. have the owner call `issue_verifier_approval_v3` with that exact review and
+   exact `VerifierRunConfigurationV2`, plus the intended certification scope
+   and validity window. Durably publish the resulting `VerifierApprovalV3`
+   with `write_verifier_authority_record_v2`;
+5. have the offline authority controller author the next exactly linked,
+   short-leased complete state containing the currently enabled approval
+   digests, cumulative `[enabled_at, disabled_at)` lifecycles, and complete
+   cumulative trusted `VerifierRevocationV3` set, together with its detached
+   checkpoint. Durably publish the returned
    snapshot and checkpoint bytes through an external no-overwrite store, then
    advance the rollback-independent newest-head digest only after both are
-   durable;
-7. create a fresh execution-evidence journal with
+   durable. Once an approval is closed it cannot be re-enabled; a later run
+   requires a fresh approval;
+6. create a fresh execution-evidence journal with
    `create_execution_evidence_journal_v2`, serialize its initial checkpoint,
    and durably install that checkpoint in a different rollback domain before
    accepting the journal as trusted;
-8. obtain the independently retained authority-state newest checkpoint digest and
+7. obtain the independently retained authority-state newest checkpoint digest and
    coordinator-only HMAC key through trusted bootstrap, then call
    `bootstrap_production_verifier_authority_v2` with the exact state bytes,
    reviewed deployments, and authority records. Missing or stale
    state-selected material fails bootstrap; other cross-paired deployment or
    run-configuration material in the selected chain fails no later than
    preparation;
-9. prepare the selected native Linux or Mac-hosted Linux VM runtime through
+8. prepare the selected native Linux or Mac-hosted Linux VM runtime through
    that bootstrap. It reconstructs the exact deployment and resolves one
-   pending activation/run capability;
-10. execute the prepared attempt. The runtime claims the capability once and
+   pending approval/run capability;
+9. execute the prepared attempt. The runtime claims the capability once and
    supplies the evidence timestamp only after successful execution, post-run
    identity checks, cleanup, and a fresh authority-state recheck. Do not cache
    or reuse it;
-11. while the returned raw-execution and active-verifier seals remain live,
+10. while the returned raw-execution and active-verifier seals remain live,
     derive the exact `ValidationExecutionIssuanceV2`,
     `AuditExecutionIssuanceV2`, or `ReproductionIssuanceV3` with the matching
     semantic artifact/bundle, policy, registry, workflow, and result-source
     inputs;
-12. obtain and canonically parse the independently retained current journal
+11. obtain and canonically parse the independently retained current journal
     checkpoint, then pass it and the live issuance to
     `persist_and_journal_execution_evidence_v2`. The append authenticates that
     checkpoint against the journal and supplied key; and
-13. durably install the returned detached checkpoint bytes in the
+12. durably install the returned detached checkpoint bytes in the
     rollback-independent journal newest-head store before advancing that head.
 
 The baseline HMAC proves membership in the trusted coordinator's shared-key
 domain, not an independent reviewer or operator signature. The key must never
 enter a verifier worker, Linux guest, transport envelope, request, authority
 record, snapshot directory, or evidence archive. Any holder can author state;
-deployments that require the controller to be cryptographically unable to do
+the process store binds the exact key-derived authentication domain and rejects
+a successor authenticated under a different key. Do not treat key replacement
+as an implicit rotation mechanism; use a separately reviewed authority-domain
+transition if rotation is required. Deployments that require the controller to
+be cryptographically unable to do
 so need an asymmetric/HSM authority design.
 
 No read, parse, inspection, candidate-build, qualification-run, or review

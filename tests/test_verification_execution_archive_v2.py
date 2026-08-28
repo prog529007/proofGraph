@@ -16,12 +16,10 @@ from proofgraph.closure_v2 import claim_status_v2
 from proofgraph.models import ClaimStatus
 from proofgraph.reproduction_v3 import issue_reproduction_v3
 from proofgraph.verification_authority import (
-    VerifierActivationV2,
-    VerifierApprovalV2,
+    VerifierApprovalV3,
     VerifierAssuranceTier,
     VerifierAuthorityResolverV2,
     VerifierProfileV2,
-    VerifierQualificationV2,
 )
 from proofgraph.verification_deployment_review_v2 import (
     ReviewedVerifierDeploymentV4,
@@ -61,7 +59,7 @@ from tests.test_closure_v2 import make_fixture
 from tests import test_verification_execution_v2 as execution_tests
 from tests import test_verification_vm_runtime_v2 as vm_runtime_tests
 from tests.verification_authority_state_v2_fixtures import (
-    make_authority_state_store_v2,
+    make_authority_state_store_v3,
 )
 
 
@@ -77,20 +75,11 @@ def reopen_in_fresh_process(payload: dict[str, object], queue) -> None:
                 ReviewedVerifierDeploymentV4.from_dict(item)
                 for item in payload["deployment_reviews"]
             ),
-            qualifications=tuple(
-                VerifierQualificationV2.from_dict(item)
-                for item in payload["qualifications"]
-            ),
             approvals=tuple(
-                VerifierApprovalV2.from_dict(item) for item in payload["approvals"]
+                VerifierApprovalV3.from_dict(item) for item in payload["approvals"]
             ),
-            activations=tuple(
-                VerifierActivationV2.from_dict(item)
-                for item in payload["activations"]
-            ),
-            authority_state_store=make_authority_state_store_v2(
-                approvals=tuple(payload["authority_approvals"]),
-                enabled=tuple(payload["authority_ever_enabled"]),
+            authority_state_store=make_authority_state_store_v3(
+                enabled=tuple(payload["authority_enabled_approvals"]),
                 label=f"execution-archive-child:{os.getpid()}",
             ),
         )
@@ -179,6 +168,8 @@ class ExecutionEvidenceArchiveImplementationIdentityTests(unittest.TestCase):
             "reproduction_v2.py",
             "reproduction_v3.py",
             "verification_authority.py",
+            "verification_authority_state_v2.py",
+            "verification_deployment_review_v2.py",
             "verification_environment_v2.py",
             "verification_execution_archive_v2.py",
             "verification_execution_journal_v2.py",
@@ -222,25 +213,16 @@ def authority_resolver_for(*issuances: object) -> VerifierAuthorityResolverV2:
         item.deployment_review.deployment_review_digest: item.deployment_review
         for item in actives
     }
-    qualifications = {
-        item.qualification.qualification_digest: item.qualification for item in actives
-    }
     approvals = {item.approval.approval_digest: item.approval for item in actives}
-    activations = {
-        item.activation.activation_digest: item.activation for item in actives
-    }
     return VerifierAuthorityResolverV2(
         profiles=profiles.values(),
         deployment_reviews=deployment_reviews.values(),
-        qualifications=qualifications.values(),
         approvals=approvals.values(),
-        activations=activations.values(),
-        authority_state_store=make_authority_state_store_v2(
-            approvals=tuple(approvals),
-            enabled=tuple(activations),
+        authority_state_store=make_authority_state_store_v3(
+            enabled=tuple(approvals),
             label=(
                 "execution-archive-resolver:"
-                + sha256_digest(":".join(sorted(activations)).encode("utf-8"))
+                + sha256_digest(":".join(sorted(approvals)).encode("utf-8"))
             ),
         ),
     )
@@ -469,27 +451,15 @@ class VerificationExecutionArchiveV2Tests(unittest.TestCase):
             item.deployment_review.deployment_review_digest: item.deployment_review
             for item in actives
         }
-        qualifications = {
-            item.qualification.qualification_digest: item.qualification
-            for item in actives
-        }
         approvals = {item.approval.approval_digest: item.approval for item in actives}
-        activations = {
-            item.activation.activation_digest: item.activation for item in actives
-        }
         payload = {
             "archive_bytes": self.archive.archive_bytes,
             "profiles": tuple(item.to_dict() for item in profiles.values()),
             "deployment_reviews": tuple(
                 item.to_dict() for item in deployment_reviews.values()
             ),
-            "qualifications": tuple(
-                item.to_dict() for item in qualifications.values()
-            ),
             "approvals": tuple(item.to_dict() for item in approvals.values()),
-            "activations": tuple(item.to_dict() for item in activations.values()),
-            "authority_approvals": tuple(approvals),
-            "authority_ever_enabled": tuple(activations),
+            "authority_enabled_approvals": tuple(approvals),
             "journal_path": self.journal_path.as_posix(),
             "journal_key": self.journal_key,
             "journal_checkpoint_bytes": self.journal_checkpoint_bytes,
@@ -553,7 +523,7 @@ class VerificationExecutionArchiveV2Tests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(VerifierRuntimeV2Error):
                 self.review_raw_identity(mutate)
 
-    def test_self_consistent_capability_substitution_differs_from_qualification(self) -> None:
+    def test_self_consistent_capability_substitution_differs_from_review(self) -> None:
         def substitute(identity: dict[str, object]) -> None:
             capability = identity["capability_report"]
             capability["kernel_release"] = "6.99.0-substituted"
@@ -595,7 +565,7 @@ class VerificationExecutionArchiveV2Tests(unittest.TestCase):
         raw = self.validation.raw_executions[0]
         live = self.validation.active_verifiers[0]
         historical = self.resolver.resolve_historical(
-            raw.activation_digest,
+            raw.approval_digest,
             evidence_issued_at=raw.authority_timestamp,
             minimum_assurance_tier=VerifierAssuranceTier.BASELINE,
             certification_scope_digest=raw.certification_scope_digest,
@@ -652,28 +622,17 @@ class VerificationExecutionArchiveV2Tests(unittest.TestCase):
             item.deployment_review.deployment_review_digest: item.deployment_review
             for item in actives
         }
-        qualifications = {
-            item.qualification.qualification_digest: item.qualification
-            for item in actives
-        }
         approvals = {item.approval.approval_digest: item.approval for item in actives}
-        activations = {
-            item.activation.activation_digest: item.activation for item in actives
-        }
         disabled = VerifierAuthorityResolverV2(
             profiles=profiles.values(),
             deployment_reviews=deployment_reviews.values(),
-            qualifications=qualifications.values(),
             approvals=approvals.values(),
-            activations=activations.values(),
-            authority_state_store=make_authority_state_store_v2(
-                approvals=tuple(approvals),
+            authority_state_store=make_authority_state_store_v3(
                 enabled=(),
-                ever_enabled=(),
                 label=(
                     "execution-archive-disabled:"
                     + sha256_digest(
-                        ":".join(sorted(activations)).encode("utf-8")
+                        ":".join(sorted(approvals)).encode("utf-8")
                     )
                 ),
             ),

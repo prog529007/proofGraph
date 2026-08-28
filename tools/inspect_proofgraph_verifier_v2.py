@@ -12,11 +12,9 @@ import sys
 from proofgraph.canonical import canonical_json_bytes
 from proofgraph.errors import ProofGraphError
 from proofgraph.verification_authority import (
-    VerifierActivationV2,
-    VerifierApprovalV2,
+    VerifierApprovalV3,
     VerifierProfileV2,
-    VerifierQualificationV2,
-    VerifierRevocationV2,
+    VerifierRevocationV3,
 )
 from proofgraph.verification_authority_ingestion_v2 import (
     read_verifier_authority_record_v2,
@@ -500,25 +498,22 @@ def _authority_record_summary(path: Path) -> dict[str, object]:
     record = read_verifier_authority_record_v2(path)
     identity_fields = {
         VerifierProfileV2: "profile_digest",
-        VerifierQualificationV2: "qualification_digest",
-        VerifierApprovalV2: "approval_digest",
-        VerifierActivationV2: "activation_digest",
-        VerifierRevocationV2: "revocation_digest",
+        VerifierApprovalV3: "approval_digest",
+        VerifierRevocationV3: "revocation_digest",
     }
     identity_field = identity_fields[type(record)]
-    is_approval = type(record) is VerifierApprovalV2
-    is_activation = type(record) is VerifierActivationV2
-    is_revocation = type(record) is VerifierRevocationV2
+    is_approval = type(record) is VerifierApprovalV3
+    is_revocation = type(record) is VerifierRevocationV3
     return {
         "schema_version": 1,
-        "artifact": "proofgraph.verifier-authority-record-inspection/1",
+        "artifact": "proofgraph.verifier-authority-record-inspection/2",
         "authority_effect": "none-by-file-presence",
         "record_type": record.record_type,
         "identity_field": identity_field,
         "record_digest": getattr(record, identity_field),
         "record": record.to_dict(),
         "external_trust_required": is_approval or is_revocation,
-        "external_enablement_required": is_activation,
+        "external_enablement_required": is_approval,
         "trusted_by_this_inspection": False,
         "enabled_by_this_inspection": False,
     }

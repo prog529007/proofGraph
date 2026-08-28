@@ -1,11 +1,11 @@
-"""Authenticated complete-replacement trust state for the V2 verifier.
+"""Authenticated complete-replacement trust state for the V3 verifier.
 
 Authority records remain authority-inert.  This module authenticates one
-*complete* external selection of trusted approvals, currently enabled
-activations, historically enabled activations, and trusted revocations.  The
+*complete* external selection of currently enabled approvals, their cumulative
+enable/disable lifecycles, and trusted revocations.  The
 selection is committed by a detached HMAC-authenticated checkpoint.  Only exact
 verification of canonical snapshot bytes against that checkpoint emits the
-process-local :class:`TrustedVerifierAuthorityStateV2` capability.
+process-local :class:`TrustedVerifierAuthorityStateV3` capability.
 
 The checkpoint is deliberately detached.  Its HMAC proves integrity, not that
 it is the latest checkpoint.  Rollback is detectable only when the operator
@@ -25,9 +25,11 @@ authority or HSM-backed monotonic signer is the high-assurance mechanism when
 operator/controller role separation is required.
 
 The mutable store in this module adds process-local transition checks: sequence
-numbers must advance exactly once, predecessor digests must link, approvals,
-historical activation membership, and revocations are cumulative, and a live
-lease is checked against internally observed non-regressing UTC.  Those checks
+numbers must advance exactly once, predecessor digests must link, approval
+lifecycles and revocations are cumulative, disabled approvals cannot be
+re-enabled, linked states must remain in one privately committed key-derived
+authentication domain, and a live lease is checked against internally observed
+non-regressing UTC.  Those checks
 do not replace the independently retained latest checkpoint across process
 restart.
 
@@ -54,36 +56,41 @@ import threading
 from typing import Any, Final
 import weakref
 
-from .canonical import SCHEMA_VERSION, canonical_json_bytes, sha256_digest, validate_digest
+from .canonical import (
+    SCHEMA_VERSION,
+    canonical_json_bytes,
+    sha256_digest,
+    validate_digest,
+)
 from .errors import IntegrityError
 
 
-VERIFIER_AUTHORITY_STATE_V2_RECORD_TYPE: Final = (
-    "proofgraph.verifier-authority-state/2"
+VERIFIER_AUTHORITY_STATE_V3_RECORD_TYPE: Final = (
+    "proofgraph.verifier-authority-state/3"
 )
-VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_RECORD_TYPE: Final = (
-    "proofgraph.verifier-authority-state-checkpoint/2"
+VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_RECORD_TYPE: Final = (
+    "proofgraph.verifier-authority-state-checkpoint/3"
 )
-VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE: Final = (
-    "proofgraph.verifier-authority-state-format/2"
+VERIFIER_AUTHORITY_STATE_V3_FORMAT_PROFILE: Final = (
+    "proofgraph.verifier-authority-state-format/3"
 )
-VERIFIER_AUTHORITY_STATE_V2_SEMANTICS: Final = "complete-replacement"
-VERIFIER_AUTHORITY_STATE_V2_AUTHENTICATION_ALGORITHM: Final = "hmac-sha256"
-VERIFIER_AUTHORITY_STATE_V2_AUTHORITY_EFFECT: Final = (
+VERIFIER_AUTHORITY_STATE_V3_SEMANTICS: Final = "complete-replacement"
+VERIFIER_AUTHORITY_STATE_V3_AUTHENTICATION_ALGORITHM: Final = "hmac-sha256"
+VERIFIER_AUTHORITY_STATE_V3_AUTHORITY_EFFECT: Final = (
     "external-verifier-authority-selection"
 )
-VERIFIER_AUTHORITY_STATE_V2_ROLLBACK_REQUIREMENT: Final = (
+VERIFIER_AUTHORITY_STATE_V3_ROLLBACK_REQUIREMENT: Final = (
     "independently-retained-latest-checkpoint"
 )
 
-MAX_VERIFIER_AUTHORITY_STATE_V2_BYTES: Final = 2 * 1024 * 1024
-MAX_VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_BYTES: Final = 8 * 1024
-MAX_VERIFIER_AUTHORITY_STATE_V2_DIGESTS_PER_SET: Final = 4096
-MAX_VERIFIER_AUTHORITY_STATE_V2_JSON_ITEMS: Final = 20_000
-MAX_VERIFIER_AUTHORITY_STATE_V2_JSON_DEPTH: Final = 8
-MAX_VERIFIER_AUTHORITY_STATE_V2_LEASE_SECONDS: Final = 24 * 60 * 60
-MIN_VERIFIER_AUTHORITY_STATE_V2_KEY_BYTES: Final = 32
-MAX_VERIFIER_AUTHORITY_STATE_V2_KEY_BYTES: Final = 4096
+MAX_VERIFIER_AUTHORITY_STATE_V3_BYTES: Final = 2 * 1024 * 1024
+MAX_VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_BYTES: Final = 8 * 1024
+MAX_VERIFIER_AUTHORITY_STATE_V3_DIGESTS_PER_SET: Final = 4096
+MAX_VERIFIER_AUTHORITY_STATE_V3_JSON_ITEMS: Final = 30_000
+MAX_VERIFIER_AUTHORITY_STATE_V3_JSON_DEPTH: Final = 10
+MAX_VERIFIER_AUTHORITY_STATE_V3_LEASE_SECONDS: Final = 24 * 60 * 60
+MIN_VERIFIER_AUTHORITY_STATE_V3_KEY_BYTES: Final = 32
+MAX_VERIFIER_AUTHORITY_STATE_V3_KEY_BYTES: Final = 4096
 
 _UINT63_MAX: Final = (1 << 63) - 1
 _AUTHORITY_ID_RE: Final = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -93,18 +100,23 @@ _TIMESTAMP_RE: Final = re.compile(
 )
 _AUTHENTICATION_TAG_RE: Final = re.compile(r"\Ahmac-sha256:[0-9a-f]{64}\Z")
 _CHECKPOINT_KEY_DOMAIN: Final = (
-    b"proofgraph.verifier-authority-state-checkpoint-key/2\x00"
+    b"proofgraph.verifier-authority-state-checkpoint-key/3\x00"
 )
 _CHECKPOINT_AUTHENTICATION_DOMAIN: Final = (
-    b"proofgraph.verifier-authority-state-checkpoint/2\x00"
+    b"proofgraph.verifier-authority-state-checkpoint/3\x00"
+)
+_TRUSTED_AUTHENTICATION_DOMAIN_COMMITMENT: Final = (
+    b"proofgraph.verifier-authority-state-authentication-domain/3\x00"
 )
 
 
-class VerificationAuthorityStateV2Error(IntegrityError):
+class VerificationAuthorityStateV3Error(IntegrityError):
     """The authority-state snapshot, checkpoint, seal, or transition is unsafe."""
 
 
-def _require_exact_keys(value: dict[str, Any], expected: frozenset[str], label: str) -> None:
+def _require_exact_keys(
+    value: dict[str, Any], expected: frozenset[str], label: str
+) -> None:
     observed = frozenset(value)
     if observed != expected:
         missing = sorted(expected.difference(observed))
@@ -114,7 +126,7 @@ def _require_exact_keys(value: dict[str, Any], expected: frozenset[str], label: 
             detail.append("missing " + ", ".join(missing))
         if extra:
             detail.append("unknown " + ", ".join(extra))
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} fields are not exact: {'; '.join(detail)}"
         )
 
@@ -123,7 +135,7 @@ def _digest(value: object, label: str) -> str:
     try:
         return validate_digest(value)  # type: ignore[arg-type]
     except (TypeError, ValueError) as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} must be a canonical SHA-256 digest"
         ) from exc
 
@@ -134,7 +146,7 @@ def _authority_id(value: object) -> str:
         or _AUTHORITY_ID_RE.fullmatch(value) is None
         or value == "0" * 64
     ):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority_id must be 64 lowercase hexadecimal characters and nonzero"
         )
     return value
@@ -142,7 +154,7 @@ def _authority_id(value: object) -> str:
 
 def _sequence(value: object, label: str = "authority-state sequence") -> int:
     if type(value) is not int or not 0 <= value <= _UINT63_MAX:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} must be a nonnegative signed-63-bit integer"
         )
     return value
@@ -150,23 +162,23 @@ def _sequence(value: object, label: str = "authority-state sequence") -> int:
 
 def _parse_timestamp(value: object, label: str) -> datetime:
     if type(value) is not str or _TIMESTAMP_RE.fullmatch(value) is None:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} must be a canonical RFC 3339 UTC timestamp ending in Z"
         )
     try:
         parsed = datetime.fromisoformat(value.removesuffix("Z") + "+00:00")
     except ValueError as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} is not a valid UTC timestamp"
         ) from exc
     if parsed.tzinfo != timezone.utc:
-        raise VerificationAuthorityStateV2Error(f"{label} must use UTC")
+        raise VerificationAuthorityStateV3Error(f"{label} must use UTC")
     return parsed
 
 
 def _canonical_timestamp(value: datetime) -> str:
     if type(value) is not datetime or value.tzinfo != timezone.utc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "internally observed authority time must be an exact UTC datetime"
         )
     timespec = "microseconds" if value.microsecond else "seconds"
@@ -175,21 +187,21 @@ def _canonical_timestamp(value: datetime) -> str:
 
 def _digest_tuple(value: object, label: str) -> tuple[str, ...]:
     if type(value) is not tuple:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} must be an immutable digest array"
         )
-    if len(value) > MAX_VERIFIER_AUTHORITY_STATE_V2_DIGESTS_PER_SET:
-        raise VerificationAuthorityStateV2Error(
+    if len(value) > MAX_VERIFIER_AUTHORITY_STATE_V3_DIGESTS_PER_SET:
+        raise VerificationAuthorityStateV3Error(
             f"{label} exceeds its digest-count boundary"
         )
     try:
         canonical = tuple(sorted(set(value)))
     except (TypeError, ValueError) as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} contains a non-canonical digest value"
         ) from exc
     if canonical != value:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} must be sorted and contain no duplicates"
         )
     for item in value:
@@ -200,11 +212,11 @@ def _digest_tuple(value: object, label: str) -> tuple[str, ...]:
 def _authentication_key(value: object) -> bytes:
     if (
         type(value) is not bytes
-        or not MIN_VERIFIER_AUTHORITY_STATE_V2_KEY_BYTES
+        or not MIN_VERIFIER_AUTHORITY_STATE_V3_KEY_BYTES
         <= len(value)
-        <= MAX_VERIFIER_AUTHORITY_STATE_V2_KEY_BYTES
+        <= MAX_VERIFIER_AUTHORITY_STATE_V3_KEY_BYTES
     ):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state authentication key must be exact bounded bytes "
             "containing at least 256 bits"
         )
@@ -213,7 +225,7 @@ def _authentication_key(value: object) -> bytes:
 
 def _authentication_tag(value: object) -> str:
     if type(value) is not str or _AUTHENTICATION_TAG_RE.fullmatch(value) is None:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state checkpoint authentication tag is not canonical"
         )
     return value
@@ -234,6 +246,15 @@ def _checkpoint_mac(key: bytes, authority_id: str, payload: bytes) -> str:
         hashlib.sha256,
     ).hexdigest()
     return f"hmac-sha256:{digest}"
+
+
+def _authentication_domain_digest(key: bytes, authority_id: str) -> str:
+    """Commit privately to the exact key-derived authority domain."""
+
+    return sha256_digest(
+        _TRUSTED_AUTHENTICATION_DOMAIN_COMMITMENT
+        + _derived_checkpoint_key(key, authority_id)
+    )
 
 
 def _duplicate_rejecting_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -265,7 +286,7 @@ def _reject_constant(value: str) -> None:
 
 def _require_raw_json_bounds(payload: bytes, *, maximum_bytes: int, label: str) -> None:
     if type(payload) is not bytes or not payload or len(payload) > maximum_bytes:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} bytes are absent or exceed the hard boundary"
         )
     depth = 0
@@ -286,24 +307,24 @@ def _require_raw_json_bounds(payload: bytes, *, maximum_bytes: int, label: str) 
         elif byte in (0x7B, 0x5B):
             depth += 1
             tokens += 1
-            if depth > MAX_VERIFIER_AUTHORITY_STATE_V2_JSON_DEPTH + 1:
-                raise VerificationAuthorityStateV2Error(
+            if depth > MAX_VERIFIER_AUTHORITY_STATE_V3_JSON_DEPTH + 1:
+                raise VerificationAuthorityStateV3Error(
                     f"{label} JSON exceeds its depth boundary"
                 )
         elif byte in (0x7D, 0x5D):
             depth -= 1
             if depth < 0:
-                raise VerificationAuthorityStateV2Error(
+                raise VerificationAuthorityStateV3Error(
                     f"{label} JSON has invalid structural order"
                 )
         elif byte in (0x3A, 0x2C):
             tokens += 1
-        if tokens > 2 * MAX_VERIFIER_AUTHORITY_STATE_V2_JSON_ITEMS:
-            raise VerificationAuthorityStateV2Error(
+        if tokens > 2 * MAX_VERIFIER_AUTHORITY_STATE_V3_JSON_ITEMS:
+            raise VerificationAuthorityStateV3Error(
                 f"{label} JSON exceeds its structural boundary"
             )
     if in_string or depth != 0:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} JSON has an incomplete structure"
         )
 
@@ -313,19 +334,19 @@ def _require_decoded_json_bounds(value: object, label: str) -> None:
 
     def visit(current: object, depth: int) -> None:
         nonlocal items
-        if depth > MAX_VERIFIER_AUTHORITY_STATE_V2_JSON_DEPTH:
-            raise VerificationAuthorityStateV2Error(
+        if depth > MAX_VERIFIER_AUTHORITY_STATE_V3_JSON_DEPTH:
+            raise VerificationAuthorityStateV3Error(
                 f"{label} JSON exceeds its depth boundary"
             )
         items += 1
-        if items > MAX_VERIFIER_AUTHORITY_STATE_V2_JSON_ITEMS:
-            raise VerificationAuthorityStateV2Error(
+        if items > MAX_VERIFIER_AUTHORITY_STATE_V3_JSON_ITEMS:
+            raise VerificationAuthorityStateV3Error(
                 f"{label} JSON exceeds its item boundary"
             )
         if type(current) is dict:
             for key, item in current.items():
                 if type(key) is not str:
-                    raise VerificationAuthorityStateV2Error(
+                    raise VerificationAuthorityStateV3Error(
                         f"{label} JSON contains a non-string key"
                     )
                 visit(item, depth + 1)
@@ -333,7 +354,7 @@ def _require_decoded_json_bounds(value: object, label: str) -> None:
             for item in current:
                 visit(item, depth + 1)
         elif current is not None and type(current) not in (str, int, bool):
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 f"{label} JSON contains an unsupported scalar"
             )
 
@@ -361,25 +382,28 @@ def _decode_canonical_object(
         TypeError,
         ValueError,
     ) as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} is not strict UTF-8 JSON"
         ) from exc
     _require_decoded_json_bounds(decoded, label)
     if type(decoded) is not dict:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} must be one canonical JSON object"
         )
     try:
         canonical = canonical_json_bytes(decoded)
     except Exception as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             f"{label} cannot be represented canonically"
         ) from exc
     if canonical != payload:
-        raise VerificationAuthorityStateV2Error(f"{label} is not canonical JSON")
+        raise VerificationAuthorityStateV3Error(f"{label} is not canonical JSON")
     return decoded
 
 
+_LIFECYCLE_FIELDS = frozenset(
+    {"approval_digest", "enabled_at", "disabled_at"}
+)
 _SNAPSHOT_FIELDS = frozenset(
     {
         "schema_version",
@@ -393,9 +417,8 @@ _SNAPSHOT_FIELDS = frozenset(
         "valid_until",
         "state_semantics",
         "complete",
-        "trusted_approval_digests",
-        "enabled_activation_digests",
-        "ever_enabled_activation_digests",
+        "enabled_approval_digests",
+        "approval_lifecycles",
         "trusted_revocation_digests",
         "authority_effect",
         "snapshot_digest",
@@ -404,7 +427,61 @@ _SNAPSHOT_FIELDS = frozenset(
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class VerifierAuthorityStateSnapshotV2:
+class VerifierApprovalLifecycleV3:
+    """One terminal enable/disable interval authored directly by authority state."""
+
+    approval_digest: str
+    enabled_at: str
+    disabled_at: str | None = None
+
+    def __post_init__(self) -> None:
+        _digest(self.approval_digest, "approval lifecycle approval_digest")
+        enabled = _parse_timestamp(
+            self.enabled_at, "approval lifecycle enabled_at"
+        )
+        if self.disabled_at is not None:
+            disabled = _parse_timestamp(
+                self.disabled_at, "approval lifecycle disabled_at"
+            )
+            if disabled <= enabled:
+                raise VerificationAuthorityStateV3Error(
+                    "approval lifecycle requires enabled_at < disabled_at"
+                )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "approval_digest": self.approval_digest,
+            "enabled_at": self.enabled_at,
+            "disabled_at": self.disabled_at,
+        }
+
+
+def _approval_lifecycle_tuple(
+    value: object,
+    label: str,
+) -> tuple[VerifierApprovalLifecycleV3, ...]:
+    if type(value) is not tuple:
+        raise VerificationAuthorityStateV3Error(
+            f"{label} must be an immutable lifecycle array"
+        )
+    if len(value) > MAX_VERIFIER_AUTHORITY_STATE_V3_DIGESTS_PER_SET:
+        raise VerificationAuthorityStateV3Error(
+            f"{label} exceeds its lifecycle-count boundary"
+        )
+    if any(type(item) is not VerifierApprovalLifecycleV3 for item in value):
+        raise VerificationAuthorityStateV3Error(
+            f"{label} contains an inexact lifecycle"
+        )
+    digests = tuple(item.approval_digest for item in value)
+    if digests != tuple(sorted(set(digests))):
+        raise VerificationAuthorityStateV3Error(
+            f"{label} must be approval-digest sorted without duplicates"
+        )
+    return value
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VerifierAuthorityStateSnapshotV3:
     """Canonical but authority-inert complete replacement state."""
 
     authority_id: str
@@ -413,54 +490,56 @@ class VerifierAuthorityStateSnapshotV2:
     issued_at: str
     valid_from: str
     valid_until: str
-    trusted_approval_digests: tuple[str, ...]
-    enabled_activation_digests: tuple[str, ...]
-    ever_enabled_activation_digests: tuple[str, ...]
+    enabled_approval_digests: tuple[str, ...]
+    approval_lifecycles: tuple[VerifierApprovalLifecycleV3, ...]
     trusted_revocation_digests: tuple[str, ...]
     snapshot_digest: str
     schema_version: int = SCHEMA_VERSION
-    record_type: str = VERIFIER_AUTHORITY_STATE_V2_RECORD_TYPE
-    format_profile: str = VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE
-    state_semantics: str = VERIFIER_AUTHORITY_STATE_V2_SEMANTICS
+    record_type: str = VERIFIER_AUTHORITY_STATE_V3_RECORD_TYPE
+    format_profile: str = VERIFIER_AUTHORITY_STATE_V3_FORMAT_PROFILE
+    state_semantics: str = VERIFIER_AUTHORITY_STATE_V3_SEMANTICS
     complete: bool = True
-    authority_effect: str = VERIFIER_AUTHORITY_STATE_V2_AUTHORITY_EFFECT
+    authority_effect: str = VERIFIER_AUTHORITY_STATE_V3_AUTHORITY_EFFECT
 
     def __post_init__(self) -> None:
-        if type(self.schema_version) is not int or self.schema_version != SCHEMA_VERSION:
-            raise VerificationAuthorityStateV2Error(
+        if (
+            type(self.schema_version) is not int
+            or self.schema_version != SCHEMA_VERSION
+        ):
+            raise VerificationAuthorityStateV3Error(
                 "authority-state snapshot schema_version is invalid"
             )
         for value, expected, label in (
-            (self.record_type, VERIFIER_AUTHORITY_STATE_V2_RECORD_TYPE, "record_type"),
+            (self.record_type, VERIFIER_AUTHORITY_STATE_V3_RECORD_TYPE, "record_type"),
             (
                 self.format_profile,
-                VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE,
+                VERIFIER_AUTHORITY_STATE_V3_FORMAT_PROFILE,
                 "format_profile",
             ),
             (
                 self.state_semantics,
-                VERIFIER_AUTHORITY_STATE_V2_SEMANTICS,
+                VERIFIER_AUTHORITY_STATE_V3_SEMANTICS,
                 "state_semantics",
             ),
             (
                 self.authority_effect,
-                VERIFIER_AUTHORITY_STATE_V2_AUTHORITY_EFFECT,
+                VERIFIER_AUTHORITY_STATE_V3_AUTHORITY_EFFECT,
                 "authority_effect",
             ),
         ):
             if type(value) is not str or value != expected:
-                raise VerificationAuthorityStateV2Error(
+                raise VerificationAuthorityStateV3Error(
                     f"authority-state snapshot {label} is invalid"
                 )
         if self.complete is not True:
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "authority-state snapshot must declare complete replacement state"
             )
         _authority_id(self.authority_id)
         sequence = _sequence(self.sequence)
         if sequence == 0:
             if self.previous_snapshot_digest is not None:
-                raise VerificationAuthorityStateV2Error(
+                raise VerificationAuthorityStateV3Error(
                     "genesis authority state cannot name a predecessor"
                 )
         else:
@@ -476,41 +555,62 @@ class VerifierAuthorityStateSnapshotV2:
             self.valid_until, "authority-state valid_until"
         )
         if not issued <= valid_from < valid_until:
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "authority state requires issued_at <= valid_from < valid_until"
             )
         if (
             valid_until - valid_from
-        ).total_seconds() > MAX_VERIFIER_AUTHORITY_STATE_V2_LEASE_SECONDS:
-            raise VerificationAuthorityStateV2Error(
+        ).total_seconds() > MAX_VERIFIER_AUTHORITY_STATE_V3_LEASE_SECONDS:
+            raise VerificationAuthorityStateV3Error(
                 "authority-state live lease exceeds its hard duration boundary"
             )
-        _digest_tuple(
-            self.trusted_approval_digests,
-            "authority-state trusted_approval_digests",
-        )
         enabled = _digest_tuple(
-            self.enabled_activation_digests,
-            "authority-state enabled_activation_digests",
+            self.enabled_approval_digests,
+            "authority-state enabled_approval_digests",
         )
-        ever_enabled = _digest_tuple(
-            self.ever_enabled_activation_digests,
-            "authority-state ever_enabled_activation_digests",
+        lifecycles = _approval_lifecycle_tuple(
+            self.approval_lifecycles,
+            "authority-state approval_lifecycles",
         )
         _digest_tuple(
             self.trusted_revocation_digests,
             "authority-state trusted_revocation_digests",
         )
-        if not set(enabled).issubset(ever_enabled):
-            raise VerificationAuthorityStateV2Error(
-                "currently enabled activations must be included in historical "
-                "ever-enabled activation state"
+        open_digests = tuple(
+            item.approval_digest for item in lifecycles if item.disabled_at is None
+        )
+        if enabled != open_digests:
+            raise VerificationAuthorityStateV3Error(
+                "enabled approvals must exactly equal open approval lifecycles"
             )
+        for lifecycle in lifecycles:
+            lifecycle_enabled = _parse_timestamp(
+                lifecycle.enabled_at,
+                "approval lifecycle enabled_at",
+            )
+            if lifecycle_enabled > valid_from:
+                raise VerificationAuthorityStateV3Error(
+                    "approval lifecycle cannot start after snapshot valid_from"
+                )
+            if lifecycle.disabled_at is not None and _parse_timestamp(
+                lifecycle.disabled_at,
+                "approval lifecycle disabled_at",
+            ) > valid_from:
+                raise VerificationAuthorityStateV3Error(
+                    "approval lifecycle cannot end after snapshot valid_from"
+                )
+            if sequence == 0 and (
+                lifecycle.enabled_at != self.valid_from
+                or lifecycle.disabled_at is not None
+            ):
+                raise VerificationAuthorityStateV3Error(
+                    "genesis approval lifecycles must begin open at valid_from"
+                )
         _digest(self.snapshot_digest, "authority-state snapshot_digest")
         if self.snapshot_digest != sha256_digest(
             canonical_json_bytes(self.identity_object())
         ):
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "authority-state snapshot digest does not match its complete content"
             )
 
@@ -527,11 +627,10 @@ class VerifierAuthorityStateSnapshotV2:
             "valid_until": self.valid_until,
             "state_semantics": self.state_semantics,
             "complete": self.complete,
-            "trusted_approval_digests": list(self.trusted_approval_digests),
-            "enabled_activation_digests": list(self.enabled_activation_digests),
-            "ever_enabled_activation_digests": list(
-                self.ever_enabled_activation_digests
-            ),
+            "enabled_approval_digests": list(self.enabled_approval_digests),
+            "approval_lifecycles": [
+                item.to_dict() for item in self.approval_lifecycles
+            ],
             "trusted_revocation_digests": list(self.trusted_revocation_digests),
             "authority_effect": self.authority_effect,
         }
@@ -540,40 +639,50 @@ class VerifierAuthorityStateSnapshotV2:
         return {**self.identity_object(), "snapshot_digest": self.snapshot_digest}
 
 
-def parse_verifier_authority_state_snapshot_v2(
+def parse_verifier_authority_state_snapshot_v3(
     snapshot_bytes: bytes,
-) -> VerifierAuthorityStateSnapshotV2:
+) -> VerifierAuthorityStateSnapshotV3:
     """Strictly parse one authority-inert complete replacement snapshot."""
 
     value = _decode_canonical_object(
         snapshot_bytes,
-        maximum_bytes=MAX_VERIFIER_AUTHORITY_STATE_V2_BYTES,
+        maximum_bytes=MAX_VERIFIER_AUTHORITY_STATE_V3_BYTES,
         label="verifier authority-state snapshot",
     )
     _require_exact_keys(value, _SNAPSHOT_FIELDS, "authority-state snapshot")
     for field in (
-        "trusted_approval_digests",
-        "enabled_activation_digests",
-        "ever_enabled_activation_digests",
+        "enabled_approval_digests",
+        "approval_lifecycles",
         "trusted_revocation_digests",
     ):
         if type(value[field]) is not list:
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 f"authority-state snapshot {field} must be a JSON array"
             )
     try:
-        snapshot = VerifierAuthorityStateSnapshotV2(
+        lifecycle_values = []
+        for item in value["approval_lifecycles"]:
+            if type(item) is not dict:
+                raise VerificationAuthorityStateV3Error(
+                    "authority-state approval lifecycle must be a JSON object"
+                )
+            _require_exact_keys(item, _LIFECYCLE_FIELDS, "approval lifecycle")
+            lifecycle_values.append(
+                VerifierApprovalLifecycleV3(
+                    approval_digest=item["approval_digest"],
+                    enabled_at=item["enabled_at"],
+                    disabled_at=item["disabled_at"],
+                )
+            )
+        snapshot = VerifierAuthorityStateSnapshotV3(
             authority_id=value["authority_id"],
             sequence=value["sequence"],
             previous_snapshot_digest=value["previous_snapshot_digest"],
             issued_at=value["issued_at"],
             valid_from=value["valid_from"],
             valid_until=value["valid_until"],
-            trusted_approval_digests=tuple(value["trusted_approval_digests"]),
-            enabled_activation_digests=tuple(value["enabled_activation_digests"]),
-            ever_enabled_activation_digests=tuple(
-                value["ever_enabled_activation_digests"]
-            ),
+            enabled_approval_digests=tuple(value["enabled_approval_digests"]),
+            approval_lifecycles=tuple(lifecycle_values),
             trusted_revocation_digests=tuple(
                 value["trusted_revocation_digests"]
             ),
@@ -585,40 +694,39 @@ def parse_verifier_authority_state_snapshot_v2(
             complete=value["complete"],
             authority_effect=value["authority_effect"],
         )
-    except VerificationAuthorityStateV2Error:
+    except VerificationAuthorityStateV3Error:
         raise
     except (MemoryError, RecursionError, TypeError, ValueError) as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state snapshot is structurally invalid"
         ) from exc
     if canonical_json_bytes(snapshot.to_dict()) != snapshot_bytes:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state snapshot does not round-trip exactly"
         )
     return snapshot
 
 
-def serialize_verifier_authority_state_snapshot_v2(
-    snapshot: VerifierAuthorityStateSnapshotV2,
+def serialize_verifier_authority_state_snapshot_v3(
+    snapshot: VerifierAuthorityStateSnapshotV3,
 ) -> bytes:
     """Serialize one exact authority-inert snapshot; this grants no trust."""
 
-    if type(snapshot) is not VerifierAuthorityStateSnapshotV2:
-        raise VerificationAuthorityStateV2Error(
-            "snapshot serializer requires an exact V2 authority-state snapshot"
+    if type(snapshot) is not VerifierAuthorityStateSnapshotV3:
+        raise VerificationAuthorityStateV3Error(
+            "snapshot serializer requires an exact V3 authority-state snapshot"
         )
-    # Rebuilding detects object.__setattr__ mutation of the frozen record.
     try:
         payload = canonical_json_bytes(snapshot.to_dict())
-        rebuilt = parse_verifier_authority_state_snapshot_v2(payload)
-    except VerificationAuthorityStateV2Error:
+        rebuilt = parse_verifier_authority_state_snapshot_v3(payload)
+    except VerificationAuthorityStateV3Error:
         raise
     except Exception as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state snapshot cannot be serialized safely"
         ) from exc
-    if rebuilt != snapshot or len(payload) > MAX_VERIFIER_AUTHORITY_STATE_V2_BYTES:
-        raise VerificationAuthorityStateV2Error(
+    if rebuilt != snapshot or len(payload) > MAX_VERIFIER_AUTHORITY_STATE_V3_BYTES:
+        raise VerificationAuthorityStateV3Error(
             "authority-state snapshot is mutated or exceeds its byte boundary"
         )
     return payload
@@ -643,7 +751,7 @@ _CHECKPOINT_FACTORY_TOKEN = object()
 
 
 @dataclass(frozen=True, slots=True, init=False)
-class VerifierAuthorityStateCheckpointV2:
+class VerifierAuthorityStateCheckpointV3:
     """Detached authenticated pointer to one exact complete snapshot.
 
     Authentication does not establish that this is the latest checkpoint.
@@ -672,17 +780,17 @@ class VerifierAuthorityStateCheckpointV2:
         checkpoint_digest: str,
         authentication_tag: str,
         schema_version: int = SCHEMA_VERSION,
-        record_type: str = VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_RECORD_TYPE,
-        format_profile: str = VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE,
+        record_type: str = VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_RECORD_TYPE,
+        format_profile: str = VERIFIER_AUTHORITY_STATE_V3_FORMAT_PROFILE,
         authentication_algorithm: str = (
-            VERIFIER_AUTHORITY_STATE_V2_AUTHENTICATION_ALGORITHM
+            VERIFIER_AUTHORITY_STATE_V3_AUTHENTICATION_ALGORITHM
         ),
-        rollback_requirement: str = VERIFIER_AUTHORITY_STATE_V2_ROLLBACK_REQUIREMENT,
+        rollback_requirement: str = VERIFIER_AUTHORITY_STATE_V3_ROLLBACK_REQUIREMENT,
         external_retention_required: bool = True,
     ) -> None:
         if _factory_token is not _CHECKPOINT_FACTORY_TOKEN:
             raise TypeError(
-                "VerifierAuthorityStateCheckpointV2 requires authenticated parsing"
+                "VerifierAuthorityStateCheckpointV3 requires authenticated parsing"
             )
         for field, value in (
             ("authority_id", authority_id),
@@ -701,38 +809,41 @@ class VerifierAuthorityStateCheckpointV2:
         self._validate_structure()
 
     def _validate_structure(self) -> None:
-        if type(self.schema_version) is not int or self.schema_version != SCHEMA_VERSION:
-            raise VerificationAuthorityStateV2Error(
+        if (
+            type(self.schema_version) is not int
+            or self.schema_version != SCHEMA_VERSION
+        ):
+            raise VerificationAuthorityStateV3Error(
                 "authority-state checkpoint schema_version is invalid"
             )
         for value, expected, label in (
             (
                 self.record_type,
-                VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_RECORD_TYPE,
+                VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_RECORD_TYPE,
                 "record_type",
             ),
             (
                 self.format_profile,
-                VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE,
+                VERIFIER_AUTHORITY_STATE_V3_FORMAT_PROFILE,
                 "format_profile",
             ),
             (
                 self.authentication_algorithm,
-                VERIFIER_AUTHORITY_STATE_V2_AUTHENTICATION_ALGORITHM,
+                VERIFIER_AUTHORITY_STATE_V3_AUTHENTICATION_ALGORITHM,
                 "authentication_algorithm",
             ),
             (
                 self.rollback_requirement,
-                VERIFIER_AUTHORITY_STATE_V2_ROLLBACK_REQUIREMENT,
+                VERIFIER_AUTHORITY_STATE_V3_ROLLBACK_REQUIREMENT,
                 "rollback_requirement",
             ),
         ):
             if type(value) is not str or value != expected:
-                raise VerificationAuthorityStateV2Error(
+                raise VerificationAuthorityStateV3Error(
                     f"authority-state checkpoint {label} is invalid"
                 )
         if self.external_retention_required is not True:
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "authority-state checkpoint must require external retention"
             )
         _authority_id(self.authority_id)
@@ -766,9 +877,9 @@ class VerifierAuthorityStateCheckpointV2:
 
 def _require_authenticated_checkpoint(
     value: object, key: bytes
-) -> VerifierAuthorityStateCheckpointV2:
-    if type(value) is not VerifierAuthorityStateCheckpointV2:
-        raise VerificationAuthorityStateV2Error(
+) -> VerifierAuthorityStateCheckpointV3:
+    if type(value) is not VerifierAuthorityStateCheckpointV3:
+        raise VerificationAuthorityStateV3Error(
             "trusted authority-state checkpoint has the wrong generation"
         )
     try:
@@ -782,25 +893,25 @@ def _require_authenticated_checkpoint(
                 {**identity, "checkpoint_digest": value.checkpoint_digest}
             ),
         )
-    except VerificationAuthorityStateV2Error:
+    except VerificationAuthorityStateV3Error:
         raise
     except (AttributeError, MemoryError, RecursionError, TypeError, ValueError) as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state checkpoint is structurally forged or mutated"
         ) from exc
     if not hmac.compare_digest(value.checkpoint_digest, expected_digest):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state checkpoint digest is invalid"
         )
     if not hmac.compare_digest(value.authentication_tag, expected_tag):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state checkpoint authentication is invalid"
         )
     return value
 
 
-def serialize_verifier_authority_state_checkpoint_v2(
-    checkpoint: VerifierAuthorityStateCheckpointV2,
+def serialize_verifier_authority_state_checkpoint_v3(
+    checkpoint: VerifierAuthorityStateCheckpointV3,
     *,
     authentication_key: bytes,
 ) -> bytes:
@@ -809,29 +920,29 @@ def serialize_verifier_authority_state_checkpoint_v2(
     key = _authentication_key(authentication_key)
     checked = _require_authenticated_checkpoint(checkpoint, key)
     payload = canonical_json_bytes(checked.to_dict())
-    if len(payload) > MAX_VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_BYTES:
-        raise VerificationAuthorityStateV2Error(
+    if len(payload) > MAX_VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_BYTES:
+        raise VerificationAuthorityStateV3Error(
             "authority-state checkpoint exceeds its byte boundary"
         )
     return payload
 
 
-def parse_verifier_authority_state_checkpoint_v2(
+def parse_verifier_authority_state_checkpoint_v3(
     checkpoint_bytes: bytes,
     *,
     authentication_key: bytes,
-) -> VerifierAuthorityStateCheckpointV2:
+) -> VerifierAuthorityStateCheckpointV3:
     """Strictly parse and authenticate an externally retained checkpoint."""
 
     key = _authentication_key(authentication_key)
     value = _decode_canonical_object(
         checkpoint_bytes,
-        maximum_bytes=MAX_VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_BYTES,
+        maximum_bytes=MAX_VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_BYTES,
         label="verifier authority-state checkpoint",
     )
     _require_exact_keys(value, _CHECKPOINT_FIELDS, "authority-state checkpoint")
     try:
-        checkpoint = VerifierAuthorityStateCheckpointV2(
+        checkpoint = VerifierAuthorityStateCheckpointV3(
             _factory_token=_CHECKPOINT_FACTORY_TOKEN,
             authority_id=value["authority_id"],
             sequence=value["sequence"],
@@ -845,10 +956,10 @@ def parse_verifier_authority_state_checkpoint_v2(
             rollback_requirement=value["rollback_requirement"],
             external_retention_required=value["external_retention_required"],
         )
-    except VerificationAuthorityStateV2Error:
+    except VerificationAuthorityStateV3Error:
         raise
     except (MemoryError, RecursionError, TypeError, ValueError) as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state checkpoint is structurally invalid"
         ) from exc
     return _require_authenticated_checkpoint(checkpoint, key)
@@ -858,7 +969,7 @@ _TRUSTED_STATE_FACTORY_TOKEN = object()
 
 
 @dataclass(frozen=True, slots=True, init=False, eq=False, weakref_slot=True)
-class TrustedVerifierAuthorityStateV2:
+class TrustedVerifierAuthorityStateV3:
     """Process-sealed state emitted only by snapshot/checkpoint verification."""
 
     authority_id: str
@@ -872,21 +983,20 @@ class TrustedVerifierAuthorityStateV2:
     state_semantics: str
     complete: bool
     authority_effect: str
-    trusted_approval_digests: tuple[str, ...]
-    enabled_activation_digests: tuple[str, ...]
-    ever_enabled_activation_digests: tuple[str, ...]
+    enabled_approval_digests: tuple[str, ...]
+    approval_lifecycles: tuple[VerifierApprovalLifecycleV3, ...]
     trusted_revocation_digests: tuple[str, ...]
 
     def __init__(
         self,
         *,
         _factory_token: object,
-        snapshot: VerifierAuthorityStateSnapshotV2,
-        checkpoint: VerifierAuthorityStateCheckpointV2,
+        snapshot: VerifierAuthorityStateSnapshotV3,
+        checkpoint: VerifierAuthorityStateCheckpointV3,
     ) -> None:
         if _factory_token is not _TRUSTED_STATE_FACTORY_TOKEN:
             raise TypeError(
-                "TrustedVerifierAuthorityStateV2 requires authenticated verification"
+                "TrustedVerifierAuthorityStateV3 requires authenticated verification"
             )
         for field, value in (
             ("authority_id", snapshot.authority_id),
@@ -900,36 +1010,44 @@ class TrustedVerifierAuthorityStateV2:
             ("state_semantics", snapshot.state_semantics),
             ("complete", snapshot.complete),
             ("authority_effect", snapshot.authority_effect),
-            ("trusted_approval_digests", snapshot.trusted_approval_digests),
-            ("enabled_activation_digests", snapshot.enabled_activation_digests),
-            (
-                "ever_enabled_activation_digests",
-                snapshot.ever_enabled_activation_digests,
-            ),
+            ("enabled_approval_digests", snapshot.enabled_approval_digests),
+            ("approval_lifecycles", snapshot.approval_lifecycles),
             ("trusted_revocation_digests", snapshot.trusted_revocation_digests),
         ):
             object.__setattr__(self, field, value)
 
-    def _require(self) -> "TrustedVerifierAuthorityStateV2":
-        return require_trusted_verifier_authority_state_v2(self)
+    def _require(self) -> "TrustedVerifierAuthorityStateV3":
+        return require_trusted_verifier_authority_state_v3(self)
 
-    def trusts_approval(self, approval_digest: str) -> bool:
+    def enables_approval(self, approval_digest: str) -> bool:
         checked = self._require()
         return _digest(approval_digest, "approval membership digest") in (
-            checked.trusted_approval_digests
+            checked.enabled_approval_digests
         )
 
-    def enables_activation(self, activation_digest: str) -> bool:
-        checked = self._require()
-        return _digest(activation_digest, "activation membership digest") in (
-            checked.enabled_activation_digests
-        )
+    def approval_enabled_at(self, approval_digest: str, timestamp: str) -> bool:
+        """Return whether one approval was enabled at an exact historical time."""
 
-    def historically_enabled_activation(self, activation_digest: str) -> bool:
         checked = self._require()
-        return _digest(activation_digest, "historical activation digest") in (
-            checked.ever_enabled_activation_digests
-        )
+        selected = _digest(approval_digest, "historical approval digest")
+        observed = _parse_timestamp(timestamp, "historical approval timestamp")
+        for lifecycle in checked.approval_lifecycles:
+            if lifecycle.approval_digest != selected:
+                continue
+            enabled = _parse_timestamp(
+                lifecycle.enabled_at,
+                "approval lifecycle enabled_at",
+            )
+            disabled = (
+                None
+                if lifecycle.disabled_at is None
+                else _parse_timestamp(
+                    lifecycle.disabled_at,
+                    "approval lifecycle disabled_at",
+                )
+            )
+            return enabled <= observed and (disabled is None or observed < disabled)
+        return False
 
     def trusts_revocation(self, revocation_digest: str) -> bool:
         checked = self._require()
@@ -940,17 +1058,23 @@ class TrustedVerifierAuthorityStateV2:
 
 @dataclass(frozen=True, slots=True)
 class _TrustedStateSeal:
-    reference: weakref.ReferenceType[TrustedVerifierAuthorityStateV2]
+    reference: weakref.ReferenceType[TrustedVerifierAuthorityStateV3]
+    authentication_domain_digest: str
     scalars: tuple[object, ...]
     tuple_identities: tuple[int, ...]
     tuple_values: tuple[tuple[str, ...], ...]
+    lifecycle_identity: int
+    lifecycle_item_identities: tuple[int, ...]
+    lifecycle_values: tuple[tuple[str, str, str | None], ...]
 
 
 _TRUSTED_STATE_LOCK = threading.Lock()
 _TRUSTED_STATES: dict[int, _TrustedStateSeal] = {}
 
 
-def _trusted_state_scalars(value: TrustedVerifierAuthorityStateV2) -> tuple[object, ...]:
+def _trusted_state_scalars(
+    value: TrustedVerifierAuthorityStateV3,
+) -> tuple[object, ...]:
     return (
         value.authority_id,
         value.sequence,
@@ -967,22 +1091,37 @@ def _trusted_state_scalars(value: TrustedVerifierAuthorityStateV2) -> tuple[obje
 
 
 def _trusted_state_tuples(
-    value: TrustedVerifierAuthorityStateV2,
+    value: TrustedVerifierAuthorityStateV3,
 ) -> tuple[tuple[str, ...], ...]:
     return (
-        value.trusted_approval_digests,
-        value.enabled_activation_digests,
-        value.ever_enabled_activation_digests,
+        value.enabled_approval_digests,
         value.trusted_revocation_digests,
     )
 
 
+def _trusted_state_lifecycle_values(
+    value: TrustedVerifierAuthorityStateV3,
+) -> tuple[tuple[str, str, str | None], ...]:
+    return tuple(
+        (item.approval_digest, item.enabled_at, item.disabled_at)
+        for item in value.approval_lifecycles
+    )
+
+
 def _register_trusted_state(
-    value: TrustedVerifierAuthorityStateV2,
-) -> TrustedVerifierAuthorityStateV2:
+    value: TrustedVerifierAuthorityStateV3,
+    *,
+    authentication_domain_digest: str,
+) -> TrustedVerifierAuthorityStateV3:
+    domain_digest = _digest(
+        authentication_domain_digest,
+        "trusted authority-state authentication domain",
+    )
     identity = id(value)
 
-    def discard(reference: weakref.ReferenceType[TrustedVerifierAuthorityStateV2]) -> None:
+    def discard(
+        reference: weakref.ReferenceType[TrustedVerifierAuthorityStateV3],
+    ) -> None:
         with _TRUSTED_STATE_LOCK:
             current = _TRUSTED_STATES.get(identity)
             if current is not None and current.reference is reference:
@@ -992,63 +1131,92 @@ def _register_trusted_state(
     tuples = _trusted_state_tuples(value)
     seal = _TrustedStateSeal(
         reference=reference,
+        authentication_domain_digest=domain_digest,
         scalars=_trusted_state_scalars(value),
         tuple_identities=tuple(id(item) for item in tuples),
         tuple_values=tuples,
+        lifecycle_identity=id(value.approval_lifecycles),
+        lifecycle_item_identities=tuple(
+            id(item) for item in value.approval_lifecycles
+        ),
+        lifecycle_values=_trusted_state_lifecycle_values(value),
     )
     with _TRUSTED_STATE_LOCK:
         existing = _TRUSTED_STATES.get(identity)
         if existing is not None and existing.reference() is not None:
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "trusted authority-state identity collision"
             )
         _TRUSTED_STATES[identity] = seal
     return value
 
 
-def require_trusted_verifier_authority_state_v2(
+def _trusted_state_authentication_domain_digest(
+    value: TrustedVerifierAuthorityStateV3,
+) -> str:
+    """Return the private authentication-domain commitment of trusted state."""
+
+    checked = require_trusted_verifier_authority_state_v3(value)
+    with _TRUSTED_STATE_LOCK:
+        seal = _TRUSTED_STATES.get(id(checked))
+        if seal is None or seal.reference() is not checked:
+            raise VerificationAuthorityStateV3Error(
+                "authority state lost its authentication-domain seal"
+            )
+        return seal.authentication_domain_digest
+
+
+def require_trusted_verifier_authority_state_v3(
     value: object,
-) -> TrustedVerifierAuthorityStateV2:
+) -> TrustedVerifierAuthorityStateV3:
     """Require the exact unmodified state emitted by authenticated verification."""
 
-    if type(value) is not TrustedVerifierAuthorityStateV2:
-        raise VerificationAuthorityStateV2Error(
+    if type(value) is not TrustedVerifierAuthorityStateV3:
+        raise VerificationAuthorityStateV3Error(
             "trusted verifier authority state has the wrong generation"
         )
     with _TRUSTED_STATE_LOCK:
         seal = _TRUSTED_STATES.get(id(value))
     if seal is None or seal.reference() is not value:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority state was not issued by authenticated snapshot verification"
         )
     try:
         scalars = _trusted_state_scalars(value)
         tuples = _trusted_state_tuples(value)
         tuple_ids = tuple(id(item) for item in tuples)
+        lifecycle_values = _trusted_state_lifecycle_values(value)
+        lifecycle_identity = id(value.approval_lifecycles)
+        lifecycle_item_identities = tuple(
+            id(item) for item in value.approval_lifecycles
+        )
     except (AttributeError, TypeError, ValueError) as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "trusted authority state is structurally forged or mutated"
         ) from exc
     if (
         scalars != seal.scalars
         or tuple_ids != seal.tuple_identities
         or tuples != seal.tuple_values
-        or value.state_semantics != VERIFIER_AUTHORITY_STATE_V2_SEMANTICS
+        or lifecycle_identity != seal.lifecycle_identity
+        or lifecycle_item_identities != seal.lifecycle_item_identities
+        or lifecycle_values != seal.lifecycle_values
+        or value.state_semantics != VERIFIER_AUTHORITY_STATE_V3_SEMANTICS
         or value.complete is not True
-        or value.authority_effect != VERIFIER_AUTHORITY_STATE_V2_AUTHORITY_EFFECT
+        or value.authority_effect != VERIFIER_AUTHORITY_STATE_V3_AUTHORITY_EFFECT
     ):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "trusted verifier authority state was mutated"
         )
     return value
 
 
-def verify_verifier_authority_state_v2(
+def verify_verifier_authority_state_v3(
     snapshot_bytes: bytes,
     *,
     authentication_key: bytes,
-    trusted_checkpoint: VerifierAuthorityStateCheckpointV2,
-) -> TrustedVerifierAuthorityStateV2:
+    trusted_checkpoint: VerifierAuthorityStateCheckpointV3,
+) -> TrustedVerifierAuthorityStateV3:
     """Authenticate complete state against an externally retained checkpoint.
 
     The caller must establish that ``trusted_checkpoint`` is the newest
@@ -1059,28 +1227,32 @@ def verify_verifier_authority_state_v2(
 
     key = _authentication_key(authentication_key)
     checkpoint = _require_authenticated_checkpoint(trusted_checkpoint, key)
-    snapshot = parse_verifier_authority_state_snapshot_v2(snapshot_bytes)
+    snapshot = parse_verifier_authority_state_snapshot_v3(snapshot_bytes)
     if (
         snapshot.authority_id != checkpoint.authority_id
         or snapshot.sequence != checkpoint.sequence
         or snapshot.snapshot_digest != checkpoint.snapshot_digest
     ):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state snapshot differs from the externally trusted checkpoint"
         )
     return _register_trusted_state(
-        TrustedVerifierAuthorityStateV2(
+        TrustedVerifierAuthorityStateV3(
             _factory_token=_TRUSTED_STATE_FACTORY_TOKEN,
             snapshot=snapshot,
             checkpoint=checkpoint,
-        )
+        ),
+        authentication_domain_digest=_authentication_domain_digest(
+            key,
+            checkpoint.authority_id,
+        ),
     )
 
 
 _TRUSTED_STORE_FACTORY_TOKEN = object()
 
 
-class TrustedVerifierAuthorityStateStoreV2:
+class TrustedVerifierAuthorityStateStoreV3:
     """Process-sealed monotonic holder for the current verified authority state."""
 
     __slots__ = (
@@ -1094,11 +1266,11 @@ class TrustedVerifierAuthorityStateStoreV2:
         self,
         *,
         _factory_token: object,
-        initial_state: TrustedVerifierAuthorityStateV2,
+        initial_state: TrustedVerifierAuthorityStateV3,
     ) -> None:
         if _factory_token is not _TRUSTED_STORE_FACTORY_TOKEN:
             raise TypeError(
-                "TrustedVerifierAuthorityStateStoreV2 requires verified initial state"
+                "TrustedVerifierAuthorityStateStoreV3 requires verified initial state"
             )
         object.__setattr__(self, "_authority_id", initial_state.authority_id)
         object.__setattr__(self, "_current", initial_state)
@@ -1106,25 +1278,35 @@ class TrustedVerifierAuthorityStateStoreV2:
 
     @property
     def authority_id(self) -> str:
-        checked = require_trusted_verifier_authority_state_store_v2(self)
+        checked = require_trusted_verifier_authority_state_store_v3(self)
         return checked._authority_id
 
     @property
-    def current_state(self) -> TrustedVerifierAuthorityStateV2:
-        checked = require_trusted_verifier_authority_state_store_v2(self)
+    def current_state(self) -> TrustedVerifierAuthorityStateV3:
+        checked = require_trusted_verifier_authority_state_store_v3(self)
         with _TRUSTED_STORE_LOCK:
             seal = _require_store_locked(checked)
             return seal.current
 
-    def advance(self, next_state: TrustedVerifierAuthorityStateV2) -> None:
+    def advance(self, next_state: TrustedVerifierAuthorityStateV3) -> None:
         """Atomically advance through one authenticated, exactly linked state."""
 
-        checked_next = require_trusted_verifier_authority_state_v2(next_state)
-        require_trusted_verifier_authority_state_store_v2(self)
+        checked_next = require_trusted_verifier_authority_state_v3(next_state)
+        next_authentication_domain_digest = (
+            _trusted_state_authentication_domain_digest(checked_next)
+        )
+        require_trusted_verifier_authority_state_store_v3(self)
         with _TRUSTED_STORE_LOCK:
             seal = _require_store_locked(self)
-            current = require_trusted_verifier_authority_state_v2(seal.current)
+            current = require_trusted_verifier_authority_state_v3(seal.current)
             _require_state_transition(current, checked_next)
+            if not hmac.compare_digest(
+                seal.authentication_domain_digest,
+                next_authentication_domain_digest,
+            ):
+                raise VerificationAuthorityStateV3Error(
+                    "authority-state transition changes its authentication domain"
+                )
             object.__setattr__(self, "_current", checked_next)
             seal.current = checked_next
             seal.current_identity = id(checked_next)
@@ -1136,10 +1318,10 @@ class TrustedVerifierAuthorityStateStoreV2:
 
     def observe_current_live_state(
         self,
-    ) -> tuple[TrustedVerifierAuthorityStateV2, str]:
+    ) -> tuple[TrustedVerifierAuthorityStateV3, str]:
         """Return current leased state and internally observed non-regressing UTC."""
 
-        require_trusted_verifier_authority_state_store_v2(self)
+        require_trusted_verifier_authority_state_store_v3(self)
         with _TRUSTED_STORE_LOCK:
             seal = _require_store_locked(self)
             # The clock and state are sampled under the same lock.  This is the
@@ -1152,19 +1334,21 @@ class TrustedVerifierAuthorityStateStoreV2:
             head = _AUTHORITY_DOMAIN_HEADS[self._authority_id]
             previous = head.last_live_observation
             if previous is not None and observed < previous:
-                raise VerificationAuthorityStateV2Error(
+                raise VerificationAuthorityStateV3Error(
                     "live verifier authority clock regressed within this process"
                 )
             object.__setattr__(self, "_last_live_observation", observed)
             seal.last_live_observation = observed
             head.last_live_observation = observed
-            current = require_trusted_verifier_authority_state_v2(seal.current)
-            valid_from = _parse_timestamp(current.valid_from, "authority-state valid_from")
+            current = require_trusted_verifier_authority_state_v3(seal.current)
+            valid_from = _parse_timestamp(
+                current.valid_from, "authority-state valid_from"
+            )
             valid_until = _parse_timestamp(
                 current.valid_until, "authority-state valid_until"
             )
             if not valid_from <= observed < valid_until:
-                raise VerificationAuthorityStateV2Error(
+                raise VerificationAuthorityStateV3Error(
                     "current verifier authority state is outside its live lease"
                 )
             return current, canonical
@@ -1172,9 +1356,10 @@ class TrustedVerifierAuthorityStateStoreV2:
 
 @dataclass(slots=True)
 class _TrustedStoreSeal:
-    reference: weakref.ReferenceType[TrustedVerifierAuthorityStateStoreV2]
+    reference: weakref.ReferenceType[TrustedVerifierAuthorityStateStoreV3]
     authority_id: str
-    current: TrustedVerifierAuthorityStateV2
+    authentication_domain_digest: str
+    current: TrustedVerifierAuthorityStateV3
     current_identity: int
     current_snapshot_digest: str
     current_sequence: int
@@ -1183,6 +1368,7 @@ class _TrustedStoreSeal:
 
 @dataclass(slots=True)
 class _AuthorityDomainHead:
+    authentication_domain_digest: str
     current_snapshot_digest: str
     current_sequence: int
     last_live_observation: datetime | None
@@ -1194,23 +1380,30 @@ _AUTHORITY_DOMAIN_HEADS: dict[str, _AuthorityDomainHead] = {}
 
 
 def _require_store_locked(
-    value: TrustedVerifierAuthorityStateStoreV2,
+    value: TrustedVerifierAuthorityStateStoreV3,
 ) -> _TrustedStoreSeal:
     seal = _TRUSTED_STORES.get(id(value))
     if seal is None or seal.reference() is not value:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state store was not issued from verified state"
         )
     try:
-        current = require_trusted_verifier_authority_state_v2(value._current)
+        current = require_trusted_verifier_authority_state_v3(value._current)
+        current_authentication_domain_digest = (
+            _trusted_state_authentication_domain_digest(current)
+        )
         authority_id = value._authority_id
         last_observation = value._last_live_observation
     except (AttributeError, TypeError, ValueError) as exc:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "trusted authority-state store is structurally forged or mutated"
         ) from exc
     if (
         authority_id != seal.authority_id
+        or not hmac.compare_digest(
+            current_authentication_domain_digest,
+            seal.authentication_domain_digest,
+        )
         or current.authority_id != authority_id
         or current is not seal.current
         or id(current) != seal.current_identity
@@ -1219,28 +1412,32 @@ def _require_store_locked(
         or last_observation != seal.last_live_observation
         or (last_observation is not None and type(last_observation) is not datetime)
     ):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "trusted verifier authority-state store was mutated"
         )
     head = _AUTHORITY_DOMAIN_HEADS.get(authority_id)
     if (
         head is None
+        or not hmac.compare_digest(
+            seal.authentication_domain_digest,
+            head.authentication_domain_digest,
+        )
         or current.snapshot_digest != head.current_snapshot_digest
         or current.sequence != head.current_sequence
     ):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state store is stale relative to the process authority head"
         )
     return seal
 
 
-def require_trusted_verifier_authority_state_store_v2(
+def require_trusted_verifier_authority_state_store_v3(
     value: object,
-) -> TrustedVerifierAuthorityStateStoreV2:
+) -> TrustedVerifierAuthorityStateStoreV3:
     """Require one exact, unmodified process-issued authority-state store."""
 
-    if type(value) is not TrustedVerifierAuthorityStateStoreV2:
-        raise VerificationAuthorityStateV2Error(
+    if type(value) is not TrustedVerifierAuthorityStateStoreV3:
+        raise VerificationAuthorityStateV3Error(
             "trusted authority-state store has the wrong generation"
         )
     with _TRUSTED_STORE_LOCK:
@@ -1248,30 +1445,41 @@ def require_trusted_verifier_authority_state_store_v2(
     return value
 
 
-def create_trusted_verifier_authority_state_store_v2(
-    initial_state: TrustedVerifierAuthorityStateV2,
-) -> TrustedVerifierAuthorityStateStoreV2:
+def create_trusted_verifier_authority_state_store_v3(
+    initial_state: TrustedVerifierAuthorityStateV3,
+) -> TrustedVerifierAuthorityStateStoreV3:
     """Create a process store from already authenticated, process-sealed state."""
 
-    checked = require_trusted_verifier_authority_state_v2(initial_state)
+    checked = require_trusted_verifier_authority_state_v3(initial_state)
+    authentication_domain_digest = _trusted_state_authentication_domain_digest(
+        checked
+    )
     with _TRUSTED_STORE_LOCK:
         head = _AUTHORITY_DOMAIN_HEADS.get(checked.authority_id)
         if head is None:
             head = _AuthorityDomainHead(
+                authentication_domain_digest=authentication_domain_digest,
                 current_snapshot_digest=checked.snapshot_digest,
                 current_sequence=checked.sequence,
                 last_live_observation=None,
             )
             _AUTHORITY_DOMAIN_HEADS[checked.authority_id] = head
+        elif not hmac.compare_digest(
+            authentication_domain_digest,
+            head.authentication_domain_digest,
+        ):
+            raise VerificationAuthorityStateV3Error(
+                "initial authority state changes the process authentication domain"
+            )
         elif (
             checked.snapshot_digest != head.current_snapshot_digest
             or checked.sequence != head.current_sequence
         ):
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "initial authority state is stale or divergent from the process head"
             )
 
-        store = TrustedVerifierAuthorityStateStoreV2(
+        store = TrustedVerifierAuthorityStateStoreV3(
             _factory_token=_TRUSTED_STORE_FACTORY_TOKEN,
             initial_state=checked,
         )
@@ -1281,7 +1489,7 @@ def create_trusted_verifier_authority_state_store_v2(
         identity = id(store)
 
     def discard(
-        reference: weakref.ReferenceType[TrustedVerifierAuthorityStateStoreV2],
+        reference: weakref.ReferenceType[TrustedVerifierAuthorityStateStoreV3],
     ) -> None:
         with _TRUSTED_STORE_LOCK:
             current = _TRUSTED_STORES.get(identity)
@@ -1293,6 +1501,7 @@ def create_trusted_verifier_authority_state_store_v2(
         seal = _TrustedStoreSeal(
             reference=reference,
             authority_id=checked.authority_id,
+            authentication_domain_digest=authentication_domain_digest,
             current=checked,
             current_identity=id(checked),
             current_snapshot_digest=checked.snapshot_digest,
@@ -1301,7 +1510,7 @@ def create_trusted_verifier_authority_state_store_v2(
         )
         existing = _TRUSTED_STORES.get(identity)
         if existing is not None and existing.reference() is not None:
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "trusted authority-state store identity collision"
             )
         _TRUSTED_STORES[identity] = seal
@@ -1309,66 +1518,114 @@ def create_trusted_verifier_authority_state_store_v2(
 
 
 def _require_state_transition(
-    current: TrustedVerifierAuthorityStateV2 | VerifierAuthorityStateSnapshotV2,
-    next_state: TrustedVerifierAuthorityStateV2 | VerifierAuthorityStateSnapshotV2,
+    current: TrustedVerifierAuthorityStateV3 | VerifierAuthorityStateSnapshotV3,
+    next_state: TrustedVerifierAuthorityStateV3 | VerifierAuthorityStateSnapshotV3,
 ) -> None:
     if next_state.authority_id != current.authority_id:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state transition changes the external authority domain"
         )
     if next_state.sequence != current.sequence + 1:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state transition must advance exactly one sequence"
         )
     if next_state.previous_snapshot_digest != current.snapshot_digest:
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state transition does not name the exact predecessor"
         )
     if _parse_timestamp(next_state.issued_at, "next authority-state issued_at") < (
         _parse_timestamp(current.issued_at, "current authority-state issued_at")
     ):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state transition regresses its issuance time"
         )
     if _parse_timestamp(next_state.valid_from, "next authority-state valid_from") < (
         _parse_timestamp(current.valid_from, "current authority-state valid_from")
     ):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state transition regresses its lease start"
         )
-    cumulative = (
-        (
-            current.trusted_approval_digests,
-            next_state.trusted_approval_digests,
-            "trusted approvals",
-        ),
-        (
-            current.ever_enabled_activation_digests,
-            next_state.ever_enabled_activation_digests,
-            "historically enabled activations",
-        ),
-        (
-            current.trusted_revocation_digests,
-            next_state.trusted_revocation_digests,
-            "trusted revocations",
-        ),
+    if not set(current.trusted_revocation_digests).issubset(
+        next_state.trusted_revocation_digests
+    ):
+        raise VerificationAuthorityStateV3Error(
+            "authority-state transition removes cumulative trusted revocations"
+        )
+    expected_lifecycles = _derive_approval_lifecycles(
+        current,
+        next_state.enabled_approval_digests,
+        transition_at=next_state.valid_from,
     )
-    for old_values, new_values, label in cumulative:
-        if not set(old_values).issubset(new_values):
-            raise VerificationAuthorityStateV2Error(
-                f"authority-state transition removes cumulative {label}"
+    if next_state.approval_lifecycles != expected_lifecycles:
+        raise VerificationAuthorityStateV3Error(
+            "authority-state transition does not exactly derive terminal approval "
+            "lifecycles"
+        )
+
+
+def _derive_approval_lifecycles(
+    previous: TrustedVerifierAuthorityStateV3 | VerifierAuthorityStateSnapshotV3 | None,
+    enabled_approval_digests: tuple[str, ...],
+    *,
+    transition_at: str,
+) -> tuple[VerifierApprovalLifecycleV3, ...]:
+    """Derive cumulative lifecycle history from one desired current selection."""
+
+    enabled = _digest_tuple(
+        enabled_approval_digests,
+        "authored authority-state enabled_approval_digests",
+    )
+    _parse_timestamp(transition_at, "authority-state lifecycle transition time")
+    previous_by_digest = (
+        {}
+        if previous is None
+        else {item.approval_digest: item for item in previous.approval_lifecycles}
+    )
+    enabled_set = set(enabled)
+    for digest in enabled:
+        prior = previous_by_digest.get(digest)
+        if prior is not None and prior.disabled_at is not None:
+            raise VerificationAuthorityStateV3Error(
+                "a disabled approval is terminal and cannot be re-enabled; issue a "
+                "fresh approval"
             )
 
+    lifecycles: list[VerifierApprovalLifecycleV3] = []
+    for digest, prior in previous_by_digest.items():
+        if prior.disabled_at is not None or digest in enabled_set:
+            lifecycles.append(prior)
+            continue
+        try:
+            lifecycles.append(
+                VerifierApprovalLifecycleV3(
+                    approval_digest=digest,
+                    enabled_at=prior.enabled_at,
+                    disabled_at=transition_at,
+                )
+            )
+        except VerificationAuthorityStateV3Error as exc:
+            raise VerificationAuthorityStateV3Error(
+                "approval disablement must occur strictly after enablement"
+            ) from exc
 
-def author_verifier_authority_state_v2(
+    for digest in enabled:
+        if digest not in previous_by_digest:
+            lifecycles.append(
+                VerifierApprovalLifecycleV3(
+                    approval_digest=digest,
+                    enabled_at=transition_at,
+                )
+            )
+    return tuple(sorted(lifecycles, key=lambda item: item.approval_digest))
+
+
+def author_verifier_authority_state_v3(
     *,
     authentication_key: bytes,
     issued_at: str,
     valid_from: str,
     valid_until: str,
-    trusted_approval_digests: tuple[str, ...],
-    enabled_activation_digests: tuple[str, ...],
-    ever_enabled_activation_digests: tuple[str, ...],
+    enabled_approval_digests: tuple[str, ...],
     trusted_revocation_digests: tuple[str, ...],
     authority_id: str | None = None,
     previous_snapshot_bytes: bytes | None = None,
@@ -1382,34 +1639,36 @@ def author_verifier_authority_state_v2(
     derives its authority id, sequence, and predecessor digest from them; a
     caller cannot provide those derived fields.
 
-    The four digest tuples are the caller's explicit complete selection.  This
+    The enabled-approval and revocation tuples are the caller's explicit
+    complete selection.  Approval lifecycle history is derived from the exact
+    authenticated predecessor: additions begin at this snapshot's
+    ``valid_from`` and removals become terminal at that same boundary.  This
     function does not infer membership from records, verify the newly authored
-    bytes into a trusted state, construct a state store, or enable an
-    activation.  The returned tuple contains only ``(snapshot_bytes,
-    checkpoint_bytes)``; authentication key material is never retained in the
-    output.
+    bytes into a trusted state, or construct a state store.  The returned tuple
+    contains only ``(snapshot_bytes, checkpoint_bytes)``; authentication key
+    material is never retained in the output.
     """
 
     key = _authentication_key(authentication_key)
     predecessor_supplied = previous_snapshot_bytes is not None
     if predecessor_supplied != (previous_checkpoint_bytes is not None):
-        raise VerificationAuthorityStateV2Error(
+        raise VerificationAuthorityStateV3Error(
             "authority-state successor requires both predecessor snapshot and "
             "checkpoint bytes"
         )
 
-    previous: VerifierAuthorityStateSnapshotV2 | None = None
+    previous: VerifierAuthorityStateSnapshotV3 | None = None
     if predecessor_supplied:
         if authority_id is not None:
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "authority-state successor derives authority_id from its predecessor"
             )
         assert previous_snapshot_bytes is not None
         assert previous_checkpoint_bytes is not None
-        previous = parse_verifier_authority_state_snapshot_v2(
+        previous = parse_verifier_authority_state_snapshot_v3(
             previous_snapshot_bytes
         )
-        checkpoint = parse_verifier_authority_state_checkpoint_v2(
+        checkpoint = parse_verifier_authority_state_checkpoint_v3(
             previous_checkpoint_bytes,
             authentication_key=key,
         )
@@ -1418,7 +1677,7 @@ def author_verifier_authority_state_v2(
             or checkpoint.sequence != previous.sequence
             or checkpoint.snapshot_digest != previous.snapshot_digest
         ):
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "authority-state predecessor differs from its authenticated checkpoint"
             )
         selected_authority_id = previous.authority_id
@@ -1426,57 +1685,52 @@ def author_verifier_authority_state_v2(
         previous_digest = previous.snapshot_digest
     else:
         if authority_id is None:
-            raise VerificationAuthorityStateV2Error(
+            raise VerificationAuthorityStateV3Error(
                 "genesis authority state requires an explicit authority_id"
             )
         selected_authority_id = _authority_id(authority_id)
         sequence = 0
         previous_digest = None
 
-    approvals = _digest_tuple(
-        trusted_approval_digests,
-        "authored authority-state trusted_approval_digests",
-    )
     enabled = _digest_tuple(
-        enabled_activation_digests,
-        "authored authority-state enabled_activation_digests",
-    )
-    ever_enabled = _digest_tuple(
-        ever_enabled_activation_digests,
-        "authored authority-state ever_enabled_activation_digests",
+        enabled_approval_digests,
+        "authored authority-state enabled_approval_digests",
     )
     revocations = _digest_tuple(
         trusted_revocation_digests,
         "authored authority-state trusted_revocation_digests",
     )
+    lifecycles = _derive_approval_lifecycles(
+        previous,
+        enabled,
+        transition_at=valid_from,
+    )
     identity = {
         "schema_version": SCHEMA_VERSION,
-        "record_type": VERIFIER_AUTHORITY_STATE_V2_RECORD_TYPE,
-        "format_profile": VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE,
+        "record_type": VERIFIER_AUTHORITY_STATE_V3_RECORD_TYPE,
+        "format_profile": VERIFIER_AUTHORITY_STATE_V3_FORMAT_PROFILE,
         "authority_id": selected_authority_id,
         "sequence": sequence,
         "previous_snapshot_digest": previous_digest,
         "issued_at": issued_at,
         "valid_from": valid_from,
         "valid_until": valid_until,
-        "state_semantics": VERIFIER_AUTHORITY_STATE_V2_SEMANTICS,
+        "state_semantics": VERIFIER_AUTHORITY_STATE_V3_SEMANTICS,
         "complete": True,
-        "trusted_approval_digests": list(approvals),
-        "enabled_activation_digests": list(enabled),
-        "ever_enabled_activation_digests": list(ever_enabled),
+        "enabled_approval_digests": list(enabled),
+        "approval_lifecycles": [item.to_dict() for item in lifecycles],
         "trusted_revocation_digests": list(revocations),
-        "authority_effect": VERIFIER_AUTHORITY_STATE_V2_AUTHORITY_EFFECT,
+        "authority_effect": VERIFIER_AUTHORITY_STATE_V3_AUTHORITY_EFFECT,
     }
-    snapshot = VerifierAuthorityStateSnapshotV2(
+    snapshot = VerifierAuthorityStateSnapshotV3(
         authority_id=selected_authority_id,
         sequence=sequence,
         previous_snapshot_digest=previous_digest,
         issued_at=issued_at,
         valid_from=valid_from,
         valid_until=valid_until,
-        trusted_approval_digests=approvals,
-        enabled_activation_digests=enabled,
-        ever_enabled_activation_digests=ever_enabled,
+        enabled_approval_digests=enabled,
+        approval_lifecycles=lifecycles,
         trusted_revocation_digests=revocations,
         snapshot_digest=sha256_digest(canonical_json_bytes(identity)),
     )
@@ -1485,23 +1739,23 @@ def author_verifier_authority_state_v2(
         # parsed inert snapshot is sufficient and no Trusted* capability is
         # created as a side effect of authoring.
         _require_state_transition(previous, snapshot)
-    snapshot_bytes = serialize_verifier_authority_state_snapshot_v2(snapshot)
+    snapshot_bytes = serialize_verifier_authority_state_snapshot_v3(snapshot)
 
     checkpoint_identity = {
         "schema_version": SCHEMA_VERSION,
-        "record_type": VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_RECORD_TYPE,
-        "format_profile": VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE,
+        "record_type": VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_RECORD_TYPE,
+        "format_profile": VERIFIER_AUTHORITY_STATE_V3_FORMAT_PROFILE,
         "authority_id": selected_authority_id,
         "sequence": sequence,
         "snapshot_digest": snapshot.snapshot_digest,
         "authentication_algorithm": (
-            VERIFIER_AUTHORITY_STATE_V2_AUTHENTICATION_ALGORITHM
+            VERIFIER_AUTHORITY_STATE_V3_AUTHENTICATION_ALGORITHM
         ),
-        "rollback_requirement": VERIFIER_AUTHORITY_STATE_V2_ROLLBACK_REQUIREMENT,
+        "rollback_requirement": VERIFIER_AUTHORITY_STATE_V3_ROLLBACK_REQUIREMENT,
         "external_retention_required": True,
     }
     checkpoint_digest = sha256_digest(canonical_json_bytes(checkpoint_identity))
-    checkpoint = VerifierAuthorityStateCheckpointV2(
+    checkpoint = VerifierAuthorityStateCheckpointV3(
         _factory_token=_CHECKPOINT_FACTORY_TOKEN,
         authority_id=selected_authority_id,
         sequence=sequence,
@@ -1518,7 +1772,7 @@ def author_verifier_authority_state_v2(
             ),
         ),
     )
-    checkpoint_bytes = serialize_verifier_authority_state_checkpoint_v2(
+    checkpoint_bytes = serialize_verifier_authority_state_checkpoint_v3(
         checkpoint,
         authentication_key=key,
     )
@@ -1532,30 +1786,31 @@ def _utc_now() -> datetime:
 
 
 __all__ = [
-    "MAX_VERIFIER_AUTHORITY_STATE_V2_BYTES",
-    "MAX_VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_BYTES",
-    "MAX_VERIFIER_AUTHORITY_STATE_V2_DIGESTS_PER_SET",
-    "MAX_VERIFIER_AUTHORITY_STATE_V2_LEASE_SECONDS",
-    "MIN_VERIFIER_AUTHORITY_STATE_V2_KEY_BYTES",
-    "TrustedVerifierAuthorityStateStoreV2",
-    "TrustedVerifierAuthorityStateV2",
-    "VERIFIER_AUTHORITY_STATE_V2_AUTHENTICATION_ALGORITHM",
-    "VERIFIER_AUTHORITY_STATE_V2_AUTHORITY_EFFECT",
-    "VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_RECORD_TYPE",
-    "VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE",
-    "VERIFIER_AUTHORITY_STATE_V2_RECORD_TYPE",
-    "VERIFIER_AUTHORITY_STATE_V2_ROLLBACK_REQUIREMENT",
-    "VERIFIER_AUTHORITY_STATE_V2_SEMANTICS",
-    "VerificationAuthorityStateV2Error",
-    "VerifierAuthorityStateCheckpointV2",
-    "VerifierAuthorityStateSnapshotV2",
-    "author_verifier_authority_state_v2",
-    "create_trusted_verifier_authority_state_store_v2",
-    "parse_verifier_authority_state_checkpoint_v2",
-    "parse_verifier_authority_state_snapshot_v2",
-    "require_trusted_verifier_authority_state_store_v2",
-    "require_trusted_verifier_authority_state_v2",
-    "serialize_verifier_authority_state_checkpoint_v2",
-    "serialize_verifier_authority_state_snapshot_v2",
-    "verify_verifier_authority_state_v2",
+    "MAX_VERIFIER_AUTHORITY_STATE_V3_BYTES",
+    "MAX_VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_BYTES",
+    "MAX_VERIFIER_AUTHORITY_STATE_V3_DIGESTS_PER_SET",
+    "MAX_VERIFIER_AUTHORITY_STATE_V3_LEASE_SECONDS",
+    "MIN_VERIFIER_AUTHORITY_STATE_V3_KEY_BYTES",
+    "TrustedVerifierAuthorityStateStoreV3",
+    "TrustedVerifierAuthorityStateV3",
+    "VERIFIER_AUTHORITY_STATE_V3_AUTHENTICATION_ALGORITHM",
+    "VERIFIER_AUTHORITY_STATE_V3_AUTHORITY_EFFECT",
+    "VERIFIER_AUTHORITY_STATE_V3_CHECKPOINT_RECORD_TYPE",
+    "VERIFIER_AUTHORITY_STATE_V3_FORMAT_PROFILE",
+    "VERIFIER_AUTHORITY_STATE_V3_RECORD_TYPE",
+    "VERIFIER_AUTHORITY_STATE_V3_ROLLBACK_REQUIREMENT",
+    "VERIFIER_AUTHORITY_STATE_V3_SEMANTICS",
+    "VerificationAuthorityStateV3Error",
+    "VerifierApprovalLifecycleV3",
+    "VerifierAuthorityStateCheckpointV3",
+    "VerifierAuthorityStateSnapshotV3",
+    "author_verifier_authority_state_v3",
+    "create_trusted_verifier_authority_state_store_v3",
+    "parse_verifier_authority_state_checkpoint_v3",
+    "parse_verifier_authority_state_snapshot_v3",
+    "require_trusted_verifier_authority_state_store_v3",
+    "require_trusted_verifier_authority_state_v3",
+    "serialize_verifier_authority_state_checkpoint_v3",
+    "serialize_verifier_authority_state_snapshot_v3",
+    "verify_verifier_authority_state_v3",
 ]

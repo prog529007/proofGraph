@@ -4,8 +4,8 @@ This module is deliberately below the ProofGraph authority boundary.  It
 turns one digest-bound :class:`LinuxVerifierVMRunRequest` into the exact launch
 manifest consumed by the Swift runner and returns only the guest's raw,
 canonical response bytes.  It does not interpret those bytes as execution
-evidence and cannot create a receipt, qualification, approval, activation, or
-claim-status transition.
+evidence and cannot create a receipt, deployment review, approval,
+authority-state transition, or claim-status transition.
 """
 
 from __future__ import annotations

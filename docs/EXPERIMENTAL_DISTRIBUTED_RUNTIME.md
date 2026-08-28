@@ -43,7 +43,8 @@ the process that performs replay. Linux x86-64 remains the historical locked
 certification reference; native Darwin currently has only an authority-ineligible
 shadow executor. See
 [`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md). No host,
-image, VM, or remote management service is qualified by this branch.
+image, VM, or remote management service has a live V4 deployment review, V3
+approval, or authenticated state enablement because of this branch.
 
 ## Implemented local milestone
 
@@ -310,7 +311,8 @@ source bytes. The additive Linux V2 low-level executor implements that startup
 boundary and bounded parent handling and remains non-authorizing by itself. A
 separate production runtime, exact execution-evidence generations, authority
 resolver, and V2 closure path now exist; they remain inert without the live
-qualification, external approval, and explicit activation chain in
+qualification evidence, exact `ReviewedVerifierDeploymentV4`, owner-issued
+`VerifierApprovalV3`, and authenticated approval enablement/lifecycle chain in
 [`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md). Native Darwin has a
 real authority-ineligible Seatbelt shadow executor and
 differential-observation records, but it is not production-equivalent. The
@@ -331,11 +333,12 @@ gates. “Appliance” is not a ProofGraph role or authority term; use
    experimental milestone.
 3. **Process split.** Run coordinator and workers as separate local processes
    with no shared journal access. Test crashes and restarts at every boundary.
-4. **Verifier-environment qualification.** Keep Linux x86-64 V1 as the
-   historical locked reference; qualify Linux V2 deployments independently.
-   Run native Darwin only in shadow/differential mode. Qualify the reproducible
-   read-only Linux VM plus its Mac host/runner as the first production-Mac
-   deployment path; neither the VM nor the host becomes a new ProofGraph role.
+4. **Verifier-environment evidence and review.** Keep Linux x86-64 V1 as the
+   historical locked reference; review Linux V2 deployments independently
+   against retained qualification evidence. Run native Darwin only in
+   shadow/differential mode. Review the reproducible read-only Linux VM plus
+   its Mac host/runner as the first production-Mac deployment path; neither the
+   VM nor the host becomes a new ProofGraph role.
 5. **Private multi-host canary.** Replace the emulator with PostgreSQL,
    S3/MinIO, and authenticated pull HTTPS. Run disposable campaigns only.
 6. **Operational hardening.** Add quotas, observability, backup/restore,

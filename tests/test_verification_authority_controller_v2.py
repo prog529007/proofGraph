@@ -11,19 +11,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from proofgraph.canonical import sha256_digest
 from proofgraph.verification_authority_controller_v2 import (
     VerificationAuthorityControllerV2Error,
-    author_verifier_authority_state_genesis_v2,
-    author_verifier_authority_state_successor_v2,
-    issue_verifier_activation_v2,
-    issue_verifier_approval_v2,
-    issue_verifier_qualification_v2,
-    issue_verifier_revocation_v2,
+    author_verifier_authority_state_genesis_v3,
+    author_verifier_authority_state_successor_v3,
+    issue_verifier_approval_v3,
+    issue_verifier_revocation_v3,
 )
 from proofgraph.verification_authority_state_v2 import (
-    TrustedVerifierAuthorityStateV2,
-    VerificationAuthorityStateV2Error,
-    parse_verifier_authority_state_checkpoint_v2,
-    parse_verifier_authority_state_snapshot_v2,
-    verify_verifier_authority_state_v2,
+    TrustedVerifierAuthorityStateV3,
+    VerificationAuthorityStateV3Error,
+    parse_verifier_authority_state_checkpoint_v3,
+    parse_verifier_authority_state_snapshot_v3,
+    verify_verifier_authority_state_v3,
 )
 from proofgraph.verification_runtime_v2 import VerifierRunConfigurationV2
 from tests.verification_deployment_review_v2_fixtures import (
@@ -47,7 +45,7 @@ class VerificationAuthorityControllerV2Tests(unittest.TestCase):
             qualification_suite_digest=_digest("controller-qualification-suite"),
             evidence_digests=(_digest("controller-evidence"),),
             label=f"authority-controller:{self.id()}",
-            reviewed_by="deployment-reviewer",
+            reviewed_by="authority-owner",
             reviewed_at="2026-08-27T09:00:00Z",
         )
         self.run = VerifierRunConfigurationV2(
@@ -66,349 +64,218 @@ class VerificationAuthorityControllerV2Tests(unittest.TestCase):
             fresh_nonce_required=True,
         )
 
-    def _chain(self):
-        qualification = issue_verifier_qualification_v2(
+    def _approval(self):
+        return issue_verifier_approval_v3(
             self.review,
-            qualified_by="qualification-issuer",
-            qualified_at="2026-08-27T10:00:00Z",
-        )
-        approval = issue_verifier_approval_v2(
-            self.review,
-            qualification,
-            certification_scope_digest=_digest("controller-scope"),
-            approved_by="approval-certifier",
-            approved_at="2026-08-27T11:00:00Z",
-            valid_from="2026-08-27T11:00:00Z",
-            valid_until="2026-09-27T11:00:00Z",
-        )
-        activation = issue_verifier_activation_v2(
-            self.review,
-            qualification,
-            approval,
             self.run,
-            activated_by="deployment-activator",
-            activated_at="2026-08-27T12:00:00Z",
+            certification_scope_digest=_digest("controller-scope"),
+            approved_by=self.review.reviewed_by,
+            approved_at="2026-08-27T10:00:00Z",
+            valid_from="2026-08-27T10:00:00Z",
+            valid_until="2026-09-27T10:00:00Z",
         )
-        return qualification, approval, activation
 
-    def test_records_derive_the_complete_chain_without_enabling_it(self) -> None:
-        qualification, approval, activation = self._chain()
-        revocation = issue_verifier_revocation_v2(
+    def _revocation(self, approval):
+        return issue_verifier_revocation_v3(
             self.review,
-            qualification,
             approval,
-            activation=activation,
             reason="operator-requested emergency stop",
-            revoked_by="incident-controller",
+            revoked_by=self.review.reviewed_by,
             revoked_at="2026-08-27T13:00:00Z",
             effective_at="2026-08-27T13:00:00Z",
         )
 
-        self.assertEqual(
-            qualification.deployment_review_digest,
-            self.review.deployment_review_digest,
-        )
+    def test_owner_approval_binds_review_scope_and_run_without_extra_stages(self) -> None:
+        approval = self._approval()
+        revocation = self._revocation(approval)
+
         self.assertEqual(approval.profile_digest, self.review.profile_digest)
         self.assertEqual(
-            approval.qualification_digest,
-            qualification.qualification_digest,
+            approval.deployment_review_digest,
+            self.review.deployment_review_digest,
         )
-        self.assertEqual(
-            activation.deployment_configuration_digest,
-            qualification.deployment_configuration_digest,
-        )
-        self.assertEqual(
-            activation.environment_manifest_digest,
-            qualification.environment_manifest_digest,
-        )
-        self.assertEqual(activation.run_configuration_digest, self.run.digest)
+        self.assertEqual(approval.run_configuration_digest, self.run.digest)
+        self.assertEqual(approval.approved_by, self.review.reviewed_by)
         self.assertEqual(revocation.approval_digest, approval.approval_digest)
-        self.assertEqual(
-            revocation.activation_digest,
-            activation.activation_digest,
-        )
+        self.assertNotIn("qualification_digest", approval.to_dict())
+        self.assertNotIn("activation_digest", approval.to_dict())
+        self.assertNotIn("activation_digest", revocation.to_dict())
 
-    def test_every_decision_role_is_separate(self) -> None:
-        with self.assertRaises(VerificationAuthorityControllerV2Error):
-            issue_verifier_qualification_v2(
-                self.review,
-                qualified_by=self.review.reviewed_by,
-                qualified_at="2026-08-27T10:00:00Z",
-            )
-
-        qualification = issue_verifier_qualification_v2(
-            self.review,
-            qualified_by="qualification-issuer",
-            qualified_at="2026-08-27T10:00:00Z",
-        )
-        for duplicate in (self.review.reviewed_by, qualification.qualified_by):
-            with self.subTest(approver=duplicate):
-                with self.assertRaises(VerificationAuthorityControllerV2Error):
-                    issue_verifier_approval_v2(
-                        self.review,
-                        qualification,
-                        certification_scope_digest=_digest("controller-scope"),
-                        approved_by=duplicate,
-                        approved_at="2026-08-27T11:00:00Z",
-                        valid_from="2026-08-27T11:00:00Z",
-                        valid_until="2026-09-27T11:00:00Z",
-                    )
-
-        approval = issue_verifier_approval_v2(
-            self.review,
-            qualification,
-            certification_scope_digest=_digest("controller-scope"),
-            approved_by="approval-certifier",
-            approved_at="2026-08-27T11:00:00Z",
-            valid_from="2026-08-27T11:00:00Z",
-            valid_until="2026-09-27T11:00:00Z",
-        )
-        for duplicate in (
-            self.review.reviewed_by,
-            qualification.qualified_by,
-            approval.approved_by,
-        ):
-            with self.subTest(activator=duplicate):
-                with self.assertRaises(VerificationAuthorityControllerV2Error):
-                    issue_verifier_activation_v2(
-                        self.review,
-                        qualification,
-                        approval,
-                        self.run,
-                        activated_by=duplicate,
-                        activated_at="2026-08-27T12:00:00Z",
-                    )
-
-    def test_controller_rejects_misbound_dependencies_and_mutated_run(self) -> None:
-        qualification, approval, activation = self._chain()
-        misbound_qualification = replace(
-            qualification,
-            qualification_digest="",
-            environment_manifest_digest=_digest("substituted-environment"),
-        ).with_digest()
-        with self.assertRaises(VerificationAuthorityControllerV2Error):
-            issue_verifier_approval_v2(
-                self.review,
-                misbound_qualification,
-                certification_scope_digest=_digest("controller-scope"),
-                approved_by="another-approval-certifier",
-                approved_at="2026-08-27T11:00:00Z",
-                valid_from="2026-08-27T11:00:00Z",
-                valid_until="2026-09-27T11:00:00Z",
-            )
-
+    def test_controller_rejects_mutated_or_misbound_dependencies(self) -> None:
+        approval = self._approval()
         mutated_run = replace(self.run)
         object.__setattr__(mutated_run, "timeout_seconds", 0)
         with self.assertRaises(VerificationAuthorityControllerV2Error):
-            issue_verifier_activation_v2(
+            issue_verifier_approval_v3(
                 self.review,
-                qualification,
-                approval,
                 mutated_run,
-                activated_by="another-deployment-activator",
-                activated_at="2026-08-27T12:00:00Z",
+                certification_scope_digest=_digest("controller-scope"),
+                approved_by="authority-owner",
+                approved_at="2026-08-27T10:00:00Z",
+                valid_from="2026-08-27T10:00:00Z",
+                valid_until="2026-09-27T10:00:00Z",
             )
 
-        misbound_activation = replace(
-            activation,
-            activation_digest="",
-            approval_digest=_digest("another-approval"),
+        misbound = replace(
+            approval,
+            approval_digest="",
+            deployment_review_digest=_digest("another-deployment-review"),
         ).with_digest()
         with self.assertRaises(VerificationAuthorityControllerV2Error):
-            issue_verifier_revocation_v2(
-                self.review,
-                qualification,
-                approval,
-                activation=misbound_activation,
-                reason="must not cross authority chains",
-                revoked_by="incident-controller",
-                revoked_at="2026-08-27T13:00:00Z",
-                effective_at="2026-08-27T13:00:00Z",
-            )
+            self._revocation(misbound)
 
-    def test_controller_enforces_decision_chronology(self) -> None:
+    def test_controller_enforces_review_approval_revocation_chronology(self) -> None:
         with self.assertRaises(VerificationAuthorityControllerV2Error):
-            issue_verifier_qualification_v2(
+            issue_verifier_approval_v3(
                 self.review,
-                qualified_by="qualification-issuer",
-                qualified_at="2026-08-27T08:59:59Z",
-            )
-        qualification, approval, _activation = self._chain()
-        with self.assertRaises(VerificationAuthorityControllerV2Error):
-            issue_verifier_activation_v2(
-                self.review,
-                qualification,
-                approval,
                 self.run,
-                activated_by="late-deployment-activator",
-                activated_at=approval.valid_until,
+                certification_scope_digest=_digest("controller-scope"),
+                approved_by="authority-owner",
+                approved_at="2026-08-27T08:00:00Z",
+                valid_from="2026-08-27T08:00:00Z",
+                valid_until="2026-09-27T08:00:00Z",
             )
 
-    def test_approval_wide_revocation_has_no_activation_digest(self) -> None:
-        qualification, approval, _activation = self._chain()
-        revocation = issue_verifier_revocation_v2(
-            self.review,
-            qualification,
-            approval,
-            activation=None,
-            reason="approval withdrawn",
-            revoked_by="incident-controller",
-            revoked_at="2026-08-27T13:00:00Z",
-            effective_at="2026-08-27T13:00:00Z",
-        )
-        self.assertIsNone(revocation.activation_digest)
+        approval = self._approval()
+        with self.assertRaises(VerificationAuthorityControllerV2Error):
+            issue_verifier_revocation_v3(
+                self.review,
+                approval,
+                reason="cannot predate approval",
+                revoked_by="authority-owner",
+                revoked_at="2026-08-27T09:59:59Z",
+                effective_at="2026-08-27T09:59:59Z",
+            )
 
-    def test_genesis_and_successor_are_inert_canonical_bytes(self) -> None:
-        _qualification, approval, activation = self._chain()
+    def test_genesis_and_successor_record_approval_lifecycle(self) -> None:
+        approval = self._approval()
         key = b"proofgraph-controller-test-key:" + b"k" * 40
         authority_id = _digest("controller-authority").removeprefix("sha256:")
         snapshot_bytes, checkpoint_bytes = (
-            author_verifier_authority_state_genesis_v2(
+            author_verifier_authority_state_genesis_v3(
                 authentication_key=key,
                 authority_id=authority_id,
                 issued_at="2026-08-27T12:00:00Z",
                 valid_from="2026-08-27T12:00:00Z",
                 valid_until="2026-08-27T18:00:00Z",
-                trusted_approval_digests=(approval.approval_digest,),
-                enabled_activation_digests=(activation.activation_digest,),
-                ever_enabled_activation_digests=(activation.activation_digest,),
+                enabled_approval_digests=(approval.approval_digest,),
                 trusted_revocation_digests=(),
             )
         )
         self.assertNotIn(key, snapshot_bytes)
         self.assertNotIn(key, checkpoint_bytes)
-        snapshot = parse_verifier_authority_state_snapshot_v2(snapshot_bytes)
-        self.assertNotIsInstance(snapshot, TrustedVerifierAuthorityStateV2)
-        checkpoint = parse_verifier_authority_state_checkpoint_v2(
+        snapshot = parse_verifier_authority_state_snapshot_v3(snapshot_bytes)
+        self.assertNotIsInstance(snapshot, TrustedVerifierAuthorityStateV3)
+        checkpoint = parse_verifier_authority_state_checkpoint_v3(
             checkpoint_bytes,
             authentication_key=key,
         )
-        trusted = verify_verifier_authority_state_v2(
+        trusted = verify_verifier_authority_state_v3(
             snapshot_bytes,
             authentication_key=key,
             trusted_checkpoint=checkpoint,
         )
         self.assertEqual(trusted.sequence, 0)
+        self.assertEqual(trusted.enabled_approval_digests, (approval.approval_digest,))
 
-        revocation = issue_verifier_revocation_v2(
-            self.review,
-            _qualification,
-            approval,
-            activation=activation,
-            reason="deactivate after incident",
-            revoked_by="incident-controller",
-            revoked_at="2026-08-27T13:00:00Z",
-            effective_at="2026-08-27T13:00:00Z",
-        )
+        revocation = self._revocation(approval)
         next_snapshot_bytes, next_checkpoint_bytes = (
-            author_verifier_authority_state_successor_v2(
+            author_verifier_authority_state_successor_v3(
                 authentication_key=key,
                 previous_snapshot_bytes=snapshot_bytes,
                 previous_checkpoint_bytes=checkpoint_bytes,
                 issued_at="2026-08-27T13:00:00Z",
                 valid_from="2026-08-27T13:00:00Z",
                 valid_until="2026-08-27T19:00:00Z",
-                trusted_approval_digests=(approval.approval_digest,),
-                enabled_activation_digests=(),
-                ever_enabled_activation_digests=(activation.activation_digest,),
+                enabled_approval_digests=(),
                 trusted_revocation_digests=(revocation.revocation_digest,),
             )
         )
-        successor = parse_verifier_authority_state_snapshot_v2(
-            next_snapshot_bytes
-        )
+        successor = parse_verifier_authority_state_snapshot_v3(next_snapshot_bytes)
         self.assertEqual(successor.sequence, 1)
         self.assertEqual(successor.previous_snapshot_digest, snapshot.snapshot_digest)
-        self.assertEqual(successor.enabled_activation_digests, ())
+        self.assertEqual(successor.enabled_approval_digests, ())
+        self.assertEqual(len(successor.approval_lifecycles), 1)
+        lifecycle = successor.approval_lifecycles[0]
+        self.assertEqual(lifecycle.approval_digest, approval.approval_digest)
+        self.assertEqual(lifecycle.enabled_at, "2026-08-27T12:00:00Z")
+        self.assertEqual(lifecycle.disabled_at, "2026-08-27T13:00:00Z")
         self.assertEqual(
             successor.trusted_revocation_digests,
             (revocation.revocation_digest,),
         )
-        parse_verifier_authority_state_checkpoint_v2(
+        parse_verifier_authority_state_checkpoint_v3(
             next_checkpoint_bytes,
             authentication_key=key,
         )
 
-    def test_successor_rejects_removed_cumulative_membership(self) -> None:
-        qualification, approval, activation = self._chain()
-        revocation = issue_verifier_revocation_v2(
-            self.review,
-            qualification,
-            approval,
-            activation=activation,
-            reason="retained revocation",
-            revoked_by="incident-controller",
-            revoked_at="2026-08-27T13:00:00Z",
-            effective_at="2026-08-27T13:00:00Z",
-        )
+    def test_successor_rejects_reenable_and_removed_revocation(self) -> None:
+        approval = self._approval()
+        revocation = self._revocation(approval)
         key = b"proofgraph-controller-cumulative-key:" + b"z" * 40
-        first = author_verifier_authority_state_genesis_v2(
+        first = author_verifier_authority_state_genesis_v3(
             authentication_key=key,
             authority_id=_digest("cumulative-authority").removeprefix("sha256:"),
+            issued_at="2026-08-27T12:00:00Z",
+            valid_from="2026-08-27T12:00:00Z",
+            valid_until="2026-08-27T18:00:00Z",
+            enabled_approval_digests=(approval.approval_digest,),
+            trusted_revocation_digests=(),
+        )
+        second = author_verifier_authority_state_successor_v3(
+            authentication_key=key,
+            previous_snapshot_bytes=first[0],
+            previous_checkpoint_bytes=first[1],
             issued_at="2026-08-27T13:00:00Z",
             valid_from="2026-08-27T13:00:00Z",
             valid_until="2026-08-27T19:00:00Z",
-            trusted_approval_digests=(approval.approval_digest,),
-            enabled_activation_digests=(activation.activation_digest,),
-            ever_enabled_activation_digests=(activation.activation_digest,),
+            enabled_approval_digests=(),
             trusted_revocation_digests=(revocation.revocation_digest,),
         )
-        cases = (
-            ((), (activation.activation_digest,), (revocation.revocation_digest,)),
-            ((approval.approval_digest,), (), (revocation.revocation_digest,)),
-            ((approval.approval_digest,), (activation.activation_digest,), ()),
-        )
-        for approvals, ever_enabled, revocations in cases:
-            with self.subTest(
-                approvals=approvals,
-                ever_enabled=ever_enabled,
-                revocations=revocations,
-            ):
-                with self.assertRaises(VerificationAuthorityStateV2Error):
-                    author_verifier_authority_state_successor_v2(
+        for enabled, revocations in (
+            ((approval.approval_digest,), (revocation.revocation_digest,)),
+            ((), ()),
+        ):
+            with self.subTest(enabled=enabled, revocations=revocations):
+                with self.assertRaises(VerificationAuthorityStateV3Error):
+                    author_verifier_authority_state_successor_v3(
                         authentication_key=key,
-                        previous_snapshot_bytes=first[0],
-                        previous_checkpoint_bytes=first[1],
+                        previous_snapshot_bytes=second[0],
+                        previous_checkpoint_bytes=second[1],
                         issued_at="2026-08-27T14:00:00Z",
                         valid_from="2026-08-27T14:00:00Z",
                         valid_until="2026-08-27T20:00:00Z",
-                        trusted_approval_digests=approvals,
-                        enabled_activation_digests=(),
-                        ever_enabled_activation_digests=ever_enabled,
+                        enabled_approval_digests=enabled,
                         trusted_revocation_digests=revocations,
                     )
 
     def test_successor_requires_exact_authenticated_predecessor(self) -> None:
         key = b"proofgraph-controller-predecessor-key:" + b"p" * 40
-        empty = {
+        common = {
             "authentication_key": key,
             "issued_at": "2026-08-27T12:00:00Z",
             "valid_from": "2026-08-27T12:00:00Z",
             "valid_until": "2026-08-27T18:00:00Z",
-            "trusted_approval_digests": (),
-            "enabled_activation_digests": (),
-            "ever_enabled_activation_digests": (),
+            "enabled_approval_digests": (),
             "trusted_revocation_digests": (),
         }
-        left = author_verifier_authority_state_genesis_v2(
+        left = author_verifier_authority_state_genesis_v3(
             authority_id=_digest("left-authority").removeprefix("sha256:"),
-            **empty,
+            **common,
         )
-        right = author_verifier_authority_state_genesis_v2(
+        right = author_verifier_authority_state_genesis_v3(
             authority_id=_digest("right-authority").removeprefix("sha256:"),
-            **empty,
+            **common,
         )
-        with self.assertRaises(VerificationAuthorityStateV2Error):
-            author_verifier_authority_state_successor_v2(
+        with self.assertRaises(VerificationAuthorityStateV3Error):
+            author_verifier_authority_state_successor_v3(
                 authentication_key=key,
                 previous_snapshot_bytes=left[0],
                 previous_checkpoint_bytes=right[1],
                 issued_at="2026-08-27T13:00:00Z",
                 valid_from="2026-08-27T13:00:00Z",
                 valid_until="2026-08-27T19:00:00Z",
-                trusted_approval_digests=(),
-                enabled_activation_digests=(),
-                ever_enabled_activation_digests=(),
+                enabled_approval_digests=(),
                 trusted_revocation_digests=(),
             )
 

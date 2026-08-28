@@ -4,8 +4,8 @@ Status: authority-inert evidence tooling on `dev/framework-performance`.
 The qualification producer does not issue or complete a deployment review.
 The separate reviewer command can persist an authority-inert
 `ReviewedVerifierDeploymentV4`; neither command issues a verifier
-qualification, approves or activates a verifier, alters a trust allowlist,
-changes a claim, or writes the research journal.
+approval, enables authenticated authority state, changes a claim, or writes
+the research journal.
 
 ## What this operator binds
 
@@ -201,9 +201,18 @@ identities. It also requires `MacRunnerSigningEvidenceV2`, which binds the
 exact candidate runner executable digest to distinct external code-signature
 assessment and exact entitlement-manifest evidence digests. Native reviews
 reject both Mac-only fields. Because the manifest is nested
-inside the reviewed deployment, later qualification, approval, and activation
-records cannot retain the deployment-review digest while discarding the
-manifest-last package binding.
+inside the reviewed deployment, a later `VerifierApprovalV3` cannot retain the
+deployment-review digest while discarding the manifest-last package binding.
+
+That owner-issued approval is the next authority record: it binds this exact
+review, one certification scope, validity window, and run configuration.
+Authenticated V3 state may then enable it with the half-open lifecycle
+`[enabled_at, disabled_at)`. Closing the lifecycle is terminal for that
+approval digest, so later authorization requires a fresh approval. A trusted
+`VerifierRevocationV3` applies approval-wide according to its effective time.
+The review and approval remain authority-inert until state selects the
+approval, and the framework does not mandate different reviewer and owner
+identities.
 
 This creates the experimental `/4` reviewed-deployment identity while the Mac
 runtime-closure identity remains `/3`. The private Mac reviewer-input wire
@@ -212,7 +221,7 @@ containment evidence and five categorized operational-evidence identities is an
 incompatible schema change. Earlier reviewed
 deployments and reviewer inputs intentionally fail current parsing and must be
 regenerated from retained source evidence. No such deployment was approved or
-activated, so the rotation neither reinterprets nor relocks an
+enabled, so the rotation neither reinterprets nor relocks an
 authority-bearing historical record.
 
 The outer Mac candidate record remains
@@ -220,7 +229,7 @@ The outer Mac candidate record remains
 pre-production line now requires nested host-configuration `/2`. Earlier `/2`
 candidates containing host-configuration `/1` intentionally fail current
 parsing and must be regenerated; they were authority-inert, no production
-qualification/approval/activation exists for them, and their implementation
+approval or authority-state enablement exists for them, and their implementation
 source identities changed with this containment work in any event. A public or
 authority-bearing candidate generation must not make another incompatible
 cutover under the same outer record type.
@@ -305,8 +314,7 @@ operation; requires input, publication, and output paths to be pairwise
 disjoint; rechecks the input bytes after review; and exclusively publishes one
 mode-`0400` `ReviewedVerifierDeploymentV4` through the mode-gated writer.
 Its standard output is only a bounded authority-inert digest/status summary.
-It still does not issue a qualification, approval, activation, or authority
-state.
+It still does not issue an approval or change authority state.
 
 ## External reviewer facts not produced here
 
@@ -317,15 +325,15 @@ The exact candidate and publication do not establish these external facts:
   (including the Virtualization.framework entitlement); the typed signing
   record binds the digests of that external evidence but does not produce it;
 - the Darwin runtime and dynamic-library closure, Apple OS build provenance,
-  and the exact qualified Mac host identity;
+  and the exact Mac host identity covered by retained qualification evidence;
 - independent build provenance or reproducible-build evidence for the final
   guest kernel, initramfs, root filesystem, and runner binary;
 - independent boot replay evidence beyond the producer's retained live run;
 - the independently retained bytes named by the five mandatory host,
   operator-installation, storage/custody, lifecycle/recovery, and monitoring
   evidence digests, plus trustworthy clock and reviewer authentication;
-- the external reviewer conclusion, qualification issuance, approval,
-  activation, and rollback-independent authority state.
+- the external reviewer conclusion, owner approval, and rollback-independent
+  authority state.
 
 Those inputs belong to the existing external Mac deployment-review boundary.
 Do not derive them from producer assertions or fabricate them in CI.

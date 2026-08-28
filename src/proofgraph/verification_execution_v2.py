@@ -2,7 +2,7 @@
 
 This module is additive.  It consumes only identity-sealed raw executions from
 ``ProductionVerifierRuntimeV2`` and issues the existing semantic
-``ValidationRecord`` / ``AuditRecord`` together with distinct generation-two
+``ValidationRecord`` / ``AuditRecord`` together with distinct generation-three
 execution records.  A digest-valid semantic record is never sufficient: the
 V2 snapshots retain and deeply recheck the raw bytes that produced it.
 
@@ -64,13 +64,13 @@ from .verification_runtime_v2 import (
 )
 
 
-VERIFICATION_EXECUTION_GENERATION_V2 = "proofgraph.verification-execution/2"
-VALIDATOR_EXECUTION_RECORD_V2 = "proofgraph.validator-execution/2"
-AUDIT_EXECUTION_RECORD_V2 = "proofgraph.audit-execution/2"
-VALIDATOR_RESULT_RECORD_V2 = "proofgraph.validator-result/2"
-AUDIT_RESULT_RECORD_V2 = "proofgraph.audit-result/2"
+VERIFICATION_EXECUTION_GENERATION_V2 = "proofgraph.verification-execution/3"
+VALIDATOR_EXECUTION_RECORD_V2 = "proofgraph.validator-execution/3"
+AUDIT_EXECUTION_RECORD_V2 = "proofgraph.audit-execution/3"
+VALIDATOR_RESULT_RECORD_V2 = "proofgraph.validator-result/3"
+AUDIT_RESULT_RECORD_V2 = "proofgraph.audit-result/3"
 VERIFICATION_EXECUTION_V2_ISSUER_PROFILE = (
-    "proofgraph.verification-execution-issuer/2"
+    "proofgraph.verification-execution-issuer/3"
 )
 
 _ISSUER_SOURCE_NAMES = (
@@ -80,6 +80,8 @@ _ISSUER_SOURCE_NAMES = (
     "models.py",
     "policy.py",
     "verification_authority.py",
+    "verification_authority_state_v2.py",
+    "verification_deployment_review_v2.py",
     "verification_execution_v2.py",
     "verification_runtime_v2.py",
 )
@@ -389,9 +391,8 @@ class VerifierRunBindingV2(StrictModel):
     raw_execution_digest: str
     nonce: str
     profile_digest: str
-    qualification_digest: str
+    deployment_review_digest: str
     approval_digest: str
-    activation_digest: str
     certification_scope_digest: str
     authority_timestamp: str
     subject_digest: str
@@ -443,9 +444,8 @@ class VerifierRunBindingV2(StrictModel):
         for field in (
             "raw_execution_digest",
             "profile_digest",
-            "qualification_digest",
+            "deployment_review_digest",
             "approval_digest",
-            "activation_digest",
             "certification_scope_digest",
             "subject_digest",
             "command_digest",
@@ -835,9 +835,8 @@ def _run_binding(
         raw_execution_digest=checked.snapshot_digest,
         nonce=checked.nonce,
         profile_digest=checked.profile_digest,
-        qualification_digest=checked.qualification_digest,
+        deployment_review_digest=checked.deployment_review_digest,
         approval_digest=checked.approval_digest,
-        activation_digest=checked.activation_digest,
         certification_scope_digest=checked.certification_scope_digest,
         authority_timestamp=checked.authority_timestamp,
         subject_digest=checked.subject_digest,
@@ -954,23 +953,28 @@ def _require_raw_authority_context(
         )
     expected = {
         "profile_digest": resolved.profile.profile_digest,
-        "qualification_digest": resolved.qualification.qualification_digest,
+        "deployment_review_digest": (
+            resolved.deployment_review.deployment_review_digest
+        ),
         "approval_digest": resolved.approval.approval_digest,
-        "activation_digest": resolved.activation.activation_digest,
-        "certification_scope_digest": resolved.activation.certification_scope_digest,
+        "certification_scope_digest": resolved.approval.certification_scope_digest,
         "authority_timestamp": resolved.authority_timestamp,
-        "deployment_configuration_digest": resolved.activation.deployment_configuration_digest,
-        "environment_manifest_digest": resolved.activation.environment_manifest_digest,
-        "run_configuration_digest": resolved.activation.run_configuration_digest,
+        "deployment_configuration_digest": (
+            resolved.deployment_review.deployment_configuration_digest
+        ),
+        "environment_manifest_digest": (
+            resolved.deployment_review.environment_manifest_digest
+        ),
+        "run_configuration_digest": resolved.approval.run_configuration_digest,
         "toolchain_manifest_digest": resolved.profile.toolchain_manifest_digest,
         "checker_identity_digests": resolved.profile.checker_identity_digests,
         "required_capabilities": resolved.profile.required_capabilities,
-        "verified_capabilities": resolved.qualification.verified_capabilities,
+        "verified_capabilities": resolved.deployment_review.verified_capabilities,
         "executor_interface_digest": resolved.profile.executor_interface_digest,
         "executor_implementation_digest": resolved.profile.executor_implementation_digest,
         "runtime_implementation_digest": resolved.profile.runner_implementation_digest,
         "capability_report_digest": (
-            resolved.qualification.capability_report_digest
+            resolved.deployment_review.capability_report_digest
         ),
         "isolation_backend": resolved.profile.isolation_backend,
     }
@@ -1343,7 +1347,7 @@ def review_validator_result_bytes_v2(
         raise VerificationExecutionV2Error("validator result protocol is unsupported")
     if set(decoded) != expected_keys:
         raise VerificationExecutionV2Error(
-            "validator semantic result has an inexact generation-two schema"
+            "validator semantic result has an inexact generation-three schema"
         )
     expected = {
         "schema_version": SCHEMA_VERSION,
@@ -1443,7 +1447,7 @@ def _audit_semantics(
     }
     if set(decoded) != expected_keys:
         raise VerificationExecutionV2Error(
-            "audit semantic result has an inexact generation-two schema"
+            "audit semantic result has an inexact generation-three schema"
         )
     expected = {
         "schema_version": SCHEMA_VERSION,
@@ -1626,8 +1630,7 @@ def _derive_validation_issuance(
             )
         for field in (
             "profile_digest",
-            "qualification_digest",
-            "approval_digest",
+            "deployment_review_digest",
             "certification_scope_digest",
         ):
             if getattr(raw, field) != getattr(first, field):
@@ -2055,7 +2058,7 @@ def _validation_issuance_content_digest(
         canonical_json_bytes(
             {
                 "schema_version": SCHEMA_VERSION,
-                "profile": "proofgraph.validation-execution-issuance-seal/2",
+                "profile": "proofgraph.validation-execution-issuance-seal/3",
                 "validation_record": issuance.validation_record.to_dict(),
                 "execution_records": [
                     item.to_dict() for item in issuance.execution_records
@@ -2066,8 +2069,8 @@ def _validation_issuance_content_digest(
                 "active_profile_digests": [
                     item.profile.profile_digest for item in issuance.active_verifiers
                 ],
-                "active_activation_digests": [
-                    item.activation.activation_digest
+                "active_approval_digests": [
+                    item.approval.approval_digest
                     for item in issuance.active_verifiers
                 ],
                 "result_sources": [
@@ -2102,13 +2105,13 @@ def _audit_issuance_content_digest(issuance: AuditExecutionIssuanceV2) -> str:
         canonical_json_bytes(
             {
                 "schema_version": SCHEMA_VERSION,
-                "profile": "proofgraph.audit-execution-issuance-seal/2",
+                "profile": "proofgraph.audit-execution-issuance-seal/3",
                 "audit_record": issuance.audit_record.to_dict(),
                 "execution_record": issuance.execution_record.to_dict(),
                 "raw_execution_digest": issuance.raw_execution.snapshot_digest,
                 "active_profile_digest": issuance.active_verifier.profile.profile_digest,
-                "active_activation_digest": (
-                    issuance.active_verifier.activation.activation_digest
+                "active_approval_digest": (
+                    issuance.active_verifier.approval.approval_digest
                 ),
                 "result_source": issuance.result_source.to_dict(),
                 "semantic_result_digest": sha256_digest(
@@ -2377,9 +2380,9 @@ def issue_validation_execution_v2(
 ) -> ValidationExecutionIssuanceV2:
     """Issue a ValidationRecord and ordered V2 receipts from fresh raw runs.
 
-    Different stages may use different activations, because an activation binds
+    Different stages may use different approvals because each approval binds
     one exact run configuration.  They must nevertheless share the exact
-    profile, qualification, approval, scope, subject, policy, and registry.
+    profile, reviewed deployment, scope, subject, policy, and registry.
     """
 
     (
@@ -2597,7 +2600,7 @@ class ValidationExecutionSnapshotV2:
         registry: ValidatorRegistry,
         expected_execution_digests: tuple[str, ...],
         profile_digest: str,
-        activation_digests: tuple[str, ...],
+        approval_digests: tuple[str, ...],
         run_configuration_digests: tuple[str, ...],
     ) -> tuple[ValidatorExecutionRecordV2, ...]:
         """Resolve one exact affirmative chain; this does not close a claim."""
@@ -2609,8 +2612,8 @@ class ValidationExecutionSnapshotV2:
         expected_receipts = _require_digest_tuple(
             expected_execution_digests, field="expected_execution_digests"
         )
-        expected_activations = _require_digest_tuple(
-            activation_digests, field="activation_digests"
+        expected_approvals = _require_digest_tuple(
+            approval_digests, field="approval_digests"
         )
         expected_configs = _require_digest_tuple(
             run_configuration_digests, field="run_configuration_digests"
@@ -2652,7 +2655,7 @@ class ValidationExecutionSnapshotV2:
             )
         actual_receipts = tuple(item.execution_digest for item in receipts)
         actual_profiles = tuple(item.run.profile_digest for item in receipts)
-        actual_activations = tuple(item.run.activation_digest for item in receipts)
+        actual_approvals = tuple(item.run.approval_digest for item in receipts)
         actual_configs = tuple(item.run.run_configuration_digest for item in receipts)
         if actual_receipts != expected_receipts:
             raise VerificationExecutionV2Error(
@@ -2662,9 +2665,9 @@ class ValidationExecutionSnapshotV2:
             raise VerificationExecutionV2Error(
                 "validation chain differs from the expected verifier profile"
             )
-        if actual_activations != expected_activations:
+        if actual_approvals != expected_approvals:
             raise VerificationExecutionV2Error(
-                "validation chain differs from the expected activation sequence"
+                "validation chain differs from the expected approval sequence"
             )
         if actual_configs != expected_configs:
             raise VerificationExecutionV2Error(
@@ -2672,7 +2675,7 @@ class ValidationExecutionSnapshotV2:
             )
         if not (
             len(receipts)
-            == len(expected_activations)
+            == len(expected_approvals)
             == len(expected_configs)
         ):
             raise VerificationExecutionV2Error(
@@ -2763,7 +2766,7 @@ class AuditExecutionSnapshotV2:
         registry: ValidatorRegistry,
         expected_execution_digest: str,
         profile_digest: str,
-        activation_digest: str,
+        approval_digest: str,
         run_configuration_digest: str,
     ) -> AuditExecutionRecordV2:
         """Resolve one exact passing audit; this does not close a claim."""
@@ -2777,8 +2780,8 @@ class AuditExecutionSnapshotV2:
             expected_execution_digest, field="expected_execution_digest"
         )
         expected_profile = _require_digest(profile_digest, field="profile_digest")
-        expected_activation = _require_digest(
-            activation_digest, field="activation_digest"
+        expected_approval = _require_digest(
+            approval_digest, field="approval_digest"
         )
         expected_config = _require_digest(
             run_configuration_digest, field="run_configuration_digest"
@@ -2817,13 +2820,13 @@ class AuditExecutionSnapshotV2:
         expected = (
             expected_execution,
             expected_profile,
-            expected_activation,
+            expected_approval,
             expected_config,
         )
         actual = (
             receipt.execution_digest,
             receipt.run.profile_digest,
-            receipt.run.activation_digest,
+            receipt.run.approval_digest,
             receipt.run.run_configuration_digest,
         )
         if actual != expected:

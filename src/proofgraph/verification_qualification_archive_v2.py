@@ -9,8 +9,8 @@ the imported object in either harness's same-process issuance registry.
 The format is intentionally narrow.  It accepts only the byte representation
 emitted here: regular files, fixed metadata, canonical ordering, one canonical
 manifest, canonical JSON records, and an exact content-addressed blob set.  It
-does not extract paths or create qualification, approval, activation, or claim
-authority.
+does not extract paths or create a deployment review, approval, authority-state
+transition, or claim authority.
 """
 
 from __future__ import annotations
@@ -830,7 +830,8 @@ def import_qualification_bundle_archive_v2(
 
     The returned object is independently reviewable but is intentionally not a
     same-process harness-issued object.  An external reviewer must still create
-    any qualification, and approval/activation remain separate operations.
+    a reviewed deployment; owner approval and authority-state enablement remain
+    separate operations.
     """
 
     if expected_kind is not None and expected_kind not in _BUNDLE_KINDS:
@@ -1086,7 +1087,7 @@ def write_qualification_bundle_archive_v2(
     Mode ``0400`` is the commit gate.  A failure never retracts the reserved
     final pathname: pre-commit mode-``0600`` residue is intentionally invalid
     to readers, while a post-commit failure is reported as ambiguous.  This is
-    persistence only and cannot create qualification or other authority.
+    persistence only and cannot create a deployment review or other authority.
     """
 
     if type(archive) is not QualificationBundleArchiveV2:

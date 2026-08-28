@@ -144,7 +144,8 @@ Still required before production use:
 4. rebuild and verify the final initramfs and all launch artifacts;
 5. boot the final image on each supported native Mac architecture; and
 6. collect independent baseline qualification, exact host/toolchain observation,
-   ordinary failure/cleanup evidence, external approval, and activation.
+   and ordinary failure/cleanup evidence; persist the exact deployment review;
+   then issue one owner approval and enable it through authenticated V3 state.
 
 Measured boot, immutable physical-host attestation, kernel-atomic aggregate
 quotas, and exhaustive update/sleep/rollback/recovery exercises are optional
@@ -163,9 +164,10 @@ Linux containers as static native ELF64 for aarch64 and x86_64 with no
 `PT_INTERP` segment.
 
 Those checks are not a Zig build, PID-1 execution test, VM boot, mount-policy
-observation, capability observation, image qualification, approval, or
-activation. A production guest kernel must still provide built-in virtio
-block, virtio-console/HVC for the fixed `console=hvc0` contract, devtmpfs,
+observation, capability observation, image qualification, deployment review,
+owner approval, or authenticated state enablement. A production guest kernel
+must still provide built-in virtio block, virtio-console/HVC for the fixed
+`console=hvc0` contract, devtmpfs,
 SquashFS, ext4, proc/sysfs, virtio-socket, Linux capabilities, `close_range`,
 and power-off support. The exhaustive zero-byte scan is
 deliberately fail-closed and its boot cost grows linearly with scratch size;

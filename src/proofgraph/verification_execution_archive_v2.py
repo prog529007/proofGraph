@@ -1,4 +1,4 @@
-"""Durable, journal-gated reopen of production V2/V3 execution evidence.
+"""Durable, journal-gated reopen of production V3/V4 execution evidence.
 
 The live verifier runtimes deliberately use process-local identity seals.  A
 digest-valid ``RawVerifierExecutionV2`` or semantic receipt is therefore not
@@ -7,7 +7,7 @@ authority merely because it can be parsed after a coordinator restart.
 This module supplies the missing persistence boundary without weakening those
 factories:
 
-* export accepts only currently live, deeply verified V2/V3 issuances;
+* export accepts only currently live, deeply verified V3/V4 issuances;
 * the deterministic archive retains every raw input/output/process byte and
   every semantic/context record needed to derive the receipts again;
 * parse is authority-inert;
@@ -16,8 +16,8 @@ factories:
 * reopen returns distinct, process-sealed durable snapshot types.  The live
   issuance factories continue to reject reconstructed raw records.
 
-The external allowlist is a trust premise, just like the approval and enabled
-activation allowlists.  It must come from an authenticated, append-only
+The external allowlist is a trust premise, just like enabled-approval authority
+state.  It must come from an authenticated, append-only
 journal or checkpoint outside the archive itself.  For a Mac-hosted Linux VM,
 the commitment also preserves the fact that the source VM snapshot was live-
 validated at export time.  This baseline format retains the bridged raw record
@@ -66,7 +66,7 @@ from .models import (
 )
 from .reproduction_v2 import BundleCommandV2
 from .reproduction_v3 import (
-    ReproductionExecutionRecordV3,
+    ReproductionExecutionRecordV4,
     ReproductionIssuanceV3,
     _derive as _derive_reproduction,
     _require_context as _require_reproduction_context,
@@ -111,28 +111,28 @@ from .verification_runtime_v2 import (
 
 
 EXECUTION_EVIDENCE_ARCHIVE_V2_RECORD_TYPE: Final = (
-    "proofgraph.execution-evidence-archive/2"
+    "proofgraph.execution-evidence-archive/3"
 )
 EXECUTION_EVIDENCE_ARCHIVE_V2_PROFILE: Final = (
-    "proofgraph.execution-evidence-archive-format/2"
+    "proofgraph.execution-evidence-archive-format/3"
 )
 EXECUTION_EVIDENCE_RAW_RECORD_V2: Final = (
-    "proofgraph.archived-raw-verifier-execution/2"
+    "proofgraph.archived-raw-verifier-execution/3"
 )
 EXECUTION_EVIDENCE_VALIDATION_RECORD_V2: Final = (
-    "proofgraph.archived-validation-execution/2"
+    "proofgraph.archived-validation-execution/3"
 )
 EXECUTION_EVIDENCE_AUDIT_RECORD_V2: Final = (
-    "proofgraph.archived-audit-execution/2"
+    "proofgraph.archived-audit-execution/3"
 )
-EXECUTION_EVIDENCE_REPRODUCTION_RECORD_V3: Final = (
-    "proofgraph.archived-reproduction-execution/3"
+EXECUTION_EVIDENCE_REPRODUCTION_RECORD_V4: Final = (
+    "proofgraph.archived-reproduction-execution/4"
 )
 EXECUTION_EVIDENCE_ARCHIVE_MAGIC: Final = (
-    b"PROOFGRAPH-EXECUTION-EVIDENCE-ARCHIVE-V2\n"
+    b"PROOFGRAPH-EXECUTION-EVIDENCE-ARCHIVE-V3\n"
 )
 EXECUTION_EVIDENCE_ARCHIVE_REVIEW_PROFILE: Final = (
-    "proofgraph.execution-evidence-archive-review/2"
+    "proofgraph.execution-evidence-archive-review/3"
 )
 
 _MAX_ARCHIVE_BYTES: Final = 2 * 1024 * 1024 * 1024
@@ -166,6 +166,8 @@ def verification_execution_archive_v2_implementation_digest() -> str:
         "reproduction_v2.py",
         "reproduction_v3.py",
         "verification_authority.py",
+        "verification_authority_state_v2.py",
+        "verification_deployment_review_v2.py",
         "verification_environment_v2.py",
         "verification_execution_archive_v2.py",
         "verification_execution_journal_v2.py",
@@ -817,8 +819,8 @@ def build_execution_evidence_archive_v2(
                 "active_profile_digests": [
                     item.profile.profile_digest for item in issuance.active_verifiers
                 ],
-                "active_activation_digests": [
-                    item.activation.activation_digest
+                "active_approval_digests": [
+                    item.approval.approval_digest
                     for item in issuance.active_verifiers
                 ],
                 "result_sources": [item.to_dict() for item in issuance.result_sources],
@@ -859,8 +861,8 @@ def build_execution_evidence_archive_v2(
                 "execution_record": issuance.execution_record.to_dict(),
                 "raw_execution_digest": issuance.raw_execution.snapshot_digest,
                 "active_profile_digest": issuance.active_verifier.profile.profile_digest,
-                "active_activation_digest": (
-                    issuance.active_verifier.activation.activation_digest
+                "active_approval_digest": (
+                    issuance.active_verifier.approval.approval_digest
                 ),
                 "result_source": issuance.result_source.to_dict(),
                 "semantic_result_blob_digest": semantic,
@@ -907,13 +909,13 @@ def build_execution_evidence_archive_v2(
             "reproduction",
             {
                 "schema_version": SCHEMA_VERSION,
-                "record_type": EXECUTION_EVIDENCE_REPRODUCTION_RECORD_V3,
+                "record_type": EXECUTION_EVIDENCE_REPRODUCTION_RECORD_V4,
                 "reproduction_record": issuance.reproduction_record.to_dict(),
                 "execution_record": issuance.execution_record.to_dict(),
                 "raw_execution_digest": issuance.raw_execution.snapshot_digest,
                 "active_profile_digest": issuance.active_verifier.profile.profile_digest,
-                "active_activation_digest": (
-                    issuance.active_verifier.activation.activation_digest
+                "active_approval_digest": (
+                    issuance.active_verifier.approval.approval_digest
                 ),
                 "bundle_blob_digest": bundle_blob,
                 "command": issuance.command.to_dict(),
@@ -1140,7 +1142,7 @@ def _historical_active(
         )
     try:
         active = resolver.resolve_historical(
-            raw.activation_digest,
+            raw.approval_digest,
             evidence_issued_at=raw.authority_timestamp,
             minimum_assurance_tier=VerifierAssuranceTier.BASELINE,
             certification_scope_digest=raw.certification_scope_digest,
@@ -1185,9 +1187,9 @@ class _DurableAuditEvidenceV2:
 
 
 @dataclass(frozen=True, slots=True)
-class _DurableReproductionEvidenceV3:
+class _DurableReproductionEvidenceV4:
     reproduction_record: ReproductionRecord
-    execution_record: ReproductionExecutionRecordV3
+    execution_record: ReproductionExecutionRecordV4
     bundle: VerifiedReproductionBundle
     command: BundleCommandV2
     route_subject: ClosureRouteSubject
@@ -1202,7 +1204,7 @@ def _validation_durable_digest(value: _DurableValidationEvidenceV2) -> str:
         canonical_json_bytes(
             {
                 "schema_version": SCHEMA_VERSION,
-                "profile": "proofgraph.durable-validation-evidence/2",
+                "profile": "proofgraph.durable-validation-evidence/3",
                 "validation_record": value.validation_record.to_dict(),
                 "execution_records": [item.to_dict() for item in value.execution_records],
                 "semantic_result_digests": [
@@ -1223,7 +1225,7 @@ def _audit_durable_digest(value: _DurableAuditEvidenceV2) -> str:
         canonical_json_bytes(
             {
                 "schema_version": SCHEMA_VERSION,
-                "profile": "proofgraph.durable-audit-evidence/2",
+                "profile": "proofgraph.durable-audit-evidence/3",
                 "audit_record": value.audit_record.to_dict(),
                 "execution_record": value.execution_record.to_dict(),
                 "semantic_result_digest": sha256_digest(value.semantic_result_bytes),
@@ -1237,12 +1239,12 @@ def _audit_durable_digest(value: _DurableAuditEvidenceV2) -> str:
     )
 
 
-def _reproduction_durable_digest(value: _DurableReproductionEvidenceV3) -> str:
+def _reproduction_durable_digest(value: _DurableReproductionEvidenceV4) -> str:
     return sha256_digest(
         canonical_json_bytes(
             {
                 "schema_version": SCHEMA_VERSION,
-                "profile": "proofgraph.durable-reproduction-evidence/3",
+                "profile": "proofgraph.durable-reproduction-evidence/4",
                 "reproduction_record": value.reproduction_record.to_dict(),
                 "execution_record": value.execution_record.to_dict(),
                 "bundle_digest": value.bundle.bundle_digest,
@@ -1280,7 +1282,7 @@ def _archived_validation_issuance_digest(
         canonical_json_bytes(
             {
                 "schema_version": SCHEMA_VERSION,
-                "profile": "proofgraph.validation-execution-issuance-seal/2",
+                "profile": "proofgraph.validation-execution-issuance-seal/3",
                 "validation_record": validation_record.to_dict(),
                 "execution_records": [item.to_dict() for item in execution_records],
                 "raw_execution_digests": [
@@ -1289,8 +1291,8 @@ def _archived_validation_issuance_digest(
                 "active_profile_digests": [
                     item.profile.profile_digest for item in active_verifiers
                 ],
-                "active_activation_digests": [
-                    item.activation.activation_digest for item in active_verifiers
+                "active_approval_digests": [
+                    item.approval.approval_digest for item in active_verifiers
                 ],
                 "result_sources": [item.to_dict() for item in result_sources],
                 "semantic_result_digests": [
@@ -1332,13 +1334,13 @@ def _archived_audit_issuance_digest(
         canonical_json_bytes(
             {
                 "schema_version": SCHEMA_VERSION,
-                "profile": "proofgraph.audit-execution-issuance-seal/2",
+                "profile": "proofgraph.audit-execution-issuance-seal/3",
                 "audit_record": audit_record.to_dict(),
                 "execution_record": execution_record.to_dict(),
                 "raw_execution_digest": raw_execution.snapshot_digest,
                 "active_profile_digest": active_verifier.profile.profile_digest,
-                "active_activation_digest": (
-                    active_verifier.activation.activation_digest
+                "active_approval_digest": (
+                    active_verifier.approval.approval_digest
                 ),
                 "result_source": result_source.to_dict(),
                 "semantic_result_digest": sha256_digest(semantic_result_bytes),
@@ -1402,7 +1404,7 @@ def _review_validation_records(
         "execution_records",
         "raw_execution_digests",
         "active_profile_digests",
-        "active_activation_digests",
+        "active_approval_digests",
         "result_sources",
         "semantic_result_blob_digests",
         "artifact",
@@ -1450,21 +1452,21 @@ def _review_validation_records(
                 value["active_profile_digests"], "active profile digests"
             )
         )
-        activation_digests = tuple(
-            _digest(item, "validation active activation")
+        approval_digests = tuple(
+            _digest(item, "validation active approval")
             for item in _exact_array(
-                value["active_activation_digests"], "active activation digests"
+                value["active_approval_digests"], "active approval digests"
             )
         )
         if profile_digests != tuple(item.profile.profile_digest for item in actives):
             raise VerificationExecutionArchiveV2Error(
                 "validation active profiles differ from historical authority"
             )
-        if activation_digests != tuple(
-            item.activation.activation_digest for item in actives
+        if approval_digests != tuple(
+            item.approval.approval_digest for item in actives
         ):
             raise VerificationExecutionArchiveV2Error(
-                "validation activations differ from historical authority"
+                "validation approvals differ from historical authority"
             )
         result_sources = tuple(
             _model(VerifierResultSourceV2, item, "validation result source")
@@ -1591,7 +1593,7 @@ def _review_audit_records(
         "execution_record",
         "raw_execution_digest",
         "active_profile_digest",
-        "active_activation_digest",
+        "active_approval_digest",
         "result_source",
         "semantic_result_blob_digest",
         "audited_subject",
@@ -1633,11 +1635,11 @@ def _review_audit_records(
             raise VerificationExecutionArchiveV2Error(
                 "audit profile differs from historical authority"
             )
-        if value["active_activation_digest"] != (
-            active.activation.activation_digest
+        if value["active_approval_digest"] != (
+            active.approval.approval_digest
         ):
             raise VerificationExecutionArchiveV2Error(
-                "audit activation differs from historical authority"
+                "audit approval differs from historical authority"
             )
         result_source = _model(
             VerifierResultSourceV2, value["result_source"], "audit result source"
@@ -1742,8 +1744,8 @@ def _review_reproduction_records(
     raws: Mapping[str, RawVerifierExecutionV2],
     resolver: VerifierAuthorityResolverV2,
     raw_references: dict[str, int],
-) -> tuple[_DurableReproductionEvidenceV3, ...]:
-    reviewed: list[_DurableReproductionEvidenceV3] = []
+) -> tuple[_DurableReproductionEvidenceV4, ...]:
+    reviewed: list[_DurableReproductionEvidenceV4] = []
     expected_keys = {
         "schema_version",
         "record_type",
@@ -1751,7 +1753,7 @@ def _review_reproduction_records(
         "execution_record",
         "raw_execution_digest",
         "active_profile_digest",
-        "active_activation_digest",
+        "active_approval_digest",
         "bundle_blob_digest",
         "command",
         "route_subject",
@@ -1771,7 +1773,7 @@ def _review_reproduction_records(
         value = reader.record(path, "reproduction")
         if set(value) != expected_keys or (
             value["schema_version"] != SCHEMA_VERSION
-            or value["record_type"] != EXECUTION_EVIDENCE_REPRODUCTION_RECORD_V3
+            or value["record_type"] != EXECUTION_EVIDENCE_REPRODUCTION_RECORD_V4
         ):
             raise VerificationExecutionArchiveV2Error(
                 "archived reproduction record has an inexact schema"
@@ -1784,7 +1786,7 @@ def _review_reproduction_records(
                 "reproduction archive path differs from its record identity"
             )
         stored_receipt = _model(
-            ReproductionExecutionRecordV3,
+            ReproductionExecutionRecordV4,
             value["execution_record"],
             "reproduction execution receipt",
         )
@@ -1801,11 +1803,11 @@ def _review_reproduction_records(
             raise VerificationExecutionArchiveV2Error(
                 "reproduction profile differs from historical authority"
             )
-        if value["active_activation_digest"] != (
-            active.activation.activation_digest
+        if value["active_approval_digest"] != (
+            active.approval.approval_digest
         ):
             raise VerificationExecutionArchiveV2Error(
-                "reproduction activation differs from historical authority"
+                "reproduction approval differs from historical authority"
             )
         bundle_bytes = reader.blob(value["bundle_blob_digest"], "reproduction bundle")
         try:
@@ -1890,7 +1892,7 @@ def _review_reproduction_records(
             raise VerificationExecutionArchiveV2Error(
                 "archived reproduction differs from its fully re-derived evidence"
             )
-        durable = _DurableReproductionEvidenceV3(
+        durable = _DurableReproductionEvidenceV4(
             reproduction_record=stored_record,
             execution_record=stored_receipt,
             bundle=bundle,
@@ -2089,7 +2091,7 @@ class DurableValidationExecutionSnapshotV2:
         registry: ValidatorRegistry,
         expected_execution_digests: tuple[str, ...],
         profile_digest: str,
-        activation_digests: tuple[str, ...],
+        approval_digests: tuple[str, ...],
         run_configuration_digests: tuple[str, ...],
     ) -> tuple[ValidatorExecutionRecordV2, ...]:
         self._require()
@@ -2099,7 +2101,7 @@ class DurableValidationExecutionSnapshotV2:
         expected_receipts = _digest_tuple(
             expected_execution_digests, "expected_execution_digests"
         )
-        expected_activations = _digest_tuple(activation_digests, "activation_digests")
+        expected_approvals = _digest_tuple(approval_digests, "approval_digests")
         expected_configs = _digest_tuple(
             run_configuration_digests, "run_configuration_digests"
         )
@@ -2144,9 +2146,9 @@ class DurableValidationExecutionSnapshotV2:
             raise VerificationExecutionArchiveV2Error(
                 "durable validation uses another verifier profile"
             )
-        if tuple(item.run.activation_digest for item in receipts) != expected_activations:
+        if tuple(item.run.approval_digest for item in receipts) != expected_approvals:
             raise VerificationExecutionArchiveV2Error(
-                "durable validation uses another activation sequence"
+                "durable validation uses another approval sequence"
             )
         if tuple(
             item.run.run_configuration_digest for item in receipts
@@ -2154,7 +2156,7 @@ class DurableValidationExecutionSnapshotV2:
             raise VerificationExecutionArchiveV2Error(
                 "durable validation uses another run configuration sequence"
             )
-        if not len(receipts) == len(expected_activations) == len(expected_configs):
+        if not len(receipts) == len(expected_approvals) == len(expected_configs):
             raise VerificationExecutionArchiveV2Error(
                 "durable validation binding arrays have inconsistent lengths"
             )
@@ -2233,7 +2235,7 @@ class DurableAuditExecutionSnapshotV2:
         registry: ValidatorRegistry,
         expected_execution_digest: str,
         profile_digest: str,
-        activation_digest: str,
+        approval_digest: str,
         run_configuration_digest: str,
     ) -> AuditExecutionRecordV2:
         self._require()
@@ -2244,7 +2246,7 @@ class DurableAuditExecutionSnapshotV2:
         expected = (
             _digest(expected_execution_digest, "expected_execution_digest"),
             _digest(profile_digest, "profile_digest"),
-            _digest(activation_digest, "activation_digest"),
+            _digest(approval_digest, "approval_digest"),
             _digest(run_configuration_digest, "run_configuration_digest"),
         )
         resolved_entry = _entry_for(
@@ -2283,7 +2285,7 @@ class DurableAuditExecutionSnapshotV2:
         actual = (
             receipt.execution_digest,
             receipt.run.profile_digest,
-            receipt.run.activation_digest,
+            receipt.run.approval_digest,
             receipt.run.run_configuration_digest,
         )
         if actual != expected:
@@ -2294,13 +2296,13 @@ class DurableAuditExecutionSnapshotV2:
 
 
 @dataclass(frozen=True, slots=True, init=False, eq=False, weakref_slot=True)
-class DurableReproductionExecutionSnapshotV3:
+class DurableReproductionExecutionSnapshotV4:
     """Journal-reviewed reproduction resolver that survives coordinator restart."""
 
     archive_digest: str
     manifest_digest: str
     reviewer_implementation_digest: str
-    _entries: Mapping[str, _DurableReproductionEvidenceV3]
+    _entries: Mapping[str, _DurableReproductionEvidenceV4]
 
     def __init__(
         self,
@@ -2309,11 +2311,11 @@ class DurableReproductionExecutionSnapshotV3:
         archive_digest: str,
         manifest_digest: str,
         reviewer_implementation_digest: str,
-        entries: Mapping[str, _DurableReproductionEvidenceV3],
+        entries: Mapping[str, _DurableReproductionEvidenceV4],
     ) -> None:
         if _factory_token is not _DURABLE_SNAPSHOT_TOKEN:
             raise TypeError(
-                "DurableReproductionExecutionSnapshotV3 requires journal review"
+                "DurableReproductionExecutionSnapshotV4 requires journal review"
             )
         object.__setattr__(self, "archive_digest", archive_digest)
         object.__setattr__(self, "manifest_digest", manifest_digest)
@@ -2322,20 +2324,20 @@ class DurableReproductionExecutionSnapshotV3:
         )
         object.__setattr__(self, "_entries", MappingProxyType(dict(entries)))
 
-    def _require(self) -> "DurableReproductionExecutionSnapshotV3":
+    def _require(self) -> "DurableReproductionExecutionSnapshotV4":
         return _require_durable_snapshot(
             self, type(self), "reproduction", self._entries
         )
 
     def receipts_for(
         self, reproduction_record_digest: str
-    ) -> tuple[ReproductionExecutionRecordV3, ...]:
+    ) -> tuple[ReproductionExecutionRecordV4, ...]:
         self._require()
         digest = _digest(reproduction_record_digest, "reproduction_record_digest")
         entry = self._entries.get(digest)
         return () if entry is None else (entry.execution_record,)
 
-    def lookup(self, reproduction_record_digest: str) -> ReproductionExecutionRecordV3:
+    def lookup(self, reproduction_record_digest: str) -> ReproductionExecutionRecordV4:
         receipts = self.receipts_for(reproduction_record_digest)
         if len(receipts) != 1:
             raise VerificationExecutionArchiveV2Error(
@@ -2354,7 +2356,7 @@ class DurableReproductionExecutionSnapshotV3:
         policy: AcceptancePolicy,
         registry: ValidatorRegistry,
         entry: ReproducerEntry,
-    ) -> ReproductionExecutionRecordV3:
+    ) -> ReproductionExecutionRecordV4:
         self._require()
         checked_record = _require_exact_model(
             record, ReproductionRecord, "reproduction record"
@@ -2398,7 +2400,7 @@ class DurableExecutionEvidenceV2:
     reviewer_implementation_digest: str
     validation_snapshot: DurableValidationExecutionSnapshotV2
     audit_snapshot: DurableAuditExecutionSnapshotV2
-    reproduction_snapshot: DurableReproductionExecutionSnapshotV3
+    reproduction_snapshot: DurableReproductionExecutionSnapshotV4
     authority_effect: str = "reviewed-execution-resolution-only"
 
     def __post_init__(self) -> None:
@@ -2411,7 +2413,7 @@ class DurableExecutionEvidenceV2:
         for value, expected in (
             (self.validation_snapshot, DurableValidationExecutionSnapshotV2),
             (self.audit_snapshot, DurableAuditExecutionSnapshotV2),
-            (self.reproduction_snapshot, DurableReproductionExecutionSnapshotV3),
+            (self.reproduction_snapshot, DurableReproductionExecutionSnapshotV4),
         ):
             if type(value) is not expected:
                 raise VerificationExecutionArchiveV2Error(
@@ -2429,7 +2431,7 @@ class DurableExecutionEvidenceV2:
             value._require()
         if self.authority_effect != "reviewed-execution-resolution-only":
             raise VerificationExecutionArchiveV2Error(
-                "durable evidence cannot create approval, activation, or closure"
+                "durable evidence cannot create approval, authority state, or closure"
             )
 
 
@@ -2444,8 +2446,8 @@ def reopen_execution_evidence_archive_v2(
     Merely parsing the archive or supplying its digest is insufficient.  The
     journal state must have been issued by complete HMAC-chain verification
     against an independently retained latest checkpoint.  The authority
-    resolver must likewise carry the externally trusted approval,
-    enabled-activation, and revocation state applicable to historical evidence.
+    resolver must likewise carry the externally trusted enabled-approval and
+    revocation state applicable to historical evidence.
     """
 
     if type(archive_bytes) is not bytes:
@@ -2546,7 +2548,7 @@ def reopen_execution_evidence_archive_v2(
         reviewer_implementation_digest=reviewer_digest,
         entries=audit_index,
     )
-    reproduction_snapshot = DurableReproductionExecutionSnapshotV3(
+    reproduction_snapshot = DurableReproductionExecutionSnapshotV4(
         _factory_token=_DURABLE_SNAPSHOT_TOKEN,
         archive_digest=archive.archive_digest,
         manifest_digest=manifest_digest,
@@ -2579,11 +2581,11 @@ def require_durable_reproduction_v3_eligible(
     command: BundleCommandV2,
     policy: AcceptancePolicy,
     registry: ValidatorRegistry,
-    execution_resolver: DurableReproductionExecutionSnapshotV3,
+    execution_resolver: DurableReproductionExecutionSnapshotV4,
 ) -> ReproducerEntry:
-    """Exact eligibility adapter for an externally journaled V3 snapshot."""
+    """Adapt a journaled V4 execution snapshot to reproduction/3 eligibility."""
 
-    if type(execution_resolver) is not DurableReproductionExecutionSnapshotV3:
+    if type(execution_resolver) is not DurableReproductionExecutionSnapshotV4:
         raise VerificationExecutionArchiveV2Error(
             "durable reproduction requires its exact reviewed snapshot"
         )
@@ -2622,7 +2624,7 @@ __all__ = [
     "EXECUTION_EVIDENCE_ARCHIVE_V2_RECORD_TYPE",
     "DurableAuditExecutionSnapshotV2",
     "DurableExecutionEvidenceV2",
-    "DurableReproductionExecutionSnapshotV3",
+    "DurableReproductionExecutionSnapshotV4",
     "DurableValidationExecutionSnapshotV2",
     "ExecutionEvidenceArchiveEntryV2",
     "ExecutionEvidenceArchiveManifestV2",

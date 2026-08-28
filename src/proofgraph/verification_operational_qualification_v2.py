@@ -8,8 +8,9 @@ rejection, and malformed-input behavior inside that boundary?
 The corpus, cases, process transcripts, and report are content addressed.  A
 run uses the exact ``LocalExecutorV2`` path and the same fail-closed validator
 result decoder used by V2 validation issuance.  Nothing in this module can
-issue a qualification, approval, activation, validation, closure, or claim
-status.  Persisted bytes remain review inputs, not proof that a process ran.
+create a deployment review, approval, authority-state transition, validation,
+closure, or claim status.  Persisted bytes remain review inputs, not proof that
+a process ran.
 """
 
 from __future__ import annotations

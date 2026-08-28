@@ -220,9 +220,11 @@ not rewrite approved historical source identities. An additive,
 authority-ineligible low-level Linux V2 executor now implements descriptor-bound
 startup plus bounded parent capture/harvesting. The separate production runtime,
 factory-sealed validation/audit/reproduction evidence, and generation-separated
-closure route are implemented, but they resolve only through an externally
-qualified, approved, and explicitly activated deployment. The distributed
-worker and transport remain outside that authority route. Native
+closure route are implemented, but they resolve only through retained
+qualification evidence, an exact `ReviewedVerifierDeploymentV4`, one owner
+`VerifierApprovalV3`, and authenticated V3 state that currently enables that
+approval. The distributed worker and transport remain outside that authority
+route. Native
 Darwin reaches the intended Linux guarantee level only after a supported
 isolation design,
 exact resource enforcement, toolchain and OS manifests, adversarial and

@@ -6,11 +6,11 @@ deployable qualification workflow.  It deterministically constructs an exact
 registry used to construct that profile, and can run and durably export the
 existing qualification corpus.
 
-Nothing here creates a ``VerifierQualificationV2``, approval, activation,
-trust allowlist, active verifier, closure, or claim status.  A successful run
+Nothing here creates a deployment review, approval, enabled authority-state
+entry, active verifier, closure, or claim status.  A successful run
 produces only the already authority-inert qualification evidence archive.  An
-independent reviewer must still decide whether to issue a qualification, and
-authority owners must separately approve, enable, and resolve it.
+independent reviewer must still issue a deployment review, and an authority
+owner must separately issue and enable an approval before resolution.
 """
 
 from __future__ import annotations
@@ -2269,7 +2269,7 @@ def run_and_export_native_linux_qualification_evidence_v2(
     operational_corpus_bundle: OperationalQualificationCorpusBundleV2,
     archive_path: Path | None = None,
 ) -> QualificationBundleArchiveV2:
-    """Run and optionally persist evidence; never issue a qualification."""
+    """Run and optionally persist evidence; never issue a deployment review."""
 
     selected = _require_exact_candidate(candidate, NativeLinuxVerifierCandidateV2)
     selected_executor = (

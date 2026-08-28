@@ -1,7 +1,8 @@
 # Production verifier architecture
 
-Status: experimental V2 implementation contract. No V2 profile is approved or
-activated by this document.
+Status: experimental V2 implementation contract on `dev/framework-performance`.
+No verifier is approved, enabled, or made production-authoritative by this
+document.
 
 ## Decision
 
@@ -17,24 +18,21 @@ assurance. A verifier becomes authoritative only through this chain:
 3. an external deployment reviewer records a
    `ReviewedVerifierDeploymentV4` conclusion over that exact publication and
    closure evidence without approving it;
-4. a named qualification issuer creates the transitively bound
-   `VerifierQualificationV2`;
-5. a distinct approval certifier issues a scope- and time-bounded
-   `VerifierApprovalV2`, and a separate activation operation names the exact
-   deployment and run configuration;
-6. authenticated complete-replacement authority state selects that approval
-   and activation, while retaining cumulative revocations and ever-enabled
-   history;
-7. the trusted coordinator performs a fresh, identity-bound execution and
+4. an owner issues one scope- and time-bounded `VerifierApprovalV3` that binds
+   that exact review, certification scope, and run configuration;
+5. authenticated complete-replacement authority state enables that approval,
+   retains its cumulative half-open lifecycle, and selects any approval-wide
+   revocation;
+6. the trusted coordinator performs a fresh, identity-bound execution and
    retains its inputs, outputs, diagnostics, and environment observation; and
-8. while the raw-execution and active-verifier seals still exist, the trusted
+7. while the raw-execution and active-verifier seals still exist, the trusted
    semantic factory derives the exact validation, audit, or reproduction
    issuance from its retained artifact/bundle, policy, registry, workflow, and
    result-source context;
-9. while those live issuance seals still exist, the single-writer coordinator
+8. while those live issuance seals still exist, the single-writer coordinator
    commits the exact deterministic execution-evidence archive digest to an
    independently authenticated durable journal; and
-10. only the V2 closure path may consume either the live snapshots or a fully
+9. only the V2 closure path may consume either the live snapshots or a fully
    re-reviewed archive whose exact digest is present in that external journal
    trust state.
 
@@ -64,7 +62,8 @@ verification and the coordinator boundary:
   open before the sweep and `EBADF` afterward;
 - finite wall/CPU/open-file limits and bounded accepted diagnostics and output;
 - a fresh, fail-closed capability self-test bound to execution evidence; and
-- explicit qualification, external approval, activation, and revocation.
+- retained operational qualification evidence, an exact reviewed deployment,
+  an owner approval, authenticated enablement history, and revocation.
 
 The high-assurance tier adds deployment properties that are useful but are not
 universal prerequisites for mathematical authority:
@@ -83,14 +82,14 @@ all socket creation and local IPC.
 
 ## Stable profile versus deployment binding
 
-An approved profile must be portable across installations that implement the
-same critical boundary. It therefore does not use absolute paths, device IDs,
-or inode numbers as its stable identity. Those observations remain valuable
-and are bound into each deployment and run receipt, where they detect drift on
-the machine that actually executed the verifier.
+A stable profile used by an approval must be portable across installations
+that implement the same critical boundary. It therefore does not use absolute
+paths, device IDs, or inode numbers as its stable identity. Those observations
+remain valuable and are bound into each deployment and run receipt, where they
+detect drift on the machine that actually executed the verifier.
 
-This split allows a security-patched host to receive a new qualification and
-activation without rewriting mathematical problem packages. A checker,
+This split allows a security-patched host to receive a new deployment review
+and approval without rewriting mathematical problem packages. A checker,
 toolchain, executor, policy, or capability-contract change creates a new
 profile identity and requires fresh review.
 
@@ -104,8 +103,8 @@ from a caller label or silently shared between the profiles.
 
 The low-level executor is not globally authority-enabled. A coordinator-owned
 verification runtime supplies private staging roots and exact executable
-bindings, and authority exists only for a fresh run resolved through an active
-profile chain.
+bindings, and authority exists only for a fresh run resolved through a
+currently enabled approval chain.
 
 The fixed baseline probes require the exact installed `RLIMIT_NOFILE`,
 `RLIMIT_FSIZE`, CPU, wall-time, and `RLIMIT_AS` semantics and their specific
@@ -136,8 +135,8 @@ time, statement, and conclusion, and produces only a
 output manifest, so its digest covers the producer request and implementation,
 corpus-input custody, candidate and closure, qualification archive/report,
 execution roots, and completion assertions. Neither the operator nor the
-handoff issues a qualification, approval, activation, authority-state change,
-claim-status change, or journal entry.
+handoff issues an approval, enables authority state, changes claim status, or
+writes a journal entry.
 
 The native runtime-trace producer is a separate discovery aid. Its canonical
 record retains bounded raw bootstrap and target streams, validates the exact
@@ -192,7 +191,7 @@ attestation and the defined independent replays. The resulting
 later authority records therefore cannot select that review while dropping the
 producer request, source-custody, and manifest-last binding. This makes the
 Linux and Mac-hosted paths structurally parallel without claiming that either
-deployment has actually been qualified or activated.
+deployment has actually been approved or enabled.
 
 This is the production-target verifier design *hosted by a Mac*, not a claim
 that Darwin and Linux have identical kernel behavior or that a current
@@ -203,21 +202,24 @@ resource semantics.
 ## Authority boundary
 
 Distributed workers, transports, VM guests, capability reports, CI jobs, image
-builders, and qualification records cannot approve or activate themselves.
+builders, and qualification-evidence records cannot approve or enable
+themselves.
 The coordinator is the only component that may run the trusted replay and
 append to the single-writer journal. The presence of a valid record on disk is
 never sufficient authority.
 
 The live resolver consumes one authenticated, complete-replacement authority
-state, not three caller-provided digest lists. That state distinguishes trusted
-approvals, currently enabled activations, activations that were enabled
-historically, and trusted revocations. Every digest selected by the state must
-have its exact canonical record available or resolver construction fails
-closed. Approvals, historical activation membership, and revocations are
-cumulative across exactly linked state generations; current activation
-membership may be removed to stop new execution. Historical reopen uses the
-ever-enabled set and the retained execution timestamp rather than silently
-reactivating a deployment.
+state, not caller-provided digest lists. That state names currently enabled
+approvals, cumulative approval lifecycles, and trusted approval-wide
+revocations. Every digest selected by the state must have its exact canonical
+record available or resolver construction fails closed. A lifecycle is the
+half-open interval `[enabled_at, disabled_at)`; `disabled_at: null` means the
+approval is currently enabled. Removing an approval from a successor state
+closes its interval, and that approval digest cannot be enabled again. A later
+deployment decision must issue a fresh approval. Revocations and lifecycle
+history are cumulative across exactly linked state generations. Historical
+reopen checks the retained execution timestamp against the exact lifecycle
+interval rather than treating past membership as permanent authority.
 
 For a live run, resolution emits a pending, process-sealed capability without a
 caller-selected evidence timestamp. The runtime atomically claims it once,
@@ -225,7 +227,7 @@ performs the complete run and cleanup, then re-observes the leased current
 authority state using coordinator-owned UTC. Only a successful post-run
 recheck finalizes the capability and supplies the timestamp retained in raw
 evidence. A failed attempt remains spent, so an approval cannot be resolved
-once and cached for later reuse past expiry, deactivation, or revocation.
+once and cached for later reuse past expiry, disablement, or revocation.
 
 The baseline authority-state checkpoint uses HMAC inside the trusted
 single-writer coordinator. HMAC authenticates a shared-key domain; it does not
@@ -235,18 +237,23 @@ independently retained latest checkpoint outside workers, VM guests,
 transports, request data, record storage, and evidence archives. Supplying an
 old authentic snapshot together with its old authentic checkpoint remains a
 rollback unless the deployment independently retains the newest checkpoint.
+Each process store privately commits to the exact key-derived authentication
+domain, so a linked successor authenticated under another key cannot silently
+take over the same authority ID. Key rotation requires a separately designed
+and reviewed authority transition; it is not implicit in V3 state advancement.
 Asymmetric signatures or an HSM-backed monotonic authority are a separate
 high-assurance strengthening when cryptographic operator/controller separation
 is required.
 
 `verification_authority_controller_v2.py` is the offline authoring boundary.
-It derives qualifications, approvals, activations, and revocations from exact
-dependencies, enforces chronological decisions and pairwise-distinct reviewer,
-qualifier, approver, and activator identities, and returns only authority-inert
-records. It can also author genesis or exactly linked successor snapshot and
-checkpoint bytes; it never installs them. The live resolver independently
-re-enforces all four role separations, so records authored through some other
-API cannot bypass the governance rule at consumption.
+It issues one `VerifierApprovalV3` directly from an exact
+`ReviewedVerifierDeploymentV4` and exact run configuration, and it may issue an
+approval-wide `VerifierRevocationV3`. It enforces record integrity and
+chronology, but does not add intervening authority principals and does not
+require the reviewer and owner to be different people.
+These records remain authority-inert until authenticated state selects them.
+The controller can also author genesis or exactly linked successor snapshot
+and checkpoint bytes; it never installs them.
 
 `verification_production_bootstrap_v2.py` is the coordinator-side use boundary.
 It requires the exact materialized records and V4 reviews, authenticates the
@@ -254,19 +261,19 @@ snapshot/checkpoint pair, compares the checkpoint with an explicitly supplied
 rollback-independent newest-head digest, and only then creates the trusted
 state store and resolver. It reconstructs either the native Linux executor or
 Mac-hosted Linux VM adapter from the selected review before resolving a one-use
-activation. Authentication key bytes are used for that operation and are not
-retained by the bootstrap object. The module is a composition API, not a daemon,
-key store, newest-head service, or authority author.
+approval capability. Authentication key bytes are used for that operation and
+are not retained by the bootstrap object. The module is a composition API, not
+a daemon, key store, newest-head service, or authority author.
 
 Approval expiry gates new evidence issuance. Historical evidence is evaluated
 against the approval window at its execution time so an ordinary expiry does
 not rewrite history. Serious retroactive invalidation uses an explicit
-revocation or staleness record.
+approval-wide revocation.
 
 ## Durable execution-evidence reopen
 
 The live `RawVerifierExecutionV2`, validation/audit issuances, and reproduction
-V3 snapshots intentionally carry process-local identity seals. Canonical bytes
+V4 snapshots intentionally carry process-local identity seals. Canonical bytes
 or a valid self-digest cannot recreate those capabilities after a coordinator
 restart. `verification_execution_archive_v2.py` provides a separate reopen
 boundary:

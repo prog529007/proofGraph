@@ -1,10 +1,9 @@
 """Coordinator-only bootstrap for one exact production verifier deployment.
 
 This module composes the already strict authority, deployment, and runtime
-boundaries.  It does not author reviews, qualifications, approvals,
-activations, revocations, or authority state.  In particular, authenticated
-state key bytes are accepted only for one verification operation and are not
-retained by the returned bootstrap object.
+boundaries.  It does not author reviews, approvals, revocations, or authority
+state.  In particular, authenticated state key bytes are accepted only for one
+verification operation and are not retained by the returned bootstrap object.
 
 The detached checkpoint digest supplied to bootstrap/refresh is expected to
 come from a rollback-independent newest-head mechanism.  Comparing it here is
@@ -27,12 +26,10 @@ from .canonical import canonical_json_bytes, validate_digest
 from .errors import IntegrityError
 from .verification_authority import (
     ActiveVerifierV2,
-    VerifierActivationV2,
-    VerifierApprovalV2,
+    VerifierApprovalV3,
     VerifierAuthorityResolverV2,
     VerifierProfileV2,
-    VerifierQualificationV2,
-    VerifierRevocationV2,
+    VerifierRevocationV3,
 )
 from .verification_authority_ingestion_v2 import (
     VerifierAuthorityRecordV2,
@@ -40,11 +37,11 @@ from .verification_authority_ingestion_v2 import (
     verifier_authority_record_v2_bytes,
 )
 from .verification_authority_state_v2 import (
-    TrustedVerifierAuthorityStateStoreV2,
-    create_trusted_verifier_authority_state_store_v2,
-    parse_verifier_authority_state_checkpoint_v2,
-    require_trusted_verifier_authority_state_store_v2,
-    verify_verifier_authority_state_v2,
+    TrustedVerifierAuthorityStateStoreV3,
+    create_trusted_verifier_authority_state_store_v3,
+    parse_verifier_authority_state_checkpoint_v3,
+    require_trusted_verifier_authority_state_store_v3,
+    verify_verifier_authority_state_v3,
 )
 from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 from .verification_deployment_v2 import (
@@ -119,7 +116,9 @@ def _exact_records(
     seen: set[str] = set()
     for value in raw:
         try:
-            payload = verifier_authority_record_v2_bytes(value)  # type: ignore[arg-type]
+            payload = verifier_authority_record_v2_bytes(
+                value  # type: ignore[arg-type]
+            )
             digest = getattr(value, type(value).IDENTITY_FIELD)
         except Exception as exc:
             raise VerificationProductionBootstrapV2Error(
@@ -210,7 +209,7 @@ def _exact_prepared_run_configuration(
     rebuilt = _rebuild_exact_run_configuration(run)
     try:
         expected = _digest(
-            active.activation.run_configuration_digest,
+            active.approval.run_configuration_digest,
             "active verifier run_configuration_digest",
         )
     except (AttributeError, TypeError, ValueError) as exc:
@@ -219,7 +218,7 @@ def _exact_prepared_run_configuration(
         ) from exc
     if not hmac.compare_digest(rebuilt.digest, expected):
         raise VerificationProductionBootstrapV2Error(
-            "prepared run configuration differs from the resolved activation"
+            "prepared run configuration differs from the resolved approval"
         )
     return rebuilt
 
@@ -234,7 +233,7 @@ class ProductionVerifierExecutionResultV2:
 
 @dataclass(frozen=True, slots=True)
 class PreparedNativeVerifierExecutionV2:
-    """A one-use native run whose activation binding is already resolved."""
+    """A one-use native run whose approval binding is already resolved."""
 
     runtime: ProductionVerifierRuntimeV2
     active_verifier: ActiveVerifierV2
@@ -269,7 +268,7 @@ class PreparedNativeVerifierExecutionV2:
 
 @dataclass(frozen=True, slots=True)
 class PreparedMacOSVMVerifierExecutionV2:
-    """A one-use Mac-hosted VM run with an already resolved activation."""
+    """A one-use Mac-hosted VM run with an already resolved approval."""
 
     runtime: MacHostedLinuxVerifierRuntimeV2
     active_verifier: ActiveVerifierV2
@@ -313,18 +312,16 @@ class _ProductionBootstrapIdentitySealV2:
     fields: tuple[tuple[str, object], ...]
     authority_id: str
     resolver: VerifierAuthorityResolverV2
-    state_store: TrustedVerifierAuthorityStateStoreV2
+    state_store: TrustedVerifierAuthorityStateStoreV3
 
 
 _PRODUCTION_BOOTSTRAP_LOCK = threading.RLock()
 _PRODUCTION_BOOTSTRAPS: dict[int, _ProductionBootstrapIdentitySealV2] = {}
 _PRODUCTION_BOOTSTRAP_SEALED_FIELDS = (
-    "_activation_by_digest",
     "_approval_by_digest",
     "_approval_digests",
     "_authority_id",
     "_profile_by_digest",
-    "_qualification_by_digest",
     "_record_digests",
     "_resolver",
     "_revocation_by_digest",
@@ -405,12 +402,10 @@ class ProductionVerifierAuthorityBootstrapV2:
     """Authenticated authority state plus exact materialized deployment inputs."""
 
     __slots__ = (
-        "_activation_by_digest",
         "_approval_by_digest",
         "_approval_digests",
         "_authority_id",
         "_profile_by_digest",
-        "_qualification_by_digest",
         "_record_digests",
         "_resolver",
         "_revocation_by_digest",
@@ -425,7 +420,7 @@ class ProductionVerifierAuthorityBootstrapV2:
         *,
         records: tuple[VerifierAuthorityRecordV2, ...],
         reviews: tuple[ReviewedVerifierDeploymentV4, ...],
-        state_store: TrustedVerifierAuthorityStateStoreV2,
+        state_store: TrustedVerifierAuthorityStateStoreV3,
         resolver: VerifierAuthorityResolverV2,
         _factory_token: object | None = None,
     ) -> None:
@@ -435,7 +430,7 @@ class ProductionVerifierAuthorityBootstrapV2:
                 "factory construction"
             )
         try:
-            store = require_trusted_verifier_authority_state_store_v2(state_store)
+            store = require_trusted_verifier_authority_state_store_v3(state_store)
             current = store.current_state
         except Exception as exc:
             raise VerificationProductionBootstrapV2Error(
@@ -468,7 +463,7 @@ class ProductionVerifierAuthorityBootstrapV2:
             {
                 record.approval_digest: record
                 for record in records
-                if type(record) is VerifierApprovalV2
+                if type(record) is VerifierApprovalV3
             }
         )
         self._approval_digests = frozenset(self._approval_by_digest)
@@ -476,24 +471,10 @@ class ProductionVerifierAuthorityBootstrapV2:
             {
                 record.revocation_digest: record
                 for record in records
-                if type(record) is VerifierRevocationV2
+                if type(record) is VerifierRevocationV3
             }
         )
         self._revocation_digests = frozenset(self._revocation_by_digest)
-        self._activation_by_digest = MappingProxyType(
-            {
-                record.activation_digest: record
-                for record in records
-                if type(record) is VerifierActivationV2
-            }
-        )
-        self._qualification_by_digest = MappingProxyType(
-            {
-                record.qualification_digest: record
-                for record in records
-                if type(record) is VerifierQualificationV2
-            }
-        )
         self._review_by_digest = MappingProxyType(
             {review.deployment_review_digest: review for review in reviews}
         )
@@ -504,36 +485,20 @@ class ProductionVerifierAuthorityBootstrapV2:
         """Require every authority-selected record's transitive input chain."""
 
         try:
-            approval_digests = state.trusted_approval_digests
-            activation_digests = state.ever_enabled_activation_digests
+            approval_digests = {
+                lifecycle.approval_digest
+                for lifecycle in state.approval_lifecycles
+            }
             revocation_digests = state.trusted_revocation_digests
-
-            for digest in approval_digests:
-                approval = self._approval_by_digest[digest]
-                qualification = self._qualification_by_digest[
-                    approval.qualification_digest
-                ]
-                self._profile_by_digest[approval.profile_digest]
-                self._profile_by_digest[qualification.profile_digest]
-                self._review_by_digest[qualification.deployment_review_digest]
-
-            for digest in activation_digests:
-                activation = self._activation_by_digest[digest]
-                if activation.approval_digest not in approval_digests:
-                    raise KeyError(activation.approval_digest)
-                self._approval_by_digest[activation.approval_digest]
-                qualification = self._qualification_by_digest[
-                    activation.qualification_digest
-                ]
-                self._profile_by_digest[activation.profile_digest]
-                self._profile_by_digest[qualification.profile_digest]
-                self._review_by_digest[qualification.deployment_review_digest]
 
             for digest in revocation_digests:
                 revocation = self._revocation_by_digest[digest]
-                self._approval_by_digest[revocation.approval_digest]
-                if revocation.activation_digest is not None:
-                    self._activation_by_digest[revocation.activation_digest]
+                approval_digests.add(revocation.approval_digest)
+
+            for digest in approval_digests:
+                approval = self._approval_by_digest[digest]
+                self._profile_by_digest[approval.profile_digest]
+                self._review_by_digest[approval.deployment_review_digest]
         except (AttributeError, KeyError, TypeError) as exc:
             raise VerificationProductionBootstrapV2Error(
                 "authority-selected record chain is not fully materialized"
@@ -550,34 +515,31 @@ class ProductionVerifierAuthorityBootstrapV2:
         return checked._state_store.current_state.sequence
 
     def _selected_review(
-        self, activation_digest: str
-    ) -> tuple[VerifierActivationV2, ReviewedVerifierDeploymentV4]:
+        self, approval_digest: str
+    ) -> tuple[VerifierApprovalV3, ReviewedVerifierDeploymentV4]:
         _require_production_bootstrap_integrity_v2(self)
-        selected = _digest(activation_digest, "activation_digest")
+        selected = _digest(approval_digest, "approval_digest")
         try:
-            activation = self._activation_by_digest[selected]
-            qualification = self._qualification_by_digest[
-                activation.qualification_digest
-            ]
-            review = self._review_by_digest[qualification.deployment_review_digest]
+            approval = self._approval_by_digest[selected]
+            review = self._review_by_digest[approval.deployment_review_digest]
         except KeyError as exc:
             raise VerificationProductionBootstrapV2Error(
-                "activation, qualification, or reviewed deployment is not materialized"
+                "approval or reviewed deployment is not materialized"
             ) from exc
-        return activation, review
+        return approval, review
 
     def _resolve(
         self,
-        activation: VerifierActivationV2,
+        approval: VerifierApprovalV3,
         review: ReviewedVerifierDeploymentV4,
         run: VerifierRunConfigurationV2,
     ) -> ActiveVerifierV2:
         _require_production_bootstrap_integrity_v2(self)
         try:
             active = self._resolver.resolve_for_issuance(
-                activation.activation_digest,
+                approval.approval_digest,
                 minimum_assurance_tier=review.assurance_tier,
-                certification_scope_digest=activation.certification_scope_digest,
+                certification_scope_digest=approval.certification_scope_digest,
                 operating_system=review.operating_system,
                 architecture=review.architecture,
                 isolation_backend=review.isolation_backend,
@@ -591,12 +553,12 @@ class ProductionVerifierAuthorityBootstrapV2:
             return active
         except Exception as exc:
             raise VerificationProductionBootstrapV2Error(
-                "the exact activation cannot resolve against current live authority"
+                "the exact approval cannot resolve against current live authority"
             ) from exc
 
     def prepare_native_execution(
         self,
-        activation_digest: str,
+        approval_digest: str,
         *,
         authority_root: Path,
         command: tuple[str, ...],
@@ -604,11 +566,11 @@ class ProductionVerifierAuthorityBootstrapV2:
         memory_bytes: int,
         request_environment: Mapping[str, str] | None = None,
     ) -> PreparedNativeVerifierExecutionV2:
-        activation, review = self._selected_review(activation_digest)
+        approval, review = self._selected_review(approval_digest)
         candidate = review.candidate
         if type(candidate) is not NativeLinuxVerifierCandidateV2:
             raise VerificationProductionBootstrapV2Error(
-                "selected activation is not a native Linux deployment"
+                "selected approval is not a native Linux deployment"
             )
         try:
             executor = reconstruct_native_linux_executor_v2(
@@ -626,7 +588,7 @@ class ProductionVerifierAuthorityBootstrapV2:
                 memory_bytes=memory_bytes,
                 request_environment=request_environment,
             )
-            active = self._resolve(activation, review, run)
+            active = self._resolve(approval, review, run)
         except VerificationProductionBootstrapV2Error:
             raise
         except Exception as exc:
@@ -641,7 +603,7 @@ class ProductionVerifierAuthorityBootstrapV2:
 
     def prepare_macos_vm_execution(
         self,
-        activation_digest: str,
+        approval_digest: str,
         *,
         vm_stage: VerifierVMRunStage,
         command_spec_digest: str,
@@ -656,11 +618,11 @@ class ProductionVerifierAuthorityBootstrapV2:
             command_spec_digest,
             "command_spec_digest",
         )
-        activation, review = self._selected_review(activation_digest)
+        approval, review = self._selected_review(approval_digest)
         candidate = review.candidate
         if type(candidate) is not MacHostedLinuxVMVerifierCandidateV2:
             raise VerificationProductionBootstrapV2Error(
-                "selected activation is not a Mac-hosted Linux VM deployment"
+                "selected approval is not a Mac-hosted Linux VM deployment"
             )
         host = candidate.host_configuration
         try:
@@ -694,7 +656,7 @@ class ProductionVerifierAuthorityBootstrapV2:
                 memory_bytes=memory_bytes,
             )
             run = _rebuild_exact_run_configuration(run)
-            active = self._resolve(activation, review, run)
+            active = self._resolve(approval, review, run)
         except VerificationProductionBootstrapV2Error:
             raise
         except Exception as exc:
@@ -725,7 +687,7 @@ class ProductionVerifierAuthorityBootstrapV2:
             "expected_newest_checkpoint_digest",
         )
         try:
-            checkpoint = parse_verifier_authority_state_checkpoint_v2(
+            checkpoint = parse_verifier_authority_state_checkpoint_v3(
                 checkpoint_bytes,
                 authentication_key=authentication_key,
             )
@@ -733,7 +695,7 @@ class ProductionVerifierAuthorityBootstrapV2:
                 raise VerificationProductionBootstrapV2Error(
                     "checkpoint differs from the rollback-independent newest head"
                 )
-            state = verify_verifier_authority_state_v2(
+            state = verify_verifier_authority_state_v3(
                 snapshot_bytes,
                 authentication_key=authentication_key,
                 trusted_checkpoint=checkpoint,
@@ -742,17 +704,13 @@ class ProductionVerifierAuthorityBootstrapV2:
                 raise VerificationProductionBootstrapV2Error(
                     "authority-state refresh names another authority domain"
                 )
-            if not set(state.trusted_approval_digests).issubset(
-                self._approval_digests
-            ):
+            lifecycle_approvals = {
+                lifecycle.approval_digest
+                for lifecycle in state.approval_lifecycles
+            }
+            if not lifecycle_approvals.issubset(self._approval_digests):
                 raise VerificationProductionBootstrapV2Error(
                     "authority-state refresh selects an unavailable approval"
-                )
-            if not set(state.ever_enabled_activation_digests).issubset(
-                self._activation_by_digest
-            ):
-                raise VerificationProductionBootstrapV2Error(
-                    "authority-state refresh selects an unavailable activation"
                 )
             if not set(state.trusted_revocation_digests).issubset(
                 self._revocation_digests
@@ -790,7 +748,7 @@ def bootstrap_production_verifier_authority_v2(
     exact_records = _exact_records(records)
     exact_reviews = _exact_reviews(deployment_reviews)
     try:
-        checkpoint = parse_verifier_authority_state_checkpoint_v2(
+        checkpoint = parse_verifier_authority_state_checkpoint_v3(
             checkpoint_bytes,
             authentication_key=authentication_key,
         )
@@ -798,12 +756,12 @@ def bootstrap_production_verifier_authority_v2(
             raise VerificationProductionBootstrapV2Error(
                 "checkpoint differs from the rollback-independent newest head"
             )
-        state = verify_verifier_authority_state_v2(
+        state = verify_verifier_authority_state_v3(
             snapshot_bytes,
             authentication_key=authentication_key,
             trusted_checkpoint=checkpoint,
         )
-        store = create_trusted_verifier_authority_state_store_v2(state)
+        store = create_trusted_verifier_authority_state_store_v3(state)
         resolver = assemble_verifier_authority_resolver_v2(
             records=exact_records,
             deployment_reviews=exact_reviews,

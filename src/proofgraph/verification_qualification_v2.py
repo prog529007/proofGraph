@@ -3,8 +3,8 @@
 This module runs a fixed semantic and adversarial corpus through an *exact*
 ``LocalExecutorV2`` implementation.  A successful run returns content-addressed
 facts that an independent reviewer can use when constructing a
-``VerifierQualificationV2``.  It deliberately cannot approve, activate, or
-manufacture an ``ActiveVerifierV2``.
+``ReviewedVerifierDeploymentV4``.  It deliberately cannot issue or enable a
+``VerifierApprovalV3`` or manufacture an ``ActiveVerifierV2``.
 
 The profile's ``toolchain_manifest_digest`` remains the path-independent
 semantic/toolchain identity.  The report separately retains the deployment's
@@ -14,7 +14,7 @@ identity is substituted for the other.
 Persisted records prove their own byte identities, not that a probe really ran.
 For same-process callers, ``require_harness_issued_qualification_bundle_v2``
 also requires an identity-sealed bundle issued by this harness.  Independent
-qualification remains an explicit review/certification act outside this module.
+deployment review remains an explicit certification act outside this module.
 """
 
 from __future__ import annotations
@@ -419,7 +419,7 @@ class QualificationCapabilityEvidenceV2(StrictModel):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class VerificationQualificationReportV2(StrictModel):
-    """Authority-inert report containing proposed qualification record inputs."""
+    """Authority-inert report containing reviewed-deployment input evidence."""
 
     IDENTITY_FIELD: ClassVar[str] = "report_digest"
 

@@ -9,9 +9,9 @@ runtime-closure review which embeds the exact expected candidate.
 Running this operator captures that candidate again from the live host, runs
 the fixed qualification harness, rereads and replays the resulting archive,
 recaptures the live candidate after the run, and publishes a private evidence
-directory whose manifest is written last.  It never creates a
-``VerifierQualificationV2``, deployment review, approval, activation, trust
-allowlist entry, resolver state, claim upgrade, or research-journal event.
+directory whose manifest is written last.  It never creates a deployment
+review, approval, enabled authority-state entry, resolver state, claim upgrade,
+or research-journal event.
 """
 
 from __future__ import annotations

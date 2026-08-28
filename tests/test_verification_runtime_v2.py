@@ -24,15 +24,15 @@ from proofgraph.interfaces import ExecutionRequest, ExecutionResult
 from proofgraph.verification_authority import (
     ActiveVerifierV2,
     BASELINE_VERIFIER_CAPABILITIES,
-    VerifierActivationV2,
-    VerifierApprovalV2,
     VerifierAssuranceTier,
     VerifierAuthorityError,
     VerifierAuthorityResolverV2,
     VerifierOperatingSystem,
     VerifierProfileV2,
-    VerifierQualificationV2,
     require_resolver_issued_active_verifier,
+)
+from proofgraph.verification_authority_controller_v2 import (
+    issue_verifier_approval_v3,
 )
 from proofgraph.verification_environment_v2 import (
     VerificationEnvironmentManifestV2,
@@ -59,12 +59,11 @@ from proofgraph.verification_runtime_v2 import (
 from tests.verification_deployment_review_v2_fixtures import (
     compose_review_candidate_for_native_deployment_v2,
     fixture_operational_contract_v2,
-    make_qualification_for_review_v2,
     make_reviewed_native_deployment_v2,
     seal_native_test_executor_configuration_v2,
 )
 from tests.verification_authority_state_v2_fixtures import (
-    ExternalAuthorityStateWriterV2,
+    ExternalAuthorityStateWriterV3,
 )
 
 
@@ -96,6 +95,8 @@ class VerificationRuntimeV2ImplementationIdentityTests(unittest.TestCase):
             "verification_runtime_v2.py",
             "verification_environment_v2.py",
             "verification_authority.py",
+            "verification_authority_state_v2.py",
+            "verification_deployment_review_v2.py",
             "canonical.py",
             "errors.py",
             "interfaces.py",
@@ -355,78 +356,46 @@ class PortableRuntimeFixture:
             verified_capabilities=BASELINE_VERIFIER_CAPABILITIES,
             label=f"runtime-{self.executor_type.native_machine}",
         )
-        qualification = make_qualification_for_review_v2(
+        approval = issue_verifier_approval_v3(
             deployment_review,
-            qualified_by="test-qualification-owner",
-            qualified_at="2026-01-01T00:00:00Z",
-        )
-        if environment_manifest_digest is not None:
-            qualification = replace(
-                qualification,
-                qualification_digest="",
-                environment_manifest_digest=environment_manifest_digest,
-            ).with_digest()
-        approval = VerifierApprovalV2(
-            profile_digest=profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            assurance_tier=profile.assurance_tier,
-            operating_system=profile.operating_system,
-            architecture=profile.architecture,
-            isolation_backend=profile.isolation_backend,
+            run,
             certification_scope_digest=digest("certification-scope"),
-            approved_by="test-independent-reviewer",
-            approved_at="2026-01-02T00:00:00Z",
-            valid_from="2026-01-03T00:00:00Z",
+            approved_by="test-owner",
+            approved_at="2026-01-01T00:00:00Z",
+            valid_from="2026-01-01T00:00:00Z",
             valid_until="2027-01-01T00:00:00Z",
-        ).with_digest()
-        activation = VerifierActivationV2(
-            profile_digest=profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            approval_digest=approval.approval_digest,
-            assurance_tier=profile.assurance_tier,
-            operating_system=profile.operating_system,
-            architecture=profile.architecture,
-            isolation_backend=profile.isolation_backend,
-            certification_scope_digest=approval.certification_scope_digest,
-            deployment_configuration_digest=(
-                qualification.deployment_configuration_digest
-            ),
-            environment_manifest_digest=qualification.environment_manifest_digest,
-            run_configuration_digest=run.digest,
-            activated_by="test-deployment-owner",
-            activated_at="2026-01-04T00:00:00Z",
-        ).with_digest()
-        authority_writer = ExternalAuthorityStateWriterV2(
-            f"native-runtime:{id(self)}:{activation.activation_digest}"
+        )
+        authority_writer = ExternalAuthorityStateWriterV3(
+            f"native-runtime:{id(self)}:{approval.approval_digest}"
         )
         authority_store = authority_writer.new_store(
-            approvals=(approval.approval_digest,),
-            enabled=(activation.activation_digest,),
+            enabled=(approval.approval_digest,),
         )
         resolver = VerifierAuthorityResolverV2(
             profiles=(profile,),
             deployment_reviews=(deployment_review,),
-            qualifications=(qualification,),
             approvals=(approval,),
-            activations=(activation,),
             authority_state_store=authority_store,
         )
         self.authority_writer = authority_writer
         self.authority_store = authority_store
         self.authority_approval = approval
-        self.authority_activation = activation
         return resolver.resolve_for_issuance(
-            activation.activation_digest,
+            approval.approval_digest,
             minimum_assurance_tier=VerifierAssuranceTier.BASELINE,
             certification_scope_digest=approval.certification_scope_digest,
             operating_system=profile.operating_system,
             architecture=profile.architecture,
             isolation_backend=profile.isolation_backend,
             deployment_configuration_digest=(
-                activation.deployment_configuration_digest
+                deployment_review.deployment_configuration_digest
             ),
-            environment_manifest_digest=activation.environment_manifest_digest,
-            run_configuration_digest=activation.run_configuration_digest,
+            environment_manifest_digest=(
+                deployment_review.environment_manifest_digest
+                if environment_manifest_digest is None
+                else environment_manifest_digest
+            ),
+            run_configuration_digest=approval.run_configuration_digest,
         )
 
     def successful_execute(self, request: ExecutionRequest) -> ExecutionResult:
@@ -561,11 +530,7 @@ class ProductionVerifierRuntimeV2Tests(unittest.TestCase):
             result = self.fixture.successful_execute(request)
             self.fixture.authority_writer.advance(
                 self.fixture.authority_store,
-                approvals=(self.fixture.authority_approval.approval_digest,),
                 enabled=(),
-                ever_enabled=(
-                    self.fixture.authority_activation.activation_digest,
-                ),
             )
             return result
 
@@ -578,7 +543,7 @@ class ProductionVerifierRuntimeV2Tests(unittest.TestCase):
             ),
             self.assertRaisesRegex(
                 VerifierAuthorityError,
-                "activation digest is not selected",
+                "approval digest is not enabled",
             ),
         ):
             runtime.execute(
@@ -745,7 +710,7 @@ class ProductionVerifierRuntimeV2Tests(unittest.TestCase):
 
     def test_runtime_rejects_active_environment_and_toolchain_substitution(self) -> None:
         with self.assertRaisesRegex(
-            VerifierAuthorityError, "qualification.environment_manifest_digest"
+            VerifierAuthorityError, "requested environment_manifest_digest"
         ):
             self.fixture.active(
                 environment_manifest_digest=digest("other-environment")
@@ -911,9 +876,7 @@ class ProductionVerifierRuntimeV2Tests(unittest.TestCase):
                 _factory_token=object(),
                 profile=active.profile,
                 deployment_review=active.deployment_review,
-                qualification=active.qualification,
                 approval=active.approval,
-                activation=active.activation,
                 authority_timestamp=active.authority_timestamp,
                 historical_resolution=False,
             )
@@ -921,9 +884,7 @@ class ProductionVerifierRuntimeV2Tests(unittest.TestCase):
         for name in (
             "profile",
             "deployment_review",
-            "qualification",
             "approval",
-            "activation",
             "authority_timestamp",
             "historical_resolution",
         ):
@@ -1244,7 +1205,7 @@ class ProductionVerifierRuntimeV2Tests(unittest.TestCase):
         with self.assertRaisesRegex(VerifierRuntimeV2Error, "outside"):
             self.fixture.runtime()
 
-    def test_capability_snapshot_is_narrower_than_retained_qualification(self) -> None:
+    def test_capability_snapshot_is_narrower_than_retained_deployment_review(self) -> None:
         raw = self.fixture.execute()
         self.assertIs(type(raw.capability_report), ExecutorCapabilitySnapshotV2)
         self.assertEqual(raw.capability_report.machine, "x86_64")

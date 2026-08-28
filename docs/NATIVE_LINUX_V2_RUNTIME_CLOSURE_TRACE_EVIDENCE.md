@@ -7,8 +7,8 @@ This is not a mainline-approved package or production qualification workflow.
 
 `proofgraph.native-linux-runtime-closure-trace-evidence/2` is a bounded
 discovery record. It is not a runtime-closure basis, closure review,
-qualification, deployment review, approval, activation, trust decision, claim
-transition, or research-journal entry.
+operational qualification result, deployment review, verifier approval,
+authority-state decision, claim transition, or research-journal entry.
 
 Every accepted record fixes these conclusions in its schema:
 
@@ -17,8 +17,7 @@ Every accepted record fixes these conclusions in its schema:
 - `trace_only_evidence` is `true`;
 - `accepted_as_native_runtime_closure_basis` is `false`;
 - `authority_effect` is `none`; and
-- every review, qualification, approval, activation, trust, claim, and journal
-  effect is `false`.
+- every legacy `*_created` and `*_modified` no-effect flag is `false`.
 
 The parser rejects a record that changes any of those fields. In particular,
 this record cannot be supplied where `NativeRuntimeClosureBasisEvidenceV2` or
@@ -130,9 +129,13 @@ Use the trace as input to a separate inventory investigation. A later operator
 must establish a declarative image-file or package-dependency closure, bind it
 as `NativeRuntimeClosureBasisEvidenceV2`, and obtain an independent
 `NativePreControlRuntimeClosureReviewV2` before the production-host wrapper can
-complete deployment review and a qualification issuer can issue
-`VerifierQualificationV2`. The lower-level authority-inert live qualification
-harness and CI may run before then; their output does not satisfy that gate.
+complete one `ReviewedVerifierDeploymentV4`. An owner may then issue one
+`VerifierApprovalV3` that binds that exact review, scope, validity window, and
+run configuration. Authenticated V3 state must enable the approval before it
+can authorize a run; its lifecycle is `[enabled_at, disabled_at)`, and closure
+is terminal for that approval digest. The lower-level authority-inert live
+qualification harness and CI may run before then; their output does not
+satisfy the review or approval gate.
 One record covers only its exact command and invocation. Repeat capture with a
 fresh output path for each intended checker, corpus path, and relevant error
 branch. Any number of green records remains sampled discovery rather than a

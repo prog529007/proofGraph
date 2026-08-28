@@ -1545,7 +1545,7 @@ class _LocalExecutorV2NativeProbeMixin:
                     print(json.dumps({
                         "accepted": True,
                         "generation": %r,
-                        "record_type": "proofgraph.validator-result/2",
+                        "record_type": "proofgraph.validator-result/3",
                         "run_nonce": os.environ["PROOFGRAPH_RUN_NONCE"],
                         "schema_version": 1,
                         "stage": sys.argv[2],

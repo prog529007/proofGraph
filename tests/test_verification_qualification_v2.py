@@ -44,7 +44,6 @@ from proofgraph.verification_authority import (
     VerifierAssuranceTier,
     VerifierOperatingSystem,
     VerifierProfileV2,
-    VerifierQualificationV2,
 )
 from proofgraph.verification_environment_v2 import (
     CriticalToolchainFileV2,
@@ -773,21 +772,11 @@ class VerificationQualificationV2Tests(VerificationQualificationV2Fixture):
         fields = bundle.report.qualification_record_fields()
         self.assertNotIn("qualified_by", fields)
         self.assertNotIn("qualified_at", fields)
-        qualification = VerifierQualificationV2(
-            **fields,
-            deployment_review_digest=digest("deployment-review"),
-            candidate_digest=digest("verifier-candidate"),
-            qualification_archive_digest=digest("qualification-archive"),
-            qualification_archive_manifest_digest=digest(
-                "qualification-archive-manifest"
-            ),
-            qualification_report_digest=bundle.report.report_digest,
-            runtime_closure_digest=digest("runtime-closure-review"),
-            qualified_by="independent-reviewer",
-            qualified_at="2026-08-27T12:00:00Z",
-        ).with_digest()
-        qualification.require_valid_digest()
-        self.assertEqual(qualification.profile_digest, self.profile.profile_digest)
+        self.assertNotIn("approved_by", fields)
+        self.assertNotIn("approved_at", fields)
+        self.assertNotIn("deployment_review_digest", fields)
+        self.assertNotIn("run_configuration_digest", fields)
+        self.assertEqual(fields["profile_digest"], self.profile.profile_digest)
 
     def test_each_capability_has_direct_or_explicit_structural_evidence(self) -> None:
         bundle = self.run_bundle()

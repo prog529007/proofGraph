@@ -1,9 +1,9 @@
 # Experimental native Linux V2 qualification operator
 
 Status: authority-inert evidence tooling on `dev/framework-performance`.
-Running this workflow does not issue a verifier qualification, review a
-deployment, approve or activate a verifier, alter a trust allowlist, upgrade a
-claim, or write the research journal.
+Running this workflow does not create a reviewed deployment, issue or enable a
+verifier approval, alter authenticated authority state, upgrade a claim, or
+write the research journal.
 
 ## Required inputs
 
@@ -193,10 +193,19 @@ producer-request, implementation, input-custody, execution-root, and completion
 identities and assertions under the deployment-review digest.
 
 The API returns only `ReviewedVerifierDeploymentV4`. It does not issue a
-`VerifierQualificationV2`, approval, activation, authority state, claim-status
-change, or journal entry. The public acquisition snapshot is likewise
+`VerifierApprovalV3`, change authority state or claim status, or write a
+journal entry. The public acquisition snapshot is likewise
 explicitly authority-inert and is not accepted as review input; callers must
 use the publication path so the package is replayed again.
+
+The next authority step, outside this operator, is one owner-issued
+`VerifierApprovalV3` binding the exact reviewed deployment, certification
+scope, validity window, and run configuration. Authenticated V3 state may then
+enable that approval. Its lifecycle is `[enabled_at, disabled_at)`; once a
+successor state supplies `disabled_at`, that approval is closed permanently
+and later authorization requires a fresh approval. A trusted
+`VerifierRevocationV3` can invalidate the approval according to its effective
+time. None of those steps changes the authority-inert qualification evidence.
 
 The CLI exclusively creates one mode-`0400` review file. Its resolved output
 path, reviewer-input path, and publication must be pairwise disjoint; both
@@ -254,10 +263,10 @@ still needs:
 - reviewed nonvolatile storage plus the required host/operator implementation
   evidence; the separate host-attestation digest is optional at baseline and
   required for high assurance; and
-- the explicit deployment-review handoff described above, qualification
-  issuance, approval, activation,
-  rollback-independent authority state, lifecycle/recovery evidence, and
-  operational monitoring.
+- the explicit deployment-review handoff described above, an owner-issued
+  `VerifierApprovalV3`, rollback-independent V3 authority state and approval
+  lifecycle/revocation handling, lifecycle/recovery evidence, and operational
+  monitoring.
 
 Portable CI exercises the complete publication and replay path with only the
 three Linux-live seams mocked. The Linux live lanes still exercise the

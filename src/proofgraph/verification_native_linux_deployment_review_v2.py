@@ -7,8 +7,8 @@ complete publication before and after acquisition, and supplies the exact
 content-bound objects to the external deployment-review constructor.
 
 Reviewer conclusion, identity, time, and statement are always explicit caller
-inputs.  This module cannot issue a qualification, approval, activation,
-authority-state update, journal entry, or claim-status change.
+inputs.  This module cannot issue an approval, enable it in authority state, or
+create a journal entry or claim-status change.
 """
 
 from __future__ import annotations

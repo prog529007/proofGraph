@@ -10,10 +10,10 @@ serial port. Both directions use independently opened, nonblocking,
 close-on-exec `/dev/null` handles: guest input observes EOF and guest console
 output is discarded instead of accumulating in an undrained pipe or log file.
 
-The runner cannot approve or activate a verifier profile. Its response remains
-untrusted material until the coordinator validates the nonce, image/profile
-identity, guest execution record, and exact output bytes through the V2
-authority chain.
+The runner cannot issue an approval or change authenticated authority state.
+Its response remains untrusted material until the coordinator validates the
+nonce, image/profile identity, guest execution record, and exact output bytes
+through the reviewed-deployment, owner-approval, and V3 enabled-state chain.
 
 Before guest-supplied JSON reaches a record model, the Python host boundary
 enforces the wire byte ceiling, raw and decoded depth/item ceilings,

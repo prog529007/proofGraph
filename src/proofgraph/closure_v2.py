@@ -4,7 +4,7 @@ This module is additive.  It does not widen :mod:`proofgraph.closure`, and its
 records are deliberately rejected by the historical repository's exact-type
 gates.  Semantic ``ValidationRecord``, ``AuditRecord``, and
 ``ReproductionRecord`` values are retained for compatibility, but none is
-authoritative here without either its live factory-issued V2/V3 execution
+authoritative here without either its live factory-issued V3/V4 execution
 snapshot or a distinct externally journaled, fully re-reviewed durable
 snapshot, plus a historically resolvable verifier authority chain.
 
@@ -12,7 +12,7 @@ Reproduction V3 currently uses the historical ``ClosureRouteSubject`` as its
 semantic carrier.  ``ClosureRouteSubjectV2`` therefore commits to the digest of
 one deterministic carrier projection.  The carrier is never a V1 closure or a
 generation bridge: all closure records, child references, recursion, and claim
-status decisions in this module use exact generation-two types only.
+status decisions in this module use exact generation-three closure types only.
 """
 
 from __future__ import annotations
@@ -65,8 +65,8 @@ from .reproduction_v2 import BundleCommandV2
 from .reproduction_v3 import (
     REPRODUCTION_V3_COMMAND_PROVENANCE_KEY,
     REPRODUCTION_V3_GENERATION,
-    ReproductionExecutionRecordV3,
-    ReproductionExecutionSnapshotV3,
+    ReproductionExecutionRecordV4,
+    ReproductionExecutionSnapshotV4,
     require_reproduction_v3_eligible,
 )
 from .verification_authority import (
@@ -83,16 +83,16 @@ from .verification_execution_v2 import (
 )
 from .verification_execution_archive_v2 import (
     DurableAuditExecutionSnapshotV2,
-    DurableReproductionExecutionSnapshotV3,
+    DurableReproductionExecutionSnapshotV4,
     DurableValidationExecutionSnapshotV2,
     require_durable_reproduction_v3_eligible,
 )
 
 
-CLOSURE_V2_GENERATION = "proofgraph.closure/2"
-CLOSURE_RECORD_V2_TYPE = "proofgraph.closure-record/2"
-CLOSURE_ROUTE_SUBJECT_V2_TYPE = "proofgraph.closure-route-subject/2"
-CLOSURE_EVIDENCE_BINDING_V2_TYPE = "proofgraph.closure-evidence-binding/2"
+CLOSURE_V2_GENERATION = "proofgraph.closure/3"
+CLOSURE_RECORD_V2_TYPE = "proofgraph.closure-record/3"
+CLOSURE_ROUTE_SUBJECT_V2_TYPE = "proofgraph.closure-route-subject/3"
+CLOSURE_EVIDENCE_BINDING_V2_TYPE = "proofgraph.closure-evidence-binding/3"
 
 _TIMESTAMP_RE = re.compile(
     r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
@@ -103,12 +103,12 @@ _RecordT = TypeVar("_RecordT")
 
 
 class ClosureEvidenceKindV2(str, Enum):
-    """Closed roles accepted by a generation-two closure record."""
+    """Closed roles accepted by a generation-three closure record."""
 
-    VALIDATION = "validation-v2"
-    COVERAGE_VALIDATION = "coverage-validation-v2"
-    DEPENDENCY_AUDIT = "dependency-audit-v2"
-    REPRODUCTION = "reproduction-v3"
+    VALIDATION = "validation-v3"
+    COVERAGE_VALIDATION = "coverage-validation-v3"
+    DEPENDENCY_AUDIT = "dependency-audit-v3"
+    REPRODUCTION = "reproduction-v4"
 
 
 def _closure_error(message: str, exc: Exception | None = None) -> ClosureError:
@@ -183,7 +183,7 @@ def _verified_index(
 
 
 def closure_v2_implementation_digest() -> str:
-    """Identify the complete direct source closure used for V2 decisions."""
+    """Identify the complete direct source closure used for V3 decisions."""
 
     module_root = Path(__file__).resolve().parent
     source_names = (
@@ -197,6 +197,8 @@ def closure_v2_implementation_digest() -> str:
         "reproduction_v2.py",
         "reproduction_v3.py",
         "verification_authority.py",
+        "verification_authority_state_v2.py",
+        "verification_deployment_review_v2.py",
         "verification_execution_archive_v2.py",
         "verification_execution_v2.py",
         "verification_runtime_v2.py",
@@ -223,7 +225,7 @@ def closure_v2_implementation_digest() -> str:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ClosureRouteSubjectV2(StrictModel):
-    """Generation-two route identity plus its reproduction/3 semantic carrier."""
+    """Generation-three route identity plus its reproduction/3 semantic carrier."""
 
     IDENTITY_FIELD: ClassVar[str] = "digest"
 
@@ -327,9 +329,8 @@ class VerifierExecutionAuthorityBindingV2(StrictModel):
 
     execution_digest: str
     profile_digest: str
-    qualification_digest: str
+    deployment_review_digest: str
     approval_digest: str
-    activation_digest: str
     certification_scope_digest: str
     operating_system: VerifierOperatingSystem
     architecture: str
@@ -345,9 +346,8 @@ class VerifierExecutionAuthorityBindingV2(StrictModel):
         for field_name in (
             "execution_digest",
             "profile_digest",
-            "qualification_digest",
+            "deployment_review_digest",
             "approval_digest",
-            "activation_digest",
             "certification_scope_digest",
             "deployment_configuration_digest",
             "environment_manifest_digest",
@@ -410,7 +410,7 @@ class ClosureEvidenceBindingV2(StrictModel):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ClosureRecordV2(StrictModel):
-    """Content-addressed generation-two closure candidate."""
+    """Content-addressed generation-three closure candidate."""
 
     IDENTITY_FIELD: ClassVar[str] = "digest"
 
@@ -515,7 +515,7 @@ _LEAN_TRUST = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class ClosureRepositoryV2:
-    """Immutable explicit repository for generation-two closure decisions."""
+    """Immutable explicit repository for generation-three closure decisions."""
 
     claims: Sequence[Claim]
     edges: Sequence[EvidenceEdge]
@@ -536,7 +536,7 @@ class ClosureRepositoryV2:
     )
     audit_execution_resolver: AuditExecutionSnapshotV2 | DurableAuditExecutionSnapshotV2
     reproduction_execution_resolver: (
-        ReproductionExecutionSnapshotV3 | DurableReproductionExecutionSnapshotV3
+        ReproductionExecutionSnapshotV4 | DurableReproductionExecutionSnapshotV4
     )
     authority_resolver: VerifierAuthorityResolverV2
     certification_scope_digest: str
@@ -578,8 +578,8 @@ class ClosureRepositoryV2:
                 "journal-reviewed"
             )
         if type(self.reproduction_execution_resolver) not in (
-            ReproductionExecutionSnapshotV3,
-            DurableReproductionExecutionSnapshotV3,
+            ReproductionExecutionSnapshotV4,
+            DurableReproductionExecutionSnapshotV4,
         ):
             raise ClosureError(
                 "repository requires an exact live or journal-reviewed reproduction/3 "
@@ -840,7 +840,7 @@ class ClosureRepositoryV2:
 
 @dataclass(frozen=True, slots=True)
 class ClosureValidatorV2:
-    """Deep resolver for one explicit generation-two repository snapshot."""
+    """Deep resolver for one explicit generation-three repository snapshot."""
 
     repository: ClosureRepositoryV2
 
@@ -889,7 +889,7 @@ class ClosureValidatorV2:
                 continue
             statuses.add(status)
         if len(statuses) > 1:
-            raise ClosureError("contradictory eligible generation-two closure statuses")
+            raise ClosureError("contradictory eligible generation-three closure statuses")
         return ClaimStatus.UNRESOLVED if not statuses else next(iter(statuses))
 
     def _validate(
@@ -902,7 +902,7 @@ class ClosureValidatorV2:
         if closure.digest in cache:
             return cache[closure.digest]
         if closure.digest in active:
-            raise ClosureError("generation-two child closure reference cycle detected")
+            raise ClosureError("generation-three child closure reference cycle detected")
         active.add(closure.digest)
         try:
             result = self._validate_uncached(closure, active=active, cache=cache)
@@ -1223,7 +1223,9 @@ class ClosureValidatorV2:
                 registry=self.repository.registry,
                 expected_execution_digests=expected_receipts,
                 profile_digest=next(iter(profiles)),
-                activation_digests=tuple(item.activation_digest for item in binding.executions),
+                approval_digests=tuple(
+                    item.approval_digest for item in binding.executions
+                ),
                 run_configuration_digests=tuple(
                     item.run_configuration_digest for item in binding.executions
                 ),
@@ -1266,7 +1268,7 @@ class ClosureValidatorV2:
                 registry=self.repository.registry,
                 expected_execution_digest=binding.executions[0].execution_digest,
                 profile_digest=binding.executions[0].profile_digest,
-                activation_digest=binding.executions[0].activation_digest,
+                approval_digest=binding.executions[0].approval_digest,
                 run_configuration_digest=binding.executions[0].run_configuration_digest,
             )
         except Exception as exc:
@@ -1302,7 +1304,7 @@ class ClosureValidatorV2:
                     continue
                 try:
                     resolver = self.repository.reproduction_execution_resolver
-                    if type(resolver) is DurableReproductionExecutionSnapshotV3:
+                    if type(resolver) is DurableReproductionExecutionSnapshotV4:
                         entry = require_durable_reproduction_v3_eligible(
                             record,
                             route_subject=carrier,
@@ -1351,13 +1353,13 @@ class ClosureValidatorV2:
     def _require_reproduction_binding(
         self,
         binding: ClosureEvidenceBindingV2,
-        receipt: ReproductionExecutionRecordV3,
+        receipt: ReproductionExecutionRecordV4,
         route: ClosureRouteSubjectV2,
         entry: ReproducerEntry,
         *,
         closure_time: datetime,
     ) -> None:
-        if type(receipt) is not ReproductionExecutionRecordV3:
+        if type(receipt) is not ReproductionExecutionRecordV4:
             raise ClosureError("reproduction snapshot returned a wrong generation")
         authority = binding.executions[0]
         if (
@@ -1369,13 +1371,13 @@ class ClosureValidatorV2:
             or receipt.reproducer_entry_digest
             != sha256_digest(canonical_json_bytes(entry.to_dict()))
         ):
-            raise ClosureError("reproduction/3 receipt differs from its exact V2 route context")
+            raise ClosureError("reproduction/3 receipt differs from its exact V3 route context")
         self._require_execution_authority(authority, receipt, closure_time=closure_time)
 
     def _require_execution_authority(
         self,
         expected: VerifierExecutionAuthorityBindingV2,
-        receipt: ValidatorExecutionRecordV2 | AuditExecutionRecordV2 | ReproductionExecutionRecordV3,
+        receipt: ValidatorExecutionRecordV2 | AuditExecutionRecordV2 | ReproductionExecutionRecordV4,
         *,
         closure_time: datetime,
     ) -> None:
@@ -1386,9 +1388,8 @@ class ClosureValidatorV2:
             actual = {
                 "execution_digest": receipt.execution_digest,
                 "profile_digest": run.profile_digest,
-                "qualification_digest": run.qualification_digest,
+                "deployment_review_digest": run.deployment_review_digest,
                 "approval_digest": run.approval_digest,
-                "activation_digest": run.activation_digest,
                 "certification_scope_digest": run.certification_scope_digest,
                 "isolation_backend": run.isolation_backend,
                 "deployment_configuration_digest": run.deployment_configuration_digest,
@@ -1396,13 +1397,12 @@ class ClosureValidatorV2:
                 "run_configuration_digest": run.run_configuration_digest,
                 "authority_timestamp": run.authority_timestamp,
             }
-        elif type(receipt) is ReproductionExecutionRecordV3:
+        elif type(receipt) is ReproductionExecutionRecordV4:
             actual = {
                 "execution_digest": receipt.digest,
                 "profile_digest": receipt.profile_digest,
-                "qualification_digest": receipt.qualification_digest,
+                "deployment_review_digest": receipt.deployment_review_digest,
                 "approval_digest": receipt.approval_digest,
-                "activation_digest": receipt.activation_digest,
                 "certification_scope_digest": receipt.certification_scope_digest,
                 "isolation_backend": receipt.isolation_backend,
                 "deployment_configuration_digest": receipt.deployment_configuration_digest,
@@ -1425,7 +1425,7 @@ class ClosureValidatorV2:
             raise ClosureError("closure predates one of its execution records")
         try:
             active = self.repository.authority_resolver.resolve_historical(
-                expected.activation_digest,
+                expected.approval_digest,
                 evidence_issued_at=expected.authority_timestamp,
                 minimum_assurance_tier=self.repository.minimum_assurance_tier,
                 certification_scope_digest=expected.certification_scope_digest,
@@ -1440,9 +1440,9 @@ class ClosureValidatorV2:
             raise _closure_error("execution authority chain is not historically eligible", exc)
         if (
             active.profile.profile_digest != expected.profile_digest
-            or active.qualification.qualification_digest != expected.qualification_digest
+            or active.deployment_review.deployment_review_digest
+            != expected.deployment_review_digest
             or active.approval.approval_digest != expected.approval_digest
-            or active.activation.activation_digest != expected.activation_digest
             or active.profile.validator_registry_digest != self.repository.registry.digest
             or active.profile.verification_policy_digest != self.repository.policy.digest
         ):
@@ -1453,7 +1453,7 @@ def require_closure_v2_eligible(
     closure: str | ClosureRecordV2,
     repository: ClosureRepositoryV2,
 ) -> ClosureRecordV2:
-    """Validate one exact generation-two closure against its repository."""
+    """Validate one exact generation-three closure against its repository."""
 
     if type(repository) is not ClosureRepositoryV2:
         raise ClosureError("V2 closure requires an exact ClosureRepositoryV2")
@@ -1466,7 +1466,7 @@ def claim_status_v2(
     policy: AcceptancePolicy,
     repository: ClosureRepositoryV2,
 ) -> ClaimStatus:
-    """Derive status solely from eligible generation-two closures."""
+    """Derive status solely from eligible generation-three closures."""
 
     if type(repository) is not ClosureRepositoryV2:
         raise ClosureError("V2 claim status requires an exact ClosureRepositoryV2")

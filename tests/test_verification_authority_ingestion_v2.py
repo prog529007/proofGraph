@@ -17,13 +17,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from proofgraph import _verification_mode_gated_publication_v2 as publication
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.verification_authority import (
-    VerifierActivationV2,
-    VerifierApprovalV2,
+    VerifierApprovalV3,
     VerifierAssuranceTier,
     VerifierAuthorityError,
     VerifierOperatingSystem,
-    VerifierRevocationV2,
+    VerifierRevocationV3,
 )
+from proofgraph.verification_authority_controller_v2 import (
+    issue_verifier_approval_v3,
+    issue_verifier_revocation_v3,
+)
+from proofgraph.verification_runtime_v2 import VerifierRunConfigurationV2
 import proofgraph.verification_authority_ingestion_v2 as ingestion
 from proofgraph.verification_authority_ingestion_v2 import (
     MAX_VERIFIER_AUTHORITY_DEPLOYMENT_REVIEWS_V2,
@@ -37,11 +41,10 @@ from proofgraph.verification_authority_ingestion_v2 import (
     write_verifier_authority_record_v2,
 )
 from tests.verification_authority_state_v2_fixtures import (
-    make_authority_state_store_v2,
+    make_authority_state_store_v3,
 )
 from tests.verification_deployment_review_v2_fixtures import (
     make_fixture_native_candidate_v2,
-    make_qualification_for_review_v2,
     make_reviewed_native_deployment_v2,
 )
 
@@ -69,90 +72,66 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
             label="authority-ingestion",
             reviewed_at="2026-08-27T09:00:00Z",
         )
-        self.qualification = make_qualification_for_review_v2(
-            self.review,
-            qualified_by="qualification-service",
-            qualified_at="2026-08-27T10:00:00Z",
+        self.run = VerifierRunConfigurationV2(
+            command=("checker", "candidate.json"),
+            timeout_seconds=10,
+            memory_bytes=128 * 1024 * 1024,
+            process_limit=1,
+            network_policy="disabled",
+            max_stdout_bytes=1024,
+            max_stderr_bytes=1024,
+            max_output_file_bytes=4096,
+            max_aggregate_output_bytes=8192,
+            max_output_entries=8,
+            request_environment=(),
+            cache_policy="disabled",
+            fresh_nonce_required=True,
         )
-        self.approval = VerifierApprovalV2(
-            profile_digest=self.profile.profile_digest,
-            qualification_digest=self.qualification.qualification_digest,
-            assurance_tier=self.profile.assurance_tier,
-            operating_system=self.profile.operating_system,
-            architecture=self.profile.architecture,
-            isolation_backend=self.profile.isolation_backend,
+        self.approval = issue_verifier_approval_v3(
+            self.review,
+            self.run,
             certification_scope_digest=_digest("ingestion-scope"),
             approved_by="proofgraph-owner",
             approved_at="2026-08-27T11:00:00Z",
             valid_from="2026-08-27T11:00:00Z",
             valid_until="2026-09-27T11:00:00Z",
-        ).with_digest()
-        self.activation = VerifierActivationV2(
-            profile_digest=self.profile.profile_digest,
-            qualification_digest=self.qualification.qualification_digest,
-            approval_digest=self.approval.approval_digest,
-            assurance_tier=self.profile.assurance_tier,
-            operating_system=self.profile.operating_system,
-            architecture=self.profile.architecture,
-            isolation_backend=self.profile.isolation_backend,
-            certification_scope_digest=self.approval.certification_scope_digest,
-            deployment_configuration_digest=(
-                self.qualification.deployment_configuration_digest
-            ),
-            environment_manifest_digest=(
-                self.qualification.environment_manifest_digest
-            ),
-            run_configuration_digest=_digest("ingestion-run-configuration"),
-            activated_by="deployment-operator",
-            activated_at="2026-08-27T12:00:00Z",
-        ).with_digest()
-        self.revocation = VerifierRevocationV2(
-            approval_digest=self.approval.approval_digest,
-            activation_digest=self.activation.activation_digest,
+        )
+        self.revocation = issue_verifier_revocation_v3(
+            self.review,
+            self.approval,
             reason="Test revocation retained as an authority-inert record.",
             revoked_by="security-owner",
             revoked_at="2026-08-27T13:00:00Z",
             effective_at="2026-08-27T13:00:00Z",
-        ).with_digest()
+        )
         self.records = (
             self.profile,
-            self.qualification,
             self.approval,
-            self.activation,
             self.revocation,
         )
 
     def _resolve(self, resolver):
         return resolver.resolve_for_issuance(
-            self.activation.activation_digest,
+            self.approval.approval_digest,
             minimum_assurance_tier=VerifierAssuranceTier.BASELINE,
             certification_scope_digest=self.approval.certification_scope_digest,
             operating_system=VerifierOperatingSystem.LINUX,
             architecture=self.profile.architecture,
             isolation_backend=self.profile.isolation_backend,
-            deployment_configuration_digest=(
-                self.qualification.deployment_configuration_digest
-            ),
-            environment_manifest_digest=(
-                self.qualification.environment_manifest_digest
-            ),
-            run_configuration_digest=self.activation.run_configuration_digest,
+            deployment_configuration_digest=self.review.deployment_configuration_digest,
+            environment_manifest_digest=self.review.environment_manifest_digest,
+            run_configuration_digest=self.approval.run_configuration_digest,
         )
 
     def _assembly(
         self,
         records,
         *,
-        trust_approval: bool,
-        enable_activation: bool,
+        enable_approval: bool,
         trust_revocation: bool,
     ):
-        store = make_authority_state_store_v2(
-            approvals=(self.approval.approval_digest,) if trust_approval else (),
-            enabled=(self.activation.activation_digest,)
-            if enable_activation
-            else (),
-            ever_enabled=(self.activation.activation_digest,),
+        store = make_authority_state_store_v3(
+            enabled=(self.approval.approval_digest,) if enable_approval else (),
             revocations=(self.revocation.revocation_digest,)
             if trust_revocation
             else (),
@@ -196,7 +175,7 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
         ):
             parse_verifier_authority_record_v2(
                 verifier_authority_record_v2_bytes(self.profile),
-                expected_type=VerifierApprovalV2,
+                expected_type=VerifierApprovalV3,
             )
 
     def test_writer_uses_mode_0600_final_name_until_writer_closes(self) -> None:
@@ -661,7 +640,7 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
                     VerificationAuthorityIngestionV2Error, "shared-writable"
                 ):
                     write_verifier_authority_record_v2(
-                        unsafe_parent / "activation.json", self.activation
+                        unsafe_parent / "approval.json", self.approval
                     )
             finally:
                 os.chmod(unsafe_parent, 0o700)
@@ -686,7 +665,7 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
                 ):
                     read_verifier_authority_record_v2(original)
 
-    def test_loaded_files_never_self_approve_enable_or_revoke(self) -> None:
+    def test_loaded_files_never_self_enable_or_revoke(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             loaded = []
@@ -699,17 +678,7 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
             self._resolve(
                 self._assembly(
                     loaded,
-                    trust_approval=True,
-                    enable_activation=False,
-                    trust_revocation=False,
-                )
-            )
-        with self.assertRaisesRegex(VerifierAuthorityError, "complete authority state"):
-            self._resolve(
-                self._assembly(
-                    loaded,
-                    trust_approval=False,
-                    enable_activation=True,
+                    enable_approval=False,
                     trust_revocation=False,
                 )
             )
@@ -718,19 +687,17 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
         active = self._resolve(
             self._assembly(
                 loaded,
-                trust_approval=True,
-                enable_activation=True,
+                enable_approval=True,
                 trust_revocation=False,
             )
         )
-        self.assertEqual(active.activation, self.activation)
+        self.assertEqual(active.approval, self.approval)
 
         with self.assertRaisesRegex(VerifierAuthorityError, "explicitly revoked"):
             self._resolve(
                 self._assembly(
                     loaded,
-                    trust_approval=True,
-                    enable_activation=True,
+                    enable_approval=True,
                     trust_revocation=True,
                 )
             )
@@ -744,14 +711,12 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
         ):
             self._assembly(
                 retained_without_revocation,
-                trust_approval=True,
-                enable_activation=True,
+                enable_approval=True,
                 trust_revocation=True,
             )
 
     def test_resolver_assembly_requires_exact_deployment_reviews_and_trust_inputs(self) -> None:
-        store = make_authority_state_store_v2(
-            approvals=(),
+        store = make_authority_state_store_v3(
             enabled=(),
             label=f"assembly-inputs:{self.id()}",
         )
@@ -779,12 +744,11 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
                 records=self.records,
                 deployment_reviews=(self.review,),
                 authority_state_store=store,
-                trusted_approval_digests=(),  # type: ignore[call-arg]
+                enabled_approval_digests=(),  # type: ignore[call-arg]
             )
 
     def test_resolver_assembly_bounds_every_independent_input(self) -> None:
-        store = make_authority_state_store_v2(
-            approvals=(),
+        store = make_authority_state_store_v3(
             enabled=(),
             label=f"assembly-bounds:{self.id()}",
         )

@@ -67,7 +67,7 @@ from .verification_runtime_v2 import (
 
 
 REPRODUCTION_V3_GENERATION = "proofgraph.reproduction/3"
-REPRODUCTION_EXECUTION_V3_RECORD_TYPE = "proofgraph.reproduction-execution/3"
+REPRODUCTION_EXECUTION_V4_RECORD_TYPE = "proofgraph.reproduction-execution/4"
 REPRODUCTION_REQUEST_V3_RECORD_TYPE = "proofgraph.reproduction-request/3"
 REPRODUCTION_RESULT_V3_RECORD_TYPE = "proofgraph.reproduction-result/3"
 REPRODUCTION_V3_STAGE = "reproduction-v3"
@@ -95,6 +95,8 @@ _ISSUER_SOURCE_NAMES = (
     "reproduction_v2.py",
     "reproduction_v3.py",
     "verification_authority.py",
+    "verification_authority_state_v2.py",
+    "verification_deployment_review_v2.py",
     "verification_runtime_v2.py",
     "verification_vm_runtime_v2.py",
 )
@@ -534,14 +536,14 @@ def canonical_reproduction_environment_v3(
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReproductionExecutionRecordV3(StrictModel):
+class ReproductionExecutionRecordV4(StrictModel):
     """Content-addressed authority receipt for one exact production V2 run."""
 
     IDENTITY_FIELD: ClassVar[str] = "digest"
 
     schema_version: int = SCHEMA_VERSION
     digest: str = ""
-    record_type: str = REPRODUCTION_EXECUTION_V3_RECORD_TYPE
+    record_type: str = REPRODUCTION_EXECUTION_V4_RECORD_TYPE
     generation: str = REPRODUCTION_V3_GENERATION
     reproduction_record_digest: str
     route_subject_digest: str
@@ -558,9 +560,8 @@ class ReproductionExecutionRecordV3(StrictModel):
     issuer_implementation_digest: str
     executable_digest: str
     profile_digest: str
-    qualification_digest: str
+    deployment_review_digest: str
     approval_digest: str
-    activation_digest: str
     certification_scope_digest: str
     environment_manifest_digest: str
     toolchain_manifest_digest: str
@@ -593,7 +594,7 @@ class ReproductionExecutionRecordV3(StrictModel):
     def __post_init__(self) -> None:
         super().__post_init__()
         name = type(self).__name__
-        if self.record_type != REPRODUCTION_EXECUTION_V3_RECORD_TYPE:
+        if self.record_type != REPRODUCTION_EXECUTION_V4_RECORD_TYPE:
             raise SchemaValidationError(f"{name}.record_type has the wrong generation")
         if self.generation != REPRODUCTION_V3_GENERATION:
             raise SchemaValidationError(f"{name}.generation must be reproduction/3")
@@ -633,7 +634,7 @@ class ReproductionExecutionRecordV3(StrictModel):
             )
 
 
-def _record_replay_equivalence_digest(record: ReproductionExecutionRecordV3) -> str:
+def _record_replay_equivalence_digest(record: ReproductionExecutionRecordV4) -> str:
     values = record.to_dict()
     for field in (
         "digest",
@@ -716,7 +717,7 @@ class _DerivedV3:
     log_bytes: bytes
     output_manifest_bytes: bytes
     reproduction_record: ReproductionRecord
-    execution_record: ReproductionExecutionRecordV3
+    execution_record: ReproductionExecutionRecordV4
 
 
 def _require_active_raw_binding(
@@ -761,18 +762,21 @@ def _require_active_raw_binding(
         )
     expected_chain = {
         "profile_digest": active.profile.profile_digest,
-        "qualification_digest": active.qualification.qualification_digest,
+        "deployment_review_digest": (
+            active.deployment_review.deployment_review_digest
+        ),
         "approval_digest": active.approval.approval_digest,
-        "activation_digest": active.activation.activation_digest,
-        "certification_scope_digest": active.activation.certification_scope_digest,
+        "certification_scope_digest": active.approval.certification_scope_digest,
         "authority_timestamp": active.authority_timestamp,
         "checker_identity_digests": active.profile.checker_identity_digests,
         "toolchain_manifest_digest": active.profile.toolchain_manifest_digest,
-        "environment_manifest_digest": active.activation.environment_manifest_digest,
-        "deployment_configuration_digest": (
-            active.activation.deployment_configuration_digest
+        "environment_manifest_digest": (
+            active.deployment_review.environment_manifest_digest
         ),
-        "run_configuration_digest": active.activation.run_configuration_digest,
+        "deployment_configuration_digest": (
+            active.deployment_review.deployment_configuration_digest
+        ),
+        "run_configuration_digest": active.approval.run_configuration_digest,
         "executor_interface_digest": active.profile.executor_interface_digest,
         "executor_implementation_digest": (
             active.profile.executor_implementation_digest
@@ -781,10 +785,10 @@ def _require_active_raw_binding(
             active.profile.runner_implementation_digest
         ),
         "capability_report_digest": (
-            active.qualification.capability_report_digest
+            active.deployment_review.capability_report_digest
         ),
         "required_capabilities": active.profile.required_capabilities,
-        "verified_capabilities": active.qualification.verified_capabilities,
+        "verified_capabilities": active.deployment_review.verified_capabilities,
         "isolation_backend": active.profile.isolation_backend,
     }
     for field, expected in expected_chain.items():
@@ -808,7 +812,7 @@ def _require_active_raw_binding(
             or raw.host_operating_system != "darwin"
             or raw.host_architecture != active.profile.architecture
             or raw.host_configuration_digest
-            != active.activation.deployment_configuration_digest
+            != active.deployment_review.deployment_configuration_digest
             or raw.guest_operating_system != "linux"
             or raw.guest_architecture not in {"aarch64", "x86_64"}
             or raw.guest_isolation_backend is None
@@ -1037,7 +1041,7 @@ def _derive(
         timestamp=raw.authority_timestamp,
     ).with_digest()
     receipt_values: dict[str, Any] = {
-        "record_type": REPRODUCTION_EXECUTION_V3_RECORD_TYPE,
+        "record_type": REPRODUCTION_EXECUTION_V4_RECORD_TYPE,
         "generation": REPRODUCTION_V3_GENERATION,
         "reproduction_record_digest": reproduction.digest,
         "route_subject_digest": context.route_subject.digest,
@@ -1054,9 +1058,8 @@ def _derive(
         "issuer_implementation_digest": reproduction_v3_issuer_implementation_digest(),
         "executable_digest": context.command.executable_digest,
         "profile_digest": raw.profile_digest,
-        "qualification_digest": raw.qualification_digest,
+        "deployment_review_digest": raw.deployment_review_digest,
         "approval_digest": raw.approval_digest,
-        "activation_digest": raw.activation_digest,
         "certification_scope_digest": raw.certification_scope_digest,
         "environment_manifest_digest": raw.environment_manifest_digest,
         "toolchain_manifest_digest": raw.toolchain_manifest_digest,
@@ -1088,7 +1091,7 @@ def _derive(
     receipt_values["replay_equivalence_digest"] = _replay_digest_from_values(
         receipt_values
     )
-    receipt = ReproductionExecutionRecordV3(**receipt_values).with_digest()
+    receipt = ReproductionExecutionRecordV4(**receipt_values).with_digest()
     return _DerivedV3(
         context=context,
         active=active,
@@ -1111,7 +1114,7 @@ class ReproductionIssuanceV3:
     """Identity-sealed retained bytes behind one V3 receipt."""
 
     reproduction_record: ReproductionRecord
-    execution_record: ReproductionExecutionRecordV3
+    execution_record: ReproductionExecutionRecordV4
     active_verifier: ActiveVerifierV2
     raw_execution: RawVerifierExecutionV2
     bundle: VerifiedReproductionBundle
@@ -1157,8 +1160,8 @@ class ReproductionIssuanceV3:
         for name, value in values.items():
             object.__setattr__(self, name, value)
 
-    def snapshot(self) -> "ReproductionExecutionSnapshotV3":
-        return ReproductionExecutionSnapshotV3.from_issuances((self,))
+    def snapshot(self) -> "ReproductionExecutionSnapshotV4":
+        return ReproductionExecutionSnapshotV4.from_issuances((self,))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1225,7 +1228,7 @@ def _require_issued_issuance(value: object) -> ReproductionIssuanceV3:
     return value
 
 
-def _verify_issuance(issuance_value: object) -> ReproductionExecutionRecordV3:
+def _verify_issuance(issuance_value: object) -> ReproductionExecutionRecordV4:
     issuance = _require_issued_issuance(issuance_value)
     context = _require_context(
         bundle=issuance.bundle,
@@ -1303,7 +1306,7 @@ def issue_reproduction_v3(
 
 
 @dataclass(frozen=True, slots=True, init=False, eq=False, weakref_slot=True)
-class ReproductionExecutionSnapshotV3:
+class ReproductionExecutionSnapshotV4:
     """Deep-verifying in-memory resolver for exact generation-3 issuances."""
 
     _issuances_by_record: Mapping[str, ReproductionIssuanceV3]
@@ -1315,7 +1318,7 @@ class ReproductionExecutionSnapshotV3:
         issuances_by_record: Mapping[str, ReproductionIssuanceV3],
     ) -> None:
         if _factory_token is not _SNAPSHOT_FACTORY_TOKEN:
-            raise TypeError("ReproductionExecutionSnapshotV3 requires verified issuances")
+            raise TypeError("ReproductionExecutionSnapshotV4 requires verified issuances")
         object.__setattr__(
             self,
             "_issuances_by_record",
@@ -1325,7 +1328,7 @@ class ReproductionExecutionSnapshotV3:
     @classmethod
     def from_issuances(
         cls, issuances: Iterable[ReproductionIssuanceV3]
-    ) -> "ReproductionExecutionSnapshotV3":
+    ) -> "ReproductionExecutionSnapshotV4":
         if isinstance(issuances, (str, bytes, Mapping)):
             raise TypeError("reproduction/3 issuances must be an iterable")
         try:
@@ -1353,7 +1356,7 @@ class ReproductionExecutionSnapshotV3:
         *,
         expected_record: ReproductionRecord,
         fresh_issuance: ReproductionIssuanceV3,
-    ) -> "ReproductionExecutionSnapshotV3":
+    ) -> "ReproductionExecutionSnapshotV4":
         """Index one independently verified fresh occurrence by prior semantics."""
 
         expected = _require_exact_digest_model(expected_record, ReproductionRecord)
@@ -1376,7 +1379,7 @@ class ReproductionExecutionSnapshotV3:
 
     def receipts_for(
         self, reproduction_record_digest: str
-    ) -> tuple[ReproductionExecutionRecordV3, ...]:
+    ) -> tuple[ReproductionExecutionRecordV4, ...]:
         _require_snapshot(self)
         digest = _require_digest(
             reproduction_record_digest, "reproduction_record_digest"
@@ -1388,7 +1391,7 @@ class ReproductionExecutionSnapshotV3:
 
     def lookup(
         self, reproduction_record_digest: str
-    ) -> ReproductionExecutionRecordV3:
+    ) -> ReproductionExecutionRecordV4:
         receipts = self.receipts_for(reproduction_record_digest)
         if len(receipts) != 1:
             raise ReproductionExecutionErrorV3(
@@ -1407,7 +1410,7 @@ class ReproductionExecutionSnapshotV3:
         policy: AcceptancePolicy,
         registry: ValidatorRegistry,
         entry: ReproducerEntry,
-    ) -> ReproductionExecutionRecordV3:
+    ) -> ReproductionExecutionRecordV4:
         _require_snapshot(self)
         expected_record = _require_exact_digest_model(record, ReproductionRecord)
         try:
@@ -1448,7 +1451,7 @@ class ReproductionExecutionSnapshotV3:
 
 @dataclass(frozen=True, slots=True)
 class _SnapshotIdentitySeal:
-    reference: weakref.ReferenceType[ReproductionExecutionSnapshotV3]
+    reference: weakref.ReferenceType[ReproductionExecutionSnapshotV4]
     mapping_identity: int
     keys: tuple[str, ...]
     issuance_identities: tuple[int, ...]
@@ -1459,12 +1462,12 @@ _SNAPSHOTS: dict[int, _SnapshotIdentitySeal] = {}
 
 
 def _register_snapshot(
-    snapshot: ReproductionExecutionSnapshotV3,
-) -> ReproductionExecutionSnapshotV3:
+    snapshot: ReproductionExecutionSnapshotV4,
+) -> ReproductionExecutionSnapshotV4:
     identity = id(snapshot)
 
     def discard(
-        reference: weakref.ReferenceType[ReproductionExecutionSnapshotV3],
+        reference: weakref.ReferenceType[ReproductionExecutionSnapshotV4],
     ) -> None:
         with _SNAPSHOT_LOCK:
             current = _SNAPSHOTS.get(identity)
@@ -1488,16 +1491,16 @@ def _register_snapshot(
     return snapshot
 
 
-def _require_snapshot(value: object) -> ReproductionExecutionSnapshotV3:
-    if type(value) is not ReproductionExecutionSnapshotV3:
+def _require_snapshot(value: object) -> ReproductionExecutionSnapshotV4:
+    if type(value) is not ReproductionExecutionSnapshotV4:
         raise ReproductionExecutionErrorV3(
-            "eligibility requires the exact reproduction/3 snapshot generation"
+            "eligibility requires the exact reproduction V4 execution snapshot"
         )
     with _SNAPSHOT_LOCK:
         seal = _SNAPSHOTS.get(id(value))
     if seal is None or seal.reference() is not value:
         raise ReproductionExecutionErrorV3(
-            "reproduction/3 snapshot was not created by its trusted factory"
+            "reproduction V4 execution snapshot was not created by its trusted factory"
         )
     keys = tuple(value._issuances_by_record)
     if (
@@ -1506,7 +1509,9 @@ def _require_snapshot(value: object) -> ReproductionExecutionSnapshotV3:
         or tuple(id(value._issuances_by_record[key]) for key in keys)
         != seal.issuance_identities
     ):
-        raise ReproductionExecutionErrorV3("reproduction/3 snapshot was mutated")
+        raise ReproductionExecutionErrorV3(
+            "reproduction V4 execution snapshot was mutated"
+        )
     return value
 
 
@@ -1519,7 +1524,7 @@ def require_reproduction_v3_eligible(
     command: BundleCommandV2,
     policy: AcceptancePolicy,
     registry: ValidatorRegistry,
-    execution_resolver: ReproductionExecutionSnapshotV3,
+    execution_resolver: ReproductionExecutionSnapshotV4,
 ) -> ReproducerEntry:
     """Resolve exact V3 evidence without changing approval or closure state."""
 
@@ -1554,7 +1559,7 @@ def require_reproduction_v3_eligible(
 
 def replay_and_resolve_v3(
     expected_record: ReproductionRecord,
-    expected_receipt: ReproductionExecutionRecordV3,
+    expected_receipt: ReproductionExecutionRecordV4,
     *,
     active_verifier: ActiveVerifierV2,
     fresh_raw_execution: RawVerifierExecutionV2,
@@ -1565,12 +1570,12 @@ def replay_and_resolve_v3(
     policy: AcceptancePolicy,
     registry: ValidatorRegistry,
     entry: ReproducerEntry,
-) -> ReproductionExecutionSnapshotV3:
+) -> ReproductionExecutionSnapshotV4:
     """Resolve a fresh run only when its complete stable projection replays."""
 
     persisted_record = _require_exact_digest_model(expected_record, ReproductionRecord)
     persisted_receipt = _require_exact_digest_model(
-        expected_receipt, ReproductionExecutionRecordV3
+        expected_receipt, ReproductionExecutionRecordV4
     )
     if persisted_receipt.generation != REPRODUCTION_V3_GENERATION:
         raise ReproductionExecutionErrorV3("persisted receipt is not reproduction/3")
@@ -1609,14 +1614,14 @@ def replay_and_resolve_v3(
         raise ReproductionExecutionErrorV3(
             "V3 replay requires a distinct fresh runtime execution"
         )
-    return ReproductionExecutionSnapshotV3._from_semantic_replay(
+    return ReproductionExecutionSnapshotV4._from_semantic_replay(
         expected_record=persisted_record,
         fresh_issuance=issuance,
     )
 
 
 __all__ = [
-    "REPRODUCTION_EXECUTION_V3_RECORD_TYPE",
+    "REPRODUCTION_EXECUTION_V4_RECORD_TYPE",
     "REPRODUCTION_REQUEST_V3_RECORD_TYPE",
     "REPRODUCTION_RESULT_V3_RECORD_TYPE",
     "REPRODUCTION_V3_ARTIFACT_PREFIX",
@@ -1630,8 +1635,8 @@ __all__ = [
     "REPRODUCTION_V3_STDERR_OUTPUT_PATH",
     "REPRODUCTION_V3_STDOUT_OUTPUT_PATH",
     "ReproductionExecutionErrorV3",
-    "ReproductionExecutionRecordV3",
-    "ReproductionExecutionSnapshotV3",
+    "ReproductionExecutionRecordV4",
+    "ReproductionExecutionSnapshotV4",
     "ReproductionIssuanceV3",
     "canonical_reproduction_environment_v3",
     "canonical_reproduction_request_v3",

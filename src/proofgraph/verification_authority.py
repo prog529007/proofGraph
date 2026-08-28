@@ -4,14 +4,13 @@ This module is additive.  In particular, it does not widen any V1 authority
 gate and it does not grant authority to the experimental executor or VM
 contracts merely because one of their digests occurs in a profile.
 
-Profiles describe stable verifier identities.  Qualification binds one exact
-deployment and its environment to retained evidence.  Approval certifies that
-qualification for one exact scope, while activation selects an exact run
-configuration.  Persisted records are evidence of those decisions, not the
-trust roots themselves.  A resolver accepts only an authenticated,
-process-sealed, complete-replacement authority-state store.  Every digest
-selected by that state must have an exact materialized record before any chain
-can resolve.
+Profiles describe stable verifier identities.  A reviewed deployment binds one
+exact deployment and environment to retained qualification evidence.  One
+owner approval binds that deployment to an exact scope, validity window, and
+run configuration.  Persisted records remain authority-inert: authenticated
+complete-replacement state enables, disables, and revokes approvals without a
+second activation record or activation principal.  Every digest selected by
+that state must have an exact materialized record before any chain can resolve.
 
 Historical evidence is evaluated against its retained issuance timestamp.
 Live issuance never accepts a caller clock: the authority-state store observes
@@ -42,10 +41,10 @@ from .canonical import SCHEMA_VERSION, SchemaValidationError, validate_digest
 from .errors import IntegrityError
 from .models import StrictModel
 from .verification_authority_state_v2 import (
-    TrustedVerifierAuthorityStateStoreV2,
-    TrustedVerifierAuthorityStateV2,
-    require_trusted_verifier_authority_state_store_v2,
-    require_trusted_verifier_authority_state_v2,
+    TrustedVerifierAuthorityStateStoreV3,
+    TrustedVerifierAuthorityStateV3,
+    require_trusted_verifier_authority_state_store_v3,
+    require_trusted_verifier_authority_state_v3,
 )
 
 if TYPE_CHECKING:
@@ -53,11 +52,9 @@ if TYPE_CHECKING:
 
 
 VERIFIER_PROFILE_V2_RECORD_TYPE = "proofgraph.verifier-profile/2"
-VERIFIER_QUALIFICATION_V2_RECORD_TYPE = "proofgraph.verifier-qualification/2"
-VERIFIER_APPROVAL_V2_RECORD_TYPE = "proofgraph.verifier-approval/2"
-VERIFIER_ACTIVATION_V2_RECORD_TYPE = "proofgraph.verifier-activation/2"
-VERIFIER_REVOCATION_V2_RECORD_TYPE = "proofgraph.verifier-revocation/2"
-VERIFIER_APPROVAL_V2_DECISION = "approve-for-verification"
+VERIFIER_APPROVAL_V3_RECORD_TYPE = "proofgraph.verifier-approval/3"
+VERIFIER_REVOCATION_V3_RECORD_TYPE = "proofgraph.verifier-revocation/3"
+VERIFIER_APPROVAL_V3_DECISION = "approve-for-verification"
 
 
 class VerifierAssuranceTier(str, Enum):
@@ -338,120 +335,19 @@ class VerifierProfileV2(StrictModel):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class VerifierQualificationV2(StrictModel):
-    """Evidence-backed qualification of one exact profile deployment."""
-
-    IDENTITY_FIELD: ClassVar[str] = "qualification_digest"
-
-    schema_version: int = SCHEMA_VERSION
-    qualification_digest: str = ""
-    record_type: str = VERIFIER_QUALIFICATION_V2_RECORD_TYPE
-    profile_digest: str
-    assurance_tier: VerifierAssuranceTier
-    operating_system: VerifierOperatingSystem
-    architecture: str
-    isolation_backend: str
-    deployment_review_digest: str
-    candidate_digest: str
-    deployment_configuration_digest: str
-    environment_manifest_digest: str
-    qualification_archive_digest: str
-    qualification_archive_manifest_digest: str
-    qualification_report_digest: str
-    operational_corpus_digest: str
-    operational_qualification_report_digest: str
-    operational_qualification_archive_digest: str
-    operational_validator_checker_identity_digests: tuple[str, ...]
-    reproduction_only_checker_identity_digests: tuple[str, ...]
-    runtime_closure_digest: str
-    capability_report_digest: str
-    qualification_suite_digest: str
-    evidence_digests: tuple[str, ...]
-    verified_capabilities: tuple[str, ...]
-    qualified_by: str
-    qualified_at: str
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        name = type(self).__name__
-        _require_record_type(
-            self.record_type,
-            VERIFIER_QUALIFICATION_V2_RECORD_TYPE,
-            field=f"{name}.record_type",
-        )
-        for field in (
-            "qualification_digest",
-            "profile_digest",
-            "deployment_review_digest",
-            "candidate_digest",
-            "deployment_configuration_digest",
-            "environment_manifest_digest",
-            "qualification_archive_digest",
-            "qualification_archive_manifest_digest",
-            "qualification_report_digest",
-            "operational_corpus_digest",
-            "operational_qualification_report_digest",
-            "operational_qualification_archive_digest",
-            "runtime_closure_digest",
-            "capability_report_digest",
-            "qualification_suite_digest",
-        ):
-            _require_digest(
-                getattr(self, field),
-                field=f"{name}.{field}",
-                draft=field == "qualification_digest",
-            )
-        _require_platform(
-            self.operating_system,
-            self.architecture,
-            self.isolation_backend,
-            record_name=name,
-        )
-        _require_digest_tuple(
-            self.evidence_digests, field=f"{name}.evidence_digests"
-        )
-        _require_digest_tuple(
-            self.operational_validator_checker_identity_digests,
-            field=f"{name}.operational_validator_checker_identity_digests",
-            nonempty=False,
-        )
-        _require_digest_tuple(
-            self.reproduction_only_checker_identity_digests,
-            field=f"{name}.reproduction_only_checker_identity_digests",
-            nonempty=False,
-        )
-        if set(self.operational_validator_checker_identity_digests).intersection(
-            self.reproduction_only_checker_identity_digests
-        ):
-            raise _schema_error(
-                f"{name}.operational_validator_checker_identity_digests",
-                "must be disjoint from reproduction-only checker identities",
-            )
-        _require_capabilities(
-            self.verified_capabilities,
-            field=f"{name}.verified_capabilities",
-        )
-        _require_text(self.qualified_by, field=f"{name}.qualified_by")
-        _parse_timestamp(self.qualified_at, field=f"{name}.qualified_at")
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class VerifierApprovalV2(StrictModel):
-    """Scoped certification record; authority still requires external trust."""
+class VerifierApprovalV3(StrictModel):
+    """Owner approval of one reviewed deployment, scope, and run configuration."""
 
     IDENTITY_FIELD: ClassVar[str] = "approval_digest"
 
     schema_version: int = SCHEMA_VERSION
     approval_digest: str = ""
-    record_type: str = VERIFIER_APPROVAL_V2_RECORD_TYPE
-    decision: str = VERIFIER_APPROVAL_V2_DECISION
+    record_type: str = VERIFIER_APPROVAL_V3_RECORD_TYPE
+    decision: str = VERIFIER_APPROVAL_V3_DECISION
     profile_digest: str
-    qualification_digest: str
-    assurance_tier: VerifierAssuranceTier
-    operating_system: VerifierOperatingSystem
-    architecture: str
-    isolation_backend: str
+    deployment_review_digest: str
     certification_scope_digest: str
+    run_configuration_digest: str
     approved_by: str
     approved_at: str
     valid_from: str
@@ -462,31 +358,26 @@ class VerifierApprovalV2(StrictModel):
         name = type(self).__name__
         _require_record_type(
             self.record_type,
-            VERIFIER_APPROVAL_V2_RECORD_TYPE,
+            VERIFIER_APPROVAL_V3_RECORD_TYPE,
             field=f"{name}.record_type",
         )
-        if self.decision != VERIFIER_APPROVAL_V2_DECISION:
+        if self.decision != VERIFIER_APPROVAL_V3_DECISION:
             raise _schema_error(
                 f"{name}.decision",
-                f"must be exactly {VERIFIER_APPROVAL_V2_DECISION!r}",
+                f"must be exactly {VERIFIER_APPROVAL_V3_DECISION!r}",
             )
         for field in (
             "approval_digest",
             "profile_digest",
-            "qualification_digest",
+            "deployment_review_digest",
             "certification_scope_digest",
+            "run_configuration_digest",
         ):
             _require_digest(
                 getattr(self, field),
                 field=f"{name}.{field}",
                 draft=field == "approval_digest",
             )
-        _require_platform(
-            self.operating_system,
-            self.architecture,
-            self.isolation_backend,
-            record_name=name,
-        )
         _require_text(self.approved_by, field=f"{name}.approved_by")
         approved = _parse_timestamp(self.approved_at, field=f"{name}.approved_at")
         valid_from = _parse_timestamp(self.valid_from, field=f"{name}.valid_from")
@@ -499,72 +390,15 @@ class VerifierApprovalV2(StrictModel):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class VerifierActivationV2(StrictModel):
-    """Exact deployment/run selection; enablement remains external state."""
-
-    IDENTITY_FIELD: ClassVar[str] = "activation_digest"
-
-    schema_version: int = SCHEMA_VERSION
-    activation_digest: str = ""
-    record_type: str = VERIFIER_ACTIVATION_V2_RECORD_TYPE
-    profile_digest: str
-    qualification_digest: str
-    approval_digest: str
-    assurance_tier: VerifierAssuranceTier
-    operating_system: VerifierOperatingSystem
-    architecture: str
-    isolation_backend: str
-    certification_scope_digest: str
-    deployment_configuration_digest: str
-    environment_manifest_digest: str
-    run_configuration_digest: str
-    activated_by: str
-    activated_at: str
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        name = type(self).__name__
-        _require_record_type(
-            self.record_type,
-            VERIFIER_ACTIVATION_V2_RECORD_TYPE,
-            field=f"{name}.record_type",
-        )
-        for field in (
-            "activation_digest",
-            "profile_digest",
-            "qualification_digest",
-            "approval_digest",
-            "certification_scope_digest",
-            "deployment_configuration_digest",
-            "environment_manifest_digest",
-            "run_configuration_digest",
-        ):
-            _require_digest(
-                getattr(self, field),
-                field=f"{name}.{field}",
-                draft=field == "activation_digest",
-            )
-        _require_platform(
-            self.operating_system,
-            self.architecture,
-            self.isolation_backend,
-            record_name=name,
-        )
-        _require_text(self.activated_by, field=f"{name}.activated_by")
-        _parse_timestamp(self.activated_at, field=f"{name}.activated_at")
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class VerifierRevocationV2(StrictModel):
-    """Explicit revocation of an approval or one activation beneath it."""
+class VerifierRevocationV3(StrictModel):
+    """Explicit approval-wide revocation selected by authority state."""
 
     IDENTITY_FIELD: ClassVar[str] = "revocation_digest"
 
     schema_version: int = SCHEMA_VERSION
     revocation_digest: str = ""
-    record_type: str = VERIFIER_REVOCATION_V2_RECORD_TYPE
+    record_type: str = VERIFIER_REVOCATION_V3_RECORD_TYPE
     approval_digest: str
-    activation_digest: str | None = None
     reason: str
     revoked_by: str
     revoked_at: str
@@ -576,17 +410,13 @@ class VerifierRevocationV2(StrictModel):
         name = type(self).__name__
         _require_record_type(
             self.record_type,
-            VERIFIER_REVOCATION_V2_RECORD_TYPE,
+            VERIFIER_REVOCATION_V3_RECORD_TYPE,
             field=f"{name}.record_type",
         )
         _require_digest(
             self.revocation_digest, field=f"{name}.revocation_digest", draft=True
         )
         _require_digest(self.approval_digest, field=f"{name}.approval_digest")
-        if self.activation_digest is not None:
-            _require_digest(
-                self.activation_digest, field=f"{name}.activation_digest"
-            )
         _require_text(self.reason, field=f"{name}.reason", maximum=4096)
         _require_text(self.revoked_by, field=f"{name}.revoked_by")
         revoked = _parse_timestamp(self.revoked_at, field=f"{name}.revoked_at")
@@ -605,13 +435,11 @@ class VerifierRevocationV2(StrictModel):
 
 @dataclass(frozen=True, slots=True, init=False, eq=False, weakref_slot=True)
 class ActiveVerifierV2:
-    """Factory-sealed context proving an exact verifier chain was resolved."""
+    """Factory-sealed context proving an exact verifier approval was resolved."""
 
     profile: VerifierProfileV2
     deployment_review: ReviewedVerifierDeploymentV4
-    qualification: VerifierQualificationV2
-    approval: VerifierApprovalV2
-    activation: VerifierActivationV2
+    approval: VerifierApprovalV3
     authority_timestamp: str
     historical_resolution: bool
 
@@ -621,9 +449,7 @@ class ActiveVerifierV2:
         _factory_token: object,
         profile: VerifierProfileV2,
         deployment_review: ReviewedVerifierDeploymentV4,
-        qualification: VerifierQualificationV2,
-        approval: VerifierApprovalV2,
-        activation: VerifierActivationV2,
+        approval: VerifierApprovalV3,
         authority_timestamp: str,
         historical_resolution: bool,
     ) -> None:
@@ -633,9 +459,7 @@ class ActiveVerifierV2:
             )
         object.__setattr__(self, "profile", profile)
         object.__setattr__(self, "deployment_review", deployment_review)
-        object.__setattr__(self, "qualification", qualification)
         object.__setattr__(self, "approval", approval)
-        object.__setattr__(self, "activation", activation)
         object.__setattr__(self, "authority_timestamp", authority_timestamp)
         object.__setattr__(self, "historical_resolution", historical_resolution)
 
@@ -666,10 +490,12 @@ class ActiveVerifierV2:
             "architecture": self.profile.architecture,
             "isolation_backend": self.profile.isolation_backend,
             "deployment_configuration_digest": (
-                self.activation.deployment_configuration_digest
+                self.deployment_review.deployment_configuration_digest
             ),
-            "environment_manifest_digest": self.activation.environment_manifest_digest,
-            "run_configuration_digest": self.activation.run_configuration_digest,
+            "environment_manifest_digest": (
+                self.deployment_review.environment_manifest_digest
+            ),
+            "run_configuration_digest": self.approval.run_configuration_digest,
         }
         observed = {
             "operating_system": observed_os,
@@ -693,18 +519,14 @@ class _ActiveVerifierIdentitySeal:
     reference: weakref.ReferenceType[ActiveVerifierV2]
     profile: VerifierProfileV2
     deployment_review: ReviewedVerifierDeploymentV4
-    qualification: VerifierQualificationV2
-    approval: VerifierApprovalV2
-    activation: VerifierActivationV2
+    approval: VerifierApprovalV3
     profile_digest: str
     deployment_review_digest: str
-    qualification_digest: str
     approval_digest: str
-    activation_digest: str
     authority_timestamp: str
     historical_resolution: bool
     resolver: VerifierAuthorityResolverV2
-    authority_state_store: TrustedVerifierAuthorityStateStoreV2
+    authority_state_store: TrustedVerifierAuthorityStateStoreV3
     lifecycle: str
 
 
@@ -721,7 +543,7 @@ def _register_active_verifier(
     active: ActiveVerifierV2,
     *,
     resolver: VerifierAuthorityResolverV2,
-    authority_state_store: TrustedVerifierAuthorityStateStoreV2,
+    authority_state_store: TrustedVerifierAuthorityStateStoreV3,
     lifecycle: str,
 ) -> ActiveVerifierV2:
     """Register one resolver-created object without equality-based membership."""
@@ -742,14 +564,10 @@ def _register_active_verifier(
         reference=reference,
         profile=active.profile,
         deployment_review=active.deployment_review,
-        qualification=active.qualification,
         approval=active.approval,
-        activation=active.activation,
         profile_digest=active.profile.profile_digest,
         deployment_review_digest=active.deployment_review.deployment_review_digest,
-        qualification_digest=active.qualification.qualification_digest,
         approval_digest=active.approval.approval_digest,
-        activation_digest=active.activation.activation_digest,
         authority_timestamp=active.authority_timestamp,
         historical_resolution=active.historical_resolution,
         resolver=resolver,
@@ -780,9 +598,7 @@ def _require_active_integrity_locked(
     exact_objects = (
         ("profile", active.profile, seal.profile),
         ("deployment_review", active.deployment_review, seal.deployment_review),
-        ("qualification", active.qualification, seal.qualification),
         ("approval", active.approval, seal.approval),
-        ("activation", active.activation, seal.activation),
     )
     for field, observed, expected in exact_objects:
         if observed is not expected:
@@ -796,17 +612,7 @@ def _require_active_integrity_locked(
             active.deployment_review.deployment_review_digest,
             seal.deployment_review_digest,
         ),
-        (
-            "qualification_digest",
-            active.qualification.qualification_digest,
-            seal.qualification_digest,
-        ),
         ("approval_digest", active.approval.approval_digest, seal.approval_digest),
-        (
-            "activation_digest",
-            active.activation.activation_digest,
-            seal.activation_digest,
-        ),
         (
             "authority_timestamp",
             active.authority_timestamp,
@@ -826,9 +632,7 @@ def _require_active_integrity_locked(
     for record in (
         active.profile,
         active.deployment_review,
-        active.qualification,
         active.approval,
-        active.activation,
     ):
         try:
             record.require_valid_digest()
@@ -838,7 +642,7 @@ def _require_active_integrity_locked(
             ) from exc
     if type(seal.resolver) is not VerifierAuthorityResolverV2 or type(
         seal.authority_state_store
-    ) is not TrustedVerifierAuthorityStateStoreV2:
+    ) is not TrustedVerifierAuthorityStateStoreV3:
         raise VerifierAuthorityError(
             "resolver-issued ActiveVerifierV2 authority binding was mutated"
         )
@@ -995,14 +799,12 @@ def spend_claimed_live_active_verifier(active: object) -> None:
 
 
 class VerifierAuthorityResolverV2:
-    """Resolve exact records against externally trusted authority state."""
+    """Resolve exact owner approvals against authenticated authority state."""
 
     __slots__ = (
         "_profiles",
         "_deployment_reviews",
-        "_qualifications",
         "_approvals",
-        "_activations",
         "_revocations",
         "_authority_state_store",
     )
@@ -1012,14 +814,12 @@ class VerifierAuthorityResolverV2:
         *,
         profiles: Iterable[VerifierProfileV2],
         deployment_reviews: Iterable[ReviewedVerifierDeploymentV4],
-        qualifications: Iterable[VerifierQualificationV2],
-        approvals: Iterable[VerifierApprovalV2],
-        activations: Iterable[VerifierActivationV2],
-        authority_state_store: TrustedVerifierAuthorityStateStoreV2,
-        revocations: Iterable[VerifierRevocationV2] = (),
+        approvals: Iterable[VerifierApprovalV3],
+        authority_state_store: TrustedVerifierAuthorityStateStoreV3,
+        revocations: Iterable[VerifierRevocationV3] = (),
     ) -> None:
         # Local import avoids a module cycle: reviewed deployments use the
-        # authority enums and construct the qualification record defined here.
+        # authority enums defined here.
         from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 
         self._profiles = _index_records(
@@ -1030,21 +830,15 @@ class VerifierAuthorityResolverV2:
             ReviewedVerifierDeploymentV4,
             "deployment_review_digest",
         )
-        self._qualifications = _index_records(
-            qualifications, VerifierQualificationV2, "qualification_digest"
-        )
         self._approvals = _index_records(
-            approvals, VerifierApprovalV2, "approval_digest"
-        )
-        self._activations = _index_records(
-            activations, VerifierActivationV2, "activation_digest"
+            approvals, VerifierApprovalV3, "approval_digest"
         )
         self._revocations = _index_records(
-            revocations, VerifierRevocationV2, "revocation_digest"
+            revocations, VerifierRevocationV3, "revocation_digest"
         )
         try:
             self._authority_state_store = (
-                require_trusted_verifier_authority_state_store_v2(
+                require_trusted_verifier_authority_state_store_v3(
                     authority_state_store
                 )
             )
@@ -1067,17 +861,17 @@ class VerifierAuthorityResolverV2:
 
     def _require_authority_state_store_identity(
         self,
-        authority_state_store: TrustedVerifierAuthorityStateStoreV2,
-    ) -> TrustedVerifierAuthorityStateStoreV2:
+        authority_state_store: TrustedVerifierAuthorityStateStoreV3,
+    ) -> TrustedVerifierAuthorityStateStoreV3:
         """Require the exact process-sealed store bound at resolver creation."""
 
         if type(self) is not VerifierAuthorityResolverV2:
             raise VerifierAuthorityError("authority resolver has an inexact type")
         try:
-            checked = require_trusted_verifier_authority_state_store_v2(
+            checked = require_trusted_verifier_authority_state_store_v3(
                 authority_state_store
             )
-            bound = require_trusted_verifier_authority_state_store_v2(
+            bound = require_trusted_verifier_authority_state_store_v3(
                 self._authority_state_store
             )
         except Exception as exc:
@@ -1092,26 +886,23 @@ class VerifierAuthorityResolverV2:
 
     def _require_complete_authority_state_materialized(
         self,
-        state: TrustedVerifierAuthorityStateV2,
-    ) -> TrustedVerifierAuthorityStateV2:
+        state: TrustedVerifierAuthorityStateV3,
+    ) -> TrustedVerifierAuthorityStateV3:
         """Fail closed unless every selected authority record is present."""
 
         try:
-            checked = require_trusted_verifier_authority_state_v2(state)
+            checked = require_trusted_verifier_authority_state_v3(state)
         except Exception as exc:
             raise VerifierAuthorityError(
                 "resolver authority state is not an authenticated exact state"
             ) from exc
         missing = (
             (
-                "trusted approval record",
-                set(checked.trusted_approval_digests).difference(self._approvals),
-            ),
-            (
-                "current or historical activation record",
-                set(checked.ever_enabled_activation_digests).difference(
-                    self._activations
-                ),
+                "current or historical approval record",
+                {
+                    lifecycle.approval_digest
+                    for lifecycle in checked.approval_lifecycles
+                }.difference(self._approvals),
             ),
             (
                 "trusted revocation record",
@@ -1129,7 +920,7 @@ class VerifierAuthorityResolverV2:
 
     def resolve_for_issuance(
         self,
-        activation_digest: str,
+        approval_digest: str,
         *,
         minimum_assurance_tier: VerifierAssuranceTier | str,
         certification_scope_digest: str,
@@ -1152,7 +943,7 @@ class VerifierAuthorityResolverV2:
             ) from exc
 
         return self._resolve(
-            activation_digest,
+            approval_digest,
             authority_state=authority_state,
             authority_timestamp=observed_at,
             historical_resolution=False,
@@ -1168,7 +959,7 @@ class VerifierAuthorityResolverV2:
 
     def resolve_historical(
         self,
-        activation_digest: str,
+        approval_digest: str,
         *,
         evidence_issued_at: str,
         minimum_assurance_tier: VerifierAssuranceTier | str,
@@ -1190,7 +981,7 @@ class VerifierAuthorityResolverV2:
             ) from exc
 
         return self._resolve(
-            activation_digest,
+            approval_digest,
             authority_state=authority_state,
             authority_timestamp=evidence_issued_at,
             historical_resolution=True,
@@ -1206,9 +997,9 @@ class VerifierAuthorityResolverV2:
 
     def _resolve(
         self,
-        activation_digest: str,
+        approval_digest: str,
         *,
-        authority_state: TrustedVerifierAuthorityStateV2,
+        authority_state: TrustedVerifierAuthorityStateV3,
         authority_timestamp: str,
         historical_resolution: bool,
         minimum_assurance_tier: VerifierAssuranceTier | str,
@@ -1222,42 +1013,34 @@ class VerifierAuthorityResolverV2:
         existing_active: ActiveVerifierV2 | None = None,
     ) -> ActiveVerifierV2:
         state = self._require_complete_authority_state_materialized(authority_state)
-        _authority_digest(activation_digest, "activation_digest")
-        activation_enabled = (
-            state.historically_enabled_activation(activation_digest)
-            if historical_resolution
-            else state.enables_activation(activation_digest)
+        _authority_digest(approval_digest, "approval_digest")
+        authority_time = _parse_timestamp(
+            authority_timestamp,
+            field="authority_timestamp",
+            error_type=VerifierAuthorityError,
         )
-        if not activation_enabled:
+        approval_enabled = (
+            state.approval_enabled_at(approval_digest, authority_timestamp)
+            if historical_resolution
+            else state.enables_approval(approval_digest)
+        )
+        if not approval_enabled:
             raise VerifierAuthorityError(
-                "activation digest is not selected by complete authority state"
+                "approval digest is not enabled by complete authority state"
             )
-        activation = self._activations.get(activation_digest)
-        if activation is None:
-            raise VerifierAuthorityError("enabled activation record is unavailable")
-
-        approval = self._approvals.get(activation.approval_digest)
+        approval = self._approvals.get(approval_digest)
         if approval is None:
-            raise VerifierAuthorityError("activation approval record is unavailable")
-        if not state.trusts_approval(approval.approval_digest):
-            raise VerifierAuthorityError(
-                "approval digest is not selected by complete authority state"
-            )
-        qualification = self._qualifications.get(activation.qualification_digest)
-        if qualification is None:
-            raise VerifierAuthorityError(
-                "activation qualification record is unavailable"
-            )
+            raise VerifierAuthorityError("enabled approval record is unavailable")
         deployment_review = self._deployment_reviews.get(
-            qualification.deployment_review_digest
+            approval.deployment_review_digest
         )
         if deployment_review is None:
             raise VerifierAuthorityError(
-                "qualification deployment-review record is unavailable"
+                "approval deployment-review record is unavailable"
             )
-        profile = self._profiles.get(activation.profile_digest)
+        profile = self._profiles.get(approval.profile_digest)
         if profile is None:
-            raise VerifierAuthorityError("activation profile record is unavailable")
+            raise VerifierAuthorityError("approval profile record is unavailable")
 
         try:
             required_tier = VerifierAssuranceTier(minimum_assurance_tier)
@@ -1278,19 +1061,9 @@ class VerifierAuthorityResolverV2:
             _authority_digest(value, field)
         _require_authority_token(architecture, "architecture")
         _require_authority_token(isolation_backend, "isolation_backend")
-        authority_time = _parse_timestamp(
-            authority_timestamp,
-            field="authority_timestamp",
-            error_type=VerifierAuthorityError,
-        )
 
         _require_equal(
             "approval.profile_digest", approval.profile_digest, profile.profile_digest
-        )
-        _require_equal(
-            "qualification.profile_digest",
-            qualification.profile_digest,
-            profile.profile_digest,
         )
         _require_equal(
             "deployment_review.profile_digest",
@@ -1298,19 +1071,9 @@ class VerifierAuthorityResolverV2:
             profile.profile_digest,
         )
         _require_equal(
-            "qualification.deployment_review_digest",
-            qualification.deployment_review_digest,
+            "approval.deployment_review_digest",
+            approval.deployment_review_digest,
             deployment_review.deployment_review_digest,
-        )
-        _require_equal(
-            "approval.qualification_digest",
-            approval.qualification_digest,
-            qualification.qualification_digest,
-        )
-        _require_equal(
-            "activation.qualification_digest",
-            activation.qualification_digest,
-            qualification.qualification_digest,
         )
 
         for field in (
@@ -1325,68 +1088,10 @@ class VerifierAuthorityResolverV2:
                 getattr(deployment_review, field),
                 expected,
             )
-            _require_equal(f"qualification.{field}", getattr(qualification, field), expected)
-            _require_equal(f"approval.{field}", getattr(approval, field), expected)
-            _require_equal(f"activation.{field}", getattr(activation, field), expected)
-
-        _require_equal(
-            "activation.certification_scope_digest",
-            activation.certification_scope_digest,
-            approval.certification_scope_digest,
-        )
         _require_equal(
             "requested certification_scope_digest",
             certification_scope_digest,
             approval.certification_scope_digest,
-        )
-        _require_equal(
-            "activation.deployment_configuration_digest",
-            activation.deployment_configuration_digest,
-            qualification.deployment_configuration_digest,
-        )
-        for field in (
-            "candidate_digest",
-            "deployment_configuration_digest",
-            "environment_manifest_digest",
-            "qualification_archive_digest",
-            "qualification_archive_manifest_digest",
-            "qualification_report_digest",
-            "operational_corpus_digest",
-            "operational_qualification_report_digest",
-            "operational_qualification_archive_digest",
-            "runtime_closure_digest",
-            "capability_report_digest",
-            "qualification_suite_digest",
-        ):
-            _require_equal(
-                f"qualification.{field}",
-                getattr(qualification, field),
-                getattr(deployment_review, field),
-            )
-        _require_equal(
-            "qualification.evidence_digests",
-            qualification.evidence_digests,
-            deployment_review.qualification_evidence_digests,
-        )
-        _require_equal(
-            "qualification.operational_validator_checker_identity_digests",
-            qualification.operational_validator_checker_identity_digests,
-            deployment_review.operational_validator_checker_identity_digests,
-        )
-        _require_equal(
-            "qualification.reproduction_only_checker_identity_digests",
-            qualification.reproduction_only_checker_identity_digests,
-            deployment_review.reproduction_only_checker_identity_digests,
-        )
-        _require_equal(
-            "qualification.verified_capabilities",
-            qualification.verified_capabilities,
-            deployment_review.verified_capabilities,
-        )
-        _require_equal(
-            "activation.environment_manifest_digest",
-            activation.environment_manifest_digest,
-            qualification.environment_manifest_digest,
         )
         for field, observed, expected in (
             ("operating_system", observed_os, profile.operating_system),
@@ -1395,17 +1100,17 @@ class VerifierAuthorityResolverV2:
             (
                 "deployment_configuration_digest",
                 deployment_configuration_digest,
-                activation.deployment_configuration_digest,
+                deployment_review.deployment_configuration_digest,
             ),
             (
                 "environment_manifest_digest",
                 environment_manifest_digest,
-                activation.environment_manifest_digest,
+                deployment_review.environment_manifest_digest,
             ),
             (
                 "run_configuration_digest",
                 run_configuration_digest,
-                activation.run_configuration_digest,
+                approval.run_configuration_digest,
             ),
         ):
             _require_equal(f"requested {field}", observed, expected)
@@ -1416,17 +1121,14 @@ class VerifierAuthorityResolverV2:
                 f"the {required_tier.value} requirement"
             )
         missing = set(profile.required_capabilities).difference(
-            qualification.verified_capabilities
+            deployment_review.verified_capabilities
         )
         if missing:
             raise VerifierAuthorityError(
-                "qualification did not verify required capabilities: "
+                "deployment review did not verify required capabilities: "
                 + ", ".join(sorted(missing))
             )
 
-        qualified_at = _authority_record_time(
-            qualification.qualified_at, "qualification.qualified_at"
-        )
         reviewed_at = _authority_record_time(
             deployment_review.reviewed_at, "deployment_review.reviewed_at"
         )
@@ -1437,55 +1139,22 @@ class VerifierAuthorityResolverV2:
         valid_until = _authority_record_time(
             approval.valid_until, "approval.valid_until"
         )
-        activated_at = _authority_record_time(
-            activation.activated_at, "activation.activated_at"
-        )
-        if reviewed_at > qualified_at:
-            raise VerifierAuthorityError("deployment review postdates qualification")
-        if qualified_at > approved_at:
-            raise VerifierAuthorityError("qualification postdates approval")
-        # The independently trusted approval and activation selections do not
-        # make a self-issued record chain safe.  Enforce the same separation at
-        # consumption as the offline authority controller enforces at authoring,
-        # so hand-built but selected records cannot bypass governance policy.
-        decision_roles = (
-            ("reviewer", deployment_review.reviewed_by),
-            ("qualifier", qualification.qualified_by),
-            ("approver", approval.approved_by),
-            ("activator", activation.activated_by),
-        )
-        for index, (left_role, left_identity) in enumerate(decision_roles):
-            for right_role, right_identity in decision_roles[index + 1 :]:
-                if left_identity == right_identity:
-                    raise VerifierAuthorityError(
-                        "authority decision roles must be pairwise distinct: "
-                        f"{left_role} and {right_role} share an identity"
-                    )
-        if not valid_from <= activated_at < valid_until:
+        if reviewed_at > approved_at:
+            raise VerifierAuthorityError("deployment review postdates approval")
+        if not valid_from <= authority_time < valid_until:
             raise VerifierAuthorityError(
-                "activation is outside the approval validity interval"
-            )
-        if not activated_at <= authority_time < valid_until:
-            raise VerifierAuthorityError(
-                "authority timestamp is before activation or at/after approval expiry"
+                "authority timestamp is before approval validity or at/after expiry"
             )
 
         for revocation_digest in state.trusted_revocation_digests:
             revocation = self._revocations[revocation_digest]
             if revocation.approval_digest != approval.approval_digest:
                 continue
-            if (
-                revocation.activation_digest is not None
-                and revocation.activation_digest != activation.activation_digest
-            ):
-                continue
             revoked_at = _authority_record_time(
                 revocation.revoked_at, "revocation.revoked_at"
             )
             if revoked_at < approved_at:
                 raise VerifierAuthorityError("trusted revocation predates its approval")
-            if revocation.activation_digest is not None and revoked_at < activated_at:
-                raise VerifierAuthorityError("trusted revocation predates its activation")
             effective_at = _authority_record_time(
                 revocation.effective_at, "revocation.effective_at"
             )
@@ -1503,9 +1172,7 @@ class VerifierAuthorityResolverV2:
             exact_chain = (
                 (existing_active.profile, profile),
                 (existing_active.deployment_review, deployment_review),
-                (existing_active.qualification, qualification),
                 (existing_active.approval, approval),
-                (existing_active.activation, activation),
             )
             if any(observed is not expected for observed, expected in exact_chain):
                 raise VerifierAuthorityError(
@@ -1514,15 +1181,15 @@ class VerifierAuthorityResolverV2:
             return existing_active
 
         active = ActiveVerifierV2(
-                _factory_token=_ACTIVE_VERIFIER_FACTORY_TOKEN,
-                profile=profile,
-                deployment_review=deployment_review,
-                qualification=qualification,
-                approval=approval,
-                activation=activation,
-                authority_timestamp=(authority_timestamp if historical_resolution else ""),
-                historical_resolution=historical_resolution,
-            )
+            _factory_token=_ACTIVE_VERIFIER_FACTORY_TOKEN,
+            profile=profile,
+            deployment_review=deployment_review,
+            approval=approval,
+            authority_timestamp=(
+                authority_timestamp if historical_resolution else ""
+            ),
+            historical_resolution=historical_resolution,
+        )
         return _register_active_verifier(
             active,
             resolver=self,
@@ -1538,7 +1205,7 @@ class VerifierAuthorityResolverV2:
         self,
         active: ActiveVerifierV2,
         *,
-        authority_state_store: TrustedVerifierAuthorityStateStoreV2,
+        authority_state_store: TrustedVerifierAuthorityStateStoreV3,
     ) -> str:
         """Linearize one post-execution authority recheck against current state."""
 
@@ -1554,24 +1221,22 @@ class VerifierAuthorityResolverV2:
                 "live authority state is unavailable or outside its lease"
             ) from exc
         self._resolve(
-            active.activation.activation_digest,
+            active.approval.approval_digest,
             authority_state=authority_state,
             authority_timestamp=observed_at,
             historical_resolution=False,
             minimum_assurance_tier=active.profile.assurance_tier,
-            certification_scope_digest=(
-                active.activation.certification_scope_digest
-            ),
+            certification_scope_digest=active.approval.certification_scope_digest,
             operating_system=active.profile.operating_system,
             architecture=active.profile.architecture,
             isolation_backend=active.profile.isolation_backend,
             deployment_configuration_digest=(
-                active.activation.deployment_configuration_digest
+                active.deployment_review.deployment_configuration_digest
             ),
             environment_manifest_digest=(
-                active.activation.environment_manifest_digest
+                active.deployment_review.environment_manifest_digest
             ),
-            run_configuration_digest=active.activation.run_configuration_digest,
+            run_configuration_digest=active.approval.run_configuration_digest,
             existing_active=active,
         )
         return observed_at
@@ -1641,21 +1306,17 @@ __all__ = [
     "ActiveVerifierV2",
     "BASELINE_VERIFIER_CAPABILITIES",
     "HIGH_ASSURANCE_VERIFIER_CAPABILITIES",
-    "VERIFIER_ACTIVATION_V2_RECORD_TYPE",
-    "VERIFIER_APPROVAL_V2_DECISION",
-    "VERIFIER_APPROVAL_V2_RECORD_TYPE",
+    "VERIFIER_APPROVAL_V3_DECISION",
+    "VERIFIER_APPROVAL_V3_RECORD_TYPE",
     "VERIFIER_PROFILE_V2_RECORD_TYPE",
-    "VERIFIER_QUALIFICATION_V2_RECORD_TYPE",
-    "VERIFIER_REVOCATION_V2_RECORD_TYPE",
-    "VerifierActivationV2",
-    "VerifierApprovalV2",
+    "VERIFIER_REVOCATION_V3_RECORD_TYPE",
+    "VerifierApprovalV3",
     "VerifierAssuranceTier",
     "VerifierAuthorityError",
     "VerifierAuthorityResolverV2",
     "VerifierOperatingSystem",
     "VerifierProfileV2",
-    "VerifierQualificationV2",
-    "VerifierRevocationV2",
+    "VerifierRevocationV3",
     "claim_resolver_issued_live_active_verifier",
     "finalize_claimed_live_active_verifier",
     "require_resolver_issued_active_verifier",

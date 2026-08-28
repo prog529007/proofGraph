@@ -6,7 +6,7 @@ that separate human/organizational review boundary.  Its records are sealed and
 independently re-derive every machine-checkable binding, but the completeness
 conclusion and the retained external evidence remain reviewer assertions.  A
 record created here grants no verification authority; the V2 authority resolver
-still requires a separately trusted approval and enabled activation.
+still requires a separately issued and authority-state-enabled approval.
 
 For native Linux, only declarative image closure and package dependency closure
 are accepted as completeness bases.  Runtime traces can be useful diagnostics,
@@ -59,7 +59,6 @@ from ._verification_mode_gated_publication_v2 import (
 from .verification_authority import (
     VerifierAssuranceTier,
     VerifierOperatingSystem,
-    VerifierQualificationV2,
 )
 from .verification_deployment_v2 import (
     MAX_VERIFIER_CANDIDATE_V2_BYTES,
@@ -3276,74 +3275,6 @@ def read_reviewed_verifier_deployment_v4(path: Path) -> ReviewedVerifierDeployme
             pass
 
 
-def qualify_reviewed_verifier_deployment_v4(
-    review: ReviewedVerifierDeploymentV4,
-    *,
-    qualified_by: str,
-    qualified_at: str,
-) -> VerifierQualificationV2:
-    """Issue a qualification that transitively binds one reviewed deployment.
-
-    The result is still not active authority.  A distinct approval digest must
-    be placed in an external trusted allowlist and an activation must be enabled
-    before the resolver can issue an ``ActiveVerifierV2`` capability.
-    """
-
-    if type(review) is not ReviewedVerifierDeploymentV4:
-        raise VerificationDeploymentReviewV2Error(
-            "qualification requires an exact reviewed deployment"
-        )
-    try:
-        review.require_valid_digest()
-        reparsed = ReviewedVerifierDeploymentV4.from_dict(review.to_dict())
-        if reparsed != review:
-            raise VerificationDeploymentReviewV2Error(
-                "reviewed deployment is not its canonical exact record"
-            )
-        return VerifierQualificationV2(
-            profile_digest=review.profile_digest,
-            assurance_tier=review.assurance_tier,
-            operating_system=review.operating_system,
-            architecture=review.architecture,
-            isolation_backend=review.isolation_backend,
-            deployment_review_digest=review.deployment_review_digest,
-            candidate_digest=review.candidate_digest,
-            deployment_configuration_digest=review.deployment_configuration_digest,
-            environment_manifest_digest=review.environment_manifest_digest,
-            qualification_archive_digest=review.qualification_archive_digest,
-            qualification_archive_manifest_digest=(
-                review.qualification_archive_manifest_digest
-            ),
-            qualification_report_digest=review.qualification_report_digest,
-            operational_corpus_digest=review.operational_corpus_digest,
-            operational_qualification_report_digest=(
-                review.operational_qualification_report_digest
-            ),
-            operational_qualification_archive_digest=(
-                review.operational_qualification_archive_digest
-            ),
-            operational_validator_checker_identity_digests=(
-                review.operational_validator_checker_identity_digests
-            ),
-            reproduction_only_checker_identity_digests=(
-                review.reproduction_only_checker_identity_digests
-            ),
-            runtime_closure_digest=review.runtime_closure_digest,
-            capability_report_digest=review.capability_report_digest,
-            qualification_suite_digest=review.qualification_suite_digest,
-            evidence_digests=review.qualification_evidence_digests,
-            verified_capabilities=review.verified_capabilities,
-            qualified_by=qualified_by,
-            qualified_at=qualified_at,
-        ).with_digest()
-    except Exception as exc:
-        if isinstance(exc, VerificationDeploymentReviewV2Error):
-            raise
-        raise VerificationDeploymentReviewV2Error(
-            "reviewed deployment could not issue a bound qualification"
-        ) from exc
-
-
 __all__ = [
     "DEPLOYMENT_REVIEW_V2_AUTHORITY_EFFECT",
     "DeploymentReviewConclusionV2",
@@ -3368,7 +3299,6 @@ __all__ = [
     "VerifierCandidateKindV2",
     "mac_vm_runtime_closure_digest_v3",
     "parse_reviewed_verifier_deployment_v4",
-    "qualify_reviewed_verifier_deployment_v4",
     "review_native_pre_control_runtime_closure_v2",
     "review_verifier_deployment_v4",
     "reviewed_verifier_deployment_v4_bytes",

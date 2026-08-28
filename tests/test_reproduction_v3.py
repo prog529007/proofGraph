@@ -51,8 +51,8 @@ from proofgraph.reproduction_v3 import (
     REPRODUCTION_V3_STDERR_OUTPUT_PATH,
     REPRODUCTION_V3_STDOUT_OUTPUT_PATH,
     ReproductionExecutionErrorV3,
-    ReproductionExecutionRecordV3,
-    ReproductionExecutionSnapshotV3,
+    ReproductionExecutionRecordV4,
+    ReproductionExecutionSnapshotV4,
     ReproductionIssuanceV3,
     _reproduction_semantic_equivalence_digest,
     canonical_reproduction_request_v3,
@@ -66,12 +66,13 @@ from proofgraph.reproduction_v3 import (
 from proofgraph.verification_authority import (
     ActiveVerifierV2,
     BASELINE_VERIFIER_CAPABILITIES,
-    VerifierActivationV2,
-    VerifierApprovalV2,
     VerifierAssuranceTier,
     VerifierAuthorityResolverV2,
     VerifierOperatingSystem,
     VerifierProfileV2,
+)
+from proofgraph.verification_authority_controller_v2 import (
+    issue_verifier_approval_v3,
 )
 from proofgraph.verification_runtime_v2 import (
     ProductionVerifierRuntimeV2,
@@ -95,11 +96,10 @@ from tests.test_verification_runtime_v2 import (
 from tests.verification_deployment_review_v2_fixtures import (
     compose_review_candidate_for_native_deployment_v2,
     make_fixture_operational_corpus_bundle_v2,
-    make_qualification_for_review_v2,
     make_reviewed_native_deployment_v2,
 )
 from tests.verification_authority_state_v2_fixtures import (
-    make_authority_state_store_v2,
+    make_authority_state_store_v3,
 )
 
 
@@ -112,6 +112,32 @@ SEMANTIC_OUTPUT = b"exact-lrat"
 def digest(label: str | bytes) -> str:
     payload = label.encode("utf-8") if isinstance(label, str) else label
     return sha256_digest(payload)
+
+
+class ReproductionImplementationIdentityTests(unittest.TestCase):
+    def test_digest_covers_authority_state_and_deployment_review(self) -> None:
+        original_read_bytes = Path.read_bytes
+        baseline = reproduction_v3_issuer_implementation_digest()
+
+        for target in (
+            "verification_authority_state_v2.py",
+            "verification_deployment_review_v2.py",
+        ):
+            def altered(path: Path, selected: str = target) -> bytes:
+                payload = original_read_bytes(path)
+                if path.name == selected:
+                    return payload + b"\n# authority identity mutation\n"
+                return payload
+
+            with self.subTest(source=target), patch.object(
+                Path,
+                "read_bytes",
+                new=altered,
+            ):
+                self.assertNotEqual(
+                    reproduction_v3_issuer_implementation_digest(),
+                    baseline,
+                )
 
 
 class ReproductionV3Fixture(unittest.TestCase):
@@ -381,61 +407,34 @@ class ReproductionV3Fixture(unittest.TestCase):
             reviewed_by="test-deployment-reviewer",
             reviewed_at="2025-12-31T00:00:00Z",
         )
-        qualification = make_qualification_for_review_v2(
+        approval = issue_verifier_approval_v3(
             review,
-            qualified_by="test-qualification-owner",
-            qualified_at="2026-01-01T00:00:00Z",
-        )
-        approval = VerifierApprovalV2(
-            profile_digest=profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            assurance_tier=profile.assurance_tier,
-            operating_system=profile.operating_system,
-            architecture=profile.architecture,
-            isolation_backend=profile.isolation_backend,
+            run,
             certification_scope_digest=digest("certification-scope"),
-            approved_by="test-independent-reviewer",
-            approved_at="2026-01-02T00:00:00Z",
-            valid_from="2026-01-03T00:00:00Z",
+            approved_by="test-owner",
+            approved_at="2026-01-01T00:00:00Z",
+            valid_from="2026-01-01T00:00:00Z",
             valid_until="2027-01-01T00:00:00Z",
-        ).with_digest()
-        activation = VerifierActivationV2(
-            profile_digest=profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            approval_digest=approval.approval_digest,
-            assurance_tier=profile.assurance_tier,
-            operating_system=profile.operating_system,
-            architecture=profile.architecture,
-            isolation_backend=profile.isolation_backend,
-            certification_scope_digest=approval.certification_scope_digest,
-            deployment_configuration_digest=qualification.deployment_configuration_digest,
-            environment_manifest_digest=qualification.environment_manifest_digest,
-            run_configuration_digest=run.digest,
-            activated_by="test-deployment-owner",
-            activated_at="2026-01-04T00:00:00Z",
-        ).with_digest()
+        )
         resolver = VerifierAuthorityResolverV2(
             profiles=(profile,),
             deployment_reviews=(review,),
-            qualifications=(qualification,),
             approvals=(approval,),
-            activations=(activation,),
-            authority_state_store=make_authority_state_store_v2(
-                approvals=(approval.approval_digest,),
-                enabled=(activation.activation_digest,),
-                label=f"reproduction-v3:{activation.activation_digest}",
+            authority_state_store=make_authority_state_store_v3(
+                enabled=(approval.approval_digest,),
+                label=f"reproduction-v3:{approval.approval_digest}",
             ),
         )
         return resolver.resolve_for_issuance(
-            activation.activation_digest,
+            approval.approval_digest,
             minimum_assurance_tier=VerifierAssuranceTier.BASELINE,
             certification_scope_digest=approval.certification_scope_digest,
             operating_system=profile.operating_system,
             architecture=profile.architecture,
             isolation_backend=profile.isolation_backend,
-            deployment_configuration_digest=activation.deployment_configuration_digest,
-            environment_manifest_digest=activation.environment_manifest_digest,
-            run_configuration_digest=activation.run_configuration_digest,
+            deployment_configuration_digest=review.deployment_configuration_digest,
+            environment_manifest_digest=review.environment_manifest_digest,
+            run_configuration_digest=approval.run_configuration_digest,
         )
 
     def raw(
@@ -611,7 +610,7 @@ class ReproductionV3Tests(ReproductionV3Fixture):
         self.assertEqual(issuance.output_items, (("proof", SEMANTIC_OUTPUT),))
         issuance.execution_record.require_valid_digest()
         self.assertEqual(
-            ReproductionExecutionRecordV3.from_dict(
+            ReproductionExecutionRecordV4.from_dict(
                 issuance.execution_record.to_dict()
             ),
             issuance.execution_record,
@@ -694,8 +693,11 @@ class ReproductionV3Tests(ReproductionV3Fixture):
                 registry=context["registry"],
                 entry=context["entry"],
             )
-        with self.assertRaisesRegex(ReproductionExecutionErrorV3, "generation"):
-            ReproductionExecutionSnapshotV3.from_issuances((object(),))
+        with self.assertRaisesRegex(
+            ReproductionExecutionErrorV3,
+            "generation",
+        ):
+            ReproductionExecutionSnapshotV4.from_issuances((object(),))
         with self.assertRaisesRegex(ReproductionExecutionErrorV3, "exact"):
             replay_and_resolve_v3(
                 self.issue(context).reproduction_record,
@@ -750,15 +752,15 @@ class ReproductionV3Tests(ReproductionV3Fixture):
         for field in fields(ReproductionIssuanceV3):
             object.__setattr__(forged, field.name, getattr(issuance, field.name))
         with self.assertRaisesRegex(ReproductionExecutionErrorV3, "factory"):
-            ReproductionExecutionSnapshotV3.from_issuances((forged,))
+            ReproductionExecutionSnapshotV4.from_issuances((forged,))
 
         mutated = self.issue(context)
         object.__setattr__(mutated, "result_bytes", bytes(bytearray(mutated.result_bytes)))
         with self.assertRaisesRegex(ReproductionExecutionErrorV3, "mutated"):
-            ReproductionExecutionSnapshotV3.from_issuances((mutated,))
+            ReproductionExecutionSnapshotV4.from_issuances((mutated,))
 
         snapshot = issuance.snapshot()
-        forged_snapshot = object.__new__(ReproductionExecutionSnapshotV3)
+        forged_snapshot = object.__new__(ReproductionExecutionSnapshotV4)
         object.__setattr__(
             forged_snapshot,
             "_issuances_by_record",
@@ -873,16 +875,19 @@ class ReproductionV3Tests(ReproductionV3Fixture):
     def test_v3_receipt_generation_is_exact_and_content_addressed(self) -> None:
         receipt = self.issue(self.context()).execution_record
         with self.assertRaises(SchemaValidationError):
-            ReproductionExecutionRecordV3.from_dict(
+            ReproductionExecutionRecordV4.from_dict(
                 {**receipt.to_dict(), "generation": "proofgraph.reproduction/2"}
             )
         with self.assertRaises(SchemaValidationError):
             replace(receipt, runtime_output_tree_digest=digest("tampered"))
 
         # Earlier-generation resolver classes are intentionally distinct and
-        # cannot satisfy the V3 exact snapshot gate.
+        # cannot satisfy the exact V4 execution-snapshot gate.
         legacy = object.__new__(ReproductionExecutionSnapshotV2)
-        with self.assertRaisesRegex(ReproductionExecutionErrorV3, "generation"):
+        with self.assertRaisesRegex(
+            ReproductionExecutionErrorV3,
+            "V4 execution snapshot",
+        ):
             require_reproduction_v3_eligible(
                 self.issue(self.context()).reproduction_record,
                 route_subject=self.context()["route"],

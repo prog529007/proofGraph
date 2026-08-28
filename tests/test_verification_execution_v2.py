@@ -41,13 +41,13 @@ from proofgraph.runtime import ValidationExecutionSnapshot
 from proofgraph.verification_authority import (
     ActiveVerifierV2,
     BASELINE_VERIFIER_CAPABILITIES,
-    VerifierActivationV2,
-    VerifierApprovalV2,
     VerifierAssuranceTier,
     VerifierAuthorityResolverV2,
     VerifierOperatingSystem,
     VerifierProfileV2,
-    VerifierQualificationV2,
+)
+from proofgraph.verification_authority_controller_v2 import (
+    issue_verifier_approval_v3,
 )
 from proofgraph.verification_execution_v2 import (
     AUDIT_EXECUTION_RECORD_V2,
@@ -89,11 +89,10 @@ from proofgraph.verification_runtime_v2 import (
 from tests.verification_deployment_review_v2_fixtures import (
     compose_review_candidate_for_native_deployment_v2,
     make_fixture_operational_corpus_bundle_v2,
-    make_qualification_for_review_v2,
     make_reviewed_native_deployment_v2,
 )
 from tests.verification_authority_state_v2_fixtures import (
-    make_authority_state_store_v2,
+    make_authority_state_store_v3,
 )
 
 
@@ -114,6 +113,32 @@ def capability_report() -> LocalExecutorV2CapabilityReport:
         stable_unprivileged_identity=True,
         capability_sets_empty=True,
     )
+
+
+class VerificationExecutionImplementationIdentityTests(unittest.TestCase):
+    def test_digest_covers_authority_state_and_deployment_review(self) -> None:
+        original_read_bytes = Path.read_bytes
+        baseline = verification_execution_v2_implementation_digest()
+
+        for target in (
+            "verification_authority_state_v2.py",
+            "verification_deployment_review_v2.py",
+        ):
+            def altered(path: Path, selected: str = target) -> bytes:
+                payload = original_read_bytes(path)
+                if path.name == selected:
+                    return payload + b"\n# authority identity mutation\n"
+                return payload
+
+            with self.subTest(source=target), patch.object(
+                Path,
+                "read_bytes",
+                new=altered,
+            ):
+                self.assertNotEqual(
+                    verification_execution_v2_implementation_digest(),
+                    baseline,
+                )
 
 
 class PortableExecutionEvidenceFixture:
@@ -450,64 +475,39 @@ class PortableExecutionEvidenceFixture:
             verified_capabilities=BASELINE_VERIFIER_CAPABILITIES,
             label="verification-execution-v2",
         )
-        qualification = make_qualification_for_review_v2(
+        approval = issue_verifier_approval_v3(
             deployment_review,
-            qualified_by="test-qualification-owner",
-            qualified_at="2026-01-01T00:00:00Z",
-        )
-        approval = VerifierApprovalV2(
-            profile_digest=profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            assurance_tier=profile.assurance_tier,
-            operating_system=profile.operating_system,
-            architecture=profile.architecture,
-            isolation_backend=profile.isolation_backend,
+            run,
             certification_scope_digest=digest("certification-scope"),
-            approved_by="test-independent-reviewer",
-            approved_at="2026-01-02T00:00:00Z",
-            valid_from="2026-01-03T00:00:00Z",
+            approved_by="test-owner",
+            approved_at="2026-01-01T00:00:00Z",
+            valid_from="2026-01-01T00:00:00Z",
             valid_until="2027-01-01T00:00:00Z",
-        ).with_digest()
-        activation = VerifierActivationV2(
-            profile_digest=profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            approval_digest=approval.approval_digest,
-            assurance_tier=profile.assurance_tier,
-            operating_system=profile.operating_system,
-            architecture=profile.architecture,
-            isolation_backend=profile.isolation_backend,
-            certification_scope_digest=approval.certification_scope_digest,
-            deployment_configuration_digest=qualification.deployment_configuration_digest,
-            environment_manifest_digest=qualification.environment_manifest_digest,
-            run_configuration_digest=run.digest,
-            activated_by="test-deployment-owner",
-            activated_at="2026-01-04T00:00:00Z",
-        ).with_digest()
+        )
         resolver = VerifierAuthorityResolverV2(
             profiles=(profile,),
             deployment_reviews=(deployment_review,),
-            qualifications=(qualification,),
             approvals=(approval,),
-            activations=(activation,),
-            authority_state_store=make_authority_state_store_v2(
-                approvals=(approval.approval_digest,),
-                enabled=(activation.activation_digest,),
+            authority_state_store=make_authority_state_store_v3(
+                enabled=(approval.approval_digest,),
                 label=(
                     "verification-execution-v2:"
-                    f"{activation.activation_digest}"
+                    f"{approval.approval_digest}"
                 ),
             ),
         )
         return resolver.resolve_for_issuance(
-            activation.activation_digest,
+            approval.approval_digest,
             minimum_assurance_tier=VerifierAssuranceTier.BASELINE,
             certification_scope_digest=approval.certification_scope_digest,
             operating_system=profile.operating_system,
             architecture=profile.architecture,
             isolation_backend=profile.isolation_backend,
-            deployment_configuration_digest=activation.deployment_configuration_digest,
-            environment_manifest_digest=activation.environment_manifest_digest,
-            run_configuration_digest=activation.run_configuration_digest,
+            deployment_configuration_digest=(
+                deployment_review.deployment_configuration_digest
+            ),
+            environment_manifest_digest=deployment_review.environment_manifest_digest,
+            run_configuration_digest=approval.run_configuration_digest,
         )
 
     def raw(
@@ -842,7 +842,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 registry=registry,
                 expected_execution_digests=(receipt.execution_digest,),
                 profile_digest=receipt.run.profile_digest,
-                activation_digests=(receipt.run.activation_digest,),
+                approval_digests=(receipt.run.approval_digest,),
                 run_configuration_digests=(receipt.run.run_configuration_digest,),
             ),
             (receipt,),
@@ -933,7 +933,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
             registry=self.fixture.registry,
             expected_execution_digests=(receipt.execution_digest,),
             profile_digest=receipt.run.profile_digest,
-            activation_digests=(receipt.run.activation_digest,),
+            approval_digests=(receipt.run.approval_digest,),
             run_configuration_digests=(receipt.run.run_configuration_digest,),
         )
         self.assertEqual(resolved, (receipt,))
@@ -1111,9 +1111,9 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                     item.execution_digest for item in issuance.execution_records
                 ),
                 profile_digest=compile_receipt.run.profile_digest,
-                activation_digests=(
-                    compile_receipt.run.activation_digest,
-                    final_receipt.run.activation_digest,
+                approval_digests=(
+                    compile_receipt.run.approval_digest,
+                    final_receipt.run.approval_digest,
                 ),
                 run_configuration_digests=(
                     compile_receipt.run.run_configuration_digest,
@@ -1145,7 +1145,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
             registry=self.fixture.registry,
             expected_execution_digest=receipt.execution_digest,
             profile_digest=receipt.run.profile_digest,
-            activation_digest=receipt.run.activation_digest,
+            approval_digest=receipt.run.approval_digest,
             run_configuration_digest=receipt.run.run_configuration_digest,
         )
         self.assertEqual(resolved, receipt)
@@ -1176,7 +1176,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 registry=self.fixture.registry,
                 expected_execution_digest=issuance.execution_record.execution_digest,
                 profile_digest=issuance.execution_record.run.profile_digest,
-                activation_digest=issuance.execution_record.run.activation_digest,
+                approval_digest=issuance.execution_record.run.approval_digest,
                 run_configuration_digest=issuance.execution_record.run.run_configuration_digest,
             )
 
@@ -1274,7 +1274,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 registry=self.fixture.registry,
                 expected_execution_digests=(receipt.execution_digest,),
                 profile_digest=receipt.run.profile_digest,
-                activation_digests=(receipt.run.activation_digest,),
+                approval_digests=(receipt.run.approval_digest,),
                 run_configuration_digests=(receipt.run.run_configuration_digest,),
             )
 
@@ -1361,7 +1361,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 registry=self.fixture.registry,
                 expected_execution_digest=receipt.execution_digest,
                 profile_digest=receipt.run.profile_digest,
-                activation_digest=receipt.run.activation_digest,
+                approval_digest=receipt.run.approval_digest,
                 run_configuration_digest=receipt.run.run_configuration_digest,
             )
 
@@ -1466,6 +1466,110 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 command_specs=self.fixture.validation_command_specs,
             )
 
+    def test_generation_three_results_reject_generation_two_wire_identity(
+        self,
+    ) -> None:
+        self.assertEqual(VALIDATOR_RESULT_RECORD_V2, "proofgraph.validator-result/3")
+        self.assertEqual(AUDIT_RESULT_RECORD_V2, "proofgraph.audit-result/3")
+        self.assertEqual(
+            VERIFICATION_EXECUTION_GENERATION_V2,
+            "proofgraph.verification-execution/3",
+        )
+
+        def issue_validator(envelope: dict[str, object]) -> None:
+            raw, active = self.fixture.raw(
+                stage="artifact_binding",
+                semantic_result=envelope,
+            )
+            issue_validation_execution_v2(
+                raw_executions=(raw,),
+                active_verifiers=(active,),
+                result_sources=(
+                    VerifierResultSourceV2(
+                        channel=VerifierResultChannelV2.STDOUT
+                    ),
+                ),
+                artifact=self.fixture.artifact,
+                logical_scope=self.fixture.scope,
+                policy=self.fixture.policy,
+                registry=self.fixture.registry,
+                capability=self.fixture.validation_capability,
+                workflow_spec=self.fixture.validation_workflow_spec,
+                command_specs=self.fixture.validation_command_specs,
+            )
+
+        def issue_audit(envelope: dict[str, object]) -> None:
+            subject_bytes = canonical_json_bytes(
+                self.fixture.audited_subject.to_dict()
+            )
+            raw, active = self.fixture.raw(
+                stage="dependency_audit",
+                semantic_result=envelope,
+                result_channel=VerifierResultChannelV2.OUTPUT,
+                inputs=((
+                    "dependency-closure.json",
+                    subject_bytes,
+                    digest(subject_bytes),
+                ),),
+                command=("checker", "dependency-closure.json"),
+                subject_digest=self.fixture.audited_subject.digest,
+            )
+            issue_audit_execution_v2(
+                raw_execution=raw,
+                active_verifier=active,
+                result_source=VerifierResultSourceV2(
+                    channel=VerifierResultChannelV2.OUTPUT,
+                    relative_path="semantic.json",
+                ),
+                audited_subject=self.fixture.audited_subject,
+                policy=self.fixture.policy,
+                registry=self.fixture.registry,
+                capability=self.fixture.audit_capability,
+                workflow_spec=self.fixture.audit_workflow_spec,
+                command_spec=self.fixture.audit_command_spec,
+            )
+
+        cases = (
+            (
+                "validator-record-type",
+                issue_validator,
+                {
+                    **self.fixture.validator_result(),
+                    "record_type": "proofgraph.validator-result/2",
+                },
+            ),
+            (
+                "validator-generation",
+                issue_validator,
+                {
+                    **self.fixture.validator_result(),
+                    "generation": "proofgraph.verification-execution/2",
+                },
+            ),
+            (
+                "audit-record-type",
+                issue_audit,
+                {
+                    **self.fixture.audit_result(),
+                    "record_type": "proofgraph.audit-result/2",
+                },
+            ),
+            (
+                "audit-generation",
+                issue_audit,
+                {
+                    **self.fixture.audit_result(),
+                    "generation": "proofgraph.verification-execution/2",
+                },
+            ),
+        )
+        for label, attempt, envelope in cases:
+            with self.subTest(case=label), self.assertRaisesRegex(
+                VerificationExecutionV2Error,
+                "record_type|generation",
+            ):
+                attempt(envelope)
+
     def test_profile_allowed_other_checker_and_success_printer_cannot_issue(self) -> None:
         source = VerifierResultSourceV2(channel=VerifierResultChannelV2.STDOUT)
         common = {
@@ -1516,7 +1620,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 registry=self.fixture.registry,
                 expected_execution_digests=(receipt.execution_digest,),
                 profile_digest=receipt.run.profile_digest,
-                activation_digests=(receipt.run.activation_digest,),
+                approval_digests=(receipt.run.approval_digest,),
                 run_configuration_digests=(receipt.run.run_configuration_digest,),
             )
 
@@ -1533,7 +1637,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 registry=self.fixture.registry,
                 expected_execution_digest=audit.execution_record.execution_digest,
                 profile_digest=audit.execution_record.run.profile_digest,
-                activation_digest=audit.execution_record.run.activation_digest,
+                approval_digest=audit.execution_record.run.approval_digest,
                 run_configuration_digest=audit.execution_record.run.run_configuration_digest,
             )
 
@@ -1599,7 +1703,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 registry=self.fixture.registry,
                 expected_execution_digests=(v2_receipt.execution_digest,),
                 profile_digest=v2_receipt.run.profile_digest,
-                activation_digests=(v2_receipt.run.activation_digest,),
+                approval_digests=(v2_receipt.run.approval_digest,),
                 run_configuration_digests=(v2_receipt.run.run_configuration_digest,),
             )
 
@@ -1616,7 +1720,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
                 registry=self.fixture.registry,
                 expected_execution_digest=audit.execution_record.execution_digest,
                 profile_digest=audit.execution_record.run.profile_digest,
-                activation_digest=audit.execution_record.run.activation_digest,
+                approval_digest=audit.execution_record.run.approval_digest,
                 run_configuration_digest=audit.execution_record.run.run_configuration_digest,
             )
 
@@ -1746,7 +1850,7 @@ class VerificationExecutionV2Tests(unittest.TestCase):
             ):
                 snapshot.result_bytes(hostile)
 
-    def test_expected_profile_activation_configuration_and_receipt_are_exact(self) -> None:
+    def test_expected_profile_approval_configuration_and_receipt_are_exact(self) -> None:
         issuance = self.validation_issuance()
         receipt = issuance.execution_records[0]
         common = {
@@ -1756,13 +1860,13 @@ class VerificationExecutionV2Tests(unittest.TestCase):
             "registry": self.fixture.registry,
             "expected_execution_digests": (receipt.execution_digest,),
             "profile_digest": receipt.run.profile_digest,
-            "activation_digests": (receipt.run.activation_digest,),
+            "approval_digests": (receipt.run.approval_digest,),
             "run_configuration_digests": (receipt.run.run_configuration_digest,),
         }
         mutations = (
             {"expected_execution_digests": (digest("other-receipt"),)},
             {"profile_digest": digest("other-profile")},
-            {"activation_digests": (digest("other-activation"),)},
+            {"approval_digests": (digest("other-approval"),)},
             {"run_configuration_digests": (digest("other-config"),)},
         )
         for mutation in mutations:

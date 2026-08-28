@@ -50,12 +50,13 @@ from proofgraph.reproduction_v3 import (
 from proofgraph.verification_authority import (
     BASELINE_VERIFIER_CAPABILITIES,
     ActiveVerifierV2,
-    VerifierActivationV2,
-    VerifierApprovalV2,
     VerifierAssuranceTier,
     VerifierAuthorityError,
     VerifierAuthorityResolverV2,
     VerifierOperatingSystem,
+)
+from proofgraph.verification_authority_controller_v2 import (
+    issue_verifier_approval_v3,
 )
 from proofgraph.verification_deployment_v2 import (
     compose_mac_hosted_linux_vm_verifier_candidate_v2,
@@ -133,12 +134,11 @@ from tests.verification_deployment_review_v2_fixtures import (
     fixture_operational_contract_v2,
     make_fixture_operational_corpus_bundle_v2,
     make_exact_vm_build_review_bundle_v2,
-    make_qualification_for_review_v2,
     make_reviewed_mac_deployment_v2,
     register_fixture_mac_operational_archive_v2,
 )
 from tests.verification_authority_state_v2_fixtures import (
-    make_authority_state_store_v2,
+    make_authority_state_store_v3,
 )
 
 
@@ -155,6 +155,8 @@ class MacVerifierRuntimeImplementationIdentityTests(unittest.TestCase):
             "interfaces.py",
             "models.py",
             "verification_authority.py",
+            "verification_authority_state_v2.py",
+            "verification_deployment_review_v2.py",
             "verification_environment_v2.py",
             "verification_runtime_v2.py",
             "verification_vm_runtime_v2.py",
@@ -598,43 +600,18 @@ class MacHostedLinuxVerifierRuntimeV2Tests(unittest.TestCase):
             "proofgraph.verification_deployment_review_v2._reviewed_mac_build_chain",
             return_value=reviewed_build_chain,
         ):
-            qualification = make_qualification_for_review_v2(
+            approval = issue_verifier_approval_v3(
                 review,
-                qualified_by="qualification-service",
-                qualified_at="2026-08-27T10:00:00Z",
+                self.run_configuration,
+                certification_scope_digest=_digest("verification-scope"),
+                approved_by="repository-owner",
+                approved_at="2026-08-27T11:00:00Z",
+                valid_from="2026-08-27T11:00:00Z",
+                valid_until="2026-09-27T11:00:00Z",
             )
-        approval = VerifierApprovalV2(
-            profile_digest=profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            assurance_tier=profile.assurance_tier,
-            operating_system=profile.operating_system,
-            architecture=profile.architecture,
-            isolation_backend=profile.isolation_backend,
-            certification_scope_digest=_digest("verification-scope"),
-            approved_by="repository-owner",
-            approved_at="2026-08-27T11:00:00Z",
-            valid_from="2026-08-27T11:00:00Z",
-            valid_until="2026-09-27T11:00:00Z",
-        ).with_digest()
-        activation = VerifierActivationV2(
-            profile_digest=profile.profile_digest,
-            qualification_digest=qualification.qualification_digest,
-            approval_digest=approval.approval_digest,
-            assurance_tier=profile.assurance_tier,
-            operating_system=profile.operating_system,
-            architecture=profile.architecture,
-            isolation_backend=profile.isolation_backend,
-            certification_scope_digest=approval.certification_scope_digest,
-            deployment_configuration_digest=self.adapter.configuration_digest,
-            environment_manifest_digest=self.image.environment_manifest_digest,
-            run_configuration_digest=self.run_configuration.digest,
-            activated_by="deployment-operator",
-            activated_at="2026-08-27T12:00:00Z",
-        ).with_digest()
-        authority_store = make_authority_state_store_v2(
-            approvals=(approval.approval_digest,),
-            enabled=(activation.activation_digest,),
-            label=f"mac-vm-runtime:{self.id()}:{activation.activation_digest}",
+        authority_store = make_authority_state_store_v3(
+            enabled=(approval.approval_digest,),
+            label=f"mac-vm-runtime:{self.id()}:{approval.approval_digest}",
         )
         with mock.patch(
             "proofgraph.verification_deployment_review_v2._reviewed_mac_build_chain",
@@ -643,14 +620,12 @@ class MacHostedLinuxVerifierRuntimeV2Tests(unittest.TestCase):
             resolver = VerifierAuthorityResolverV2(
                 profiles=(profile,),
                 deployment_reviews=(review,),
-                qualifications=(qualification,),
                 approvals=(approval,),
-                activations=(activation,),
                 authority_state_store=authority_store,
             )
         self.authority_state_store = authority_store
         self.authority_resolver = resolver
-        self.authority_activation_digest = activation.activation_digest
+        self.authority_approval_digest = approval.approval_digest
         self.authority_resolution_arguments = {
             "minimum_assurance_tier": VerifierAssuranceTier.BASELINE,
             "certification_scope_digest": approval.certification_scope_digest,
@@ -665,7 +640,7 @@ class MacHostedLinuxVerifierRuntimeV2Tests(unittest.TestCase):
 
     def _fresh_active(self) -> ActiveVerifierV2:
         return self.authority_resolver.resolve_for_issuance(
-            self.authority_activation_digest,
+            self.authority_approval_digest,
             **self.authority_resolution_arguments,
         )
 

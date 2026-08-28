@@ -3,12 +3,13 @@
 This module exercises one exact Darwin host adapter and one exact native Linux
 guest image through the same byte-carrying, locked-command VM protocol used by
 the verifier runtime.  It retains the canonical request and response for every
-probe and produces reviewable inputs for an *external* ``VerifierQualificationV2``.
+probe and produces reviewable inputs for an external
+``ReviewedVerifierDeploymentV4``.
 
-It deliberately cannot create a qualification, approval, activation, active
-verifier, closure, or claim status.  Persisted bytes prove their identities;
-same-process callers can additionally require the identity-sealed bundle that
-this harness actually issued.
+It deliberately cannot create a deployment review, approval, enabled authority
+state, active verifier, closure, or claim status.  Persisted bytes prove their
+identities; same-process callers can additionally require the identity-sealed
+bundle that this harness actually issued.
 """
 
 from __future__ import annotations

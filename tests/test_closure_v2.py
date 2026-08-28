@@ -68,8 +68,8 @@ from proofgraph.reproduction_v3 import (
     REPRODUCTION_V3_STAGE,
     REPRODUCTION_V3_STDERR_OUTPUT_PATH,
     REPRODUCTION_V3_STDOUT_OUTPUT_PATH,
-    ReproductionExecutionRecordV3,
-    ReproductionExecutionSnapshotV3,
+    ReproductionExecutionRecordV4,
+    ReproductionExecutionSnapshotV4,
     canonical_reproduction_request_v3,
     canonical_reproduction_result_v3,
     issue_reproduction_v3,
@@ -80,14 +80,14 @@ from proofgraph.runtime import ValidationExecutionSnapshot
 from proofgraph.verification_authority import (
     ActiveVerifierV2,
     BASELINE_VERIFIER_CAPABILITIES,
-    VerifierActivationV2,
-    VerifierApprovalV2,
     VerifierAssuranceTier,
     VerifierAuthorityResolverV2,
     VerifierOperatingSystem,
     VerifierProfileV2,
-    VerifierQualificationV2,
-    VerifierRevocationV2,
+    VerifierRevocationV3,
+)
+from proofgraph.verification_authority_controller_v2 import (
+    issue_verifier_approval_v3,
 )
 from proofgraph.verification_execution_v2 import (
     AuditExecutionRecordV2,
@@ -119,11 +119,10 @@ from proofgraph.verification_runtime_v2 import (
 from tests.verification_deployment_review_v2_fixtures import (
     compose_review_candidate_for_native_deployment_v2,
     make_fixture_operational_corpus_bundle_v2,
-    make_qualification_for_review_v2,
     make_reviewed_native_deployment_v2,
 )
 from tests.verification_authority_state_v2_fixtures import (
-    make_authority_state_store_v2,
+    make_authority_state_store_v3,
 )
 
 
@@ -132,6 +131,32 @@ ARTIFACT_KINDS = (
     "core/ExecutableCertificate@1",
     "core/CoverageCertificate@1",
 )
+
+
+class ClosureV2ImplementationIdentityTests(unittest.TestCase):
+    def test_digest_covers_authority_state_and_deployment_review(self) -> None:
+        original_read_bytes = Path.read_bytes
+        baseline = closure_v2_implementation_digest()
+
+        for target in (
+            "verification_authority_state_v2.py",
+            "verification_deployment_review_v2.py",
+        ):
+            def altered(path: Path, selected: str = target) -> bytes:
+                payload = original_read_bytes(path)
+                if path.name == selected:
+                    return payload + b"\n# authority identity mutation\n"
+                return payload
+
+            with self.subTest(source=target), patch.object(
+                Path,
+                "read_bytes",
+                new=altered,
+            ):
+                self.assertNotEqual(
+                    closure_v2_implementation_digest(),
+                    baseline,
+                )
 
 
 def scope(label: str) -> ScopeRef:
@@ -173,9 +198,8 @@ def authority_binding(
     return VerifierExecutionAuthorityBindingV2(
         execution_digest=receipt.execution_digest,
         profile_digest=run.profile_digest,
-        qualification_digest=run.qualification_digest,
+        deployment_review_digest=run.deployment_review_digest,
         approval_digest=run.approval_digest,
-        activation_digest=run.activation_digest,
         certification_scope_digest=run.certification_scope_digest,
         operating_system=operating_system,
         architecture=architecture,
@@ -188,15 +212,14 @@ def authority_binding(
 
 
 def reproduction_authority_binding(
-    receipt: ReproductionExecutionRecordV3,
+    receipt: ReproductionExecutionRecordV4,
     active: ActiveVerifierV2,
 ) -> VerifierExecutionAuthorityBindingV2:
     return VerifierExecutionAuthorityBindingV2(
         execution_digest=receipt.digest,
         profile_digest=receipt.profile_digest,
-        qualification_digest=receipt.qualification_digest,
+        deployment_review_digest=receipt.deployment_review_digest,
         approval_digest=receipt.approval_digest,
-        activation_digest=receipt.activation_digest,
         certification_scope_digest=receipt.certification_scope_digest,
         operating_system=active.profile.operating_system,
         architecture=active.profile.architecture,
@@ -299,61 +322,36 @@ def active_for(
         verified_capabilities=BASELINE_VERIFIER_CAPABILITIES,
         label="closure-v2",
     )
-    qualification = make_qualification_for_review_v2(
+    approval = issue_verifier_approval_v3(
         deployment_review,
-        qualified_by="test-qualification-owner",
-        qualified_at="2026-01-01T00:00:00Z",
-    )
-    approval = VerifierApprovalV2(
-        profile_digest=profile.profile_digest,
-        qualification_digest=qualification.qualification_digest,
-        assurance_tier=profile.assurance_tier,
-        operating_system=profile.operating_system,
-        architecture=profile.architecture,
-        isolation_backend=profile.isolation_backend,
+        run,
         certification_scope_digest=digest("certification-scope"),
-        approved_by="test-independent-reviewer",
+        approved_by="test-deployment-owner",
         approved_at="2026-01-02T00:00:00Z",
         valid_from="2026-01-03T00:00:00Z",
         valid_until="2027-01-01T00:00:00Z",
-    ).with_digest()
-    activation = VerifierActivationV2(
-        profile_digest=profile.profile_digest,
-        qualification_digest=qualification.qualification_digest,
-        approval_digest=approval.approval_digest,
-        assurance_tier=profile.assurance_tier,
-        operating_system=profile.operating_system,
-        architecture=profile.architecture,
-        isolation_backend=profile.isolation_backend,
-        certification_scope_digest=approval.certification_scope_digest,
-        deployment_configuration_digest=qualification.deployment_configuration_digest,
-        environment_manifest_digest=qualification.environment_manifest_digest,
-        run_configuration_digest=run.digest,
-        activated_by="test-deployment-owner",
-        activated_at="2026-01-04T00:00:00Z",
-    ).with_digest()
+    )
     resolver = VerifierAuthorityResolverV2(
         profiles=(profile,),
         deployment_reviews=(deployment_review,),
-        qualifications=(qualification,),
         approvals=(approval,),
-        activations=(activation,),
-        authority_state_store=make_authority_state_store_v2(
-            approvals=(approval.approval_digest,),
-            enabled=(activation.activation_digest,),
-            label=f"closure-v2-active:{activation.activation_digest}",
+        authority_state_store=make_authority_state_store_v3(
+            enabled=(approval.approval_digest,),
+            label=f"closure-v2-active:{approval.approval_digest}",
         ),
     )
     return resolver.resolve_for_issuance(
-        activation.activation_digest,
+        approval.approval_digest,
         minimum_assurance_tier=VerifierAssuranceTier.BASELINE,
         certification_scope_digest=approval.certification_scope_digest,
         operating_system=profile.operating_system,
         architecture=profile.architecture,
         isolation_backend=profile.isolation_backend,
-        deployment_configuration_digest=activation.deployment_configuration_digest,
-        environment_manifest_digest=activation.environment_manifest_digest,
-        run_configuration_digest=activation.run_configuration_digest,
+        deployment_configuration_digest=(
+            deployment_review.deployment_configuration_digest
+        ),
+        environment_manifest_digest=deployment_review.environment_manifest_digest,
+        run_configuration_digest=approval.run_configuration_digest,
     )
 
 
@@ -376,15 +374,13 @@ class ClosureV2Fixture:
     closure: ClosureRecordV2
     validation_snapshot: ValidationExecutionSnapshotV2
     audit_snapshot: AuditExecutionSnapshotV2
-    reproduction_snapshot: ReproductionExecutionSnapshotV3
+    reproduction_snapshot: ReproductionExecutionSnapshotV4
     authority_resolver: VerifierAuthorityResolverV2
     certification_scope_digest: str
     reproduction_bundles: tuple[VerifiedReproductionBundle, ...]
     reproduction_commands: tuple[BundleCommandV2, ...]
     profiles: tuple[object, ...]
-    qualifications: tuple[object, ...]
     approvals: tuple[object, ...]
-    activations: tuple[object, ...]
     deployment_reviews: tuple[object, ...]
 
     def repository(
@@ -1008,14 +1004,7 @@ def make_fixture(
     ).with_digest()
 
     profiles = {item.profile.profile_digest: item.profile for item in active_verifiers}
-    qualifications = {
-        item.qualification.qualification_digest: item.qualification
-        for item in active_verifiers
-    }
     approvals = {item.approval.approval_digest: item.approval for item in active_verifiers}
-    activations = {
-        item.activation.activation_digest: item.activation for item in active_verifiers
-    }
     authority_resolver = VerifierAuthorityResolverV2(
         profiles=tuple(profiles.values()),
         deployment_reviews=tuple(
@@ -1026,19 +1015,18 @@ def make_fixture(
                 for item in active_verifiers
             }.values()
         ),
-        qualifications=tuple(qualifications.values()),
         approvals=tuple(approvals.values()),
-        activations=tuple(activations.values()),
-        authority_state_store=make_authority_state_store_v2(
-            approvals=tuple(approvals),
-            enabled=tuple(activations),
+        authority_state_store=make_authority_state_store_v3(
+            enabled=tuple(approvals),
             label=(
                 "closure-v2-aggregate:"
-                + digest(":".join(sorted(activations)))
+                + digest(":".join(sorted(approvals)))
             ),
         ),
     )
-    certification_scope_digest = active_verifiers[0].activation.certification_scope_digest
+    certification_scope_digest = (
+        active_verifiers[0].approval.certification_scope_digest
+    )
     return ClosureV2Fixture(
         runtime_fixture=runtime_fixture,
         manifest=manifest,
@@ -1061,7 +1049,7 @@ def make_fixture(
             tuple(validation_issuances)
         ),
         audit_snapshot=AuditExecutionSnapshotV2.from_issuances((audit_issuance,)),
-        reproduction_snapshot=ReproductionExecutionSnapshotV3.from_issuances(
+        reproduction_snapshot=ReproductionExecutionSnapshotV4.from_issuances(
             tuple(reproduction_issuances)
         ),
         authority_resolver=authority_resolver,
@@ -1069,9 +1057,7 @@ def make_fixture(
         reproduction_bundles=reproduction_bundles,
         reproduction_commands=reproduction_commands,
         profiles=tuple(profiles.values()),
-        qualifications=tuple(qualifications.values()),
         approvals=tuple(approvals.values()),
-        activations=tuple(activations.values()),
         deployment_reviews=tuple(
             {
                 item.deployment_review.deployment_review_digest: (
@@ -1382,7 +1368,7 @@ class ClosureV2Tests(unittest.TestCase):
             )
             + timedelta(days=1)
         ).isoformat(timespec="microseconds").removesuffix("+00:00") + "Z"
-        nonretroactive = VerifierRevocationV2(
+        nonretroactive = VerifierRevocationV3(
             approval_digest=approval.approval_digest,
             reason="retire future use",
             revoked_by="test-security-owner",
@@ -1393,16 +1379,11 @@ class ClosureV2Tests(unittest.TestCase):
         resolver = VerifierAuthorityResolverV2(
             profiles=self.fixture.profiles,
             deployment_reviews=self.fixture.deployment_reviews,
-            qualifications=self.fixture.qualifications,
             approvals=self.fixture.approvals,
-            activations=self.fixture.activations,
             revocations=(nonretroactive,),
-            authority_state_store=make_authority_state_store_v2(
-                approvals=tuple(
-                    item.approval_digest for item in self.fixture.approvals
-                ),
+            authority_state_store=make_authority_state_store_v3(
                 enabled=tuple(
-                    item.activation_digest for item in self.fixture.activations
+                    item.approval_digest for item in self.fixture.approvals
                 ),
                 revocations=(nonretroactive.revocation_digest,),
                 label=(
@@ -1420,9 +1401,9 @@ class ClosureV2Tests(unittest.TestCase):
 
     def test_trusted_retroactive_revocation_invalidates_historical_status(self) -> None:
         approval = self.fixture.approvals[0]
-        retroactive = VerifierRevocationV2(
+        retroactive = VerifierRevocationV3(
             approval_digest=approval.approval_digest,
-            reason="qualification invalid from inception",
+            reason="deployment approval invalid from inception",
             revoked_by="test-security-owner",
             revoked_at="2026-02-01T00:00:00Z",
             effective_at="2026-01-01T00:00:00Z",
@@ -1431,16 +1412,11 @@ class ClosureV2Tests(unittest.TestCase):
         resolver = VerifierAuthorityResolverV2(
             profiles=self.fixture.profiles,
             deployment_reviews=self.fixture.deployment_reviews,
-            qualifications=self.fixture.qualifications,
             approvals=self.fixture.approvals,
-            activations=self.fixture.activations,
             revocations=(retroactive,),
-            authority_state_store=make_authority_state_store_v2(
-                approvals=tuple(
-                    item.approval_digest for item in self.fixture.approvals
-                ),
+            authority_state_store=make_authority_state_store_v3(
                 enabled=tuple(
-                    item.activation_digest for item in self.fixture.activations
+                    item.approval_digest for item in self.fixture.approvals
                 ),
                 revocations=(retroactive.revocation_digest,),
                 label=(
@@ -1489,7 +1465,7 @@ class ClosureV2ReproductionTests(unittest.TestCase):
         self.platform_patch.stop()
         self.temporary.cleanup()
 
-    def test_policy_required_reproduction_resolves_only_from_v3_snapshot(self) -> None:
+    def test_policy_required_reproduction_resolves_only_from_v4_snapshot(self) -> None:
         repository = self.fixture.repository()
         self.assertEqual(
             repository.require_eligible(self.fixture.closure),
@@ -1505,8 +1481,9 @@ class ClosureV2ReproductionTests(unittest.TestCase):
             self.fixture.route.semantic_route_subject_digest,
         )
 
-    def test_v3_record_and_legacy_carrier_do_not_authorize_v1_status(self) -> None:
-        # Reproduction/3 deliberately retains the legacy-shaped route carrier
+    def test_v4_record_and_legacy_carrier_do_not_authorize_v1_status(self) -> None:
+        # Reproduction/3's V4 execution record deliberately retains the
+        # legacy-shaped route carrier
         # as semantic input.  Keeping both that carrier and its semantic
         # ReproductionRecord in a historical repository must not create V1
         # closure authority without an exact V1 factory-issued closure path.
@@ -1545,7 +1522,7 @@ class ClosureV2ReproductionTests(unittest.TestCase):
         original = self.fixture.closure.reproduction_evidence[0]
         authority = replace(
             original.executions[0],
-            activation_digest=digest("wrong-reproduction-activation"),
+            approval_digest=digest("wrong-reproduction-approval"),
         )
         changed_binding = replace(
             original,
