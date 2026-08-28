@@ -40,6 +40,7 @@ from proofgraph.storage import ContentAddressedStore, StorageError
 
 from .distributed_contract import ResearchWorkCompletion, ResearchWorkOrder
 from .models import (
+    MAX_CAMPAIGN_STEPS,
     CheckedResearchAttempt,
     ProposedResearchAction,
     ResearchActionBinding,
@@ -1024,6 +1025,48 @@ class ExperimentalSQLiteResearchBroker:
                 return None
             self._validate_row_lifecycle(row)
             return self._result_from_row(row)
+
+    def completed_work_digests(
+        self,
+        campaign_digest: str,
+        *,
+        limit: int,
+    ) -> tuple[str, ...]:
+        """List one campaign's unacknowledged completion outbox, bounded.
+
+        This read-only seam is coordinator-internal.  It exists so restart can
+        finish the required journal-acceptance-before-broker-ack sequence before
+        opening another decision; it is intentionally not part of the sanitized
+        fleet projection.
+        """
+
+        campaign = _canonical_digest(campaign_digest, "campaign_digest")
+        bounded_limit = _bounded_positive(limit, "completed work limit")
+        if bounded_limit > MAX_CAMPAIGN_STEPS:
+            raise ExperimentalBrokerError(
+                "completed work limit exceeds the campaign step bound"
+            )
+        with self._read_transaction() as connection:
+            rows = tuple(
+                connection.execute(
+                    "SELECT work_digest FROM broker_work "
+                    "WHERE campaign_digest = ? AND status = 'completed' "
+                    "ORDER BY sequence LIMIT ?",
+                    (campaign, bounded_limit + 1),
+                )
+            )
+        if len(rows) > bounded_limit:
+            raise ExperimentalBrokerIntegrityError(
+                "campaign completed-work outbox exceeds its bound"
+            )
+        result: list[str] = []
+        for row in rows:
+            result.append(_canonical_digest(row["work_digest"], "work_digest"))
+        if len(result) != len(set(result)):
+            raise ExperimentalBrokerIntegrityError(
+                "campaign completed-work outbox contains a duplicate"
+            )
+        return tuple(result)
 
     def state(self, work_digest: str) -> ExperimentalBrokerWorkState:
         work_id = _canonical_digest(work_digest, "work_digest")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import stat
 import unittest
 from unittest import mock
 
@@ -80,6 +81,9 @@ class DistributedWorkerTests(unittest.TestCase):
         self.executor = FixtureExecutor(self.fixture)
         self.cache = FilesystemContentAddressedStore(self.fixture.root / "worker-cache")
         self.spool = self.fixture.root / "worker-spool"
+        self.base_url = base_url
+        self.principal = principal
+        self.route = route
         self.agent = DistributedWorkerAgent(
             DistributedHTTPClient(base_url, principal.bearer_token),
             consumer_id="logical-worker-1",
@@ -88,6 +92,24 @@ class DistributedWorkerTests(unittest.TestCase):
             cache=self.cache,
             spool_directory=self.spool,
             heartbeat_interval_seconds=0.01,
+            retry_delay_seconds=0,
+        )
+
+    def _restarted_agent(
+        self,
+        executor: FixtureExecutor,
+    ) -> DistributedWorkerAgent:
+        return DistributedWorkerAgent(
+            DistributedHTTPClient(self.base_url, self.principal.bearer_token),
+            consumer_id="logical-worker-1",
+            capabilities=(self.route,),
+            attempt_executor=executor,
+            cache=FilesystemContentAddressedStore(
+                self.fixture.root / "worker-cache"
+            ),
+            spool_directory=self.spool,
+            heartbeat_interval_seconds=0.01,
+            completion_attempts=1,
             retry_delay_seconds=0,
         )
 
@@ -101,9 +123,15 @@ class DistributedWorkerTests(unittest.TestCase):
                 self.cache.get(digest_value),
                 self.fixture.store.get(digest_value),
             )
-        spooled = tuple(self.spool.glob("*.completion.json"))
+        spooled = tuple(
+            (self.spool / "acknowledged" / "durably_completed").glob(
+                "*.completion-outbox.json"
+            )
+        )
         self.assertEqual(len(spooled), 1)
         self.assertGreater(Path(spooled[0]).stat().st_size, 0)
+        self.assertEqual(stat.S_IMODE(self.spool.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(spooled[0].stat().st_mode), 0o600)
         self.assertEqual(self.agent.run_once().status, "idle")
         self.assertEqual(self.executor.calls, 1)
         broker_result = self.fixture.broker.result(self.fixture.work.work_digest)
@@ -117,6 +145,7 @@ class DistributedWorkerTests(unittest.TestCase):
     def test_redelivery_spools_a_new_generation_without_stale_conflict(self) -> None:
         changing = FixtureExecutor(self.fixture, vary_attempts=True)
         self.agent.attempt_executor = changing
+        self.agent.completion_attempts = 1
         with mock.patch.object(
             self.agent.client,
             "complete",
@@ -124,7 +153,9 @@ class DistributedWorkerTests(unittest.TestCase):
         ):
             with self.assertRaises(DistributedWorkerError):
                 self.agent.run_once()
-        first_spool = tuple(self.spool.glob("*.completion.json"))
+        first_spool = tuple(
+            (self.spool / "pending").glob("*.completion-outbox.json")
+        )
         self.assertEqual(len(first_spool), 1)
         self.assertIn("generation-1", first_spool[0].name)
 
@@ -136,11 +167,196 @@ class DistributedWorkerTests(unittest.TestCase):
         result = self.agent.run_once()
         self.assertEqual(result.status, "completed")
         self.assertEqual(changing.calls, 2)
-        spooled = tuple(sorted(self.spool.glob("*.completion.json")))
-        self.assertEqual(len(spooled), 2)
-        self.assertIn("generation-1", spooled[0].name)
-        self.assertIn("generation-2", spooled[1].name)
-        self.assertNotEqual(spooled[0].read_bytes(), spooled[1].read_bytes())
+        stale = tuple(
+            (self.spool / "quarantine" / "stale_lease").glob(
+                "*.completion-outbox.json"
+            )
+        )
+        acknowledged = tuple(
+            (self.spool / "acknowledged" / "durably_completed").glob(
+                "*.completion-outbox.json"
+            )
+        )
+        self.assertEqual(len(stale), 1)
+        self.assertEqual(len(acknowledged), 1)
+        self.assertIn("generation-1", stale[0].name)
+        self.assertIn("generation-2", acknowledged[0].name)
+        self.assertNotEqual(stale[0].read_bytes(), acknowledged[0].read_bytes())
+
+    def test_restart_replays_current_lease_without_reexecution(self) -> None:
+        self.agent.completion_attempts = 1
+        with mock.patch.object(
+            self.agent.client,
+            "complete",
+            side_effect=DistributedHTTPError(503, "transport_unavailable"),
+        ):
+            with self.assertRaises(DistributedWorkerError):
+                self.agent.run_once()
+        pending = tuple(
+            (self.spool / "pending").glob("*.completion-outbox.json")
+        )
+        self.assertEqual(len(pending), 1)
+        exact_outbox = pending[0].read_bytes()
+        self.assertEqual(self.executor.calls, 1)
+
+        restarted_executor = FixtureExecutor(self.fixture, vary_attempts=True)
+        restarted = self._restarted_agent(restarted_executor)
+        result = restarted.run_once()
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(restarted_executor.calls, 0)
+        acknowledged = tuple(
+            (self.spool / "acknowledged" / "durably_completed").glob(
+                "*.completion-outbox.json"
+            )
+        )
+        self.assertEqual(len(acknowledged), 1)
+        self.assertEqual(acknowledged[0].read_bytes(), exact_outbox)
+        self.assertEqual(tuple((self.spool / "pending").iterdir()), ())
+
+    def test_restart_accepts_idempotent_receipt_after_response_loss(self) -> None:
+        self.agent.completion_attempts = 1
+        complete = self.agent.client.complete
+
+        def complete_then_drop_response(grant, payload):  # type: ignore[no-untyped-def]
+            complete(grant, payload)
+            raise DistributedHTTPError(503, "transport_unavailable")
+
+        with mock.patch.object(
+            self.agent.client,
+            "complete",
+            side_effect=complete_then_drop_response,
+        ):
+            with self.assertRaises(DistributedWorkerError):
+                self.agent.run_once()
+        pending = tuple(
+            (self.spool / "pending").glob("*.completion-outbox.json")
+        )
+        self.assertEqual(len(pending), 1)
+        exact_outbox = pending[0].read_bytes()
+        self.assertIsNotNone(
+            self.fixture.broker.result(self.fixture.work.work_digest)
+        )
+
+        restarted_executor = FixtureExecutor(self.fixture, vary_attempts=True)
+        restarted = self._restarted_agent(restarted_executor)
+        result = restarted.run_once()
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(restarted_executor.calls, 0)
+        acknowledged = tuple(
+            (self.spool / "acknowledged" / "durably_completed").glob(
+                "*.completion-outbox.json"
+            )
+        )
+        self.assertEqual(len(acknowledged), 1)
+        self.assertEqual(acknowledged[0].read_bytes(), exact_outbox)
+        self.assertEqual(restarted.run_once().status, "idle")
+
+    def test_malformed_outbox_is_retained_before_new_work(self) -> None:
+        malformed_payload = b'{"not":"a canonical completion outbox"}\n'
+        malformed = self.spool / "pending" / "malformed.completion-outbox.json"
+        malformed.write_bytes(malformed_payload)
+
+        result = self.agent.run_once()
+        self.assertEqual(result.status, "completed")
+        retained = tuple((self.spool / "quarantine" / "malformed").iterdir())
+        self.assertEqual(len(retained), 1)
+        self.assertEqual(retained[0].read_bytes(), malformed_payload)
+        self.assertEqual(self.executor.calls, 1)
+
+    def test_other_coordinator_outbox_is_retained_and_scan_continues(self) -> None:
+        self.agent.completion_attempts = 1
+        with mock.patch.object(
+            self.agent.client,
+            "complete",
+            side_effect=DistributedHTTPError(503, "transport_unavailable"),
+        ):
+            with self.assertRaises(DistributedWorkerError):
+                self.agent.run_once()
+        pending = tuple(
+            (self.spool / "pending").glob("*.completion-outbox.json")
+        )
+        self.assertEqual(len(pending), 1)
+        exact_outbox = pending[0].read_bytes()
+
+        other_origin = self.base_url.replace("127.0.0.1", "localhost")
+        self.assertNotEqual(other_origin, self.base_url)
+        other_client = DistributedHTTPClient(
+            other_origin,
+            self.principal.bearer_token,
+        )
+        restarted_executor = FixtureExecutor(self.fixture, vary_attempts=True)
+        restarted = DistributedWorkerAgent(
+            other_client,
+            consumer_id="logical-worker-1",
+            capabilities=(self.route,),
+            attempt_executor=restarted_executor,
+            cache=FilesystemContentAddressedStore(
+                self.fixture.root / "worker-cache"
+            ),
+            spool_directory=self.spool,
+            heartbeat_interval_seconds=0.01,
+            completion_attempts=1,
+            retry_delay_seconds=0,
+        )
+        with mock.patch.object(other_client, "claim", return_value=None) as claim:
+            self.assertEqual(restarted.run_once().status, "idle")
+        claim.assert_called_once_with("logical-worker-1", *self.route)
+        retained = tuple(
+            (self.spool / "quarantine" / "coordinator_mismatch").iterdir()
+        )
+        self.assertEqual(len(retained), 1)
+        self.assertEqual(retained[0].read_bytes(), exact_outbox)
+        self.assertEqual(restarted_executor.calls, 0)
+
+    def test_authorization_rejection_is_retained_and_scan_continues(self) -> None:
+        self.agent.completion_attempts = 1
+        with mock.patch.object(
+            self.agent.client,
+            "complete",
+            side_effect=DistributedHTTPError(503, "transport_unavailable"),
+        ):
+            with self.assertRaises(DistributedWorkerError):
+                self.agent.run_once()
+        pending = tuple(
+            (self.spool / "pending").glob("*.completion-outbox.json")
+        )
+        self.assertEqual(len(pending), 1)
+        pending_path = pending[0]
+        exact_outbox = pending_path.read_bytes()
+
+        restarted_executor = FixtureExecutor(self.fixture, vary_attempts=True)
+        restarted = self._restarted_agent(restarted_executor)
+        for status in (401, 403):
+            with self.subTest(status=status):
+                if not pending_path.exists():
+                    pending_path.write_bytes(exact_outbox)
+                with (
+                    mock.patch.object(
+                        restarted.client,
+                        "complete",
+                        side_effect=DistributedHTTPError(
+                            status,
+                            "authorization_failed",
+                        ),
+                    ),
+                    mock.patch.object(
+                        restarted.client,
+                        "claim",
+                        return_value=None,
+                    ) as claim,
+                ):
+                    self.assertEqual(restarted.run_once().status, "idle")
+                claim.assert_called_once_with("logical-worker-1", *self.route)
+
+        retained = tuple(
+            (self.spool / "quarantine" / "authorization_rejected").iterdir()
+        )
+        self.assertEqual(len(retained), 2)
+        self.assertEqual(
+            {item.read_bytes() for item in retained},
+            {exact_outbox},
+        )
+        self.assertEqual(restarted_executor.calls, 0)
 
 
 if __name__ == "__main__":

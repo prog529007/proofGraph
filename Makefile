@@ -23,6 +23,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_cubic3dc_optional_solver_imports \
 	tests.test_cubic3dc_problem_package \
 	tests.test_research_distributed_contract \
+	tests.test_research_distributed_faults \
 	tests.test_research_distributed_http \
 	tests.test_research_distributed_process_smoke \
 	tests.test_research_distributed_runtime \
@@ -106,8 +107,10 @@ DISTRIBUTED_POC_TEST_MODULES := \
 	tests.test_research_distributed_http \
 	tests.test_research_distributed_worker \
 	tests.test_research_distributed_process_smoke \
+	tests.test_research_distributed_faults \
 	tests.test_research_experimental_fleet_projection \
 	tests.test_spider_exact_batch_distributed_transport \
+	tests.test_spider_exact_batch_distributed_launch \
 	tests.test_research_web_ui
 
 test: bootstrap-spider-universal-fixtures

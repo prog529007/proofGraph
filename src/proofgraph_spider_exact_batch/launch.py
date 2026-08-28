@@ -434,7 +434,7 @@ def _adapter_for(
     )
 
 
-def _execution_stack(
+def _attempt_execution_stack(
     *,
     store: FilesystemContentAddressedStore,
     campaign_seed: ExactSpiderBatchCampaignSeed,
@@ -447,7 +447,6 @@ def _execution_stack(
     max_codex_tool_calls: int,
     max_codex_network_requests: int,
 ) -> tuple[
-    Any,
     ResearchComponentRegistry,
     InProcessResearchExecutor,
     DeterministicLeanAttemptExecutor,
@@ -553,6 +552,77 @@ def _execution_stack(
         lean_executor=lean_executor,
         static_routes=routes,
         codex_executor_factory=factory,
+    )
+    return registry, in_process, lean_executor, factory, attempt
+
+
+def build_exact_spider_batch_attempt_executor(
+    *,
+    store: FilesystemContentAddressedStore,
+    campaign_seed: ExactSpiderBatchCampaignSeed,
+    base_project_payload_digest: str,
+    live_codex_config: SpiderLiveCodexBoundaryConfig,
+    expected_manifest: SpiderLiveCodexBoundaryManifest,
+    runtime_activity_path: Path,
+    max_dfs_wall_time_ms: int,
+    max_codex_wall_time_ms: int,
+    max_codex_tool_calls: int,
+    max_codex_network_requests: int,
+) -> ExactSpiderBatchHeterogeneousAttemptExecutor:
+    """Build the pinned attempt routes without constructing an adapter.
+
+    This is the narrow worker-side construction seam.  Unlike the coordinator
+    stack, it does not reopen seed payloads or create graph-derivation objects;
+    action inputs arrive through the worker's ordinary CAS as they are leased.
+    """
+
+    return _attempt_execution_stack(
+        store=store,
+        campaign_seed=campaign_seed,
+        base_project_payload_digest=base_project_payload_digest,
+        live_codex_config=live_codex_config,
+        expected_manifest=expected_manifest,
+        runtime_activity_path=runtime_activity_path,
+        max_dfs_wall_time_ms=max_dfs_wall_time_ms,
+        max_codex_wall_time_ms=max_codex_wall_time_ms,
+        max_codex_tool_calls=max_codex_tool_calls,
+        max_codex_network_requests=max_codex_network_requests,
+    )[-1]
+
+
+def _execution_stack(
+    *,
+    store: FilesystemContentAddressedStore,
+    campaign_seed: ExactSpiderBatchCampaignSeed,
+    base_project_payload_digest: str,
+    live_codex_config: SpiderLiveCodexBoundaryConfig,
+    expected_manifest: SpiderLiveCodexBoundaryManifest,
+    runtime_activity_path: Path,
+    max_dfs_wall_time_ms: int,
+    max_codex_wall_time_ms: int,
+    max_codex_tool_calls: int,
+    max_codex_network_requests: int,
+) -> tuple[
+    Any,
+    ResearchComponentRegistry,
+    InProcessResearchExecutor,
+    DeterministicLeanAttemptExecutor,
+    ExactSpiderLiveCodexExecutorFactory,
+    ExactSpiderBatchHeterogeneousAttemptExecutor,
+]:
+    registry, in_process, lean_executor, factory, attempt = (
+        _attempt_execution_stack(
+            store=store,
+            campaign_seed=campaign_seed,
+            base_project_payload_digest=base_project_payload_digest,
+            live_codex_config=live_codex_config,
+            expected_manifest=expected_manifest,
+            runtime_activity_path=runtime_activity_path,
+            max_dfs_wall_time_ms=max_dfs_wall_time_ms,
+            max_codex_wall_time_ms=max_codex_wall_time_ms,
+            max_codex_tool_calls=max_codex_tool_calls,
+            max_codex_network_requests=max_codex_network_requests,
+        )
     )
     adapter = _adapter_for(
         campaign_seed,
@@ -1024,6 +1094,7 @@ __all__ = [
     "OpenedExactSpiderBatchExecution",
     "OpenedExactSpiderBatchObservation",
     "PreparedExactSpiderBatchLaunch",
+    "build_exact_spider_batch_attempt_executor",
     "build_exact_spider_batch_repository_snapshot",
     "exact_spider_bounded_dfs_implementation_identity",
     "open_exact_spider_batch_execution",

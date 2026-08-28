@@ -200,7 +200,16 @@ class ExactSpiderBatchDistributedTransportTests(unittest.TestCase):
                                 store.get(digest_value),
                             )
                         self.assertEqual(
-                            len(tuple((root / "worker-spool").glob("*.completion.json"))),
+                            len(
+                                tuple(
+                                    (
+                                        root
+                                        / "worker-spool"
+                                        / "acknowledged"
+                                        / "durably_completed"
+                                    ).glob("*.completion-outbox.json")
+                                )
+                            ),
                             1,
                         )
 

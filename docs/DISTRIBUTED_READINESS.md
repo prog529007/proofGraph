@@ -6,13 +6,17 @@ The two-run live gate closed successfully on 2026-08-24; the reviewed
 performance/broker line was reconciled into `dev/distributed-poc-integrated` at
 `f72d6db` on 2026-08-28; and the follow-up canonical wire, authenticated HTTP,
 worker, three-worker-process smoke, and fleet UI seams are now present in that
-worktree.
+worktree. The follow-up pinned Exact-Spider same-host launcher,
+credential-bound restart outbox, and focused injected-restart fault matrix are
+also implemented and fixture-tested.
 Focused native-solver and remote source-handoff repairs prompted by the live
 evidence and pre-transport review passed the required post-change repository
 gate at `c4c94b6`: 1,776 tests in 4,394.719 seconds, `OK`, with two deliberate
 opt-in skips. ProofGraph now provides the first same-host process-split
-rehearsal. It does not yet provide a multi-host runtime, a general distributed
-launcher, high availability, or multi-writer campaign semantics.
+rehearsal and a problem-specific launch surface. No live model-backed campaign
+has yet been run through that distributed launcher. ProofGraph does not yet
+provide a multi-host runtime, a general deployment/worker CLI, high
+availability, or multi-writer campaign semantics.
 
 The topology has one state-writing campaign coordinator and any number of
 authority-inert workers. Only the coordinator may hold a `ResearchJournal` or
@@ -161,8 +165,13 @@ The same-host process split adds four deliberately narrow layers:
    bootstrap attestation.
 4. `DistributedWorkerAgent` uses no journal or coordinator path. It downloads
    into an independently rehashed cache, heartbeats during the pinned
-   executor/checker call, fsyncs canonical completion bytes to an independent
-   spool, and retries transient completion submission.
+   executor/checker call, and atomically fsyncs a canonical outbox containing
+   the exact lease grant, work bundle, completion bytes, and coordinator origin
+   before submission. Startup scans bounded pending entries before claiming,
+   replays current credentials byte-for-byte, accepts an already-durable
+   idempotent receipt, and retains stale, unauthorized, foreign-origin,
+   malformed, or conflicting records under explicit quarantine reasons.
+   Generation-specific names keep a stochastic redelivery distinct.
 
 The no-model smoke keeps the fenced coordinator/service in the parent and
 spawns three worker processes with distinct caches and spools. They claim three
@@ -172,6 +181,26 @@ acknowledgement. That closes the single-host process-split milestone; it does
 not test separate hosts, shared network storage, host-loss recovery, or a live
 model-backed research campaign on this transport.
 
+The pinned Exact-Spider launcher now provides the problem-specific rehearsal
+surface that was previously missing. The invoking process owns the fenced
+coordinator, journal, coordinator CAS, SQLite broker, loopback service,
+scheduling, import, and acknowledgement. It starts a fixed worker fleet with
+the multiprocessing `spawn` context, independent cache/outbox/activity roots,
+and an immutable result-free bootstrap. Its durable exact-match topology binds
+the endpoint, paths, budgets, worker count, and complete 11-route inventory
+(static routes, live exploration, skeptic, and deterministic Lean). It
+reconciles an open journal decision and completed broker rows before advancing.
+This launcher is fixture-tested; this document does not claim that its first
+live distributed campaign has happened.
+
+A real launch must pin a fixed nonzero loopback port in the topology before
+preparation. Port `0` is for tests only. The actual service URL and bearer
+tokens live for one launcher invocation; the server is closed before the run
+result is returned, and fresh tokens are generated on a later invocation.
+Worker counters and clean-shutdown/failure telemetry in that result describe
+only the just-finished fleet, not a durable registry. Journal, broker, topology,
+CAS, outbox, and retained delivery attribution are the durable evidence.
+
 The existing web UI can attach the broker database with
 `--distributed-state`. Its fleet endpoint opens SQLite in `mode=ro`, filters to
 the viewed campaign, and displays exact lifecycle counts, bounded deterministic
@@ -179,6 +208,10 @@ work rows, retries, expiry-transition debt, dead letters, and observed
 consumers. It does not register or infer live workers, expire leases, expose
 credentials/payloads/paths/diagnostics, or combine journal and broker state
 atomically. Every fleet field remains operational and authority-inert.
+It is not a collaboration control plane: worker membership is fixed per
+launcher invocation, and dynamic join/drain, credential enrollment, campaign
+pause/cancel/prioritization, operator steering, and rich worker collaboration
+views remain post-POC work.
 
 A later multi-host mapping may use PostgreSQL for broker/control state,
 S3/MinIO for digest-addressed ordinary and quarantine bytes, and pull-based
@@ -389,16 +422,32 @@ remote bootstrap/toolchain attestation remain multi-host work. Likewise,
 fencing means rejecting stale supported mutations, not automatic coordinator
 failover or multiple writers.
 
-The implementation retains one important worker-restart limitation. A worker
-fsyncs canonical completion bytes before submitting them, but the spool does
-not retain the lease credential and startup does not scan/replay spooled
-entries. An in-process transient HTTP failure is retried; a process crash after
-spooling but before receipt instead loses the credential, lets the lease
-expire, and reruns the immutable order. That recovery is safe and at-least-once
-but may repeat expensive research. Generation-keyed spool names retain a
-different stochastic redelivery without overwriting the first attempt, but
-neither restores the lost credential. A minimal credential-bound restart
-outbox should be added before relying on the POC for long model calls.
+The expensive-worker restart gap is now closed at the POC boundary. Before
+submission, the worker atomically persists and fsyncs the exact completion and
+the canonical lease/grant material needed to submit it. A restarted agent scans
+that bounded pending namespace before claiming work, reconstructs and checks
+every binding, and retries the same bytes. Receipt loss after broker commit is
+therefore an idempotent replay rather than a model rerun. Records that cannot be
+current under the configured origin, epoch, generation, consumer,
+authorization, or route are retained under explicit quarantine reasons and do
+not block a fresh claim. A later stochastic generation uses a distinct name and
+cannot overwrite the stale attempt. This is a small worker outbox, not a
+general-purpose production queue or indefinite credential-retention policy.
+
+The focused crash matrix covers decision-before-publish,
+publication-before-claim, completion-before-journal-import,
+terminal-before-broker-acknowledgement, and a concurrent heartbeat-expiry
+redelivery race. It injects an exception at the supported boundary, closes the
+authority objects, and reopens the same durable paths under a new fence epoch.
+That proves logical restart and idempotent composition. It is not equivalent to
+`SIGKILL`, VM loss, or power loss at arbitrary instructions, and the actual
+HTTP/process launcher has not been killed at every boundary. In particular,
+the launcher's bounded abnormal cleanup terminates and then kills a surviving
+worker parent. The Codex sandbox already uses Bubblewrap's parent-death option,
+but the deterministic Lean route starts its subprocess in a separate session;
+forcibly killing that worker does not yet guarantee that the Lean descendant
+is killed and reaped immediately. Action timeouts remain necessary, and
+forced-kill cleanup for that route is an explicit POC limitation.
 
 The branch reconciliation is also complete for the work needed here. Merge
 `f72d6db` joins the green research checkpoint with the reviewed
@@ -410,16 +459,18 @@ silently flattened. Mac execution support is useful future work but is not a
 dependency of this Linux/POSIX POC.
 
 The current journal permits exactly one open `ResearchStepDecision` per
-campaign, and the runner publishes only its selected action. The first
-transport rehearsal is therefore serial within each campaign. The smoke gets
-parallelism from three independent campaigns, not three future nodes on one
-frontier. To use multiple workers before changing journal semantics, the one
-coordinator can manage pinned child campaign or lemma shards under an explicit
-portfolio manifest, each with one open order. Exact digest and semantic-scope
-checks must govern reuse, and a parent coordinator action must explicitly
-validate and join checked child artifacts. Merely sharing CAS bytes creates no
-lemma authority. A canonical batch of concurrent decisions within one campaign
-is a later explicit journal-semantics change, not something the queue may infer.
+campaign, and the runner publishes only its selected action. The process smoke
+gets parallelism from three independent campaigns, not three future nodes on
+one frontier. The one-campaign Exact-Spider launcher therefore gives its
+workers one claimable order at a time: because the fixed fleet advertises all
+11 routes, workers compete for the selected route and provide lease-expiry
+failover, but do not create within-campaign parallelism. More workers improve
+redundancy/claim availability under the present semantics, not step latency
+once one worker owns the action. Pinned child-campaign or lemma shards would
+need an explicit portfolio and authoritative parent join action. Merely sharing
+CAS bytes creates no lemma authority. A canonical batch of concurrent decisions
+within one campaign is a later explicit journal-semantics change, not something
+the queue may infer.
 
 The Cubic adapter's current declared coordinator digest does not enumerate an
 imported semantic source closure as completely as the exact-spider adapter's
@@ -429,17 +480,21 @@ distributed-capable.
 
 The direct next steps are intentionally research-facing:
 
-1. Add a small pinned launcher/configuration surface for one coordinator and a
-   bounded set of same-host workers; do not generalize deployment machinery.
-2. Persist the lease credential with spooled completion bytes and replay that
-   outbox safely across worker restart, or deliberately use only short fixture
-   work until this gap is closed.
-3. Route one inexpensive bounded exact-spider campaign through the transport,
-   attach the fleet UI, and retain local-versus-transported journal/frontier and
-   quarantine evidence.
-4. Inject coordinator/worker interruption at decision/publish,
-   spool/completion, completion/import, and import/acknowledgement boundaries.
-5. Use those data to tune leases and worker packing on the current VM. Only
+1. Choose an unused fixed nonzero loopback port and freeze the Exact-Spider
+   topology, worker count, bounds, bootstrap, and UI attachment paths before
+   the first real run. Port `0` remains test-only.
+2. Route one inexpensive bounded Exact-Spider campaign through the launcher,
+   attach the read-only fleet UI from another process while it runs, and retain
+   local-versus-transported journal/frontier, broker, quarantine, topology,
+   outbox, and per-invocation telemetry evidence. This run has not happened
+   yet.
+3. Use those data to tune leases and worker packing on the current VM, keeping
+   in mind that the current workers are failover/route competitors rather than
+   parallel actions within the campaign.
+4. After the research rehearsal, add targeted real-process interruption tests
+   where they buy evidence, including descendant cleanup, without turning the
+   POC into a deployment platform.
+5. Only
    then decide whether the next useful jump is a second physical host or
    symmetry-aware child-campaign sharding.
 
@@ -471,10 +526,19 @@ Focused regression coverage exercises:
   component/work substitution rejection;
 - bearer authentication, principal route authorization, epoch-bound remote
   leases, loopback-only plaintext, and the non-loopback TLS requirement;
-- independent worker caches, fsynced completion spools, heartbeat, transient
-  completion retries, and idle termination;
+- independent worker caches, private atomic/fsynced credential-bound completion
+  outboxes, current-generation replay, already-durable receipt recovery,
+  explicit stale/malformed quarantine, heartbeat, and transient completion
+  retries;
 - three spawned workers completing three campaigns through the service, then
   exact coordinator import with local terminal/frontier parity;
+- the pinned spawn-based Exact-Spider launcher, its immutable 11-route
+  bootstrap/topology, independent worker roots, multi-publish polling, bounded
+  cleanup after partial setup failure, and coordinator-side restart
+  reconciliation;
+- injected durable restart at decision/publish, completion/import, and
+  terminal/acknowledgement boundaries, plus a raced heartbeat expiry and stale
+  generation rejection;
 - campaign-filtered `mode=ro` fleet observation that reports overdue leases
   without expiring them and does not disclose transport secrets or payloads;
 - the web UI's operational queue/consumer projection and explicit
@@ -511,9 +575,12 @@ On the experimental branch, 17 durable-broker tests cover restart persistence,
 concurrent and deterministic claims, lease fencing at lock and CAS boundaries,
 redelivery/dead-letter behavior, canonical/CAS/schema integrity, and real
 coordinator accept/crash/replay/acknowledge recovery with exact local terminal
-and frontier parity. On 2026-08-28, `make check-distributed-poc` ran 54 fence,
-wire, broker, HTTP, worker, three-process-smoke, Exact-Spider transport,
-fleet-projection, and web UI tests in 13.990 seconds and passed. The
+and frontier parity. Before the current launcher/outbox/fault additions, the
+2026-08-28 `make check-distributed-poc` checkpoint ran 54 fence, wire, broker,
+HTTP, worker, three-process-smoke, Exact-Spider transport, fleet-projection,
+and web UI tests in 13.990 seconds and passed. The current gate definition also
+includes the focused distributed-fault and Exact-Spider distributed-launcher
+modules; no newer aggregate run count is claimed in this document. The
 post-integration portable lane then passed 329 tests in 107.237 seconds, the
 Linux isolation/runtime lane passed 51 tests in 352.471 seconds, and the
 combined Lean/Linux Cubic and Exact-Spider launcher lane passed 14 tests in
