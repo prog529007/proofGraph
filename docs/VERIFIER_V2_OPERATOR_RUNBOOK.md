@@ -61,16 +61,17 @@ in
 It retains the exact candidate, corpus input, build-review bundle, live VM
 qualification archive, and manifest-last completion record. The independent
 deployment review stores that exact manifest inside
-`ReviewedVerifierDeploymentV3`; it is not a detachable wrapper that later
+`ReviewedVerifierDeploymentV4`; it is not a detachable wrapper that later
 authority records could discard.
 
 Archive import does more than recheck hashes: it reconstructs the fixed suite
 and replays retained requests, aliases, nonces, resource limits, input/output
 trees, exact channel outcomes, and structural observations. Deployment review
 also binds the suite's checker/probe aliases back to the candidate. This
-detects a self-consistent forged or cross-paired archive, but cannot by itself
-prove physical execution; that judgment uses retained live evidence and the
-independent reviewer boundary.
+detects internal semantic/structural inconsistency and cross-paired evidence,
+but a fully self-consistent transcript can still be fabricated. Replay cannot
+by itself prove physical execution; that judgment uses retained live evidence
+and the independent reviewer boundary.
 
 `tools/inspect_proofgraph_verifier_v2.py` is read-only. It reparses a candidate,
 qualification archive, VM build-review bundle, persisted reviewed deployment,
@@ -126,6 +127,23 @@ an ambiguous append or recovery, use the independently retained prior
 checkpoint and the explicit forward-recovery path; successful parsing alone
 does not establish the newest trusted state.
 
+The prepared runtime's `execute` method returns a
+`ProductionVerifierExecutionResultV2`: its `raw_execution` and
+`active_verifier` are not themselves an archiveable validation, audit, or
+reproduction issuance. While both live seals still exist, pass those exact
+objects and the retained semantic context to `issue_validation_execution_v2`,
+`issue_audit_execution_v2`, or `issue_reproduction_v3`. Only then call
+`persist_and_journal_execution_evidence_v2` with the resulting issuance.
+Supply a caller-held descriptor for the exact private
+mode-`0700` archive parent, a previously absent archive name, the journal's
+current authenticated checkpoint, and key bytes obtained outside worker and
+request custody. The coordinator publishes the archive as an exact
+single-link mode-`0400` file before it appends the live archive identity. Hand
+the returned checkpoint bytes to rollback-independent storage before advancing
+the trusted newest head. If the operation reports that journal commitment may
+be visible, retain the archive and use journal forward recovery from the prior
+checkpoint; never retry as though the append did not happen.
+
 ## Native Linux sequence
 
 1. Install one exact x86-64 or ARM64 Linux environment and create a private
@@ -145,8 +163,9 @@ does not establish the newest trusted state.
    to create one canonical request, run preflight, execute the wrapper, and
    independently reopen its six-member manifest-last publication.
 6. Transfer that complete publication together with the separately retained
-   closure evidence, host/toolchain attestation, and storage/lifecycle evidence
-   for independent review.
+   closure, host/toolchain environment, operator, storage, lifecycle/recovery,
+   and monitoring evidence for independent review. Host attestation is a
+   separate optional baseline input and is mandatory for high assurance.
 
 `run_and_export_native_linux_qualification_evidence_v2` remains the
 lower-level authority-inert harness used by the wrapper. Calling it directly
@@ -201,10 +220,10 @@ contract.
 7. Have the independent reviewer author one private canonical review-input
    record and run the separate deployment-review command against the reviewer
    copy. The resulting
-   `ReviewedVerifierDeploymentV3` must retain the exact Mac completion manifest
+   `ReviewedVerifierDeploymentV4` must retain the exact Mac completion manifest
    and remains authority-inert.
 
-Before the Mac candidate can become a `ReviewedVerifierDeploymentV3`, the
+Before the Mac candidate can become a `ReviewedVerifierDeploymentV4`, the
 reviewer must also retain the concrete evidence named by
 `MacHostRuntimeClosureBasisEvidenceV2` and
 `MacBuildProvenanceBasisEvidenceV2`, plus one
@@ -284,31 +303,58 @@ After successful candidate capture and live qualification evidence export,
 authority is still absent. The repository owner must arrange all of the
 following through explicit review/qualification, certification, and deployment
 operation responsibilities. The approval certifier must be distinct from both
-the deployment reviewer and the named qualification issuer:
+the deployment reviewer and the named qualification issuer, and the activation
+operator must be distinct from all three:
 
 1. review the declared critical closure, constrained corpus coverage, and the
    exact candidate/profile;
 2. review the retained semantic/adversarial qualification evidence;
-3. persist a canonical `ReviewedVerifierDeploymentV3`, then issue the
-   transitively bound `VerifierQualificationV2` with its actual qualification
-   issuer identity;
-4. issue a separate scope- and time-bounded `VerifierApprovalV2`;
-5. issue a separate `VerifierActivationV2` for an exact deployment and run
-   configuration;
-6. have the external authority writer issue the next exactly linked,
+3. persist a canonical `ReviewedVerifierDeploymentV4` with
+   `write_reviewed_verifier_deployment_v4`, then use the offline
+   `verification_authority_controller_v2` boundary to derive the transitively
+   bound `VerifierQualificationV2` with its actual qualification-issuer
+   identity and durably publish it with `write_verifier_authority_record_v2`;
+4. use a distinct identity to issue a separate scope- and time-bounded
+   `VerifierApprovalV2`, and durably publish that exact authority record;
+5. use a fourth identity to issue a separate `VerifierActivationV2` for an
+   exact deployment and run configuration, and durably publish that exact
+   authority record;
+6. have the offline authority controller author the next exactly linked,
    short-leased complete state containing the trusted approval, the currently
    enabled and ever-enabled activation, and the complete cumulative revocation
-   set, together with its detached checkpoint;
-7. obtain the independently retained newest checkpoint and coordinator-only
-   HMAC key through trusted bootstrap, authenticate the checkpoint, verify its
-   exact snapshot, and construct the process-sealed state store;
-8. assemble the resolver from that store, the reviewed deployment, and every
-   exact record selected by the state; missing approval, activation, or
-   revocation material fails resolver construction; and
-9. resolve one pending live capability and pass it directly to one runtime
-   attempt. The runtime claims it once and supplies the evidence timestamp only
-   after successful execution, post-run identity checks, cleanup, and a fresh
-   authority-state recheck. Do not cache or reuse it.
+   set, together with its detached checkpoint. Durably publish the returned
+   snapshot and checkpoint bytes through an external no-overwrite store, then
+   advance the rollback-independent newest-head digest only after both are
+   durable;
+7. create a fresh execution-evidence journal with
+   `create_execution_evidence_journal_v2`, serialize its initial checkpoint,
+   and durably install that checkpoint in a different rollback domain before
+   accepting the journal as trusted;
+8. obtain the independently retained authority-state newest checkpoint digest and
+   coordinator-only HMAC key through trusted bootstrap, then call
+   `bootstrap_production_verifier_authority_v2` with the exact state bytes,
+   reviewed deployments, and authority records. Missing or stale
+   state-selected material fails bootstrap; other cross-paired deployment or
+   run-configuration material in the selected chain fails no later than
+   preparation;
+9. prepare the selected native Linux or Mac-hosted Linux VM runtime through
+   that bootstrap. It reconstructs the exact deployment and resolves one
+   pending activation/run capability;
+10. execute the prepared attempt. The runtime claims the capability once and
+   supplies the evidence timestamp only after successful execution, post-run
+   identity checks, cleanup, and a fresh authority-state recheck. Do not cache
+   or reuse it;
+11. while the returned raw-execution and active-verifier seals remain live,
+    derive the exact `ValidationExecutionIssuanceV2`,
+    `AuditExecutionIssuanceV2`, or `ReproductionIssuanceV3` with the matching
+    semantic artifact/bundle, policy, registry, workflow, and result-source
+    inputs;
+12. obtain and canonically parse the independently retained current journal
+    checkpoint, then pass it and the live issuance to
+    `persist_and_journal_execution_evidence_v2`. The append authenticates that
+    checkpoint against the journal and supplied key; and
+13. durably install the returned detached checkpoint bytes in the
+    rollback-independent journal newest-head store before advancing that head.
 
 The baseline HMAC proves membership in the trusted coordinator's shared-key
 domain, not an independent reviewer or operator signature. The key must never
@@ -321,4 +367,7 @@ No read, parse, inspection, candidate-build, qualification-run, or review
 operation modifies external trust state. The record constructors and ingestion
 APIs make the chain deployable, but the repository intentionally supplies no
 command that self-approves a record or silently edits the trusted/enabled
-digest sets.
+digest sets. It also does not supply the production daemon, authentication-key
+store, durable authority snapshot/checkpoint publisher, or either
+rollback-independent newest-head service; those remain deployment-owned
+components around these composition APIs.

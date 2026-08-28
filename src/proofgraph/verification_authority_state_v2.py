@@ -1309,8 +1309,8 @@ def create_trusted_verifier_authority_state_store_v2(
 
 
 def _require_state_transition(
-    current: TrustedVerifierAuthorityStateV2,
-    next_state: TrustedVerifierAuthorityStateV2,
+    current: TrustedVerifierAuthorityStateV2 | VerifierAuthorityStateSnapshotV2,
+    next_state: TrustedVerifierAuthorityStateV2 | VerifierAuthorityStateSnapshotV2,
 ) -> None:
     if next_state.authority_id != current.authority_id:
         raise VerificationAuthorityStateV2Error(
@@ -1360,6 +1360,171 @@ def _require_state_transition(
             )
 
 
+def author_verifier_authority_state_v2(
+    *,
+    authentication_key: bytes,
+    issued_at: str,
+    valid_from: str,
+    valid_until: str,
+    trusted_approval_digests: tuple[str, ...],
+    enabled_activation_digests: tuple[str, ...],
+    ever_enabled_activation_digests: tuple[str, ...],
+    trusted_revocation_digests: tuple[str, ...],
+    authority_id: str | None = None,
+    previous_snapshot_bytes: bytes | None = None,
+    previous_checkpoint_bytes: bytes | None = None,
+) -> tuple[bytes, bytes]:
+    """Author inert complete-state bytes and one detached HMAC checkpoint.
+
+    This is the deliberately narrow writer primitive used by an offline
+    authority controller.  Genesis requires ``authority_id`` and no
+    predecessor.  A successor requires both exact predecessor byte strings and
+    derives its authority id, sequence, and predecessor digest from them; a
+    caller cannot provide those derived fields.
+
+    The four digest tuples are the caller's explicit complete selection.  This
+    function does not infer membership from records, verify the newly authored
+    bytes into a trusted state, construct a state store, or enable an
+    activation.  The returned tuple contains only ``(snapshot_bytes,
+    checkpoint_bytes)``; authentication key material is never retained in the
+    output.
+    """
+
+    key = _authentication_key(authentication_key)
+    predecessor_supplied = previous_snapshot_bytes is not None
+    if predecessor_supplied != (previous_checkpoint_bytes is not None):
+        raise VerificationAuthorityStateV2Error(
+            "authority-state successor requires both predecessor snapshot and "
+            "checkpoint bytes"
+        )
+
+    previous: VerifierAuthorityStateSnapshotV2 | None = None
+    if predecessor_supplied:
+        if authority_id is not None:
+            raise VerificationAuthorityStateV2Error(
+                "authority-state successor derives authority_id from its predecessor"
+            )
+        assert previous_snapshot_bytes is not None
+        assert previous_checkpoint_bytes is not None
+        previous = parse_verifier_authority_state_snapshot_v2(
+            previous_snapshot_bytes
+        )
+        checkpoint = parse_verifier_authority_state_checkpoint_v2(
+            previous_checkpoint_bytes,
+            authentication_key=key,
+        )
+        if (
+            checkpoint.authority_id != previous.authority_id
+            or checkpoint.sequence != previous.sequence
+            or checkpoint.snapshot_digest != previous.snapshot_digest
+        ):
+            raise VerificationAuthorityStateV2Error(
+                "authority-state predecessor differs from its authenticated checkpoint"
+            )
+        selected_authority_id = previous.authority_id
+        sequence = previous.sequence + 1
+        previous_digest = previous.snapshot_digest
+    else:
+        if authority_id is None:
+            raise VerificationAuthorityStateV2Error(
+                "genesis authority state requires an explicit authority_id"
+            )
+        selected_authority_id = _authority_id(authority_id)
+        sequence = 0
+        previous_digest = None
+
+    approvals = _digest_tuple(
+        trusted_approval_digests,
+        "authored authority-state trusted_approval_digests",
+    )
+    enabled = _digest_tuple(
+        enabled_activation_digests,
+        "authored authority-state enabled_activation_digests",
+    )
+    ever_enabled = _digest_tuple(
+        ever_enabled_activation_digests,
+        "authored authority-state ever_enabled_activation_digests",
+    )
+    revocations = _digest_tuple(
+        trusted_revocation_digests,
+        "authored authority-state trusted_revocation_digests",
+    )
+    identity = {
+        "schema_version": SCHEMA_VERSION,
+        "record_type": VERIFIER_AUTHORITY_STATE_V2_RECORD_TYPE,
+        "format_profile": VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE,
+        "authority_id": selected_authority_id,
+        "sequence": sequence,
+        "previous_snapshot_digest": previous_digest,
+        "issued_at": issued_at,
+        "valid_from": valid_from,
+        "valid_until": valid_until,
+        "state_semantics": VERIFIER_AUTHORITY_STATE_V2_SEMANTICS,
+        "complete": True,
+        "trusted_approval_digests": list(approvals),
+        "enabled_activation_digests": list(enabled),
+        "ever_enabled_activation_digests": list(ever_enabled),
+        "trusted_revocation_digests": list(revocations),
+        "authority_effect": VERIFIER_AUTHORITY_STATE_V2_AUTHORITY_EFFECT,
+    }
+    snapshot = VerifierAuthorityStateSnapshotV2(
+        authority_id=selected_authority_id,
+        sequence=sequence,
+        previous_snapshot_digest=previous_digest,
+        issued_at=issued_at,
+        valid_from=valid_from,
+        valid_until=valid_until,
+        trusted_approval_digests=approvals,
+        enabled_activation_digests=enabled,
+        ever_enabled_activation_digests=ever_enabled,
+        trusted_revocation_digests=revocations,
+        snapshot_digest=sha256_digest(canonical_json_bytes(identity)),
+    )
+    if previous is not None:
+        # The transition checker operates only on immutable state fields; a
+        # parsed inert snapshot is sufficient and no Trusted* capability is
+        # created as a side effect of authoring.
+        _require_state_transition(previous, snapshot)
+    snapshot_bytes = serialize_verifier_authority_state_snapshot_v2(snapshot)
+
+    checkpoint_identity = {
+        "schema_version": SCHEMA_VERSION,
+        "record_type": VERIFIER_AUTHORITY_STATE_V2_CHECKPOINT_RECORD_TYPE,
+        "format_profile": VERIFIER_AUTHORITY_STATE_V2_FORMAT_PROFILE,
+        "authority_id": selected_authority_id,
+        "sequence": sequence,
+        "snapshot_digest": snapshot.snapshot_digest,
+        "authentication_algorithm": (
+            VERIFIER_AUTHORITY_STATE_V2_AUTHENTICATION_ALGORITHM
+        ),
+        "rollback_requirement": VERIFIER_AUTHORITY_STATE_V2_ROLLBACK_REQUIREMENT,
+        "external_retention_required": True,
+    }
+    checkpoint_digest = sha256_digest(canonical_json_bytes(checkpoint_identity))
+    checkpoint = VerifierAuthorityStateCheckpointV2(
+        _factory_token=_CHECKPOINT_FACTORY_TOKEN,
+        authority_id=selected_authority_id,
+        sequence=sequence,
+        snapshot_digest=snapshot.snapshot_digest,
+        checkpoint_digest=checkpoint_digest,
+        authentication_tag=_checkpoint_mac(
+            key,
+            selected_authority_id,
+            canonical_json_bytes(
+                {
+                    **checkpoint_identity,
+                    "checkpoint_digest": checkpoint_digest,
+                }
+            ),
+        ),
+    )
+    checkpoint_bytes = serialize_verifier_authority_state_checkpoint_v2(
+        checkpoint,
+        authentication_key=key,
+    )
+    return snapshot_bytes, checkpoint_bytes
+
+
 def _utc_now() -> datetime:
     """Private live clock seam; production callers cannot provide issuance time."""
 
@@ -1384,6 +1549,7 @@ __all__ = [
     "VerificationAuthorityStateV2Error",
     "VerifierAuthorityStateCheckpointV2",
     "VerifierAuthorityStateSnapshotV2",
+    "author_verifier_authority_state_v2",
     "create_trusted_verifier_authority_state_store_v2",
     "parse_verifier_authority_state_checkpoint_v2",
     "parse_verifier_authority_state_snapshot_v2",

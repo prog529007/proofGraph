@@ -15,6 +15,7 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_authority \
 	tests.test_verification_authority_state_v2 \
 	tests.test_verification_authority_ingestion_v2 \
+	tests.test_verification_authority_controller_v2 \
 	tests.test_verification_filesystem_safety_v2 \
 	tests.test_verification_mode_gated_publication_v2 \
 	tests.test_verification_deployment_v2 \
@@ -23,6 +24,7 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_execution_v2 \
 	tests.test_verification_execution_archive_v2 \
 	tests.test_verification_execution_journal_v2 \
+	tests.test_verification_production_coordinator_v2 \
 	tests.test_verification_operational_qualification_v2 \
 	tests.test_verification_live_linux_qualification_v2 \
 	tests.test_verification_native_linux_deployment_review_v2 \
@@ -31,6 +33,7 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_macos_vm_operator_v2 \
 	tests.test_verification_macos_vm_deployment_review_v2 \
 	tests.test_verification_operator_v2 \
+	tests.test_verification_production_bootstrap_v2 \
 	tests.test_verification_qualification_v2 \
 	tests.test_verification_runtime_v2 \
 	tests.test_verification_vm_lifecycle_v2 \
@@ -189,16 +192,18 @@ check-package-entry-points: check-python-version
 		for command in \
 			proofgraph \
 			proofgraph-native-linux-qualification-v2 \
-			proofgraph-native-linux-deployment-review-v3 \
+			proofgraph-native-linux-deployment-review-v4 \
 			proofgraph-native-linux-runtime-closure-trace-v2 \
 			proofgraph-macos-vm-qualification-v2 \
-			proofgraph-macos-vm-deployment-review-v3; do \
+			proofgraph-macos-vm-deployment-review-v4; do \
 			test -x "$$temporary/venv/bin/$$command"; \
 			"$$temporary/venv/bin/$$command" --help >/dev/null; \
 		done; \
 		for retired in \
 			proofgraph-native-linux-deployment-review-v2 \
-			proofgraph-macos-vm-deployment-review-v2; do \
+			proofgraph-native-linux-deployment-review-v3 \
+			proofgraph-macos-vm-deployment-review-v2 \
+			proofgraph-macos-vm-deployment-review-v3; do \
 			test ! -e "$$temporary/venv/bin/$$retired"; \
 		done
 

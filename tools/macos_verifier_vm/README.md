@@ -5,6 +5,10 @@ production-candidate Mac profile. It uses Apple's Virtualization.framework direc
 no network adapter and no host directory share, attaches the digest-bound base
 disk read-only, creates a new bounded scratch disk for every invocation, and
 uses one length-prefixed virtio-socket exchange with the guest agent.
+The fixed `console=hvc0` boot contract is backed by exactly one virtio-console
+serial port. Both directions use independently opened, nonblocking,
+close-on-exec `/dev/null` handles: guest input observes EOF and guest console
+output is discarded instead of accumulating in an undrained pipe or log file.
 
 The runner cannot approve or activate a verifier profile. Its response remains
 untrusted material until the coordinator validates the nonce, image/profile

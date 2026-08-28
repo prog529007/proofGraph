@@ -10,10 +10,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from proofgraph.canonical import (
+    DigestValidationError,
     SchemaValidationError,
     canonical_json_bytes,
     sha256_digest,
@@ -22,18 +24,18 @@ import proofgraph.verification_deployment_review_v2 as deployment_review_v2
 import proofgraph._verification_mode_gated_publication_v2 as publication_v2
 from proofgraph.verification_deployment_review_v2 import (
     MacRunnerSigningEvidenceV2,
-    ReviewedVerifierDeploymentV3,
-    read_reviewed_verifier_deployment_v3,
+    ReviewedVerifierDeploymentV4,
+    read_reviewed_verifier_deployment_v4,
 )
 from proofgraph.verification_deployment_v2 import verifier_candidate_v2_bytes
 import proofgraph.verification_macos_vm_deployment_review_cli_v2 as review_cli_v2
 import proofgraph.verification_macos_vm_deployment_review_v2 as review_v2
 from proofgraph.verification_macos_vm_deployment_review_v2 import (
-    MacOSVMDeploymentReviewInputV2,
+    MacOSVMDeploymentReviewInputV3,
     MacOSVMDeploymentReviewV2Error,
     acquire_macos_vm_qualification_publication_for_review_v2,
-    parse_macos_vm_deployment_review_input_v2,
-    review_macos_vm_qualification_publication_from_input_v2,
+    parse_macos_vm_deployment_review_input_v3,
+    review_macos_vm_qualification_publication_from_input_v3,
 )
 import proofgraph.verification_macos_vm_operator_v2 as operator_v2
 from proofgraph.verification_macos_vm_operator_v2 import (
@@ -196,7 +198,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         runner_signing_evidence = self.base_review.mac_runner_signing_evidence
         if runner_signing_evidence is None:
             raise AssertionError("Mac review fixture lacks runner signing evidence")
-        self.review_input = MacOSVMDeploymentReviewInputV2(
+        self.review_input = MacOSVMDeploymentReviewInputV3(
             candidate_digest=candidate.candidate_digest,
             qualification_output_manifest_digest=manifest.output_manifest_digest,
             reviewer_conclusion=self.base_review.reviewer_conclusion,
@@ -212,6 +214,24 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             runner_signing_evidence=runner_signing_evidence,
             build_provenance_basis_evidence=(
                 self.base_review.mac_build_provenance_basis_evidence
+            ),
+            host_containment_evidence=(
+                self.base_review.mac_host_containment_evidence
+            ),
+            host_environment_evidence_digest=(
+                self.base_review.mac_host_environment_evidence_digest
+            ),
+            operator_installation_execution_evidence_digest=(
+                self.base_review.mac_operator_installation_execution_evidence_digest
+            ),
+            evidence_storage_durability_custody_digest=(
+                self.base_review.mac_evidence_storage_durability_custody_digest
+            ),
+            lifecycle_cleanup_recovery_evidence_digest=(
+                self.base_review.mac_lifecycle_cleanup_recovery_evidence_digest
+            ),
+            operational_monitoring_plan_digest=(
+                self.base_review.mac_operational_monitoring_plan_digest
             ),
             independent_build_replay_evidence_digests=(
                 self.base_review.mac_independent_build_replay_evidence_digests
@@ -258,7 +278,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         )
 
     def test_private_review_input_is_canonical_and_authority_inert(self) -> None:
-        reparsed = parse_macos_vm_deployment_review_input_v2(
+        reparsed = parse_macos_vm_deployment_review_input_v3(
             self.review_input.to_bytes()
         )
         self.assertEqual(reparsed, self.review_input)
@@ -268,11 +288,13 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         )
         self.assertEqual(reparsed.authority_effect, "none")
         self.assertFalse(reparsed.qualification_created)
+        with self.assertRaisesRegex(DigestValidationError, "does not match"):
+            replace(self.review_input, review_input_digest="").to_bytes()
         with self.assertRaisesRegex(
             MacOSVMDeploymentReviewV2Error,
             "canonical JSON",
         ):
-            parse_macos_vm_deployment_review_input_v2(
+            parse_macos_vm_deployment_review_input_v3(
                 self.review_input.to_bytes() + b"\n"
             )
         inexact = self.review_input.to_dict()
@@ -281,7 +303,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             MacOSVMDeploymentReviewV2Error,
             "invalid or misbound",
         ):
-            parse_macos_vm_deployment_review_input_v2(
+            parse_macos_vm_deployment_review_input_v3(
                 canonical_json_bytes(inexact)
             )
         missing_signing = self.review_input.to_dict()
@@ -290,8 +312,40 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             MacOSVMDeploymentReviewV2Error,
             "invalid or misbound",
         ):
-            parse_macos_vm_deployment_review_input_v2(
+            parse_macos_vm_deployment_review_input_v3(
                 canonical_json_bytes(missing_signing)
+            )
+
+        missing_operational = self.review_input.to_dict()
+        del missing_operational["operational_monitoring_plan_digest"]
+        with self.assertRaisesRegex(
+            MacOSVMDeploymentReviewV2Error,
+            "invalid or misbound",
+        ):
+            parse_macos_vm_deployment_review_input_v3(
+                canonical_json_bytes(missing_operational)
+            )
+
+        retired_v2 = self.review_input.to_dict()
+        retired_v2["record_type"] = (
+            "proofgraph.macos-vm-deployment-review-input/2"
+        )
+        del retired_v2["host_containment_evidence"]
+        retired_v2["review_input_digest"] = sha256_digest(
+            canonical_json_bytes(
+                {
+                    key: value
+                    for key, value in retired_v2.items()
+                    if key != "review_input_digest"
+                }
+            )
+        )
+        with self.assertRaisesRegex(
+            MacOSVMDeploymentReviewV2Error,
+            "invalid or misbound",
+        ):
+            parse_macos_vm_deployment_review_input_v3(
+                canonical_json_bytes(retired_v2)
             )
 
     def test_runner_signing_input_requires_distinct_external_evidence(self) -> None:
@@ -305,6 +359,85 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
                 entitlement_manifest_digest=(
                     signing.code_signature_assessment_evidence_digest
                 ),
+            )
+
+    def test_operational_input_categories_require_distinct_evidence(self) -> None:
+        with self.assertRaisesRegex(SchemaValidationError, "distinct"):
+            replace(
+                self.review_input,
+                review_input_digest="",
+                operational_monitoring_plan_digest=(
+                    self.review_input.host_environment_evidence_digest
+                ),
+            )
+
+    def test_official_review_rejects_evidence_reusing_embedded_build_digest(
+        self,
+    ) -> None:
+        final_spec = next(
+            item.canonical_record
+            for item in self.operator_publication.build_review_bundle.blobs
+            if item.role == "final-build-spec"
+        )
+        nested_digest = final_spec["init_build_contract"]["toolchain"][  # type: ignore[index]
+            "tree_digest"
+        ]
+        changed_input = replace(
+            self.review_input,
+            review_input_digest="",
+            host_environment_evidence_digest=nested_digest,
+        ).with_digest()
+        # The private input cannot know every nested candidate identity, but
+        # the official publication review has the candidate and must reject it.
+        with (
+            mock.patch.object(
+                review_v2,
+                "acquire_macos_vm_qualification_publication_v2",
+                return_value=self.operator_publication,
+            ),
+            mock.patch.object(review_v2, "_require_acquired_candidate_inputs"),
+            mock.patch.object(
+                deployment_review_v2,
+                "import_mac_vm_qualification_bundle_archive_v2",
+                return_value=SimpleNamespace(
+                    report=self.operator_publication.qualification_report,
+                    blobs=(),
+                ),
+            ),
+            mock.patch.object(
+                deployment_review_v2,
+                "_require_candidate_qualification_alias_binding",
+            ),
+            mock.patch.object(
+                deployment_review_v2,
+                "_require_mac_operational_timeout_binding",
+            ),
+            mock.patch.object(
+                deployment_review_v2,
+                "_reviewed_mac_build_chain",
+                return_value=self.chain,
+            ),
+            self.assertRaisesRegex(
+                MacOSVMDeploymentReviewV2Error,
+                "could not enter deployment review",
+            ),
+        ):
+            review_macos_vm_qualification_publication_from_input_v3(
+                self.publication_directory,
+                changed_input,
+            )
+
+    def test_containment_input_must_name_the_same_candidate(self) -> None:
+        changed_containment = replace(
+            self.review_input.host_containment_evidence,
+            containment_evidence_digest="",
+            candidate_digest=fixture_digest("other-contained-Mac-candidate"),
+        ).with_digest()
+        with self.assertRaisesRegex(SchemaValidationError, "reviewer input candidate"):
+            replace(
+                self.review_input,
+                review_input_digest="",
+                host_containment_evidence=changed_containment,
             )
 
     def test_acquisition_rederives_every_retained_member(self) -> None:
@@ -344,12 +477,12 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             ) as acquire,
             mock.patch.object(
                 review_v2,
-                "review_verifier_deployment_v3",
+                "review_verifier_deployment_v4",
                 return_value=self.returned_review,
             ) as generic_review,
             mock.patch.object(review_v2, "_require_acquired_candidate_inputs"),
         ):
-            reviewed = review_macos_vm_qualification_publication_from_input_v2(
+            reviewed = review_macos_vm_qualification_publication_from_input_v3(
                 self.publication_directory,
                 self.review_input,
             )
@@ -373,6 +506,26 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             supplied["mac_runner_signing_evidence"],
             self.review_input.runner_signing_evidence,
         )
+        self.assertEqual(
+            supplied["mac_host_environment_evidence_digest"],
+            self.review_input.host_environment_evidence_digest,
+        )
+        self.assertEqual(
+            supplied["mac_operator_installation_execution_evidence_digest"],
+            self.review_input.operator_installation_execution_evidence_digest,
+        )
+        self.assertEqual(
+            supplied["mac_evidence_storage_durability_custody_digest"],
+            self.review_input.evidence_storage_durability_custody_digest,
+        )
+        self.assertEqual(
+            supplied["mac_lifecycle_cleanup_recovery_evidence_digest"],
+            self.review_input.lifecycle_cleanup_recovery_evidence_digest,
+        )
+        self.assertEqual(
+            supplied["mac_operational_monitoring_plan_digest"],
+            self.review_input.operational_monitoring_plan_digest,
+        )
         self.assertEqual(reviewed.authority_effect, "none")
 
     def test_review_rejects_input_substitution_and_final_publication_mutation(
@@ -394,9 +547,9 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             "_require_acquired_candidate_inputs",
         ), self.assertRaisesRegex(
             MacOSVMDeploymentReviewV2Error,
-            "another candidate or publication",
+            "another candidate, host configuration, or publication",
         ):
-            review_macos_vm_qualification_publication_from_input_v2(
+            review_macos_vm_qualification_publication_from_input_v3(
                 self.publication_directory,
                 other_input,
             )
@@ -420,7 +573,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             ),
             mock.patch.object(
                 review_v2,
-                "review_verifier_deployment_v3",
+                "review_verifier_deployment_v4",
                 return_value=self.returned_review,
             ),
             mock.patch.object(review_v2, "_require_acquired_candidate_inputs"),
@@ -429,7 +582,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
                 "discarded the runner signing evidence",
             ),
         ):
-            review_macos_vm_qualification_publication_from_input_v2(
+            review_macos_vm_qualification_publication_from_input_v3(
                 self.publication_directory,
                 changed_signing_input,
             )
@@ -445,7 +598,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             ),
             mock.patch.object(
                 review_v2,
-                "review_verifier_deployment_v3",
+                "review_verifier_deployment_v4",
                 return_value=self.returned_review,
             ),
             self.assertRaisesRegex(
@@ -453,7 +606,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
                 "changed while review was recorded",
             ),
         ):
-            review_macos_vm_qualification_publication_from_input_v2(
+            review_macos_vm_qualification_publication_from_input_v3(
                 self.publication_directory,
                 self.review_input,
             )
@@ -466,7 +619,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         with (
             mock.patch.object(
                 review_cli_v2,
-                "review_macos_vm_qualification_publication_from_input_v2",
+                "review_macos_vm_qualification_publication_from_input_v3",
                 return_value=self.returned_review,
             ),
             mock.patch.object(review_cli_v2.sys, "stdout", stdout),
@@ -494,7 +647,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             "_reviewed_mac_build_chain",
             return_value=self.chain,
         ):
-            retained = read_reviewed_verifier_deployment_v3(output)
+            retained = read_reviewed_verifier_deployment_v4(output)
         self.assertEqual(retained, self.returned_review)
         self.assertEqual(
             canonical_json_bytes(retained.mac_qualification_output_manifest),
@@ -526,7 +679,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
     ) -> None:
         review_input_path = self._write_review_input()
         output = self.output_directory / "precommit-review.json"
-        expected_payload = deployment_review_v2.reviewed_verifier_deployment_v3_bytes(
+        expected_payload = deployment_review_v2.reviewed_verifier_deployment_v4_bytes(
             self.returned_review
         )
         real_publish = publication_v2.publish_mode_gated_file_v2
@@ -542,7 +695,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
                     deployment_review_v2.VerificationDeploymentReviewV2Error,
                     "not a committed private file",
                 ):
-                    read_reviewed_verifier_deployment_v3(output)
+                    read_reviewed_verifier_deployment_v4(output)
                 raise RuntimeError("injected reviewer precommit rejection")
 
             self.assertNotIn("precommit_check", kwargs)
@@ -553,7 +706,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         with (
             mock.patch.object(
                 review_cli_v2,
-                "review_macos_vm_qualification_publication_from_input_v2",
+                "review_macos_vm_qualification_publication_from_input_v3",
                 return_value=self.returned_review,
             ),
             mock.patch.object(
@@ -586,7 +739,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         with (
             mock.patch.object(
                 review_cli_v2,
-                "review_macos_vm_qualification_publication_from_input_v2",
+                "review_macos_vm_qualification_publication_from_input_v3",
                 return_value=self.returned_review,
             ),
             mock.patch.object(review_cli_v2.sys, "stdout", _CapturedStdout()),
@@ -615,7 +768,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         review_input_path = self._write_review_input()
         output = self.output_directory / "ambiguous-review.json"
         expected_size = len(
-            deployment_review_v2.reviewed_verifier_deployment_v3_bytes(
+            deployment_review_v2.reviewed_verifier_deployment_v4_bytes(
                 self.returned_review
             )
         )
@@ -640,7 +793,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         with (
             mock.patch.object(
                 review_cli_v2,
-                "review_macos_vm_qualification_publication_from_input_v2",
+                "review_macos_vm_qualification_publication_from_input_v3",
                 return_value=self.returned_review,
             ),
             mock.patch.object(
@@ -672,21 +825,21 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             "_reviewed_mac_build_chain",
             return_value=self.chain,
         ):
-            retained = read_reviewed_verifier_deployment_v3(output)
+            retained = read_reviewed_verifier_deployment_v4(output)
         self.assertEqual(retained, self.returned_review)
 
-    def test_reviewed_deployment_uses_new_v3_serialized_identity(self) -> None:
+    def test_reviewed_deployment_uses_new_v4_serialized_identity(self) -> None:
         self.assertEqual(
             self.returned_review.record_type,
-            deployment_review_v2.REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE,
+            deployment_review_v2.REVIEWED_VERIFIER_DEPLOYMENT_V4_RECORD_TYPE,
         )
         historical = self.returned_review.to_dict()
-        historical["record_type"] = "proofgraph.reviewed-verifier-deployment/2"
+        historical["record_type"] = "proofgraph.reviewed-verifier-deployment/3"
         with self.assertRaisesRegex(
             deployment_review_v2.VerificationDeploymentReviewV2Error,
             "malformed or misbound",
         ):
-            deployment_review_v2.parse_reviewed_verifier_deployment_v3(
+            deployment_review_v2.parse_reviewed_verifier_deployment_v4(
                 canonical_json_bytes(historical)
             )
 
@@ -699,7 +852,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         with (
             mock.patch.object(
                 review_cli_v2,
-                "review_macos_vm_qualification_publication_from_input_v2",
+                "review_macos_vm_qualification_publication_from_input_v3",
             ) as review,
             mock.patch.object(review_cli_v2.sys, "stdout", _CapturedStdout()),
             mock.patch.object(review_cli_v2.sys, "stderr", stderr),
@@ -731,7 +884,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         with (
             mock.patch.object(
                 review_cli_v2,
-                "review_macos_vm_qualification_publication_from_input_v2",
+                "review_macos_vm_qualification_publication_from_input_v3",
             ) as review,
             mock.patch.object(review_cli_v2.sys, "stdout", _CapturedStdout()),
             mock.patch.object(review_cli_v2.sys, "stderr", stderr),
@@ -754,7 +907,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "requires Darwin ACLs")
     def test_reader_rejects_named_acl_on_committed_review(self) -> None:
         output = self.output_directory / "committed-review-with-acl.json"
-        deployment_review_v2.write_reviewed_verifier_deployment_v3(
+        deployment_review_v2.write_reviewed_verifier_deployment_v4(
             output,
             self.returned_review,
         )
@@ -764,7 +917,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
             deployment_review_v2.VerificationDeploymentReviewV2Error,
             "cannot be read safely",
         ):
-            read_reviewed_verifier_deployment_v3(output)
+            read_reviewed_verifier_deployment_v4(output)
 
     def test_inspector_reports_only_the_mac_completion_manifest(self) -> None:
         repository = Path(__file__).resolve().parents[1]
@@ -779,7 +932,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         specification.loader.exec_module(inspector)
         with mock.patch.object(
             inspector,
-            "read_reviewed_verifier_deployment_v3",
+            "read_reviewed_verifier_deployment_v4",
             return_value=self.returned_review,
         ):
             summary = inspector._reviewed_deployment_summary(
@@ -791,6 +944,26 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         self.assertEqual(
             summary["mac_qualification_output_manifest_digest"],
             self.operator_publication.manifest.output_manifest_digest,
+        )
+        self.assertEqual(
+            summary["artifact"],
+            "proofgraph.reviewed-verifier-deployment-inspection/4",
+        )
+        self.assertEqual(
+            summary["source_record_type"], self.returned_review.record_type
+        )
+        containment = summary["mac_host_containment_evidence"]
+        self.assertEqual(
+            containment["containment_evidence_digest"],
+            self.returned_review.mac_host_containment_evidence_digest,
+        )
+        self.assertEqual(
+            summary["mac_host_environment_evidence_digest"],
+            self.returned_review.mac_host_environment_evidence_digest,
+        )
+        self.assertEqual(
+            summary["mac_operational_monitoring_plan_digest"],
+            self.returned_review.mac_operational_monitoring_plan_digest,
         )
         self.assertEqual(summary["authority_effect"], "none")
 
@@ -809,7 +982,7 @@ class MacOSVMDeploymentReviewV2Tests(unittest.TestCase):
         with (
             mock.patch.object(
                 review_cli_v2,
-                "review_macos_vm_qualification_publication_from_input_v2",
+                "review_macos_vm_qualification_publication_from_input_v3",
                 side_effect=swap_output_parent,
             ),
             mock.patch.object(review_cli_v2.sys, "stdout", stdout),

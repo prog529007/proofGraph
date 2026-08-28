@@ -2534,6 +2534,27 @@ class LinuxVerifierVMBuildReviewBlobV2(StrictModel):
     def payload(self) -> bytes:
         return base64.b64decode(self.payload_base64.encode("ascii"), validate=True)
 
+    @property
+    def canonical_record(self) -> Mapping[str, object]:
+        """Decode the retained typed build record under the build JSON bounds."""
+
+        try:
+            rebuilt = type(self).from_dict(self.to_dict())
+            if rebuilt != self:
+                raise ValueError("build-review blob was mutated")
+            return _decode_bounded_canonical_json_object(
+                rebuilt.payload,
+                label=f"build review {rebuilt.role}",
+                maximum_bytes=MAX_BUILD_REVIEW_BLOB_BYTES,
+                maximum_items=_MAX_BUILD_JSON_ITEMS,
+            )
+        except Exception as exc:
+            if isinstance(exc, SchemaValidationError):
+                raise
+            raise SchemaValidationError(
+                "build review blob does not contain one exact canonical record"
+            ) from exc
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LinuxVerifierVMBuildReviewBundleV2(StrictModel):

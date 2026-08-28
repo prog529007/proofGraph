@@ -15,7 +15,7 @@ assurance. A verifier becomes authoritative only through this chain:
    conformance evidence, custody boundary, and platform-specific completion
    manifest;
 3. an external deployment reviewer records a
-   `ReviewedVerifierDeploymentV3` conclusion over that exact publication and
+   `ReviewedVerifierDeploymentV4` conclusion over that exact publication and
    closure evidence without approving it;
 4. a named qualification issuer creates the transitively bound
    `VerifierQualificationV2`;
@@ -27,10 +27,14 @@ assurance. A verifier becomes authoritative only through this chain:
    history;
 7. the trusted coordinator performs a fresh, identity-bound execution and
    retains its inputs, outputs, diagnostics, and environment observation; and
-8. while the live factory seals still exist, the single-writer coordinator
+8. while the raw-execution and active-verifier seals still exist, the trusted
+   semantic factory derives the exact validation, audit, or reproduction
+   issuance from its retained artifact/bundle, policy, registry, workflow, and
+   result-source context;
+9. while those live issuance seals still exist, the single-writer coordinator
    commits the exact deterministic execution-evidence archive digest to an
    independently authenticated durable journal; and
-9. only the V2 closure path may consume either the live snapshots or a fully
+10. only the V2 closure path may consume either the live snapshots or a fully
    re-reviewed archive whose exact digest is present in that external journal
    trust state.
 
@@ -128,7 +132,7 @@ For native Linux, the live qualification operator ends at an exact,
 manifest-last six-member publication. The separate reviewer handoff replays
 that package around member acquisition, requires explicit reviewer identity,
 time, statement, and conclusion, and produces only a
-`ReviewedVerifierDeploymentV3`. The review retains the complete canonical
+`ReviewedVerifierDeploymentV4`. The review retains the complete canonical
 output manifest, so its digest covers the producer request and implementation,
 corpus-input custody, candidate and closure, qualification archive/report,
 execution roots, and completion assertions. Neither the operator nor the
@@ -174,11 +178,17 @@ Virtualization.framework:
 Its live operator produces an exact six-member, manifest-last package after
 recapturing the host adapter and replaying the retained lifecycle evidence. A
 separate reviewer supplies external Darwin runtime-closure, build provenance,
-replay, and optional baseline attestation evidence. A typed signing record
-binds the exact runner executable to distinct external code-signature
+replay, containment/custody, and optional baseline attestation evidence. A
+typed host-containment record is bound to the exact candidate and host
+configuration and retains distinct service-credential, same-UID process,
+private-APFS-storage, and launch-artifact parent-chain evidence. The review also
+requires five distinct categorized artifacts for the exact host environment,
+operator installation/execution, durable evidence custody, lifecycle/recovery,
+and operational monitoring plan. A typed signing record binds the exact runner
+executable to distinct external code-signature
 assessment and entitlement-manifest evidence; high assurance requires
 attestation and the defined independent replays. The resulting
-`ReviewedVerifierDeploymentV3` must embed the exact Mac completion manifest;
+`ReviewedVerifierDeploymentV4` must embed the exact Mac completion manifest;
 later authority records therefore cannot select that review while dropping the
 producer request, source-custody, and manifest-last binding. This makes the
 Linux and Mac-hosted paths structurally parallel without claiming that either
@@ -229,6 +239,25 @@ Asymmetric signatures or an HSM-backed monotonic authority are a separate
 high-assurance strengthening when cryptographic operator/controller separation
 is required.
 
+`verification_authority_controller_v2.py` is the offline authoring boundary.
+It derives qualifications, approvals, activations, and revocations from exact
+dependencies, enforces chronological decisions and pairwise-distinct reviewer,
+qualifier, approver, and activator identities, and returns only authority-inert
+records. It can also author genesis or exactly linked successor snapshot and
+checkpoint bytes; it never installs them. The live resolver independently
+re-enforces all four role separations, so records authored through some other
+API cannot bypass the governance rule at consumption.
+
+`verification_production_bootstrap_v2.py` is the coordinator-side use boundary.
+It requires the exact materialized records and V4 reviews, authenticates the
+snapshot/checkpoint pair, compares the checkpoint with an explicitly supplied
+rollback-independent newest-head digest, and only then creates the trusted
+state store and resolver. It reconstructs either the native Linux executor or
+Mac-hosted Linux VM adapter from the selected review before resolving a one-use
+activation. Authentication key bytes are used for that operation and are not
+retained by the bootstrap object. The module is a composition API, not a daemon,
+key store, newest-head service, or authority author.
+
 Approval expiry gates new evidence issuance. Historical evidence is evaluated
 against the approval window at its execution time so an ordinary expiry does
 not rewrite history. Serious retroactive invalidation uses an explicit
@@ -262,6 +291,16 @@ recovery, and process-sealed verified state.  Its key and independently trusted
 latest checkpoint remain external deployment responsibilities. Computing the
 digest from the archive being opened, trusting every file in a directory, or
 treating successful parsing as journal membership is unsound.
+
+`verification_production_coordinator_v2.py` composes the live export and
+journal operations in the only safe order. It first publishes the exact
+archive through a no-overwrite, durable mode-`0400` commit beneath a
+caller-pinned private parent, then appends the still-live archive seal to the
+authenticated journal, and returns the newly authenticated detached checkpoint
+bytes for rollback-independent handoff. A pre-journal failure can leave only an
+authority-inert archive; any failure once append starts is reported as an
+ambiguous journal outcome requiring explicit forward recovery. Neither path
+deletes a residue, writes the research journal, or retains the journal key.
 
 Journal creation is deliberately non-destructive after it reserves the final
 name: no failure path unlinks that inode. A failure before durable initialization

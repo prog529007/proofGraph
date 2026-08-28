@@ -15,14 +15,14 @@ from ._verification_filesystem_safety_v2 import (
 from .canonical import canonical_json_bytes
 from .errors import ProofGraphError
 from .verification_deployment_review_v2 import (
-    ReviewedVerifierDeploymentV3,
-    write_reviewed_verifier_deployment_to_pinned_parent_v3,
+    ReviewedVerifierDeploymentV4,
+    write_reviewed_verifier_deployment_to_pinned_parent_v4,
 )
 from .verification_macos_vm_deployment_review_v2 import (
-    MAX_MACOS_VM_DEPLOYMENT_REVIEW_INPUT_V2_BYTES,
-    MacOSVMDeploymentReviewInputV2,
-    parse_macos_vm_deployment_review_input_v2,
-    review_macos_vm_qualification_publication_from_input_v2,
+    MAX_MACOS_VM_DEPLOYMENT_REVIEW_INPUT_V3_BYTES,
+    MacOSVMDeploymentReviewInputV3,
+    parse_macos_vm_deployment_review_input_v3,
+    review_macos_vm_qualification_publication_from_input_v3,
 )
 
 
@@ -72,7 +72,7 @@ def _private_input_identity(metadata: os.stat_result) -> tuple[int, ...]:
         or metadata.st_uid != os.geteuid()
         or stat.S_IMODE(metadata.st_mode) != 0o400
         or metadata.st_nlink != 1
-        or not 0 < metadata.st_size <= MAX_MACOS_VM_DEPLOYMENT_REVIEW_INPUT_V2_BYTES
+        or not 0 < metadata.st_size <= MAX_MACOS_VM_DEPLOYMENT_REVIEW_INPUT_V3_BYTES
     ):
         raise ValueError(
             "review input must be a current-user-owned, single-link, mode-0400 "
@@ -121,7 +121,7 @@ class _ReviewBoundaryV2:
     review_input_descriptor: int
     review_input_identity: tuple[int, ...]
     review_input_payload: bytes
-    review_input: MacOSVMDeploymentReviewInputV2
+    review_input: MacOSVMDeploymentReviewInputV3
     review_output: Path
     output_parent: Path
     output_name: str
@@ -212,7 +212,7 @@ def _prepare_review_boundary_v2(
         )
         if _private_input_identity(final_named) != input_identity:
             raise ValueError("review input path changed while being parsed")
-        review_input = parse_macos_vm_deployment_review_input_v2(payload)
+        review_input = parse_macos_vm_deployment_review_input_v3(payload)
 
         output_parent_descriptor, output_parent_identity = _open_directory(
             output_parent
@@ -353,7 +353,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _summary(record: ReviewedVerifierDeploymentV3) -> bytes:
+def _summary(record: ReviewedVerifierDeploymentV4) -> bytes:
     payload = canonical_json_bytes(
         {
             "activation_created": record.activation_created,
@@ -378,7 +378,7 @@ def _summary(record: ReviewedVerifierDeploymentV3) -> bytes:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     boundary: _ReviewBoundaryV2 | None = None
-    record: ReviewedVerifierDeploymentV3 | None = None
+    record: ReviewedVerifierDeploymentV4 | None = None
     failure: BaseException | None = None
     try:
         boundary = _prepare_review_boundary_v2(
@@ -386,12 +386,12 @@ def main(argv: list[str] | None = None) -> int:
             args.review_input,
             args.review_output,
         )
-        record = review_macos_vm_qualification_publication_from_input_v2(
+        record = review_macos_vm_qualification_publication_from_input_v3(
             boundary.publication_directory,
             boundary.review_input,
         )
         _require_review_boundary_stable_v2(boundary)
-        write_reviewed_verifier_deployment_to_pinned_parent_v3(
+        write_reviewed_verifier_deployment_to_pinned_parent_v4(
             parent=boundary.output_parent,
             parent_descriptor=boundary.output_parent_descriptor,
             name=boundary.output_name,

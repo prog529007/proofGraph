@@ -23,7 +23,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from typing import Final
@@ -54,10 +53,26 @@ MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE: Final = (
     "proofgraph.macos-linux-verifier-vm-runner/1"
 )
 MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE: Final = (
-    "proofgraph.macos-linux-verifier-vm-host-configuration/1"
+    "proofgraph.macos-linux-verifier-vm-host-configuration/2"
 )
 MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT: Final = (
-    "hard-rlimit-nproc-zero"
+    "hard-rlimit-nproc-zero-and-same-uid-process-exclusion"
+)
+MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE: Final = (
+    "proofgraph.macos-linux-verifier-vm-host-containment/1"
+)
+MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE: Final = (
+    "descriptor-statvfs-f-fsid"
+)
+MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY: Final = (
+    "explicit-current-euid-owned-mode-0700-symlink-and-extended-acl-free-chain"
+)
+MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY: Final = (
+    "vm-launch-artifact-symlink-and-extended-acl-free-root-or-current-euid-owned-"
+    "no-group-world-write"
+)
+MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY: Final = (
+    "immediate-prelaunch-self-ancestry-and-observer-only"
 )
 _MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_REQUEST_BYTES = MAX_VM_PROTOCOL_REQUEST_BYTES
@@ -76,6 +91,9 @@ _MAX_ARTIFACT_BYTES = 1024 * 1024 * 1024 * 1024
 _MAX_SCRATCH_BYTES_SWIFT = 512 * 1024 * 1024 * 1024
 _READ_CHUNK_BYTES = 1024 * 1024
 _MAX_PRIVATE_WORKSPACE_ENTRIES = 16
+_MAX_PARENT_CHAIN_COMPONENTS = 256
+_MAX_DARWIN_PROCESS_OBSERVATION_BYTES = 8 * 1024 * 1024
+_MAX_DARWIN_PROCESS_OBSERVATIONS = 131_072
 # Swift applies cold-boot/connect, target+transport, and VM-stop deadlines as
 # distinct monotonic phases. The Python supervisor covers their sum; the extra
 # two seconds in the cleanup grace cover runner exit and pipe drainage.
@@ -111,10 +129,13 @@ class _FileIdentity:
     inode: int
     mode: int
     owner: int
+    group: int
     link_count: int
     size: int
     mtime_ns: int
     ctime_ns: int
+    filesystem_id: int
+    parent_chain: tuple[_DirectoryIdentity, ...]
 
     def identity_object(self) -> dict[str, object]:
         return {
@@ -124,9 +145,13 @@ class _FileIdentity:
             "inode": self.inode,
             "mode": self.mode,
             "owner": self.owner,
+            "group": self.group,
+            "link_count": self.link_count,
             "size": self.size,
             "mtime_ns": self.mtime_ns,
             "ctime_ns": self.ctime_ns,
+            "filesystem_id": self.filesystem_id,
+            "parent_chain": [item.identity_object() for item in self.parent_chain],
         }
 
 
@@ -137,6 +162,8 @@ class _DirectoryIdentity:
     inode: int
     mode: int
     owner: int
+    group: int
+    filesystem_id: int
 
     def identity_object(self) -> dict[str, object]:
         return {
@@ -145,7 +172,47 @@ class _DirectoryIdentity:
             "inode": self.inode,
             "mode": self.mode,
             "owner": self.owner,
+            "group": self.group,
+            "filesystem_id": self.filesystem_id,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class _DirectoryBinding:
+    directory: _DirectoryIdentity
+    parent_chain: tuple[_DirectoryIdentity, ...]
+
+    def identity_object(self) -> dict[str, object]:
+        return {
+            **self.directory.identity_object(),
+            "parent_chain": [item.identity_object() for item in self.parent_chain],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _HostCredentialIdentity:
+    real_uid: int
+    effective_uid: int
+    real_gid: int
+    effective_gid: int
+
+    def identity_object(self) -> dict[str, int]:
+        return {
+            "real_uid": self.real_uid,
+            "effective_uid": self.effective_uid,
+            "real_gid": self.real_gid,
+            "effective_gid": self.effective_gid,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _DarwinProcessIdentity:
+    process_id: int
+    parent_process_id: int
+    real_uid: int
+    effective_uid: int
+    real_gid: int
+    effective_gid: int
 
 
 @dataclass(slots=True)
@@ -315,11 +382,210 @@ def _validate_absolute_ascii_path(path: Path, *, label: str) -> Path:
         or "\0" in raw
         or not path.is_absolute()
         or raw.startswith("//")
+        or any(part in {".", ".."} for part in path.parts[1:])
     ):
         raise VerifierVMRunnerError(
             f"{label} must be an absolute, NUL-free path"
         )
     return path
+
+
+def _observe_host_credential_identity() -> _HostCredentialIdentity:
+    identity = _HostCredentialIdentity(
+        real_uid=os.getuid(),
+        effective_uid=os.geteuid(),
+        real_gid=os.getgid(),
+        effective_gid=os.getegid(),
+    )
+    for value in (
+        identity.real_uid,
+        identity.effective_uid,
+        identity.real_gid,
+        identity.effective_gid,
+    ):
+        if type(value) is not int or not 0 <= value <= 0xFFFFFFFE:
+            raise VerifierVMRunnerError("host credential identity is invalid")
+    return identity
+
+
+def _require_darwin_verifier_credential(
+    identity: _HostCredentialIdentity,
+) -> None:
+    if type(identity) is not _HostCredentialIdentity:
+        raise VerifierVMRunnerError("Darwin verifier credential identity is inexact")
+    if (
+        identity.real_uid == 0
+        or identity.effective_uid == 0
+        or identity.real_uid != identity.effective_uid
+    ):
+        raise VerifierVMRunnerError(
+            "the Darwin VM runner requires one dedicated non-root verifier "
+            "credential with matching real and effective UIDs"
+        )
+    if identity.real_gid != identity.effective_gid:
+        raise VerifierVMRunnerError(
+            "the Darwin VM runner requires matching real and effective GIDs"
+        )
+
+
+def _descriptor_filesystem_id(descriptor: int, *, label: str) -> int:
+    try:
+        filesystem_id = os.fstatvfs(descriptor).f_fsid
+    except (AttributeError, OSError) as exc:
+        raise VerifierVMRunnerError(
+            f"{label} filesystem identity is unavailable"
+        ) from exc
+    if (
+        type(filesystem_id) is not int
+        or not 0 <= filesystem_id <= 0xFFFFFFFFFFFFFFFF
+    ):
+        raise VerifierVMRunnerError(f"{label} filesystem identity is invalid")
+    return filesystem_id
+
+
+def _opened_directory_identity(
+    path: Path,
+    descriptor: int,
+    *,
+    label: str,
+    require_acl_free: bool = True,
+) -> _DirectoryIdentity:
+    if require_acl_free:
+        _require_no_extended_darwin_acl(descriptor, label=label)
+    observed = os.fstat(descriptor)
+    if not stat.S_ISDIR(observed.st_mode):
+        raise VerifierVMRunnerError(f"{label} must be a directory")
+    return _DirectoryIdentity(
+        path=path,
+        device=observed.st_dev,
+        inode=observed.st_ino,
+        mode=observed.st_mode,
+        owner=observed.st_uid,
+        group=observed.st_gid,
+        filesystem_id=_descriptor_filesystem_id(descriptor, label=label),
+    )
+
+
+def _require_trusted_parent_component(
+    identity: _DirectoryIdentity,
+    *,
+    trusted_uid: int,
+    label: str,
+) -> None:
+    if identity.owner not in {0, trusted_uid}:
+        raise VerifierVMRunnerError(
+            f"{label} parent chain contains a directory with an untrusted owner"
+        )
+    if identity.mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise VerifierVMRunnerError(
+            f"{label} parent chain contains a group/world-writable directory"
+        )
+
+
+def _trusted_parent_chain_identity(
+    path: Path,
+    *,
+    trusted_uid: int,
+    label: str,
+    require_acl_free: bool,
+) -> tuple[_DirectoryIdentity, ...]:
+    """Open every parent without following links and bind exact custody."""
+
+    path = _validate_absolute_ascii_path(path, label=label)
+    parent = path.parent
+    components = parent.parts
+    if (
+        not components
+        or components[0] != os.sep
+        or len(components) > _MAX_PARENT_CHAIN_COMPONENTS
+    ):
+        raise VerifierVMRunnerError(f"{label} parent chain is invalid or too deep")
+    directory_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    if not getattr(os, "O_DIRECTORY", 0) or not getattr(os, "O_NOFOLLOW", 0):
+        raise VerifierVMRunnerError(
+            f"{label} symlink-free parent-chain observation is unavailable"
+        )
+    try:
+        current_descriptor = os.open(os.sep, directory_flags)
+    except OSError as exc:
+        raise VerifierVMRunnerError(f"{label} root parent cannot be opened") from exc
+    identities: list[_DirectoryIdentity] = []
+    current_path = Path(os.sep)
+    try:
+        root = _opened_directory_identity(
+            current_path,
+            current_descriptor,
+            label=f"{label} parent /",
+            require_acl_free=require_acl_free,
+        )
+        _require_trusted_parent_component(
+            root,
+            trusted_uid=trusted_uid,
+            label=label,
+        )
+        identities.append(root)
+        for component in components[1:]:
+            if component in {"", ".", ".."}:
+                raise VerifierVMRunnerError(f"{label} parent chain is noncanonical")
+            try:
+                named = os.stat(
+                    component,
+                    dir_fd=current_descriptor,
+                    follow_symlinks=False,
+                )
+                next_descriptor = os.open(
+                    component,
+                    directory_flags,
+                    dir_fd=current_descriptor,
+                )
+            except OSError as exc:
+                raise VerifierVMRunnerError(
+                    f"{label} parent chain is unavailable or contains a symlink"
+                ) from exc
+            next_path = current_path / component
+            try:
+                opened = _opened_directory_identity(
+                    next_path,
+                    next_descriptor,
+                    label=f"{label} parent {next_path.as_posix()}",
+                    require_acl_free=require_acl_free,
+                )
+                if (
+                    named.st_dev,
+                    named.st_ino,
+                    named.st_mode,
+                    named.st_uid,
+                    named.st_gid,
+                ) != (
+                    opened.device,
+                    opened.inode,
+                    opened.mode,
+                    opened.owner,
+                    opened.group,
+                ):
+                    raise VerifierVMArtifactDrift(
+                        f"{label} parent chain changed while being opened"
+                    )
+                _require_trusted_parent_component(
+                    opened,
+                    trusted_uid=trusted_uid,
+                    label=label,
+                )
+            except BaseException:
+                os.close(next_descriptor)
+                raise
+            os.close(current_descriptor)
+            current_descriptor = next_descriptor
+            current_path = next_path
+            identities.append(opened)
+    finally:
+        os.close(current_descriptor)
+    return tuple(identities)
 
 
 def _hash_descriptor(descriptor: int, *, maximum_bytes: int, label: str) -> str:
@@ -343,8 +609,16 @@ def _file_identity(
     expected_digest: str | None,
     label: str,
     executable: bool = False,
+    require_parent_acl_free: bool = True,
 ) -> _FileIdentity:
     path = _validate_absolute_ascii_path(path, label=label)
+    trusted_uid = os.geteuid()
+    parent_chain = _trusted_parent_chain_identity(
+        path,
+        trusted_uid=trusted_uid,
+        label=label,
+        require_acl_free=require_parent_acl_free,
+    )
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
@@ -353,6 +627,7 @@ def _file_identity(
     try:
         _require_no_extended_darwin_acl(descriptor, label=label)
         before = os.fstat(descriptor)
+        before_filesystem_id = _descriptor_filesystem_id(descriptor, label=label)
         if not stat.S_ISREG(before.st_mode):
             raise VerifierVMRunnerError(f"{label} must be a regular file")
         if before.st_uid not in {0, os.geteuid()}:
@@ -381,6 +656,7 @@ def _file_identity(
             "st_ino",
             "st_mode",
             "st_uid",
+            "st_gid",
             "st_nlink",
             "st_size",
             "st_mtime_ns",
@@ -388,6 +664,11 @@ def _file_identity(
         )
         if any(getattr(before, name) != getattr(after, name) for name in stable_fields):
             raise VerifierVMArtifactDrift(f"{label} changed while being hashed")
+        after_filesystem_id = _descriptor_filesystem_id(descriptor, label=label)
+        if after_filesystem_id != before_filesystem_id:
+            raise VerifierVMArtifactDrift(
+                f"{label} filesystem identity changed while being hashed"
+            )
         try:
             named = os.lstat(path)
         except OSError as exc:
@@ -400,6 +681,16 @@ def _file_identity(
             raise VerifierVMArtifactDrift(
                 f"{label} differs from its declared digest"
             )
+        observed_parent_chain = _trusted_parent_chain_identity(
+            path,
+            trusted_uid=trusted_uid,
+            label=label,
+            require_acl_free=require_parent_acl_free,
+        )
+        if observed_parent_chain != parent_chain:
+            raise VerifierVMArtifactDrift(
+                f"{label} parent-chain custody changed while being hashed"
+            )
         return _FileIdentity(
             path=path,
             digest=observed_digest,
@@ -407,10 +698,13 @@ def _file_identity(
             inode=after.st_ino,
             mode=after.st_mode,
             owner=after.st_uid,
+            group=after.st_gid,
             link_count=after.st_nlink,
             size=after.st_size,
             mtime_ns=after.st_mtime_ns,
             ctime_ns=after.st_ctime_ns,
+            filesystem_id=after_filesystem_id,
+            parent_chain=parent_chain,
         )
     finally:
         os.close(descriptor)
@@ -429,30 +723,68 @@ def _directory_identity(path: Path, *, label: str) -> _DirectoryIdentity:
     except OSError as exc:
         raise VerifierVMRunnerError(f"{label} cannot be opened safely") from exc
     try:
-        _require_no_extended_darwin_acl(descriptor, label=label)
-        observed = os.fstat(descriptor)
-        if not stat.S_ISDIR(observed.st_mode):
-            raise VerifierVMRunnerError(f"{label} must be a directory")
-        if observed.st_uid not in {0, os.geteuid()}:
+        identity = _opened_directory_identity(path, descriptor, label=label)
+        if identity.owner not in {0, os.geteuid()}:
             raise VerifierVMRunnerError(f"{label} has an untrusted owner")
-        writable_by_others = observed.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-        if writable_by_others and observed.st_mode & stat.S_ISVTX == 0:
+        writable_by_others = identity.mode & (stat.S_IWGRP | stat.S_IWOTH)
+        if writable_by_others and identity.mode & stat.S_ISVTX == 0:
             raise VerifierVMRunnerError(
                 f"{label} must be private or a sticky trusted temporary directory"
             )
         named = os.lstat(path)
-        stable_fields = ("st_dev", "st_ino", "st_mode", "st_uid")
-        if any(getattr(observed, name) != getattr(named, name) for name in stable_fields):
+        if (
+            named.st_dev,
+            named.st_ino,
+            named.st_mode,
+            named.st_uid,
+            named.st_gid,
+        ) != (
+            identity.device,
+            identity.inode,
+            identity.mode,
+            identity.owner,
+            identity.group,
+        ):
             raise VerifierVMArtifactDrift(f"{label} path identity drifted")
-        return _DirectoryIdentity(
-            path=path,
-            device=observed.st_dev,
-            inode=observed.st_ino,
-            mode=observed.st_mode,
-            owner=observed.st_uid,
-        )
+        return identity
     finally:
         os.close(descriptor)
+
+
+def _private_temporary_parent_binding(
+    path: Path,
+    *,
+    credential: _HostCredentialIdentity,
+    label: str,
+) -> _DirectoryBinding:
+    path = _validate_absolute_ascii_path(path, label=label)
+    parent_chain = _trusted_parent_chain_identity(
+        path,
+        trusted_uid=credential.effective_uid,
+        label=label,
+        require_acl_free=True,
+    )
+    directory = _directory_identity(path, label=label)
+    if directory.owner != credential.effective_uid:
+        raise VerifierVMRunnerError(
+            f"{label} must be owned by the current effective UID"
+        )
+    if stat.S_IMODE(directory.mode) != 0o700:
+        raise VerifierVMRunnerError(f"{label} must have mode exactly 0700")
+    observed_parent_chain = _trusted_parent_chain_identity(
+        path,
+        trusted_uid=credential.effective_uid,
+        label=label,
+        require_acl_free=True,
+    )
+    if observed_parent_chain != parent_chain:
+        raise VerifierVMArtifactDrift(
+            f"{label} parent-chain custody changed while being bound"
+        )
+    return _DirectoryBinding(
+        directory=directory,
+        parent_chain=parent_chain,
+    )
 
 
 def _matches_directory_identity(
@@ -465,6 +797,7 @@ def _matches_directory_identity(
         and metadata.st_ino == identity.inode
         and metadata.st_mode == identity.mode
         and metadata.st_uid == identity.owner
+        and metadata.st_gid == identity.group
     )
 
 
@@ -583,6 +916,11 @@ def _create_private_workspace(
             inode=opened.st_ino,
             mode=opened.st_mode,
             owner=opened.st_uid,
+            group=opened.st_gid,
+            filesystem_id=_descriptor_filesystem_id(
+                directory_descriptor,
+                label=label,
+            ),
         )
         workspace = _PrivateWorkspace(
             path=workspace_path,
@@ -944,7 +1282,174 @@ def _require_absent(path: Path, *, label: str) -> None:
     raise VerifierVMRunnerError(f"{label} must not preexist")
 
 
-def _require_runner_process_containment_preflight() -> None:
+def _observe_darwin_processes(
+) -> tuple[tuple[_DarwinProcessIdentity, ...], int]:
+    """Take one bounded kernel-backed process snapshot through Darwin ps."""
+
+    if sys.platform != "darwin":
+        raise VerifierVMRunnerError("Darwin process observation requires Darwin")
+    try:
+        observer = subprocess.Popen(
+            [
+                "/bin/ps",
+                "-axo",
+                "pid=,ppid=,ruid=,uid=,rgid=,gid=",
+            ],
+            cwd="/",
+            env={"LANG": "C", "LC_ALL": "C", "PATH": "", "TZ": "UTC"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise VerifierVMRunnerError("cannot start Darwin process observation") from exc
+    observer_pid = observer.pid
+    try:
+        payload, _ = observer.communicate(timeout=2.0)
+    except subprocess.TimeoutExpired as exc:
+        observer.kill()
+        observer.wait()
+        raise VerifierVMRunnerError("Darwin process observation timed out") from exc
+    if (
+        observer.returncode != 0
+        or type(payload) is not bytes
+        or not payload
+        or len(payload) > _MAX_DARWIN_PROCESS_OBSERVATION_BYTES
+    ):
+        raise VerifierVMRunnerError("Darwin process observation failed closed")
+    try:
+        lines = payload.decode("ascii").splitlines()
+    except UnicodeDecodeError as exc:
+        raise VerifierVMRunnerError("Darwin process observation is not ASCII") from exc
+    if not lines or len(lines) > _MAX_DARWIN_PROCESS_OBSERVATIONS:
+        raise VerifierVMRunnerError("Darwin process observation is unbounded")
+    processes: list[_DarwinProcessIdentity] = []
+    seen: set[int] = set()
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 6:
+            raise VerifierVMRunnerError("Darwin process observation is malformed")
+        try:
+            values = tuple(int(field, 10) for field in fields)
+        except ValueError as exc:
+            raise VerifierVMRunnerError(
+                "Darwin process observation is malformed"
+            ) from exc
+        process = _DarwinProcessIdentity(*values)
+        if (
+            not 1 <= process.process_id <= 0x7FFFFFFF
+            or not 0 <= process.parent_process_id <= 0x7FFFFFFF
+            or process.process_id in seen
+            or any(
+                type(value) is not int or not 0 <= value <= 0xFFFFFFFE
+                for value in (
+                    process.real_uid,
+                    process.effective_uid,
+                    process.real_gid,
+                    process.effective_gid,
+                )
+            )
+        ):
+            raise VerifierVMRunnerError("Darwin process observation is invalid")
+        seen.add(process.process_id)
+        processes.append(process)
+    return tuple(sorted(processes, key=lambda item: item.process_id)), observer_pid
+
+
+def _require_related_same_uid_process_snapshot(
+    processes: tuple[_DarwinProcessIdentity, ...],
+    *,
+    observer_pid: int,
+    current_pid: int,
+    credential: _HostCredentialIdentity,
+) -> None:
+    if (
+        type(processes) is not tuple
+        or not processes
+        or any(type(item) is not _DarwinProcessIdentity for item in processes)
+        or type(observer_pid) is not int
+        or type(current_pid) is not int
+    ):
+        raise VerifierVMRunnerError("Darwin process observation is inexact")
+    by_pid = {item.process_id: item for item in processes}
+    if len(by_pid) != len(processes):
+        raise VerifierVMRunnerError("Darwin process observation has duplicate PIDs")
+    current = by_pid.get(current_pid)
+    observer = by_pid.get(observer_pid)
+    expected_credential = (
+        credential.real_uid,
+        credential.effective_uid,
+        credential.real_gid,
+        credential.effective_gid,
+    )
+    if current is None or (
+        current.real_uid,
+        current.effective_uid,
+        current.real_gid,
+        current.effective_gid,
+    ) != expected_credential:
+        raise VerifierVMRunnerError(
+            "current process differs from the bound verifier credential"
+        )
+    # Darwin's root-owned /bin/ps is setuid and may report effective UID 0
+    # while retaining the invoking verifier's real UID/GID. It is allowed only
+    # as the exact child PID returned by this observation launch and has exited
+    # before this snapshot is evaluated.
+    if (
+        observer is None
+        or observer.parent_process_id != current_pid
+        or observer.real_uid != credential.real_uid
+        or observer.effective_uid not in {credential.effective_uid, 0}
+        or observer.real_gid != credential.real_gid
+        or observer.effective_gid not in {credential.effective_gid, 0}
+    ):
+        raise VerifierVMRunnerError(
+            "Darwin process observer identity is absent or unrelated"
+        )
+
+    allowed = {observer_pid}
+    ancestor_pid = current_pid
+    while ancestor_pid:
+        if ancestor_pid in allowed:
+            raise VerifierVMRunnerError("Darwin process ancestry contains a cycle")
+        allowed.add(ancestor_pid)
+        ancestor = by_pid.get(ancestor_pid)
+        if ancestor is None:
+            raise VerifierVMRunnerError("Darwin process ancestry is incomplete")
+        ancestor_pid = ancestor.parent_process_id
+
+    target_uid = credential.effective_uid
+    unrelated = tuple(
+        item.process_id
+        for item in processes
+        if (
+            item.real_uid == target_uid or item.effective_uid == target_uid
+        )
+        and item.process_id not in allowed
+    )
+    if unrelated:
+        raise VerifierVMRunnerError(
+            "the Darwin verifier credential has unrelated same-UID processes"
+        )
+
+
+def _require_no_unrelated_same_uid_processes(
+    credential: _HostCredentialIdentity,
+) -> None:
+    processes, observer_pid = _observe_darwin_processes()
+    _require_related_same_uid_process_snapshot(
+        processes,
+        observer_pid=observer_pid,
+        current_pid=os.getpid(),
+        credential=credential,
+    )
+
+
+def _require_runner_process_containment_preflight(
+    *,
+    expected_credential: _HostCredentialIdentity,
+) -> None:
     """Require the narrow host contract needed by the child pre-exec hook.
 
     CPython documents ``preexec_fn`` as unsafe when another Python thread can
@@ -964,13 +1469,10 @@ def _require_runner_process_containment_preflight() -> None:
         )
     if sys.platform != "darwin":
         return
-    real_uid = os.getuid()
-    effective_uid = os.geteuid()
-    if real_uid == 0 or effective_uid == 0 or real_uid != effective_uid:
-        raise VerifierVMRunnerError(
-            "the Darwin VM runner requires one dedicated non-root verifier "
-            "credential with matching real and effective UIDs"
-        )
+    observed_credential = _observe_host_credential_identity()
+    if observed_credential != expected_credential:
+        raise VerifierVMRunnerError("Darwin verifier credential identity drifted")
+    _require_darwin_verifier_credential(observed_credential)
     if (
         threading.current_thread() is not threading.main_thread()
         or threading.active_count() != 1
@@ -979,6 +1481,7 @@ def _require_runner_process_containment_preflight() -> None:
         raise VerifierVMRunnerError(
             "the Darwin VM runner requires a single-threaded operator launch"
         )
+    _require_no_unrelated_same_uid_processes(observed_credential)
 
 
 def _deny_runner_descendant_creation() -> None:
@@ -1001,6 +1504,7 @@ def _launch_contained_runner(
     workspace: Path,
     lifecycle: _ProcessGroupLifecycle,
     *,
+    expected_credential: _HostCredentialIdentity,
     failure_message: str,
 ) -> subprocess.Popen[bytes]:
     """Launch one runner with no host-descendant escape path.
@@ -1011,7 +1515,9 @@ def _launch_contained_runner(
     rather than deleting data from beneath an untracked process.
     """
 
-    _require_runner_process_containment_preflight()
+    _require_runner_process_containment_preflight(
+        expected_credential=expected_credential,
+    )
     lifecycle.mark_launch_attempted()
     process: subprocess.Popen[bytes] | None = None
     try:
@@ -1320,7 +1826,7 @@ class MacOSLinuxVerifierVMHostAdapter:
         *,
         paths: LinuxVerifierVMHostPaths,
         maximum_response_bytes: int = _MAX_RESPONSE_BYTES,
-        temporary_parent: Path | None = None,
+        temporary_parent: Path,
     ) -> None:
         if type(image_manifest) is not LinuxVerifierVMImageManifest:
             raise VerifierVMRunnerError("host adapter requires an exact image manifest")
@@ -1341,23 +1847,19 @@ class MacOSLinuxVerifierVMHostAdapter:
                 "image memory must satisfy the Swift runner's MiB alignment"
             )
 
-        if temporary_parent is None:
-            parent_candidate = Path(tempfile.gettempdir())
-        elif isinstance(temporary_parent, Path):
-            parent_candidate = temporary_parent
-        else:
-            raise VerifierVMRunnerError("temporary parent must be a pathlib.Path")
-        # Resolve the parent once, then bind its directory identity.  A private
-        # owner-controlled parent is preferred; a root/current-user-owned
-        # sticky temporary directory is also safe for an unpredictable,
-        # atomically-created 0700 child.  The identity is checked around every
-        # run and included in the deployment configuration digest.
-        try:
-            bound_temporary_parent = parent_candidate.resolve(strict=True)
-        except OSError as exc:
-            raise VerifierVMRunnerError("temporary parent cannot be resolved") from exc
-        temporary_parent_identity = _directory_identity(
+        if not isinstance(temporary_parent, Path):
+            raise VerifierVMRunnerError(
+                "an explicit temporary parent pathlib.Path is required"
+            )
+        credential_identity = _observe_host_credential_identity()
+        _require_darwin_verifier_credential(credential_identity)
+        bound_temporary_parent = _validate_absolute_ascii_path(
+            temporary_parent,
+            label="temporary parent",
+        )
+        temporary_parent_binding = _private_temporary_parent_binding(
             bound_temporary_parent,
+            credential=credential_identity,
             label="temporary parent",
         )
 
@@ -1367,7 +1869,9 @@ class MacOSLinuxVerifierVMHostAdapter:
         self.kernel_command_line = image_manifest.kernel_command_line
         self.maximum_response_bytes = maximum_response_bytes
         self.temporary_parent = bound_temporary_parent
-        self._temporary_parent_identity = temporary_parent_identity
+        self._temporary_parent_binding = temporary_parent_binding
+        self._temporary_parent_identity = temporary_parent_binding.directory
+        self._credential_identity = credential_identity
         self._host_identity = _observe_darwin_host_identity()
         if self._host_identity.architecture != image_manifest.host_architecture:
             raise VerifierVMRunnerError(
@@ -1378,6 +1882,13 @@ class MacOSLinuxVerifierVMHostAdapter:
             module_path,
             expected_digest=None,
             label="VM host adapter implementation",
+            # A standard macOS home commonly has the restrictive
+            # ``everyone deny delete`` ACL.  The already-loaded adapter source
+            # is still descriptor/digest/direct-ACL bound; production package
+            # installation custody is retained as separate review evidence.
+            # Launch artifacts and the temporary parent do not receive this
+            # exception.
+            require_parent_acl_free=False,
         )
         # Preserve the existing serialized contract: this public field is the
         # exact adapter-file digest retained in the V1 host configuration.
@@ -1408,12 +1919,32 @@ class MacOSLinuxVerifierVMHostAdapter:
             ),
             "toolchain_manifest_digest": self.image_manifest.toolchain_manifest_digest,
             "darwin_host_identity": self._host_identity.identity_object(),
+            "host_containment": {
+                "profile": MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE,
+                "credential_identity": self._credential_identity.identity_object(),
+                "filesystem_identity_source": (
+                    MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE
+                ),
+                "temporary_parent_policy": (
+                    MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY
+                ),
+                "artifact_custody_policy": (
+                    MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY
+                ),
+                "same_uid_process_policy": (
+                    MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY
+                ),
+                "dedicated_account_credential_custody": (
+                    "external-evidence-required"
+                ),
+                "adapter_package_custody": "external-evidence-required",
+            },
             "adapter_implementation": self._adapter_identity.identity_object(),
             "runner": runner.identity_object(),
             "kernel": kernel.identity_object(),
             "initial_ramdisk": ramdisk.identity_object(),
             "root_filesystem": root_filesystem.identity_object(),
-            "temporary_parent": self._temporary_parent_identity.identity_object(),
+            "temporary_parent": self._temporary_parent_binding.identity_object(),
             "guest_port": self.guest_port,
             "kernel_command_line": self.kernel_command_line,
             "vm_memory_bytes": self.image_manifest.memory_bytes,
@@ -1477,6 +2008,10 @@ class MacOSLinuxVerifierVMHostAdapter:
                 raise VerifierVMArtifactDrift(f"{label} identity drifted")
 
     def _require_stable_configuration(self) -> None:
+        current_credential = _observe_host_credential_identity()
+        if current_credential != self._credential_identity:
+            raise VerifierVMArtifactDrift("Darwin verifier credential identity drifted")
+        _require_darwin_verifier_credential(current_credential)
         current_host = _observe_darwin_host_identity()
         if current_host != self._host_identity:
             raise VerifierVMArtifactDrift("Darwin host identity drifted")
@@ -1484,6 +2019,7 @@ class MacOSLinuxVerifierVMHostAdapter:
             self._adapter_identity.path,
             expected_digest=self._adapter_identity.digest,
             label="VM host adapter implementation",
+            require_parent_acl_free=False,
         )
         if adapter != self._adapter_identity:
             raise VerifierVMArtifactDrift(
@@ -1496,11 +2032,15 @@ class MacOSLinuxVerifierVMHostAdapter:
             raise VerifierVMArtifactDrift(
                 "VM host adapter source closure drifted"
             )
-        temporary_parent = _directory_identity(
-            self._temporary_parent_identity.path,
-            label="temporary parent",
-        )
-        if temporary_parent != self._temporary_parent_identity:
+        try:
+            temporary_parent = _private_temporary_parent_binding(
+                self._temporary_parent_identity.path,
+                credential=self._credential_identity,
+                label="temporary parent",
+            )
+        except VerifierVMRunnerError as exc:
+            raise VerifierVMArtifactDrift("temporary parent identity drifted") from exc
+        if temporary_parent != self._temporary_parent_binding:
             raise VerifierVMArtifactDrift("temporary parent identity drifted")
         self._require_stable_bound_files()
         current_bytes = canonical_json_bytes(self._configuration_object())
@@ -1577,6 +2117,7 @@ class MacOSLinuxVerifierVMHostAdapter:
             manifest_path,
             workspace,
             lifecycle,
+            expected_credential=self._credential_identity,
             failure_message="cannot launch the exact VM runner",
         )
         try:
@@ -1825,7 +2366,7 @@ def run_candidate_enrollment_v2(
     launch_plan: object,
     request: object,
     *,
-    temporary_parent: Path | None = None,
+    temporary_parent: Path,
 ):
     """Invoke the exact Swift runner for one authority-inert candidate boot."""
 
@@ -1853,17 +2394,22 @@ def run_candidate_enrollment_v2(
     request_bytes = request.to_bytes()
     if len(request_bytes) > _MAX_REQUEST_BYTES:
         raise VerifierVMRunnerError("candidate request exceeds the Swift runner cap")
-    if temporary_parent is None:
-        parent_candidate = Path(tempfile.gettempdir())
-    elif type(temporary_parent) is type(Path()):
-        parent_candidate = temporary_parent
-    else:
-        raise VerifierVMRunnerError("candidate temporary parent must be an exact Path")
-    try:
-        parent = parent_candidate.resolve(strict=True)
-    except OSError as exc:
-        raise VerifierVMRunnerError("candidate temporary parent is unavailable") from exc
-    parent_identity = _directory_identity(parent, label="candidate temporary parent")
+    if type(temporary_parent) is not type(Path()):
+        raise VerifierVMRunnerError(
+            "an explicit candidate temporary parent exact Path is required"
+        )
+    credential_identity = _observe_host_credential_identity()
+    _require_darwin_verifier_credential(credential_identity)
+    parent = _validate_absolute_ascii_path(
+        temporary_parent,
+        label="candidate temporary parent",
+    )
+    parent_binding = _private_temporary_parent_binding(
+        parent,
+        credential=credential_identity,
+        label="candidate temporary parent",
+    )
+    parent_identity = parent_binding.directory
     host_identity = _observe_darwin_host_identity()
     if host_identity.architecture != launch_plan.host_architecture:
         raise VerifierVMRunnerError("candidate Darwin host architecture differs")
@@ -1896,9 +2442,15 @@ def run_candidate_enrollment_v2(
     identities = observe_files()
 
     def require_stable() -> None:
+        if _observe_host_credential_identity() != credential_identity:
+            raise VerifierVMArtifactDrift("candidate host credential drifted")
         if _observe_darwin_host_identity() != host_identity:
             raise VerifierVMArtifactDrift("candidate Darwin host identity drifted")
-        if _directory_identity(parent, label="candidate temporary parent") != parent_identity:
+        if _private_temporary_parent_binding(
+            parent,
+            credential=credential_identity,
+            label="candidate temporary parent",
+        ) != parent_binding:
             raise VerifierVMArtifactDrift("candidate temporary parent drifted")
         if observe_files() != identities:
             raise VerifierVMArtifactDrift("candidate runner/artifact identity drifted")
@@ -1980,6 +2532,7 @@ def run_candidate_enrollment_v2(
             manifest_path,
             workspace,
             process_lifecycle,
+            expected_credential=credential_identity,
             failure_message="cannot launch candidate Swift runner",
         )
         try:
@@ -2095,12 +2648,17 @@ def run_candidate_enrollment_v2(
 
 __all__ = [
     "LinuxVerifierVMHostPaths",
+    "MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY",
+    "MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE",
+    "MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE",
     "MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS",
     "MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS",
+    "MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY",
+    "MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY",
     "MacOSLinuxVerifierVMHostAdapter",
     "candidate_host_adapter_implementation_digest_v2",
     "run_candidate_enrollment_v2",

@@ -3,7 +3,7 @@
 Status: authority-inert evidence tooling on `dev/framework-performance`.
 The qualification producer does not issue or complete a deployment review.
 The separate reviewer command can persist an authority-inert
-`ReviewedVerifierDeploymentV3`; neither command issues a verifier
+`ReviewedVerifierDeploymentV4`; neither command issues a verifier
 qualification, approves or activates a verifier, alters a trust allowlist,
 changes a claim, or writes the research journal.
 
@@ -31,13 +31,25 @@ at preflight or run time.
 
 A production host must run the operator under a dedicated, non-root verifier
 OS account with matching real/effective UIDs and no unrelated same-UID process.
-macOS path execution and
-ownership checks distinguish UIDs, not mutually distrustful processes sharing
-one UID; digest recapture cannot turn a shared user account into a process-level
-security boundary. The temporary parent must be a private, extended-ACL-free
-APFS directory owned by that account. Installed operator CLIs set and restore
-umask `077` around the single-threaded operation. The host adapter rejects a
-root or observably multi-threaded Darwin launch, then gives the runner child an
+macOS path execution and ownership checks distinguish UIDs, not mutually
+distrustful processes sharing one UID; digest recapture cannot turn a shared
+user account into a process-level security boundary. The host adapter performs
+a bounded `/bin/ps` observation immediately before launch and accepts only its
+own process, its ancestor chain, and already-exited observation helpers for the
+current real/effective UID. This is an observational check, so dedicated-account
+and host-administration custody remain external requirements.
+
+The temporary parent must be a private, extended-ACL-free APFS directory owned
+by that account. Host-configuration profile `/2` binds its path, UID, GID, and
+filesystem ID and revalidates them around each run; APFS type itself remains an
+external provisioning/attestation fact. The runner, kernel, initial ramdisk,
+root filesystem, and temporary-parent custody chains are symlink-free and
+extended-ACL-free. The already-loaded adapter file is still directly
+digest/ownership/ACL checked, but its package parent-chain custody is explicitly
+external evidence because standard macOS installations may carry inherited
+parent ACLs. Installed operator CLIs set and restore umask `077` around the
+single-threaded operation. The host adapter rejects a root or observably
+multi-threaded Darwin launch, then gives the runner child an
 inherited hard `RLIMIT_NPROC=0` before `exec`. That no-fork boundary makes
 process-group absence sufficient for the runner and any process it could have
 created. It does not contain the launchd-managed Virtualization.framework XPC
@@ -55,7 +67,7 @@ later run uses a fresh workspace.
 
 Use the exact reviewed package interpreter with isolated Python startup. The
 package also installs convenient `proofgraph-macos-vm-qualification-v2` and
-`proofgraph-macos-vm-deployment-review-v3` console aliases for development and
+`proofgraph-macos-vm-deployment-review-v4` console aliases for development and
 inspection. Generated console wrappers do not supply Python `-I`; they are not
 equivalent to the production invocations below and are not qualification or
 review startup boundaries.
@@ -182,7 +194,7 @@ after a complete pinned replay. It remains authority-inert.
 boundary. It acquires and re-derives every member, passes the exact candidate,
 build bundle, qualification archive, and completion manifest to the generic
 review constructor, and reacquires the publication after record construction.
-`ReviewedVerifierDeploymentV3` requires the canonical Mac manifest for a
+`ReviewedVerifierDeploymentV4` requires the canonical Mac manifest for a
 Mac candidate and cross-binds its candidate, build, image, host configuration,
 corpus, archive, report, lifecycle, and independently derivable artifact
 identities. It also requires `MacRunnerSigningEvidenceV2`, which binds the
@@ -193,20 +205,33 @@ inside the reviewed deployment, later qualification, approval, and activation
 records cannot retain the deployment-review digest while discarding the
 manifest-last package binding.
 
-This creates the experimental `/3` reviewed-deployment and Mac runtime-closure
-identities. Earlier `/2` records without the complete manifest, distinct host
-attestation, or typed signing evidence intentionally fail current parsing and
-must be regenerated from retained source evidence. The `/2` constants and
-parsers are not exposed as compatibility claims. No such deployment was
-approved or activated, so the rotation neither reinterprets nor relocks an
+This creates the experimental `/4` reviewed-deployment identity while the Mac
+runtime-closure identity remains `/3`. The private Mac reviewer-input wire
+record also rotates from `/2` to `/3`, because embedding mandatory typed host
+containment evidence and five categorized operational-evidence identities is an
+incompatible schema change. Earlier reviewed
+deployments and reviewer inputs intentionally fail current parsing and must be
+regenerated from retained source evidence. No such deployment was approved or
+activated, so the rotation neither reinterprets nor relocks an
 authority-bearing historical record.
 
+The outer Mac candidate record remains
+`proofgraph.mac-hosted-linux-vm-verifier-candidate/2`, but this explicitly
+pre-production line now requires nested host-configuration `/2`. Earlier `/2`
+candidates containing host-configuration `/1` intentionally fail current
+parsing and must be regenerated; they were authority-inert, no production
+qualification/approval/activation exists for them, and their implementation
+source identities changed with this containment work in any event. A public or
+authority-bearing candidate generation must not make another incompatible
+cutover under the same outer record type.
+
 The external reviewer supplies one canonical private
-`MacOSVMDeploymentReviewInputV2`. It binds the candidate and output-manifest
+`MacOSVMDeploymentReviewInputV3`. It binds the candidate and output-manifest
 digests, reviewer identity/time/conclusion/statement, Darwin runtime-closure
 bases and evidence, typed runner-signing/entitlement evidence, guest
 build-provenance bases and replay evidence, optional independent boot replay,
-and optional baseline host attestation. High assurance
+mandatory typed host-containment evidence, five categorized operational
+evidence artifacts, and optional baseline host attestation. High assurance
 requires host attestation plus independent reproducible-build and boot replay
 evidence. Construct it with the
 review API, call `.with_digest().to_bytes()`, and place the bytes through the
@@ -216,7 +241,7 @@ author this independent input.
 
 There is intentionally no repository CLI that authors reviewer judgment. The
 reviewer constructs the record from independently retained facts using
-`MacOSVMDeploymentReviewInputV2` and the enums/evidence models in
+`MacOSVMDeploymentReviewInputV3` and the enums/evidence models in
 `verification_deployment_review_v2`. Supply all of these exact fields:
 
 - `candidate_digest` and `qualification_output_manifest_digest`, whose values
@@ -234,6 +259,22 @@ reviewer constructs the record from independently retained facts using
   distinct `code_signature_assessment_evidence_digest` and
   `entitlement_manifest_digest` name the independently retained signing review
   and exact entitlement set;
+- `host_containment_evidence`, one digest-valid
+  `MacHostContainmentEvidenceV2` bound to this exact candidate and host
+  configuration. Its four distinct evidence digests cover dedicated service
+  credential custody, same-UID process exclusivity, private APFS storage
+  custody, and symlink-free launch-artifact parent-chain custody. Live policy
+  additionally rejects extended ACLs on the launch-artifact and temporary-parent
+  chains; adapter-package parent-chain custody remains external evidence. The four required
+  policy assertions are fixed true and the record has no authority effect;
+- `host_environment_evidence_digest`,
+  `operator_installation_execution_evidence_digest`,
+  `evidence_storage_durability_custody_digest`,
+  `lifecycle_cleanup_recovery_evidence_digest`, and
+  `operational_monitoring_plan_digest`, five distinct artifacts covering the
+  exact host/toolchain environment, installed operator execution boundary,
+  evidence-store durability/custody, cleanup and recovery exercises, and the
+  monitoring/response plan;
 - `build_provenance_basis_evidence`, a nonempty basis-sorted tuple of distinct
   `MacBuildProvenanceBasisEvidenceV2` records, plus sorted unique independent
   `independent_build_replay_evidence_digests` and
@@ -262,7 +303,7 @@ and network filesystems without those guarantees are unsupported.
 The installed review CLI pins that input and its parent for the complete
 operation; requires input, publication, and output paths to be pairwise
 disjoint; rechecks the input bytes after review; and exclusively publishes one
-mode-`0400` `ReviewedVerifierDeploymentV3` through the mode-gated writer.
+mode-`0400` `ReviewedVerifierDeploymentV4` through the mode-gated writer.
 Its standard output is only a bounded authority-inert digest/status summary.
 It still does not issue a qualification, approval, activation, or authority
 state.
@@ -280,9 +321,9 @@ The exact candidate and publication do not establish these external facts:
 - independent build provenance or reproducible-build evidence for the final
   guest kernel, initramfs, root filesystem, and runner binary;
 - independent boot replay evidence beyond the producer's retained live run;
-- host/toolchain/operator-installation attestation and trustworthy clock or
-  reviewer authentication;
-- nonvolatile evidence-store custody, backup, recovery, and monitoring; or
+- the independently retained bytes named by the five mandatory host,
+  operator-installation, storage/custody, lifecycle/recovery, and monitoring
+  evidence digests, plus trustworthy clock and reviewer authentication;
 - the external reviewer conclusion, qualification issuance, approval,
   activation, and rollback-independent authority state.
 

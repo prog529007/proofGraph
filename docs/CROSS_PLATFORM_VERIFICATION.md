@@ -41,7 +41,7 @@ The concrete implementation is called a Mac-hosted Linux verifier VM.
 | Linux ARM64 V2 candidate | distinct `LocalExecutorV2Arm64` implementation/configuration/backend identities and native AArch64 ELF/seccomp behavior under the same runtime, qualification, evidence, and closure contract | same unactivated status as x86-64; native ARM64 CI is regression and prospective qualification evidence, not approval |
 | Darwin ARM64/x86-64 portable lane | imports, assets, research contracts, and native/non-Rosetta process checks | development capability only |
 | Native Darwin Seatbelt experiment | real filesystem/network/process/signal probes; an isolated absolute launcher; bounded shadow execution; canonical differential records | permanently authority-ineligible in version 2 |
-| Mac-hosted Linux verifier VM | canonical image/request/receipt contracts; digest-bound Virtualization.framework launcher; read-only root plus newly formatted disposable scratch; no network/share devices; bounded one-shot virtio-socket transport; fail-closed authority bridge; deterministic image-build contract; authority-inert qualification harness; manifest-last evidence publication; and manifest/signing-bound deployment-review handoff | no actual guest artifact has yet been built, booted, and qualified on a deployment; external closure/signing/build facts, reviewed deployment, qualification issuance, approval, and activation therefore remain |
+| Mac-hosted Linux verifier VM | canonical image/request/receipt contracts; digest-bound Virtualization.framework launcher with an explicit discarded virtio console; read-only root plus newly formatted disposable scratch; no network/share devices; bounded one-shot virtio-socket transport; explicit private temporary-parent and ACL-free launch-artifact parent-chain custody; same-UID process exclusion plus child no-fork enforcement; deterministic image-build contract; authority-inert qualification harness; manifest-last evidence publication; and V4 deployment review with typed containment/signing plus categorized operational evidence | structurally eligible for the same V2 baseline authority chain as native Linux, but no actual guest artifact/host has yet completed external qualification, approval, activation, and authenticated-state selection |
 
 The Darwin CI matrix proves that the Swift runner and portable contracts build
 and pass on native Apple Silicon and Intel hosts. It is not live VM evidence:
@@ -49,6 +49,16 @@ CI has no reviewed final guest artifacts and exercises the qualification
 producer/reviewer publication path with the live VM execution seam mocked.
 Synthetic adapter transcripts remain useful regressions but cannot establish
 the independently reviewed host/build facts required by Mac deployment review.
+
+The offline authority controller, newest-head-anchored coordinator bootstrap,
+and live archive-before-journal persistence composition are now implemented for
+both V2 deployment kinds. They close the framework integration gap; they do not
+manufacture the external evidence or decisions. Consequently “Mac can be an
+authority host” now means that a genuinely reviewed Mac-hosted Linux VM can
+enter the same qualification/approval/activation/resolution/closure pipeline as
+a genuinely reviewed native Linux deployment. It does not mean this checkout
+contains either such live deployment. The native Seatbelt experiment remains a
+different, permanently authority-ineligible V2 path.
 
 The Linux V2 profiles require Landlock ABI 6 because their exact policy
 installs both ABI 6 IPC scopes, not because ProofGraph recognizes only one
@@ -119,8 +129,10 @@ closure path now bind those runs to an active authority chain.
 
 The remaining baseline deployment work is operational: freeze one candidate
 artifact, run and retain the full qualification corpus on each intended host,
-obtain independent review, issue an external approval, and explicitly activate
-the deployment. Post-execution aggregate-output accounting, same-user mutable
+obtain independent review, use distinct identities to issue the qualification,
+approval, and activation, author the selected authenticated state, and install
+its newest checkpoint through a rollback-independent coordinator channel.
+Post-execution aggregate-output accounting, same-user mutable
 inode races, the absence of a kernel job-scoped task ceiling, and the audit
 burden of a default-allow syscall policy remain documented resource/trusted-host
 semantics. Immutable-host or measured-boot attestation, kernel-atomic aggregate
@@ -262,7 +274,9 @@ critical paths; it contains no claimed final environment. `enroll-candidate`
 creates a fresh nonce-bound challenge, `plan-candidate-launch` binds the exact
 Swift runner, kernel, provisional initramfs, root image, port, kernel command
 line, and resource configuration, and `run-candidate` actually invokes that
-runner in a fresh private workspace. The retained run receipt contains the
+runner in a fresh private workspace. `run-candidate` requires the caller to
+name the explicitly provisioned private temporary parent; it never selects an
+ambient or default temporary directory. The retained run receipt contains the
 exact launch manifest, runner status, and guest response bytes. Those bytes
 remain unauthenticated, authority-inert review input: a structurally valid
 receipt can be fabricated by a caller and must be independently reviewed or

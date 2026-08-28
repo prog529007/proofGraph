@@ -628,7 +628,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--launch-plan", required=True, type=_absolute_path)
     run.add_argument("--request", required=True, type=_absolute_path)
     run.add_argument("--receipt-output", required=True, type=_absolute_path)
-    run.add_argument("--temporary-parent", type=_absolute_path)
+    run.add_argument("--temporary-parent", type=_absolute_path, required=True)
 
     finalize = commands.add_parser("finalize")
     _common(finalize)

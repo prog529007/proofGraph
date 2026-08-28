@@ -39,14 +39,15 @@ from proofgraph.verification_deployment_review_v2 import (
     DeploymentReviewConclusionV2,
     MacBuildProvenanceBasisEvidenceV2,
     MacBuildProvenanceBasisV2,
+    MacHostContainmentEvidenceV2,
     MacHostRuntimeClosureBasisEvidenceV2,
     MacHostRuntimeClosureBasisV2,
     MacRunnerSigningEvidenceV2,
     NativeRuntimeClosureBasisEvidenceV2,
     NativeRuntimeClosureBasisV2,
     NativePreControlRuntimeClosureReviewV2,
-    ReviewedVerifierDeploymentV3,
-    qualify_reviewed_verifier_deployment_v3,
+    ReviewedVerifierDeploymentV4,
+    qualify_reviewed_verifier_deployment_v4,
     review_native_pre_control_runtime_closure_v2,
 )
 from proofgraph.verification_deployment_v2 import (
@@ -1124,7 +1125,7 @@ def make_reviewed_native_deployment_v2(
     label: str = "fixture",
     reviewed_by: str = "independent-deployment-reviewer",
     reviewed_at: str = "2025-12-31T00:00:00Z",
-) -> ReviewedVerifierDeploymentV3:
+) -> ReviewedVerifierDeploymentV4:
     try:
         operational_archive = _FIXTURE_OPERATIONAL_ARCHIVES[
             candidate.candidate_digest
@@ -1204,7 +1205,24 @@ def make_reviewed_native_deployment_v2(
         operational_corpus_digest=report.operational_corpus_digest,
         label=label,
     )
-    return ReviewedVerifierDeploymentV3(
+    native_operational_evidence = {
+        "native_host_environment_evidence_digest": fixture_digest(
+            f"{label}-native-host-environment-evidence"
+        ),
+        "native_operator_installation_execution_evidence_digest": fixture_digest(
+            f"{label}-native-operator-installation-execution-evidence"
+        ),
+        "native_evidence_storage_durability_custody_digest": fixture_digest(
+            f"{label}-native-storage-durability-custody-evidence"
+        ),
+        "native_lifecycle_cleanup_recovery_evidence_digest": fixture_digest(
+            f"{label}-native-lifecycle-cleanup-recovery-evidence"
+        ),
+        "native_operational_monitoring_plan_digest": fixture_digest(
+            f"{label}-native-operational-monitoring-plan"
+        ),
+    }
+    return ReviewedVerifierDeploymentV4(
         candidate=candidate,
         candidate_digest=candidate.candidate_digest,
         candidate_kind="native-linux",
@@ -1241,8 +1259,13 @@ def make_reviewed_native_deployment_v2(
         qualification_evidence_digests=report.evidence_digests,
         verified_capabilities=report.verified_capabilities,
         runtime_closure_digest=closure.runtime_closure_review_digest,
-        retained_external_evidence_digests=(
-            closure.external_closure_evidence_digests
+        retained_external_evidence_digests=tuple(
+            sorted(
+                {
+                    *closure.external_closure_evidence_digests,
+                    *native_operational_evidence.values(),
+                }
+            )
         ),
         reviewer_conclusion=DeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE,
         reviewed_by=reviewed_by,
@@ -1250,16 +1273,17 @@ def make_reviewed_native_deployment_v2(
         reviewer_statement="Independent deployment review completed for this fixture.",
         native_qualification_output_manifest=output_manifest.to_dict(),
         native_runtime_closure_review=closure,
+        **native_operational_evidence,
     ).with_digest()
 
 
 def make_qualification_for_review_v2(
-    review: ReviewedVerifierDeploymentV3,
+    review: ReviewedVerifierDeploymentV4,
     *,
     qualified_by: str = "qualification-service",
     qualified_at: str = "2026-01-01T00:00:00Z",
 ) -> VerifierQualificationV2:
-    return qualify_reviewed_verifier_deployment_v3(
+    return qualify_reviewed_verifier_deployment_v4(
         review,
         qualified_by=qualified_by,
         qualified_at=qualified_at,
@@ -1354,7 +1378,7 @@ def make_reviewed_mac_deployment_v2(
     label: str = "mac-fixture",
     reviewed_by: str = "independent-mac-deployment-reviewer",
     reviewed_at: str = "2025-12-31T00:00:00Z",
-) -> tuple[ReviewedVerifierDeploymentV3, tuple[object, ...]]:
+) -> tuple[ReviewedVerifierDeploymentV4, tuple[object, ...]]:
     """Create an authority-inert Mac review for a runtime-only test image.
 
     The returned chain must be supplied through a temporary patch of
@@ -1457,6 +1481,37 @@ def make_reviewed_mac_deployment_v2(
     )
     build_evidence = (fixture_digest(f"{label}-build-replay"),)
     boot_evidence = (fixture_digest(f"{label}-boot-replay"),)
+    host_containment_evidence = MacHostContainmentEvidenceV2(
+        candidate_digest=candidate.candidate_digest,
+        host_configuration_digest=candidate.host_configuration_digest,
+        service_credential_custody_evidence_digest=fixture_digest(
+            f"{label}-service-credential-custody"
+        ),
+        same_uid_process_isolation_evidence_digest=fixture_digest(
+            f"{label}-same-uid-process-isolation"
+        ),
+        private_apfs_storage_custody_evidence_digest=fixture_digest(
+            f"{label}-private-apfs-storage-custody"
+        ),
+        artifact_parent_chain_custody_evidence_digest=fixture_digest(
+            f"{label}-artifact-parent-chain-custody"
+        ),
+    ).with_digest()
+    operational_evidence = {
+        "host_environment": fixture_digest(f"{label}-host-environment-evidence"),
+        "operator_installation_execution": fixture_digest(
+            f"{label}-operator-installation-execution-evidence"
+        ),
+        "evidence_storage_durability_custody": fixture_digest(
+            f"{label}-evidence-storage-durability-custody"
+        ),
+        "lifecycle_cleanup_recovery": fixture_digest(
+            f"{label}-lifecycle-cleanup-recovery-evidence"
+        ),
+        "operational_monitoring_plan": fixture_digest(
+            f"{label}-operational-monitoring-plan"
+        ),
+    }
     build_basis = (
         MacBuildProvenanceBasisEvidenceV2(
             basis=(
@@ -1515,7 +1570,7 @@ def make_reviewed_mac_deployment_v2(
         "proofgraph.verification_deployment_review_v2._reviewed_mac_build_chain",
         return_value=chain,
     ):
-        review = ReviewedVerifierDeploymentV3(
+        review = ReviewedVerifierDeploymentV4(
             candidate=candidate,
             candidate_digest=candidate.candidate_digest,
             candidate_kind="mac-hosted-linux-vm",
@@ -1556,6 +1611,12 @@ def make_reviewed_mac_deployment_v2(
                 sorted(
                     {
                         *host_evidence,
+                        host_containment_evidence.containment_evidence_digest,
+                        host_containment_evidence.service_credential_custody_evidence_digest,
+                        host_containment_evidence.same_uid_process_isolation_evidence_digest,
+                        host_containment_evidence.private_apfs_storage_custody_evidence_digest,
+                        host_containment_evidence.artifact_parent_chain_custody_evidence_digest,
+                        *operational_evidence.values(),
                         (
                             runner_signing_evidence
                             .code_signature_assessment_evidence_digest
@@ -1583,6 +1644,25 @@ def make_reviewed_mac_deployment_v2(
             mac_build_provenance_basis_evidence=build_basis,
             mac_independent_build_replay_evidence_digests=build_evidence,
             mac_independent_boot_replay_evidence_digests=boot_evidence,
+            mac_host_containment_evidence=host_containment_evidence,
+            mac_host_containment_evidence_digest=(
+                host_containment_evidence.containment_evidence_digest
+            ),
+            mac_host_environment_evidence_digest=(
+                operational_evidence["host_environment"]
+            ),
+            mac_operator_installation_execution_evidence_digest=(
+                operational_evidence["operator_installation_execution"]
+            ),
+            mac_evidence_storage_durability_custody_digest=(
+                operational_evidence["evidence_storage_durability_custody"]
+            ),
+            mac_lifecycle_cleanup_recovery_evidence_digest=(
+                operational_evidence["lifecycle_cleanup_recovery"]
+            ),
+            mac_operational_monitoring_plan_digest=(
+                operational_evidence["operational_monitoring_plan"]
+            ),
             mac_image_manifest_digest=image.manifest_digest,
             mac_final_recipe_digest=reviewed.final_recipe_digest,
             mac_root_assembly_plan_digest=root_plan.plan_digest,

@@ -174,7 +174,7 @@ class MacQualificationImplementationIdentityTests(unittest.TestCase):
 class MacHostedLinuxVMQualificationV2Tests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="pg-vm-qualification-")
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.runner_path = self.root / "runner"
         self.kernel_path = self.root / "kernel"
         self.ramdisk_path = self.root / "ramdisk"

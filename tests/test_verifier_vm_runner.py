@@ -30,11 +30,16 @@ from proofgraph.verifier_vm import (
 )
 from proofgraph.verifier_vm_runner import (
     LinuxVerifierVMHostPaths,
+    MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY,
+    MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE,
+    MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE,
     MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS,
     MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS,
     MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS,
+    MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY,
+    MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY,
     MacOSLinuxVerifierVMHostAdapter,
     VerifierVMArtifactDrift,
     VerifierVMRunnerError,
@@ -213,7 +218,7 @@ def _write(path: Path, payload: bytes, *, executable: bool = False) -> str:
 class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="pg-vm-adapter-test-")
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         interpreter = Path(sys.executable).as_posix()
         if "\n" in interpreter or not interpreter.isascii():
             self.skipTest("test interpreter cannot be represented by a fake shebang")
@@ -284,8 +289,14 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
             return_value=self.host_identity,
         )
         self.observe_host = self.host_observer.start()
+        self.process_custody = mock.patch(
+            "proofgraph.verifier_vm_runner."
+            "_require_no_unrelated_same_uid_processes"
+        )
+        self.require_process_custody = self.process_custody.start()
 
     def tearDown(self) -> None:
+        self.process_custody.stop()
         self.host_observer.stop()
         self.temporary.cleanup()
 
@@ -428,8 +439,59 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
         )
         self.assertEqual(
             configuration["runner_process_containment"],
-            "hard-rlimit-nproc-zero",
+            "hard-rlimit-nproc-zero-and-same-uid-process-exclusion",
         )
+        credential = configuration["host_containment"]["credential_identity"]
+        self.assertEqual(
+            configuration["host_containment"]["profile"],
+            MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE,
+        )
+        self.assertEqual(
+            configuration["host_containment"]["filesystem_identity_source"],
+            MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE,
+        )
+        self.assertEqual(
+            configuration["host_containment"]["temporary_parent_policy"],
+            MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY,
+        )
+        self.assertEqual(
+            configuration["host_containment"]["artifact_custody_policy"],
+            MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY,
+        )
+        self.assertEqual(
+            configuration["host_containment"]["same_uid_process_policy"],
+            MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY,
+        )
+        self.assertEqual(credential["real_uid"], os.getuid())
+        self.assertEqual(credential["effective_uid"], os.geteuid())
+        self.assertEqual(credential["real_gid"], os.getgid())
+        self.assertEqual(credential["effective_gid"], os.getegid())
+        self.assertEqual(
+            configuration["host_containment"][
+                "dedicated_account_credential_custody"
+            ],
+            "external-evidence-required",
+        )
+        self.assertEqual(
+            configuration["host_containment"]["adapter_package_custody"],
+            "external-evidence-required",
+        )
+        self.assertEqual(
+            configuration["temporary_parent"]["filesystem_id"],
+            os.statvfs(self.root).f_fsid,
+        )
+        for artifact in (
+            "adapter_implementation",
+            "runner",
+            "kernel",
+            "initial_ramdisk",
+            "root_filesystem",
+        ):
+            self.assertEqual(
+                configuration[artifact]["filesystem_id"],
+                configuration[artifact]["parent_chain"][-1]["filesystem_id"],
+            )
+            self.assertEqual(configuration[artifact]["parent_chain"][0]["path"], "/")
         self.assertEqual(
             sha256_digest(adapter.configuration_bytes),
             adapter.configuration_digest,
@@ -480,6 +542,58 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
             adapter.run(self.request())
         self.observe_host.return_value = self.host_identity
 
+    def test_revalidates_bound_credential_and_filesystem_identity(self) -> None:
+        adapter = self.adapter()
+        credential = vm_runner._observe_host_credential_identity()
+        with (
+            mock.patch.object(
+                vm_runner,
+                "_observe_host_credential_identity",
+                return_value=replace(
+                    credential,
+                    effective_gid=credential.effective_gid + 1,
+                ),
+            ),
+            self.assertRaisesRegex(
+                VerifierVMArtifactDrift,
+                "credential identity drifted",
+            ),
+        ):
+            adapter.run(self.request())
+
+        descriptor_filesystem_id = vm_runner._descriptor_filesystem_id
+        temporary_parent_identity = adapter._temporary_parent_identity
+
+        def drift_temporary_parent_filesystem_id(
+            descriptor: int,
+            *,
+            label: str,
+        ) -> int:
+            filesystem_id = descriptor_filesystem_id(descriptor, label=label)
+            observed = os.fstat(descriptor)
+            if (
+                observed.st_dev,
+                observed.st_ino,
+            ) == (
+                temporary_parent_identity.device,
+                temporary_parent_identity.inode,
+            ):
+                return filesystem_id + 1
+            return filesystem_id
+
+        with (
+            mock.patch.object(
+                vm_runner,
+                "_descriptor_filesystem_id",
+                side_effect=drift_temporary_parent_filesystem_id,
+            ),
+            self.assertRaisesRegex(
+                VerifierVMArtifactDrift,
+                "temporary parent identity drifted",
+            ),
+        ):
+            adapter.run(self.request())
+
     def test_host_observer_rejects_non_darwin(self) -> None:
         # Temporarily call through the real observer instead of the portable
         # fixture; no Darwin label from image JSON can bypass this check.
@@ -493,26 +607,42 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
     def test_containment_preflight_rejects_darwin_root_and_threaded_launch(
         self,
     ) -> None:
+        root = vm_runner._HostCredentialIdentity(0, 0, 0, 0)
         with (
             mock.patch.object(vm_runner.sys, "platform", "darwin"),
-            mock.patch.object(vm_runner.os, "getuid", return_value=0),
-            mock.patch.object(vm_runner.os, "geteuid", return_value=0),
+            mock.patch.object(
+                vm_runner,
+                "_observe_host_credential_identity",
+                return_value=root,
+            ),
             self.assertRaisesRegex(VerifierVMRunnerError, "non-root"),
         ):
-            vm_runner._require_runner_process_containment_preflight()
+            vm_runner._require_runner_process_containment_preflight(
+                expected_credential=root,
+            )
 
+        mismatched_uid = vm_runner._HostCredentialIdentity(501, 502, 20, 20)
         with (
             mock.patch.object(vm_runner.sys, "platform", "darwin"),
-            mock.patch.object(vm_runner.os, "getuid", return_value=501),
-            mock.patch.object(vm_runner.os, "geteuid", return_value=502),
+            mock.patch.object(
+                vm_runner,
+                "_observe_host_credential_identity",
+                return_value=mismatched_uid,
+            ),
             self.assertRaisesRegex(VerifierVMRunnerError, "matching real and effective"),
         ):
-            vm_runner._require_runner_process_containment_preflight()
+            vm_runner._require_runner_process_containment_preflight(
+                expected_credential=mismatched_uid,
+            )
 
+        credential = vm_runner._HostCredentialIdentity(501, 501, 20, 20)
         with (
             mock.patch.object(vm_runner.sys, "platform", "darwin"),
-            mock.patch.object(vm_runner.os, "getuid", return_value=501),
-            mock.patch.object(vm_runner.os, "geteuid", return_value=501),
+            mock.patch.object(
+                vm_runner,
+                "_observe_host_credential_identity",
+                return_value=credential,
+            ),
             mock.patch.object(
                 vm_runner.sys,
                 "_current_frames",
@@ -520,7 +650,85 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
             ),
             self.assertRaisesRegex(VerifierVMRunnerError, "single-threaded"),
         ):
-            vm_runner._require_runner_process_containment_preflight()
+            vm_runner._require_runner_process_containment_preflight(
+                expected_credential=credential,
+            )
+
+        self.require_process_custody.reset_mock()
+        with (
+            mock.patch.object(vm_runner.sys, "platform", "darwin"),
+            mock.patch.object(
+                vm_runner,
+                "_observe_host_credential_identity",
+                return_value=credential,
+            ),
+        ):
+            vm_runner._require_runner_process_containment_preflight(
+                expected_credential=credential,
+            )
+        self.require_process_custody.assert_called_once_with(credential)
+
+    def test_same_uid_process_observation_rejects_unrelated_processes(self) -> None:
+        credential = vm_runner._HostCredentialIdentity(501, 501, 20, 20)
+
+        def process(pid: int, parent: int, *, uid: int = 501):
+            return vm_runner._DarwinProcessIdentity(
+                pid,
+                parent,
+                uid,
+                uid,
+                20,
+                20,
+            )
+
+        related = (
+            process(1, 0, uid=0),
+            process(10, 1),
+            process(20, 10),
+            vm_runner._DarwinProcessIdentity(21, 20, 501, 0, 20, 20),
+        )
+        vm_runner._require_related_same_uid_process_snapshot(
+            related,
+            observer_pid=21,
+            current_pid=20,
+            credential=credential,
+        )
+
+        with self.assertRaisesRegex(VerifierVMRunnerError, "unrelated same-UID"):
+            vm_runner._require_related_same_uid_process_snapshot(
+                (*related, process(30, 10)),
+                observer_pid=21,
+                current_pid=20,
+                credential=credential,
+            )
+
+    def test_same_uid_process_observation_requires_exact_observer_and_ancestry(
+        self,
+    ) -> None:
+        credential = vm_runner._HostCredentialIdentity(501, 501, 20, 20)
+        process = vm_runner._DarwinProcessIdentity
+        incomplete = (
+            process(20, 10, 501, 501, 20, 20),
+            process(21, 20, 501, 501, 20, 20),
+        )
+        with self.assertRaisesRegex(VerifierVMRunnerError, "ancestry is incomplete"):
+            vm_runner._require_related_same_uid_process_snapshot(
+                incomplete,
+                observer_pid=21,
+                current_pid=20,
+                credential=credential,
+            )
+        with self.assertRaisesRegex(VerifierVMRunnerError, "observer identity"):
+            vm_runner._require_related_same_uid_process_snapshot(
+                (
+                    process(1, 0, 0, 0, 0, 0),
+                    process(20, 1, 501, 501, 20, 20),
+                    process(21, 1, 501, 501, 20, 20),
+                ),
+                observer_pid=21,
+                current_pid=20,
+                credential=credential,
+            )
 
     def test_configuration_digest_covers_operational_inputs_and_fails_on_mutation(self) -> None:
         adapter = self.adapter()
@@ -556,6 +764,7 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
             MacOSLinuxVerifierVMHostAdapter(
                 wrong_image,
                 paths=self.paths,
+                temporary_parent=self.root,
             )
 
         kernel_link = self.root / "kernel-link"
@@ -568,6 +777,121 @@ class MacOSLinuxVerifierVMHostAdapterTests(unittest.TestCase):
         )
         with self.assertRaises(VerifierVMRunnerError):
             self.adapter(paths=linked_paths)
+
+    def test_requires_explicit_private_temporary_parent(self) -> None:
+        with self.assertRaises(TypeError):
+            MacOSLinuxVerifierVMHostAdapter(
+                self.image,
+                paths=self.paths,
+            )
+
+        self.root.chmod(0o750)
+        try:
+            with self.assertRaisesRegex(VerifierVMRunnerError, "mode exactly 0700"):
+                MacOSLinuxVerifierVMHostAdapter(
+                    self.image,
+                    paths=self.paths,
+                    temporary_parent=self.root,
+                )
+        finally:
+            self.root.chmod(0o700)
+
+    def test_rejects_symlinked_or_writable_artifact_parent_chain(self) -> None:
+        artifact_parent = self.root / "artifact-custody"
+        artifact_parent.mkdir(mode=0o700)
+        runner = artifact_parent / "runner"
+        kernel = artifact_parent / "kernel"
+        ramdisk = artifact_parent / "ramdisk"
+        rootfs = artifact_parent / "rootfs"
+        _write(runner, self.runner_path.read_bytes(), executable=True)
+        _write(kernel, self.kernel_path.read_bytes())
+        _write(ramdisk, self.ramdisk_path.read_bytes())
+        _write(rootfs, self.rootfs_path.read_bytes())
+        safe_paths = LinuxVerifierVMHostPaths(
+            runner=runner,
+            kernel=kernel,
+            initial_ramdisk=ramdisk,
+            root_filesystem=rootfs,
+        )
+        MacOSLinuxVerifierVMHostAdapter(
+            self.image,
+            paths=safe_paths,
+            temporary_parent=self.root,
+        )
+
+        alias = self.root / "artifact-custody-alias"
+        alias.symlink_to(artifact_parent, target_is_directory=True)
+        aliased_paths = LinuxVerifierVMHostPaths(
+            runner=alias / "runner",
+            kernel=alias / "kernel",
+            initial_ramdisk=alias / "ramdisk",
+            root_filesystem=alias / "rootfs",
+        )
+        with self.assertRaisesRegex(VerifierVMRunnerError, "contains a symlink"):
+            MacOSLinuxVerifierVMHostAdapter(
+                self.image,
+                paths=aliased_paths,
+                temporary_parent=self.root,
+            )
+
+        artifact_parent.chmod(0o770)
+        try:
+            with self.assertRaisesRegex(
+                VerifierVMRunnerError,
+                "group/world-writable directory",
+            ):
+                MacOSLinuxVerifierVMHostAdapter(
+                    self.image,
+                    paths=safe_paths,
+                    temporary_parent=self.root,
+                )
+        finally:
+            artifact_parent.chmod(0o700)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Darwin ACLs")
+    def test_rejects_extended_acl_on_artifact_parent_chain(self) -> None:
+        artifact_parent = self.root / "artifact-acl-custody"
+        artifact_parent.mkdir(mode=0o700)
+        runner = artifact_parent / "runner"
+        kernel = artifact_parent / "kernel"
+        ramdisk = artifact_parent / "ramdisk"
+        rootfs = artifact_parent / "rootfs"
+        _write(runner, self.runner_path.read_bytes(), executable=True)
+        _write(kernel, self.kernel_path.read_bytes())
+        _write(ramdisk, self.ramdisk_path.read_bytes())
+        _write(rootfs, self.rootfs_path.read_bytes())
+        subprocess.run(
+            [
+                "/bin/chmod",
+                "+a",
+                "everyone allow read,search",
+                artifact_parent.as_posix(),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            with self.assertRaisesRegex(
+                VerifierVMRunnerError,
+                "extended-ACL custody",
+            ):
+                self.adapter(
+                    paths=LinuxVerifierVMHostPaths(
+                        runner=runner,
+                        kernel=kernel,
+                        initial_ramdisk=ramdisk,
+                        root_filesystem=rootfs,
+                    )
+                )
+        finally:
+            subprocess.run(
+                ["/bin/chmod", "-RN", artifact_parent.as_posix()],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
     def test_rejects_hardlinked_runner_and_every_vm_artifact(self) -> None:
         cases = (

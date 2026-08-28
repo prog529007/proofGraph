@@ -110,12 +110,17 @@ from .verifier_vm_protocol import (
     LinuxVerifierVMGuestBootstrap,
 )
 from .verifier_vm_runner import (
+    MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY,
+    MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE,
+    MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE,
     MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS,
     MACOS_LINUX_VERIFIER_VM_RUNNER_PROCESS_CONTAINMENT,
     MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS,
     MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS,
+    MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY,
+    MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY,
     MacOSLinuxVerifierVMHostAdapter,
 )
 
@@ -582,6 +587,7 @@ def _require_host_file_identity(
     value: object,
     *,
     field: str,
+    trusted_uid: int,
     expected_digest: str | None = None,
 ) -> Mapping[str, Any]:
     identity = _require_exact_mapping(
@@ -594,9 +600,13 @@ def _require_host_file_identity(
             "inode",
             "mode",
             "owner",
+            "group",
+            "link_count",
             "size",
             "mtime_ns",
             "ctime_ns",
+            "filesystem_id",
+            "parent_chain",
         },
     )
     path = identity.get("path")
@@ -610,7 +620,18 @@ def _require_host_file_identity(
     ):
         raise _schema_error(field, "contains a noncanonical absolute path")
     _require_digest(identity.get("digest"), field=f"{field}.digest")
-    for name in ("device", "inode", "mode", "owner", "size", "mtime_ns", "ctime_ns"):
+    for name in (
+        "device",
+        "inode",
+        "mode",
+        "owner",
+        "group",
+        "link_count",
+        "size",
+        "mtime_ns",
+        "ctime_ns",
+        "filesystem_id",
+    ):
         observed = identity.get(name)
         if type(observed) is not int or observed < 0:
             raise _schema_error(field, f"contains an invalid {name}")
@@ -618,8 +639,25 @@ def _require_host_file_identity(
         raise _schema_error(field, "contains a zero inode")
     if not stat.S_ISREG(identity["mode"]):
         raise _schema_error(field, "does not describe a regular file")
+    if identity.get("owner") not in {0, trusted_uid}:
+        raise _schema_error(field, "has an owner outside root/current EUID custody")
+    if identity["mode"] & (stat.S_IWGRP | stat.S_IWOTH):
+        raise _schema_error(field, "is group/world writable")
+    if identity.get("link_count") != 1:
+        raise _schema_error(field, "does not have exactly one filesystem link")
     if expected_digest is not None and identity.get("digest") != expected_digest:
         raise _schema_error(field, "digest differs from the exact VM image artifact")
+    parent_chain = _require_host_parent_chain(
+        identity.get("parent_chain"),
+        path=Path(path),
+        field=f"{field}.parent_chain",
+        trusted_uid=trusted_uid,
+    )
+    if parent_chain[-1]["filesystem_id"] != identity["filesystem_id"]:
+        raise _schema_error(
+            field,
+            "filesystem identity differs from the direct parent custody",
+        )
     return identity
 
 
@@ -627,23 +665,32 @@ def _require_host_directory_identity(
     value: object,
     *,
     field: str,
+    allow_root: bool = False,
 ) -> Mapping[str, Any]:
     identity = _require_exact_mapping(
         value,
         field=field,
-        fields={"path", "device", "inode", "mode", "owner"},
+        fields={
+            "path",
+            "device",
+            "inode",
+            "mode",
+            "owner",
+            "group",
+            "filesystem_id",
+        },
     )
     path = identity.get("path")
     if (
         type(path) is not str
         or not path.startswith("/")
-        or path == "/"
+        or (path == "/" and not allow_root)
         or "\x00" in path
         or Path(path).as_posix() != path
         or any(part in {"", ".", ".."} for part in Path(path).parts[1:])
     ):
         raise _schema_error(field, "contains a noncanonical absolute path")
-    for name in ("device", "inode", "mode", "owner"):
+    for name in ("device", "inode", "mode", "owner", "group", "filesystem_id"):
         observed = identity.get(name)
         if type(observed) is not int or observed < 0:
             raise _schema_error(field, f"contains an invalid {name}")
@@ -652,6 +699,189 @@ def _require_host_directory_identity(
     if not stat.S_ISDIR(identity["mode"]):
         raise _schema_error(field, "does not describe a directory")
     return identity
+
+
+def _expected_parent_paths(path: Path) -> tuple[str, ...]:
+    parent = path.parent
+    values: list[str] = []
+    while True:
+        values.append(parent.as_posix())
+        if parent == parent.parent:
+            break
+        parent = parent.parent
+    return tuple(reversed(values))
+
+
+def _require_host_parent_chain(
+    value: object,
+    *,
+    path: Path,
+    field: str,
+    trusted_uid: int,
+) -> tuple[Mapping[str, Any], ...]:
+    if (
+        type(value) not in {list, tuple}
+        or not value
+        or len(value) > 256
+    ):
+        raise _schema_error(field, "must be one bounded exact directory chain")
+    chain = tuple(
+        _require_host_directory_identity(
+            item,
+            field=f"{field}[{index}]",
+            allow_root=index == 0,
+        )
+        for index, item in enumerate(value)
+    )
+    if tuple(item["path"] for item in chain) != _expected_parent_paths(path):
+        raise _schema_error(field, "does not name the exact ordered parent chain")
+    for item in chain:
+        if item["owner"] not in {0, trusted_uid}:
+            raise _schema_error(field, "contains a directory with an untrusted owner")
+        if item["mode"] & (stat.S_IWGRP | stat.S_IWOTH):
+            raise _schema_error(field, "contains a group/world-writable directory")
+    return chain
+
+
+def _require_host_temporary_parent_binding(
+    value: object,
+    *,
+    field: str,
+    trusted_uid: int,
+) -> Mapping[str, Any]:
+    binding = _require_exact_mapping(
+        value,
+        field=field,
+        fields={
+            "path",
+            "device",
+            "inode",
+            "mode",
+            "owner",
+            "group",
+            "filesystem_id",
+            "parent_chain",
+        },
+    )
+    directory = _require_host_directory_identity(
+        {name: binding[name] for name in (
+            "path",
+            "device",
+            "inode",
+            "mode",
+            "owner",
+            "group",
+            "filesystem_id",
+        )},
+        field=field,
+    )
+    if directory["owner"] != trusted_uid:
+        raise _schema_error(field, "must be owned by the bound effective UID")
+    if stat.S_IMODE(directory["mode"]) != 0o700:
+        raise _schema_error(field, "must have mode exactly 0700")
+    _require_host_parent_chain(
+        binding["parent_chain"],
+        path=Path(directory["path"]),
+        field=f"{field}.parent_chain",
+        trusted_uid=trusted_uid,
+    )
+    return binding
+
+
+def _require_host_credential_identity(
+    value: object,
+    *,
+    field: str,
+) -> Mapping[str, Any]:
+    identity = _require_exact_mapping(
+        value,
+        field=field,
+        fields={"real_uid", "effective_uid", "real_gid", "effective_gid"},
+    )
+    for name in ("real_uid", "effective_uid", "real_gid", "effective_gid"):
+        observed = identity.get(name)
+        if type(observed) is not int or not 0 <= observed <= 0xFFFFFFFE:
+            raise _schema_error(field, f"contains an invalid {name}")
+    if (
+        identity["real_uid"] == 0
+        or identity["effective_uid"] == 0
+        or identity["real_uid"] != identity["effective_uid"]
+    ):
+        raise _schema_error(field, "does not bind one matching non-root UID")
+    if identity["real_gid"] != identity["effective_gid"]:
+        raise _schema_error(field, "does not bind one matching GID")
+    return identity
+
+
+def _require_mac_host_artifact_bindings(
+    *,
+    host: Mapping[str, Any],
+    image: LinuxVerifierVMImageManifest,
+    field: str,
+) -> Mapping[str, Any]:
+    """Validate the containment-hardened Mac candidate host bindings."""
+
+    containment = _require_exact_mapping(
+        host.get("host_containment"),
+        field=f"{field}.host_containment",
+        fields={
+            "profile",
+            "credential_identity",
+            "filesystem_identity_source",
+            "temporary_parent_policy",
+            "artifact_custody_policy",
+            "same_uid_process_policy",
+            "dedicated_account_credential_custody",
+            "adapter_package_custody",
+        },
+    )
+    containment_expected = {
+        "profile": MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE,
+        "filesystem_identity_source": (
+            MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE
+        ),
+        "temporary_parent_policy": (
+            MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY
+        ),
+        "artifact_custody_policy": MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY,
+        "same_uid_process_policy": MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY,
+        "dedicated_account_credential_custody": "external-evidence-required",
+        "adapter_package_custody": "external-evidence-required",
+    }
+    for containment_field, wanted in containment_expected.items():
+        if containment.get(containment_field) != wanted:
+            raise _schema_error(
+                f"{field}.host_containment.{containment_field}",
+                "differs from the exact baseline host-containment policy",
+            )
+    credential = _require_host_credential_identity(
+        containment.get("credential_identity"),
+        field=f"{field}.host_containment.credential_identity",
+    )
+    trusted_uid = credential["effective_uid"]
+    adapter_identity = _require_host_file_identity(
+        host.get("adapter_implementation"),
+        field=f"{field}.adapter_implementation",
+        trusted_uid=trusted_uid,
+    )
+    for role, expected_digest in (
+        ("runner", image.vm_runner_executable_digest),
+        ("kernel", image.kernel_image_digest),
+        ("initial_ramdisk", image.initial_ramdisk_digest),
+        ("root_filesystem", image.root_filesystem_digest),
+    ):
+        _require_host_file_identity(
+            host.get(role),
+            field=f"{field}.{role}",
+            trusted_uid=trusted_uid,
+            expected_digest=expected_digest,
+        )
+    _require_host_temporary_parent_binding(
+        host.get("temporary_parent"),
+        field=f"{field}.temporary_parent",
+        trusted_uid=trusted_uid,
+    )
+    return adapter_identity
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1196,6 +1426,7 @@ class MacHostedLinuxVMVerifierCandidateV2(StrictModel):
                 "environment_manifest_digest",
                 "toolchain_manifest_digest",
                 "darwin_host_identity",
+                "host_containment",
                 "adapter_implementation",
                 "runner",
                 "kernel",
@@ -1280,33 +1511,10 @@ class MacHostedLinuxVMVerifierCandidateV2(StrictModel):
                 f"{name}.host_configuration.darwin_host_identity",
                 "does not identify the exact supported Darwin host",
             )
-        adapter_identity = _require_host_file_identity(
-            host.get("adapter_implementation"),
-            field=f"{name}.host_configuration.adapter_implementation",
-        )
-        _require_host_file_identity(
-            host.get("runner"),
-            field=f"{name}.host_configuration.runner",
-            expected_digest=self.image_manifest.vm_runner_executable_digest,
-        )
-        _require_host_file_identity(
-            host.get("kernel"),
-            field=f"{name}.host_configuration.kernel",
-            expected_digest=self.image_manifest.kernel_image_digest,
-        )
-        _require_host_file_identity(
-            host.get("initial_ramdisk"),
-            field=f"{name}.host_configuration.initial_ramdisk",
-            expected_digest=self.image_manifest.initial_ramdisk_digest,
-        )
-        _require_host_file_identity(
-            host.get("root_filesystem"),
-            field=f"{name}.host_configuration.root_filesystem",
-            expected_digest=self.image_manifest.root_filesystem_digest,
-        )
-        _require_host_directory_identity(
-            host.get("temporary_parent"),
-            field=f"{name}.host_configuration.temporary_parent",
+        adapter_identity = _require_mac_host_artifact_bindings(
+            host=host,
+            image=self.image_manifest,
+            field=f"{name}.host_configuration",
         )
         _require_alias(
             self.qualification_probe_alias,

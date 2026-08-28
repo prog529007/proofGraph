@@ -165,8 +165,9 @@ Linux containers as static native ELF64 for aarch64 and x86_64 with no
 Those checks are not a Zig build, PID-1 execution test, VM boot, mount-policy
 observation, capability observation, image qualification, approval, or
 activation. A production guest kernel must still provide built-in virtio
-block, devtmpfs, SquashFS, ext4, proc/sysfs, virtio-socket, Linux capabilities,
-`close_range`, and power-off support. The exhaustive zero-byte scan is
+block, virtio-console/HVC for the fixed `console=hvc0` contract, devtmpfs,
+SquashFS, ext4, proc/sysfs, virtio-socket, Linux capabilities, `close_range`,
+and power-off support. The exhaustive zero-byte scan is
 deliberately fail-closed and its boot cost grows linearly with scratch size;
 optimizing it requires equally strong host/guest freshness evidence instead
 of sampling the disk.

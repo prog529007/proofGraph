@@ -170,7 +170,7 @@ implementation closure is untouched.
 | `verification_runtime_v2.py` | coordinator-owned staging and sealed raw execution evidence | Prevent request-controlled paths and caller-authored results from crossing the authority boundary. |
 | `verification_execution_archive_v2.py` | deterministic live-only export, authority-inert parse, external-journal-gated historical review, and distinct durable V2/V3 snapshots | Preserve execution resolution across coordinator restart without promoting structural records or weakening live factories. |
 | `verification_native_linux_operator_v2.py` | manifest-last six-member native Linux qualification publication and strict replay | Produce durable, content-addressed, authority-inert native qualification evidence without making a review or authority decision. |
-| `verification_native_linux_deployment_review_v2.py` | exact publication acquisition and explicit `ReviewedVerifierDeploymentV3` handoff | Preserve the complete producer/custody manifest under an external deployment-review digest without issuing qualification, approval, activation, authority state, or journal effects. |
+| `verification_native_linux_deployment_review_v2.py` | exact publication acquisition and explicit `ReviewedVerifierDeploymentV4` handoff | Preserve the complete producer/custody manifest under an external deployment-review digest without issuing qualification, approval, activation, authority state, or journal effects. |
 
 Every V2 execution record should bind, at minimum, the subject and stage,
 canonical input digests, command and executable bytes, toolchain and

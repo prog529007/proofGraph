@@ -39,7 +39,7 @@ from .verification_authority import (
     VerifierQualificationV2,
     VerifierRevocationV2,
 )
-from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV3
+from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 from .verification_authority_state_v2 import (
     TrustedVerifierAuthorityStateStoreV2,
     require_trusted_verifier_authority_state_store_v2,
@@ -670,7 +670,7 @@ def read_verifier_authority_record_v2(
 def assemble_verifier_authority_resolver_v2(
     *,
     records: Iterable[VerifierAuthorityRecordV2],
-    deployment_reviews: Iterable[ReviewedVerifierDeploymentV3],
+    deployment_reviews: Iterable[ReviewedVerifierDeploymentV4],
     authority_state_store: TrustedVerifierAuthorityStateStoreV2,
 ) -> VerifierAuthorityResolverV2:
     """Assemble a resolver without deriving trust from ingested records.
@@ -703,18 +703,18 @@ def assemble_verifier_authority_resolver_v2(
         ) from exc
 
     for review in exact_reviews:
-        if type(review) is not ReviewedVerifierDeploymentV3:
+        if type(review) is not ReviewedVerifierDeploymentV4:
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews must contain exact reviewed deployments"
             )
         try:
             review.require_valid_digest()
-            rebuilt = ReviewedVerifierDeploymentV3.from_dict(review.to_dict())
+            rebuilt = ReviewedVerifierDeploymentV4.from_dict(review.to_dict())
         except Exception as exc:
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews contains a malformed reviewed deployment"
             ) from exc
-        if type(rebuilt) is not ReviewedVerifierDeploymentV3 or rebuilt != review:
+        if type(rebuilt) is not ReviewedVerifierDeploymentV4 or rebuilt != review:
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews contains a noncanonical reviewed deployment"
             )

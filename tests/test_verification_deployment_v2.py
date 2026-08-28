@@ -93,11 +93,16 @@ from proofgraph.verifier_vm_protocol import (
     guest_agent_implementation_digest,
 )
 from proofgraph.verifier_vm_runner import (
+    MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY,
+    MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE,
+    MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE,
     MACOS_LINUX_VERIFIER_VM_HOST_CONFIGURATION_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS,
     MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
     MACOS_LINUX_VERIFIER_VM_RUNNER_RESPONSE_GRACE_SECONDS,
     MACOS_LINUX_VERIFIER_VM_RUNNER_STARTUP_TIMEOUT_SECONDS,
+    MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY,
+    MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY,
     MacOSLinuxVerifierVMHostAdapter,
 )
 
@@ -1088,6 +1093,41 @@ class MacHostedLinuxVMCandidateTests(unittest.TestCase):
         self.adapter.guest_port = self.image.guest_port
         self.adapter.kernel_command_line = self.image.kernel_command_line
         self.adapter.adapter_implementation_digest = digest("host-adapter")
+        host_uid = 1000
+        host_gid = 20
+        host_filesystem_id = 9
+
+        def host_directory_identity(
+            path: str,
+            inode: int,
+            *,
+            owner: int = 0,
+            group: int = 0,
+            mode: int = 0o040755,
+        ):
+            return {
+                "path": path,
+                "device": 9,
+                "inode": inode,
+                "mode": mode,
+                "owner": owner,
+                "group": group,
+                "filesystem_id": host_filesystem_id,
+            }
+
+        def host_parent_chain(path: str):
+            parent = Path(path).parent
+            parents: list[Path] = []
+            while True:
+                parents.append(parent)
+                if parent == parent.parent:
+                    break
+                parent = parent.parent
+            return [
+                host_directory_identity(item.as_posix(), 100 + index)
+                for index, item in enumerate(reversed(parents))
+            ]
+
         def host_file_identity(path: str, payload_digest: str, inode: int, mode: int):
             return {
                 "path": path,
@@ -1095,10 +1135,14 @@ class MacHostedLinuxVMCandidateTests(unittest.TestCase):
                 "device": 9,
                 "inode": inode,
                 "mode": mode,
-                "owner": 1000,
+                "owner": host_uid,
+                "group": host_gid,
+                "link_count": 1,
                 "size": 64,
                 "mtime_ns": 10,
                 "ctime_ns": 11,
+                "filesystem_id": host_filesystem_id,
+                "parent_chain": host_parent_chain(path),
             }
 
         host_configuration = {
@@ -1117,6 +1161,31 @@ class MacHostedLinuxVMCandidateTests(unittest.TestCase):
                 "kernel_release": "25.0.0",
                 "product_version": "26.0",
                 "build_version": "25A000",
+            },
+            "host_containment": {
+                "profile": MACOS_LINUX_VERIFIER_VM_HOST_CONTAINMENT_PROFILE,
+                "credential_identity": {
+                    "real_uid": host_uid,
+                    "effective_uid": host_uid,
+                    "real_gid": host_gid,
+                    "effective_gid": host_gid,
+                },
+                "filesystem_identity_source": (
+                    MACOS_LINUX_VERIFIER_VM_FILESYSTEM_IDENTITY_SOURCE
+                ),
+                "temporary_parent_policy": (
+                    MACOS_LINUX_VERIFIER_VM_TEMPORARY_PARENT_POLICY
+                ),
+                "artifact_custody_policy": (
+                    MACOS_LINUX_VERIFIER_VM_ARTIFACT_CUSTODY_POLICY
+                ),
+                "same_uid_process_policy": (
+                    MACOS_LINUX_VERIFIER_VM_SAME_UID_PROCESS_POLICY
+                ),
+                "dedicated_account_credential_custody": (
+                    "external-evidence-required"
+                ),
+                "adapter_package_custody": "external-evidence-required",
             },
             "adapter_implementation": host_file_identity(
                 "/qualified/proofgraph/verifier_vm_runner.py",
@@ -1149,11 +1218,16 @@ class MacHostedLinuxVMCandidateTests(unittest.TestCase):
                 0o100400,
             ),
             "temporary_parent": {
-                "path": "/private/tmp",
+                "path": "/private/proofgraph-tmp",
                 "device": 9,
                 "inode": 15,
-                "mode": 0o41777,
-                "owner": 0,
+                "mode": 0o040700,
+                "owner": host_uid,
+                "group": host_gid,
+                "filesystem_id": host_filesystem_id,
+                "parent_chain": host_parent_chain(
+                    "/private/proofgraph-tmp"
+                ),
             },
             "guest_port": self.image.guest_port,
             "kernel_command_line": self.image.kernel_command_line,
@@ -1168,7 +1242,9 @@ class MacHostedLinuxVMCandidateTests(unittest.TestCase):
             "runner_cleanup_grace_seconds": (
                 MACOS_LINUX_VERIFIER_VM_RUNNER_CLEANUP_GRACE_SECONDS
             ),
-            "runner_process_containment": "hard-rlimit-nproc-zero",
+            "runner_process_containment": (
+                "hard-rlimit-nproc-zero-and-same-uid-process-exclusion"
+            ),
             "runner_profile": MACOS_LINUX_VERIFIER_VM_RUNNER_PROFILE,
         }
         self.adapter.configuration_bytes = canonical_json_bytes(host_configuration)
@@ -1289,6 +1365,63 @@ class MacHostedLinuxVMCandidateTests(unittest.TestCase):
                 profile=changed_profile,
                 core_component_digests=changed_core,
             )
+
+    def test_mac_candidate_rejects_weakened_host_containment_facts(self) -> None:
+        candidate = self.compose()
+
+        def changed_configuration():
+            return json.loads(
+                canonical_json_bytes(dict(candidate.host_configuration)).decode(
+                    "utf-8"
+                )
+            )
+
+        mutations = {
+            "old-host-profile": lambda host: host.__setitem__(
+                "profile",
+                "proofgraph.macos-linux-verifier-vm-host-configuration/1",
+            ),
+            "root-credential": lambda host: host["host_containment"][
+                "credential_identity"
+            ].__setitem__("effective_uid", 0),
+            "weakened-process-policy": lambda host: host[
+                "host_containment"
+            ].__setitem__("same_uid_process_policy", "none"),
+            "weakened-artifact-custody-policy": lambda host: host[
+                "host_containment"
+            ].__setitem__(
+                "artifact_custody_policy",
+                "symlink-free-root-or-current-euid-owned-no-group-world-write",
+            ),
+            "missing-adapter-package-custody": lambda host: host[
+                "host_containment"
+            ].pop("adapter_package_custody"),
+            "shared-temporary-parent": lambda host: host[
+                "temporary_parent"
+            ].__setitem__("mode", 0o041777),
+            "untrusted-parent-owner": lambda host: host["runner"][
+                "parent_chain"
+            ][-1].__setitem__("owner", 2000),
+            "writable-parent": lambda host: host["kernel"]["parent_chain"][
+                -1
+            ].__setitem__("mode", 0o040775),
+            "filesystem-substitution": lambda host: host[
+                "root_filesystem"
+            ].__setitem__("filesystem_id", 10),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(case=label):
+                changed = changed_configuration()
+                mutate(changed)
+                with self.assertRaises(SchemaValidationError):
+                    replace(
+                        candidate,
+                        candidate_digest="",
+                        host_configuration=changed,
+                        host_configuration_digest=sha256_digest(
+                            canonical_json_bytes(changed)
+                        ),
+                    )
 
     def test_mac_qualification_rejects_host_configuration_drift_before_run(self) -> None:
         candidate = self.compose()

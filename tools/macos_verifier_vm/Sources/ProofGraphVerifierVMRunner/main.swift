@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import ProofGraphVerifierVMConfiguration
 import ProofGraphVerifierVMFileIntegrity
 import ProofGraphVerifierVMLifecycle
 // Virtualization.framework is queue-confined rather than Swift-Sendable. The
@@ -541,6 +542,7 @@ private func buildConfiguration(
 
     configuration.networkDevices = []
     configuration.directorySharingDevices = []
+    try configureDiscardingVirtioConsole(on: configuration)
     configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
     configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
     try configuration.validate()

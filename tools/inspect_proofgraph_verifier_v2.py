@@ -22,7 +22,7 @@ from proofgraph.verification_authority_ingestion_v2 import (
     read_verifier_authority_record_v2,
 )
 from proofgraph.verification_deployment_review_v2 import (
-    read_reviewed_verifier_deployment_v3,
+    read_reviewed_verifier_deployment_v4,
 )
 from proofgraph.verification_deployment_v2 import (
     MacHostedLinuxVMVerifierCandidateV2,
@@ -349,7 +349,7 @@ def _review_set_summary(
 
 
 def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
-    review = read_reviewed_verifier_deployment_v3(path)
+    review = read_reviewed_verifier_deployment_v4(path)
     native_output_manifest_digest = (
         None
         if review.native_qualification_output_manifest is None
@@ -360,9 +360,11 @@ def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
         if review.mac_qualification_output_manifest is None
         else review.mac_qualification_output_manifest["output_manifest_digest"]
     )
+    containment = review.mac_host_containment_evidence
     return {
         "schema_version": 1,
-        "artifact": "proofgraph.reviewed-verifier-deployment-inspection/3",
+        "artifact": "proofgraph.reviewed-verifier-deployment-inspection/4",
+        "source_record_type": review.record_type,
         "authority_effect": review.authority_effect,
         "deployment_review_digest": review.deployment_review_digest,
         "candidate_digest": review.candidate_digest,
@@ -409,6 +411,26 @@ def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
         "reviewed_at": review.reviewed_at,
         "reviewer_statement": review.reviewer_statement,
         "host_attestation_digest": review.host_attestation_digest,
+        "native_runtime_closure_review_digest": (
+            None
+            if review.native_runtime_closure_review is None
+            else review.native_runtime_closure_review.runtime_closure_review_digest
+        ),
+        "native_host_environment_evidence_digest": (
+            review.native_host_environment_evidence_digest
+        ),
+        "native_operator_installation_execution_evidence_digest": (
+            review.native_operator_installation_execution_evidence_digest
+        ),
+        "native_evidence_storage_durability_custody_digest": (
+            review.native_evidence_storage_durability_custody_digest
+        ),
+        "native_lifecycle_cleanup_recovery_evidence_digest": (
+            review.native_lifecycle_cleanup_recovery_evidence_digest
+        ),
+        "native_operational_monitoring_plan_digest": (
+            review.native_operational_monitoring_plan_digest
+        ),
         "native_qualification_output_manifest_digest": (
             native_output_manifest_digest
         ),
@@ -417,6 +439,43 @@ def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
             None
             if review.mac_build_review_bundle is None
             else review.mac_build_review_bundle.bundle_digest
+        ),
+        "mac_host_containment_evidence": (
+            None
+            if containment is None
+            else {
+                "record_type": containment.record_type,
+                "containment_evidence_digest": (
+                    containment.containment_evidence_digest
+                ),
+                "service_credential_custody_evidence_digest": (
+                    containment.service_credential_custody_evidence_digest
+                ),
+                "same_uid_process_isolation_evidence_digest": (
+                    containment.same_uid_process_isolation_evidence_digest
+                ),
+                "private_apfs_storage_custody_evidence_digest": (
+                    containment.private_apfs_storage_custody_evidence_digest
+                ),
+                "artifact_parent_chain_custody_evidence_digest": (
+                    containment.artifact_parent_chain_custody_evidence_digest
+                ),
+            }
+        ),
+        "mac_host_environment_evidence_digest": (
+            review.mac_host_environment_evidence_digest
+        ),
+        "mac_operator_installation_execution_evidence_digest": (
+            review.mac_operator_installation_execution_evidence_digest
+        ),
+        "mac_evidence_storage_durability_custody_digest": (
+            review.mac_evidence_storage_durability_custody_digest
+        ),
+        "mac_lifecycle_cleanup_recovery_evidence_digest": (
+            review.mac_lifecycle_cleanup_recovery_evidence_digest
+        ),
+        "mac_operational_monitoring_plan_digest": (
+            review.mac_operational_monitoring_plan_digest
         ),
         "mac_host_runtime_closure_evidence_digests": list(
             review.mac_host_runtime_closure_evidence_digests

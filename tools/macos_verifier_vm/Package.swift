@@ -11,11 +11,13 @@ let package = Package(
         )
     ],
     targets: [
+        .target(name: "ProofGraphVerifierVMConfiguration"),
         .target(name: "ProofGraphVerifierVMLifecycle"),
         .target(name: "ProofGraphVerifierVMFileIntegrity"),
         .executableTarget(
             name: "ProofGraphVerifierVMRunner",
             dependencies: [
+                "ProofGraphVerifierVMConfiguration",
                 "ProofGraphVerifierVMFileIntegrity",
                 "ProofGraphVerifierVMLifecycle",
             ]
@@ -23,6 +25,7 @@ let package = Package(
         .testTarget(
             name: "ProofGraphVerifierVMRunnerTests",
             dependencies: [
+                "ProofGraphVerifierVMConfiguration",
                 "ProofGraphVerifierVMFileIntegrity",
                 "ProofGraphVerifierVMLifecycle",
             ]

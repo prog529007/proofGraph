@@ -19,9 +19,10 @@ its compile/root-assembly records are plans.  Baseline review therefore also
 requires exact external VM-runner signing and entitlement evidence, either
 independent build replay or reviewed signed-vendor provenance plus direct
 binary/recipe review, the qualification archive's live boot and lifecycle
-evidence, and an explicit reviewer conclusion.  A separate independent boot
-replay and independent build replay are mandatory only for the high-assurance
-tier.
+evidence, typed host-containment evidence, five distinct categorized
+host/operator/storage/lifecycle/monitoring evidence artifacts, and an explicit
+reviewer conclusion.  A separate independent boot replay, independent build
+replay, and host attestation are mandatory only for the high-assurance tier.
 """
 
 from __future__ import annotations
@@ -102,8 +103,11 @@ from .verifier_vm_image_build_v2 import (
 NATIVE_PRE_CONTROL_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE: Final = (
     "proofgraph.native-pre-control-runtime-closure-review/2"
 )
-REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE: Final = (
-    "proofgraph.reviewed-verifier-deployment/3"
+REVIEWED_VERIFIER_DEPLOYMENT_V4_RECORD_TYPE: Final = (
+    "proofgraph.reviewed-verifier-deployment/4"
+)
+MAC_HOST_CONTAINMENT_EVIDENCE_V2_RECORD_TYPE: Final = (
+    "proofgraph.macos-host-containment-evidence/2"
 )
 NATIVE_LINUX_LAUNCH_CONTRACT_V2_PROFILE: Final = (
     "proofgraph.native-linux-launch-contract/2"
@@ -111,14 +115,18 @@ NATIVE_LINUX_LAUNCH_CONTRACT_V2_PROFILE: Final = (
 MAC_VM_RUNTIME_CLOSURE_REVIEW_V3_PROFILE: Final = (
     "proofgraph.mac-hosted-linux-vm-runtime-closure-review/3"
 )
+_PRODUCTION_MAC_HOST_CONFIGURATION_PROFILE: Final = (
+    "proofgraph.macos-linux-verifier-vm-host-configuration/2"
+)
 DEPLOYMENT_REVIEW_V2_AUTHORITY_EFFECT: Final = "none"
 
 _TIMESTAMP_RE = re.compile(
     r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?Z\Z"
 )
+_CANONICAL_DIGEST_RE = re.compile(r"\Asha256:[0-9a-f]{64}\Z")
 _MAX_REVIEW_TEXT_BYTES: Final = 4096
-MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES: Final = (
+MAX_REVIEWED_VERIFIER_DEPLOYMENT_V4_BYTES: Final = (
     MAX_VERIFIER_CANDIDATE_V2_BYTES + MAX_BUILD_REVIEW_BUNDLE_BYTES + 16 * 1024 * 1024
 )
 _MAX_REVIEW_JSON_DEPTH: Final = 64
@@ -169,6 +177,23 @@ class VerifierCandidateKindV2(str, Enum):
 
 def _schema_error(field: str, message: str) -> SchemaValidationError:
     return SchemaValidationError(f"{field} {message}")
+
+
+def _canonical_digest_leaves(*values: object) -> set[str]:
+    """Collect every canonical digest string from bounded canonical records."""
+
+    pending = list(values)
+    digests: set[str] = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            if _CANONICAL_DIGEST_RE.fullmatch(value) is not None:
+                digests.add(value)
+        elif isinstance(value, Mapping):
+            pending.extend(value.values())
+        elif type(value) in (list, tuple):
+            pending.extend(value)
+    return digests
 
 
 def _require_digest(value: object, *, field: str, draft: bool = False) -> None:
@@ -500,6 +525,69 @@ class MacRunnerSigningEvidenceV2(StrictModel):
                 "must bind distinct runner, signature-assessment, and "
                 "entitlement-manifest artifacts",
             )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MacHostContainmentEvidenceV2(StrictModel):
+    """External custody evidence for one exact Mac host configuration.
+
+    The live adapter enforces locally observable credential, private-storage,
+    parent-chain, and same-UID process facts.  This record retains the
+    independent operational evidence for the parts that cannot be inferred
+    from one process observation, notably service-credential custody and APFS
+    volume administration.  It is evidence only and creates no authority.
+    """
+
+    IDENTITY_FIELD: ClassVar[str] = "containment_evidence_digest"
+
+    schema_version: int = SCHEMA_VERSION
+    containment_evidence_digest: str = ""
+    record_type: str = MAC_HOST_CONTAINMENT_EVIDENCE_V2_RECORD_TYPE
+    candidate_digest: str
+    host_configuration_digest: str
+    service_credential_custody_evidence_digest: str
+    same_uid_process_isolation_evidence_digest: str
+    private_apfs_storage_custody_evidence_digest: str
+    artifact_parent_chain_custody_evidence_digest: str
+    dedicated_nonroot_service_credential_required: bool = True
+    current_uid_process_exclusivity_required: bool = True
+    private_apfs_temporary_parent_required: bool = True
+    symlink_free_artifact_parent_chain_required: bool = True
+    authority_effect: str = "none"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        name = type(self).__name__
+        if self.record_type != MAC_HOST_CONTAINMENT_EVIDENCE_V2_RECORD_TYPE:
+            raise _schema_error(f"{name}.record_type", "is not the exact V2 type")
+        fields = (
+            "containment_evidence_digest",
+            "candidate_digest",
+            "host_configuration_digest",
+            "service_credential_custody_evidence_digest",
+            "same_uid_process_isolation_evidence_digest",
+            "private_apfs_storage_custody_evidence_digest",
+            "artifact_parent_chain_custody_evidence_digest",
+        )
+        for field in fields:
+            _require_digest(
+                getattr(self, field),
+                field=f"{name}.{field}",
+                draft=field == "containment_evidence_digest",
+            )
+        evidence = tuple(getattr(self, field) for field in fields[3:])
+        if len(set(evidence)) != len(evidence):
+            raise _schema_error(
+                name, "must retain distinct credential, process, storage, and path evidence"
+            )
+        if (
+            self.dedicated_nonroot_service_credential_required is not True
+            or self.current_uid_process_exclusivity_required is not True
+            or self.private_apfs_temporary_parent_required is not True
+            or self.symlink_free_artifact_parent_chain_required is not True
+            or self.authority_effect != "none"
+        ):
+            raise _schema_error(name, "must retain the complete authority-inert baseline")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1148,14 +1236,14 @@ def mac_vm_runtime_closure_digest_v3(
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReviewedVerifierDeploymentV3(StrictModel):
+class ReviewedVerifierDeploymentV4(StrictModel):
     """Exact candidate + archive + external closure review; no authority grant."""
 
     IDENTITY_FIELD: ClassVar[str] = "deployment_review_digest"
 
     schema_version: int = SCHEMA_VERSION
     deployment_review_digest: str = ""
-    record_type: str = REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE
+    record_type: str = REVIEWED_VERIFIER_DEPLOYMENT_V4_RECORD_TYPE
     candidate: VerifierCandidateV2
     candidate_digest: str
     candidate_kind: VerifierCandidateKindV2
@@ -1190,6 +1278,11 @@ class ReviewedVerifierDeploymentV3(StrictModel):
     native_qualification_output_manifest: Mapping[str, Any] | None = None
     mac_qualification_output_manifest: Mapping[str, Any] | None = None
     native_runtime_closure_review: NativePreControlRuntimeClosureReviewV2 | None = None
+    native_host_environment_evidence_digest: str | None = None
+    native_operator_installation_execution_evidence_digest: str | None = None
+    native_evidence_storage_durability_custody_digest: str | None = None
+    native_lifecycle_cleanup_recovery_evidence_digest: str | None = None
+    native_operational_monitoring_plan_digest: str | None = None
     mac_build_review_bundle: LinuxVerifierVMBuildReviewBundleV2 | None = None
     mac_host_runtime_closure_basis_evidence: tuple[
         MacHostRuntimeClosureBasisEvidenceV2, ...
@@ -1201,6 +1294,13 @@ class ReviewedVerifierDeploymentV3(StrictModel):
     ] = ()
     mac_independent_build_replay_evidence_digests: tuple[str, ...] = ()
     mac_independent_boot_replay_evidence_digests: tuple[str, ...] = ()
+    mac_host_containment_evidence: MacHostContainmentEvidenceV2 | None = None
+    mac_host_containment_evidence_digest: str | None = None
+    mac_host_environment_evidence_digest: str | None = None
+    mac_operator_installation_execution_evidence_digest: str | None = None
+    mac_evidence_storage_durability_custody_digest: str | None = None
+    mac_lifecycle_cleanup_recovery_evidence_digest: str | None = None
+    mac_operational_monitoring_plan_digest: str | None = None
     mac_image_manifest_digest: str | None = None
     mac_final_recipe_digest: str | None = None
     mac_root_assembly_plan_digest: str | None = None
@@ -1220,8 +1320,8 @@ class ReviewedVerifierDeploymentV3(StrictModel):
     def __post_init__(self) -> None:
         super().__post_init__()
         name = type(self).__name__
-        if self.record_type != REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE:
-            raise _schema_error(f"{name}.record_type", "is not the exact V3 type")
+        if self.record_type != REVIEWED_VERIFIER_DEPLOYMENT_V4_RECORD_TYPE:
+            raise _schema_error(f"{name}.record_type", "is not the exact V4 type")
         for field in (
             "deployment_review_digest",
             "candidate_digest",
@@ -1423,12 +1523,59 @@ class ReviewedVerifierDeploymentV3(StrictModel):
                 f"{name}.runtime_closure_digest",
                 "differs from the native closure review",
             )
-        if self.retained_external_evidence_digests != (
-            closure.external_closure_evidence_digests
+        operational_fields = (
+            "native_host_environment_evidence_digest",
+            "native_operator_installation_execution_evidence_digest",
+            "native_evidence_storage_durability_custody_digest",
+            "native_lifecycle_cleanup_recovery_evidence_digest",
+            "native_operational_monitoring_plan_digest",
+        )
+        operational_evidence = tuple(
+            getattr(self, field) for field in operational_fields
+        )
+        if any(value is None for value in operational_evidence):
+            raise _schema_error(
+                name,
+                "native review requires categorized host, operator, storage, "
+                "lifecycle/recovery, and monitoring evidence",
+            )
+        for field, value in zip(
+            operational_fields, operational_evidence, strict=True
+        ):
+            _require_digest(value, field=f"{name}.{field}")
+        operational_set = set(operational_evidence)
+        closure_set = set(closure.external_closure_evidence_digests)
+        closure_basis_set = {
+            item.closure_manifest_digest
+            for item in closure.closure_basis_evidence
+        }
+        attestation_set = (
+            {self.host_attestation_digest}
+            if self.host_attestation_digest is not None
+            else set()
+        )
+        if (
+            len(operational_set) != len(operational_evidence)
+            or operational_set.intersection(closure_set)
+            or operational_set.intersection(closure_basis_set)
+            or operational_set.intersection(attestation_set)
+            or closure_set.intersection(closure_basis_set)
+            or closure_set.intersection(attestation_set)
+            or closure_basis_set.intersection(attestation_set)
         ):
             raise _schema_error(
+                name,
+                "native closure, operational, and optional host-attestation "
+                "evidence must use distinct artifacts",
+            )
+        combined_native_evidence = tuple(
+            sorted({*closure_set, *operational_set, *attestation_set})
+        )
+        if self.retained_external_evidence_digests != combined_native_evidence:
+            raise _schema_error(
                 f"{name}.retained_external_evidence_digests",
-                "differs from the retained native closure evidence",
+                "differs from the exact retained native closure, operational, "
+                "and host-attestation evidence",
             )
         raw_output_manifest = self.native_qualification_output_manifest
         if not isinstance(raw_output_manifest, Mapping):
@@ -1512,6 +1659,33 @@ class ReviewedVerifierDeploymentV3(StrictModel):
                 f"{name}.native_qualification_output_manifest.artifacts",
                 "has a role-to-path substitution",
             )
+        closure_reference_fields = closure.to_dict()
+        # These two fields are the external evidence being compared.  Every
+        # other digest in the closure record is a candidate/derived identity
+        # and therefore reserved against external-evidence substitution.
+        del closure_reference_fields["closure_basis_evidence"]
+        del closure_reference_fields["external_closure_evidence_digests"]
+        publication_bound_digests = _canonical_digest_leaves(
+            candidate.to_dict(),
+            self.qualification_report.to_dict(),
+            output_manifest.to_dict(),
+            closure_reference_fields,
+        ) | {
+            closure.runtime_closure_review_digest,
+            self.qualification_archive_digest,
+            self.qualification_archive_manifest_digest,
+        }
+        if (
+            closure_set
+            | closure_basis_set
+            | operational_set
+            | attestation_set
+        ).intersection(publication_bound_digests):
+            raise _schema_error(
+                name,
+                "native external evidence cannot reuse a publication, "
+                "qualification, candidate, or checker identity",
+            )
         candidate_payload = verifier_candidate_v2_bytes(candidate)
         closure_payload = canonical_json_bytes(closure.to_dict())
         artifact_expected = {
@@ -1551,6 +1725,13 @@ class ReviewedVerifierDeploymentV3(StrictModel):
         if self.mac_build_review_bundle is not None or any(
             value is not None
             for value in (
+                self.mac_host_containment_evidence,
+                self.mac_host_containment_evidence_digest,
+                self.mac_host_environment_evidence_digest,
+                self.mac_operator_installation_execution_evidence_digest,
+                self.mac_evidence_storage_durability_custody_digest,
+                self.mac_lifecycle_cleanup_recovery_evidence_digest,
+                self.mac_operational_monitoring_plan_digest,
                 self.mac_image_manifest_digest,
                 self.mac_final_recipe_digest,
                 self.mac_root_assembly_plan_digest,
@@ -1574,10 +1755,93 @@ class ReviewedVerifierDeploymentV3(StrictModel):
 
     def _require_mac(self, candidate: MacHostedLinuxVMVerifierCandidateV2) -> None:
         name = type(self).__name__
+        if (
+            candidate.host_configuration.get("profile")
+            != _PRODUCTION_MAC_HOST_CONFIGURATION_PROFILE
+            or "host_containment" not in candidate.host_configuration
+        ):
+            raise _schema_error(
+                f"{name}.candidate.host_configuration",
+                "V4 Mac review requires the containment-hardened host profile",
+            )
+        if any(
+            value is not None
+            for value in (
+                self.native_host_environment_evidence_digest,
+                self.native_operator_installation_execution_evidence_digest,
+                self.native_evidence_storage_durability_custody_digest,
+                self.native_lifecycle_cleanup_recovery_evidence_digest,
+                self.native_operational_monitoring_plan_digest,
+            )
+        ):
+            raise _schema_error(
+                name, "Mac review cannot contain native operational evidence"
+            )
         if self.native_runtime_closure_review is not None:
             raise _schema_error(
                 f"{name}.native_runtime_closure_review",
                 "cannot be present for a Mac candidate",
+            )
+        operational_fields = (
+            "mac_host_environment_evidence_digest",
+            "mac_operator_installation_execution_evidence_digest",
+            "mac_evidence_storage_durability_custody_digest",
+            "mac_lifecycle_cleanup_recovery_evidence_digest",
+            "mac_operational_monitoring_plan_digest",
+        )
+        operational_evidence = tuple(
+            getattr(self, field) for field in operational_fields
+        )
+        if any(value is None for value in operational_evidence):
+            raise _schema_error(
+                name,
+                "Mac review requires categorized host, operator, storage, "
+                "lifecycle/recovery, and monitoring evidence",
+            )
+        for field, value in zip(
+            operational_fields,
+            operational_evidence,
+            strict=True,
+        ):
+            _require_digest(value, field=f"{name}.{field}")
+        operational_set = set(operational_evidence)
+        if len(operational_set) != len(operational_evidence):
+            raise _schema_error(
+                name,
+                "Mac operational evidence categories must use distinct artifacts",
+            )
+        containment = self.mac_host_containment_evidence
+        if type(containment) is not MacHostContainmentEvidenceV2:
+            raise _schema_error(
+                f"{name}.mac_host_containment_evidence",
+                "must retain exact baseline Mac credential/filesystem custody evidence",
+            )
+        containment.require_valid_digest()
+        if (
+            containment.candidate_digest != candidate.candidate_digest
+            or containment.host_configuration_digest
+            != candidate.host_configuration_digest
+        ):
+            raise _schema_error(
+                f"{name}.mac_host_containment_evidence",
+                "names a different candidate or host configuration",
+            )
+        if self.mac_host_containment_evidence_digest is None:
+            raise _schema_error(
+                f"{name}.mac_host_containment_evidence_digest",
+                "is required for baseline Mac host credential and filesystem custody",
+            )
+        _require_digest(
+            self.mac_host_containment_evidence_digest,
+            field=f"{name}.mac_host_containment_evidence_digest",
+        )
+        if (
+            self.mac_host_containment_evidence_digest
+            != containment.containment_evidence_digest
+        ):
+            raise _schema_error(
+                f"{name}.mac_host_containment_evidence_digest",
+                "differs from the exact retained containment record",
             )
         if self.native_qualification_output_manifest is not None:
             raise _schema_error(
@@ -1813,8 +2077,27 @@ class ReviewedVerifierDeploymentV3(StrictModel):
                 f"{name}.mac_build_provenance_basis_evidence",
                 "must retain distinct provenance and direct-review artifacts",
             )
+        host_basis_evidence = {
+            item.closure_manifest_digest
+            for item in self.mac_host_runtime_closure_basis_evidence
+        }
+        containment_evidence = {
+            self.mac_host_containment_evidence_digest,
+            containment.service_credential_custody_evidence_digest,
+            containment.same_uid_process_isolation_evidence_digest,
+            containment.private_apfs_storage_custody_evidence_digest,
+            containment.artifact_parent_chain_custody_evidence_digest,
+        }
+        if len(containment_evidence) != 5:
+            raise _schema_error(
+                f"{name}.mac_host_containment_evidence",
+                "record identity and custody evidence must all be distinct",
+            )
         evidence_groups = (
             set(self.mac_host_runtime_closure_evidence_digests),
+            host_basis_evidence,
+            containment_evidence,
+            operational_set,
             (
                 {self.host_attestation_digest}
                 if self.host_attestation_digest is not None
@@ -1828,6 +2111,25 @@ class ReviewedVerifierDeploymentV3(StrictModel):
             set(self.mac_independent_build_replay_evidence_digests),
             set(self.mac_independent_boot_replay_evidence_digests),
         )
+        publication_bound_digests = _canonical_digest_leaves(
+            candidate.to_dict(),
+            report.to_dict(),
+            output_manifest.to_dict(),
+            reviewed.to_dict(),
+            root_plan.to_dict(),
+            artifacts.to_dict(),
+            image.to_dict(),
+            *(item.canonical_record for item in reviewed.blobs),
+        ) | {
+            self.qualification_archive_digest,
+            self.qualification_archive_manifest_digest,
+        }
+        if any(group.intersection(publication_bound_digests) for group in evidence_groups):
+            raise _schema_error(
+                name,
+                "Mac external reviewer evidence cannot reuse a publication, "
+                "qualification, candidate, build, or checker identity",
+            )
         if any(
             left.intersection(right)
             for index, left in enumerate(evidence_groups)
@@ -1835,13 +2137,16 @@ class ReviewedVerifierDeploymentV3(StrictModel):
         ):
             raise _schema_error(
                 name,
-                "host closure/attestation, runner signing/entitlements, build "
-                "provenance/replay, and boot replay evidence must use distinct artifacts",
+                "host closure/containment/operational/attestation, runner "
+                "signing/entitlements, build provenance/replay, and boot "
+                "replay evidence must use distinct artifacts",
             )
         combined = tuple(
             sorted(
                 {
                     *self.mac_host_runtime_closure_evidence_digests,
+                    *containment_evidence,
+                    *operational_set,
                     *(
                         (self.host_attestation_digest,)
                         if self.host_attestation_digest is not None
@@ -1927,7 +2232,7 @@ class ReviewedVerifierDeploymentV3(StrictModel):
             )
 
 
-def review_verifier_deployment_v3(
+def review_verifier_deployment_v4(
     *,
     candidate: VerifierCandidateV2,
     qualification_archive: QualificationBundleArchiveV2,
@@ -1938,6 +2243,11 @@ def review_verifier_deployment_v3(
     native_qualification_output_manifest: Mapping[str, Any] | None = None,
     mac_qualification_output_manifest: Mapping[str, Any] | None = None,
     native_runtime_closure_review: NativePreControlRuntimeClosureReviewV2 | None = None,
+    native_host_environment_evidence_digest: str | None = None,
+    native_operator_installation_execution_evidence_digest: str | None = None,
+    native_evidence_storage_durability_custody_digest: str | None = None,
+    native_lifecycle_cleanup_recovery_evidence_digest: str | None = None,
+    native_operational_monitoring_plan_digest: str | None = None,
     mac_build_review_bundle: LinuxVerifierVMBuildReviewBundleV2 | None = None,
     mac_host_runtime_closure_basis_evidence: tuple[
         MacHostRuntimeClosureBasisEvidenceV2, ...
@@ -1949,8 +2259,14 @@ def review_verifier_deployment_v3(
     ] = (),
     mac_independent_build_replay_evidence_digests: tuple[str, ...] = (),
     mac_independent_boot_replay_evidence_digests: tuple[str, ...] = (),
+    mac_host_containment_evidence: MacHostContainmentEvidenceV2 | None = None,
+    mac_host_environment_evidence_digest: str | None = None,
+    mac_operator_installation_execution_evidence_digest: str | None = None,
+    mac_evidence_storage_durability_custody_digest: str | None = None,
+    mac_lifecycle_cleanup_recovery_evidence_digest: str | None = None,
+    mac_operational_monitoring_plan_digest: str | None = None,
     host_attestation_digest: str | None = None,
-) -> ReviewedVerifierDeploymentV3:
+) -> ReviewedVerifierDeploymentV4:
     """Strictly import qualification evidence and record external review."""
 
     exact = _exact_candidate(candidate)
@@ -2044,6 +2360,23 @@ def review_verifier_deployment_v3(
             raise VerificationDeploymentReviewV2Error(
                 "native deployment review cannot use Mac runner signing evidence"
             )
+        if mac_host_containment_evidence is not None:
+            raise VerificationDeploymentReviewV2Error(
+                "native deployment review cannot use Mac host containment evidence"
+            )
+        if any(
+            digest is not None
+            for digest in (
+                mac_host_environment_evidence_digest,
+                mac_operator_installation_execution_evidence_digest,
+                mac_evidence_storage_durability_custody_digest,
+                mac_lifecycle_cleanup_recovery_evidence_digest,
+                mac_operational_monitoring_plan_digest,
+            )
+        ):
+            raise VerificationDeploymentReviewV2Error(
+                "native deployment review cannot use Mac operational evidence"
+            )
         closure = native_runtime_closure_review
         if type(closure) is not NativePreControlRuntimeClosureReviewV2:
             raise VerificationDeploymentReviewV2Error(
@@ -2061,16 +2394,64 @@ def review_verifier_deployment_v3(
                     exact.environment_manifest.toolchain_manifest_digest
                 ),
                 "runtime_closure_digest": closure.runtime_closure_review_digest,
-                "retained_external_evidence_digests": (
-                    closure.external_closure_evidence_digests
+                "retained_external_evidence_digests": tuple(
+                    sorted(
+                        {
+                            *closure.external_closure_evidence_digests,
+                            *(
+                                (host_attestation_digest,)
+                                if host_attestation_digest is not None
+                                else ()
+                            ),
+                            *(
+                                digest
+                                for digest in (
+                                    native_host_environment_evidence_digest,
+                                    native_operator_installation_execution_evidence_digest,
+                                    native_evidence_storage_durability_custody_digest,
+                                    native_lifecycle_cleanup_recovery_evidence_digest,
+                                    native_operational_monitoring_plan_digest,
+                                )
+                                if digest is not None
+                            ),
+                        }
+                    )
                 ),
                 "native_qualification_output_manifest": (
                     native_qualification_output_manifest
                 ),
                 "native_runtime_closure_review": closure,
+                "native_host_environment_evidence_digest": (
+                    native_host_environment_evidence_digest
+                ),
+                "native_operator_installation_execution_evidence_digest": (
+                    native_operator_installation_execution_evidence_digest
+                ),
+                "native_evidence_storage_durability_custody_digest": (
+                    native_evidence_storage_durability_custody_digest
+                ),
+                "native_lifecycle_cleanup_recovery_evidence_digest": (
+                    native_lifecycle_cleanup_recovery_evidence_digest
+                ),
+                "native_operational_monitoring_plan_digest": (
+                    native_operational_monitoring_plan_digest
+                ),
             }
         )
     else:
+        if any(
+            digest is not None
+            for digest in (
+                native_host_environment_evidence_digest,
+                native_operator_installation_execution_evidence_digest,
+                native_evidence_storage_durability_custody_digest,
+                native_lifecycle_cleanup_recovery_evidence_digest,
+                native_operational_monitoring_plan_digest,
+            )
+        ):
+            raise VerificationDeploymentReviewV2Error(
+                "Mac deployment review cannot use native operational evidence"
+            )
         if native_runtime_closure_review is not None:
             raise VerificationDeploymentReviewV2Error(
                 "Mac deployment review cannot use a native closure review"
@@ -2119,6 +2500,28 @@ def review_verifier_deployment_v3(
         build_evidence = tuple(mac_independent_build_replay_evidence_digests)
         boot_evidence = tuple(mac_independent_boot_replay_evidence_digests)
         host_closure_evidence = tuple(mac_host_runtime_closure_evidence_digests)
+        containment_evidence_digests = (
+            (
+                mac_host_containment_evidence.containment_evidence_digest,
+                mac_host_containment_evidence.service_credential_custody_evidence_digest,
+                mac_host_containment_evidence.same_uid_process_isolation_evidence_digest,
+                mac_host_containment_evidence.private_apfs_storage_custody_evidence_digest,
+                mac_host_containment_evidence.artifact_parent_chain_custody_evidence_digest,
+            )
+            if type(mac_host_containment_evidence) is MacHostContainmentEvidenceV2
+            else ()
+        )
+        mac_operational_evidence_digests = tuple(
+            digest
+            for digest in (
+                mac_host_environment_evidence_digest,
+                mac_operator_installation_execution_evidence_digest,
+                mac_evidence_storage_durability_custody_digest,
+                mac_lifecycle_cleanup_recovery_evidence_digest,
+                mac_operational_monitoring_plan_digest,
+            )
+            if digest is not None
+        )
         runtime_closure = mac_vm_runtime_closure_digest_v3(
             candidate_digest=exact.candidate_digest,
             build_review_bundle_digest=reviewed.bundle_digest,
@@ -2162,6 +2565,8 @@ def review_verifier_deployment_v3(
                     sorted(
                         {
                             *host_closure_evidence,
+                            *containment_evidence_digests,
+                            *mac_operational_evidence_digests,
                             *(
                                 (host_attestation_digest,)
                                 if host_attestation_digest is not None
@@ -2197,6 +2602,27 @@ def review_verifier_deployment_v3(
                 ),
                 "mac_independent_build_replay_evidence_digests": build_evidence,
                 "mac_independent_boot_replay_evidence_digests": boot_evidence,
+                "mac_host_containment_evidence": mac_host_containment_evidence,
+                "mac_host_containment_evidence_digest": (
+                    mac_host_containment_evidence.containment_evidence_digest
+                    if mac_host_containment_evidence is not None
+                    else None
+                ),
+                "mac_host_environment_evidence_digest": (
+                    mac_host_environment_evidence_digest
+                ),
+                "mac_operator_installation_execution_evidence_digest": (
+                    mac_operator_installation_execution_evidence_digest
+                ),
+                "mac_evidence_storage_durability_custody_digest": (
+                    mac_evidence_storage_durability_custody_digest
+                ),
+                "mac_lifecycle_cleanup_recovery_evidence_digest": (
+                    mac_lifecycle_cleanup_recovery_evidence_digest
+                ),
+                "mac_operational_monitoring_plan_digest": (
+                    mac_operational_monitoring_plan_digest
+                ),
                 "mac_image_manifest_digest": image.manifest_digest,
                 "mac_final_recipe_digest": reviewed.final_recipe_digest,
                 "mac_root_assembly_plan_digest": root_plan.plan_digest,
@@ -2212,8 +2638,8 @@ def review_verifier_deployment_v3(
             }
         )
     try:
-        review = ReviewedVerifierDeploymentV3(**common).with_digest()
-        reparsed = ReviewedVerifierDeploymentV3.from_dict(review.to_dict())
+        review = ReviewedVerifierDeploymentV4(**common).with_digest()
+        reparsed = ReviewedVerifierDeploymentV4.from_dict(review.to_dict())
     except Exception as exc:
         if isinstance(exc, VerificationDeploymentReviewV2Error):
             raise
@@ -2317,12 +2743,12 @@ def _require_review_json_bounds(value: object) -> None:
     visit(value, 0)
 
 
-def reviewed_verifier_deployment_v3_bytes(
-    review: ReviewedVerifierDeploymentV3,
+def reviewed_verifier_deployment_v4_bytes(
+    review: ReviewedVerifierDeploymentV4,
 ) -> bytes:
     """Serialize one exact authority-inert review to bounded canonical JSON."""
 
-    if type(review) is not ReviewedVerifierDeploymentV3:
+    if type(review) is not ReviewedVerifierDeploymentV4:
         raise VerificationDeploymentReviewV2Error(
             "review serialization requires an exact reviewed deployment"
         )
@@ -2338,22 +2764,22 @@ def reviewed_verifier_deployment_v3_bytes(
         raise VerificationDeploymentReviewV2Error(
             "reviewed deployment cannot be serialized safely"
         ) from exc
-    if not payload or len(payload) > MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES:
+    if not payload or len(payload) > MAX_REVIEWED_VERIFIER_DEPLOYMENT_V4_BYTES:
         raise VerificationDeploymentReviewV2Error(
             "reviewed-deployment serialization exceeds its byte boundary"
         )
     return payload
 
 
-def parse_reviewed_verifier_deployment_v3(
+def parse_reviewed_verifier_deployment_v4(
     payload: bytes,
-) -> ReviewedVerifierDeploymentV3:
+) -> ReviewedVerifierDeploymentV4:
     """Strictly parse one bounded canonical reviewed-deployment record."""
 
     if (
         type(payload) is not bytes
         or not payload
-        or len(payload) > MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES
+        or len(payload) > MAX_REVIEWED_VERIFIER_DEPLOYMENT_V4_BYTES
     ):
         raise VerificationDeploymentReviewV2Error(
             "reviewed-deployment payload is absent or excessive"
@@ -2385,7 +2811,7 @@ def parse_reviewed_verifier_deployment_v3(
             "reviewed-deployment payload is not one canonical JSON object"
         )
     try:
-        review = ReviewedVerifierDeploymentV3.from_dict(decoded)
+        review = ReviewedVerifierDeploymentV4.from_dict(decoded)
         _exact_candidate(review.candidate)
     except Exception as exc:
         if isinstance(exc, VerificationDeploymentReviewV2Error):
@@ -2612,7 +3038,7 @@ def _write_reviewed_verifier_deployment_at_v2(
             parent_descriptor=parent_descriptor,
             name=name,
             payload=payload,
-            maximum_bytes=MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES,
+            maximum_bytes=MAX_REVIEWED_VERIFIER_DEPLOYMENT_V4_BYTES,
             label="reviewed deployment",
             require_parent_stable=require_parent_stable,
         )
@@ -2657,12 +3083,12 @@ def _private_review_parent_identity_v2(
     )
 
 
-def write_reviewed_verifier_deployment_to_pinned_parent_v3(
+def write_reviewed_verifier_deployment_to_pinned_parent_v4(
     *,
     parent: Path,
     parent_descriptor: int,
     name: str,
-    review: ReviewedVerifierDeploymentV3,
+    review: ReviewedVerifierDeploymentV4,
 ) -> Path:
     """Exclusively write through a caller-held, path-bound private parent FD."""
 
@@ -2681,7 +3107,7 @@ def write_reviewed_verifier_deployment_to_pinned_parent_v3(
         raise VerificationDeploymentReviewV2Error(
             "pinned reviewed-deployment output boundary is inexact"
         )
-    payload = reviewed_verifier_deployment_v3_bytes(review)
+    payload = reviewed_verifier_deployment_v4_bytes(review)
     try:
         expected = _private_review_parent_identity_v2(
             os.fstat(parent_descriptor)
@@ -2719,12 +3145,12 @@ def write_reviewed_verifier_deployment_to_pinned_parent_v3(
 
 
 
-def write_reviewed_verifier_deployment_v3(
-    path: Path, review: ReviewedVerifierDeploymentV3
+def write_reviewed_verifier_deployment_v4(
+    path: Path, review: ReviewedVerifierDeploymentV4
 ) -> Path:
     """Exclusively persist one canonical mode-0400 reviewed deployment."""
 
-    payload = reviewed_verifier_deployment_v3_bytes(review)
+    payload = reviewed_verifier_deployment_v4_bytes(review)
     parent, name, parent_descriptor, parent_identity = _review_file_path(
         path,
         require_current_owner=True,
@@ -2753,7 +3179,7 @@ def write_reviewed_verifier_deployment_v3(
     return parent / name
 
 
-def read_reviewed_verifier_deployment_v3(path: Path) -> ReviewedVerifierDeploymentV3:
+def read_reviewed_verifier_deployment_v4(path: Path) -> ReviewedVerifierDeploymentV4:
     """Boundedly read, stability-check, and parse one review file."""
 
     parent, name, parent_fd, parent_identity = _review_file_path(
@@ -2786,7 +3212,7 @@ def read_reviewed_verifier_deployment_v3(path: Path) -> ReviewedVerifierDeployme
             or before.st_nlink != 1
             or stat.S_IMODE(before.st_mode) != 0o400
             or (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino)
-            or not 0 < before.st_size <= MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES
+            or not 0 < before.st_size <= MAX_REVIEWED_VERIFIER_DEPLOYMENT_V4_BYTES
         ):
             raise VerificationDeploymentReviewV2Error(
                 "reviewed-deployment file identity or size is unsafe"
@@ -2814,7 +3240,7 @@ def read_reviewed_verifier_deployment_v3(path: Path) -> ReviewedVerifierDeployme
             raise VerificationDeploymentReviewV2Error(
                 "reviewed-deployment file changed while being read"
             )
-        review = parse_reviewed_verifier_deployment_v3(b"".join(chunks))
+        review = parse_reviewed_verifier_deployment_v4(b"".join(chunks))
         final_named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         if (
             final_named.st_uid != os.geteuid()
@@ -2850,8 +3276,8 @@ def read_reviewed_verifier_deployment_v3(path: Path) -> ReviewedVerifierDeployme
             pass
 
 
-def qualify_reviewed_verifier_deployment_v3(
-    review: ReviewedVerifierDeploymentV3,
+def qualify_reviewed_verifier_deployment_v4(
+    review: ReviewedVerifierDeploymentV4,
     *,
     qualified_by: str,
     qualified_at: str,
@@ -2863,13 +3289,13 @@ def qualify_reviewed_verifier_deployment_v3(
     before the resolver can issue an ``ActiveVerifierV2`` capability.
     """
 
-    if type(review) is not ReviewedVerifierDeploymentV3:
+    if type(review) is not ReviewedVerifierDeploymentV4:
         raise VerificationDeploymentReviewV2Error(
             "qualification requires an exact reviewed deployment"
         )
     try:
         review.require_valid_digest()
-        reparsed = ReviewedVerifierDeploymentV3.from_dict(review.to_dict())
+        reparsed = ReviewedVerifierDeploymentV4.from_dict(review.to_dict())
         if reparsed != review:
             raise VerificationDeploymentReviewV2Error(
                 "reviewed deployment is not its canonical exact record"
@@ -2922,9 +3348,11 @@ __all__ = [
     "DEPLOYMENT_REVIEW_V2_AUTHORITY_EFFECT",
     "DeploymentReviewConclusionV2",
     "MAC_VM_RUNTIME_CLOSURE_REVIEW_V3_PROFILE",
-    "MAX_REVIEWED_VERIFIER_DEPLOYMENT_V3_BYTES",
+    "MAC_HOST_CONTAINMENT_EVIDENCE_V2_RECORD_TYPE",
+    "MAX_REVIEWED_VERIFIER_DEPLOYMENT_V4_BYTES",
     "MacBuildProvenanceBasisEvidenceV2",
     "MacBuildProvenanceBasisV2",
+    "MacHostContainmentEvidenceV2",
     "MacHostRuntimeClosureBasisEvidenceV2",
     "MacHostRuntimeClosureBasisV2",
     "MacRunnerSigningEvidenceV2",
@@ -2934,17 +3362,17 @@ __all__ = [
     "NativePreControlRuntimeClosureReviewV2",
     "NativeRuntimeClosureBasisEvidenceV2",
     "NativeRuntimeClosureBasisV2",
-    "REVIEWED_VERIFIER_DEPLOYMENT_V3_RECORD_TYPE",
-    "ReviewedVerifierDeploymentV3",
+    "REVIEWED_VERIFIER_DEPLOYMENT_V4_RECORD_TYPE",
+    "ReviewedVerifierDeploymentV4",
     "VerificationDeploymentReviewV2Error",
     "VerifierCandidateKindV2",
     "mac_vm_runtime_closure_digest_v3",
-    "parse_reviewed_verifier_deployment_v3",
-    "qualify_reviewed_verifier_deployment_v3",
+    "parse_reviewed_verifier_deployment_v4",
+    "qualify_reviewed_verifier_deployment_v4",
     "review_native_pre_control_runtime_closure_v2",
-    "review_verifier_deployment_v3",
-    "reviewed_verifier_deployment_v3_bytes",
-    "read_reviewed_verifier_deployment_v3",
-    "write_reviewed_verifier_deployment_v3",
-    "write_reviewed_verifier_deployment_to_pinned_parent_v3",
+    "review_verifier_deployment_v4",
+    "reviewed_verifier_deployment_v4_bytes",
+    "read_reviewed_verifier_deployment_v4",
+    "write_reviewed_verifier_deployment_v4",
+    "write_reviewed_verifier_deployment_to_pinned_parent_v4",
 ]

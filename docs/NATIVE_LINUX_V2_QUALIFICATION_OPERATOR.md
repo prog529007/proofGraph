@@ -75,24 +75,39 @@ python3.14 -I -m proofgraph.verification_native_linux_operator_cli_v2 \
 python3.14 -I -m proofgraph.verification_native_linux_operator_cli_v2 \
   run /secure/operator/native-linux-request-v2.json
 
+# After an independently controlled, exact transfer of the completed six-file
+# publication into the reviewer evidence store:
 python3.14 -I -m proofgraph.verification_native_linux_operator_cli_v2 \
-  verify-output /secure/evidence/native-linux-run-0001
+  verify-output /secure/reviewer-evidence/native-linux-run-0001
 
 python3.14 -I \
   -m proofgraph.verification_native_linux_deployment_review_cli_v2 \
-  review-output /secure/evidence/native-linux-run-0001 \
-  --reviewer-conclusion complete-for-baseline \
-  --reviewed-by independent-native-reviewer \
-  --reviewed-at 2026-08-28T00:00:00Z \
-  --reviewer-statement 'Reviewed the exact completed publication.' \
+  review-output /secure/reviewer-evidence/native-linux-run-0001 \
+  --review-input /secure/reviews/native-linux-run-0001-review-input.json \
   --review-output /secure/reviews/native-linux-run-0001-review.json
 ```
 
 The installed reviewer command is
-`proofgraph-native-linux-deployment-review-v3`. It is deliberately separate
+`proofgraph-native-linux-deployment-review-v4`. It is deliberately separate
 from `proofgraph-native-linux-qualification-v2`: the evidence producer cannot
 make or default the external reviewer's conclusion, identity, time, or
-statement.
+statement. The reviewer first authors a canonical
+`NativeLinuxDeploymentReviewInputV2` outside the producer boundary. In
+addition to the candidate, completion-manifest, and pre-control closure-review
+identities, that record requires five distinct retained evidence digests:
+
+- the exact host/kernel/OS/runtime/toolchain environment;
+- operator installation and execution;
+- evidence-store durability and custody;
+- lifecycle cleanup and recovery exercises; and
+- the operational monitoring plan.
+
+An optional baseline host-attestation digest is separate from all five; it is
+mandatory when the reviewed candidate claims the high-assurance tier. The
+record is authority-inert, must be published as an exact mode-`0400` file below
+a private mode-`0700` reviewer directory, and is pinned and reread across
+review-output publication. The CLI does not offer flags that would let the
+evidence producer improvise those facts at review time.
 
 The repository-local
 `tools/run_native_linux_verifier_qualification_v2.py` launcher is retained for
@@ -140,7 +155,10 @@ request.json
 runtime-closure-review.json
 ```
 
-`verify-output` pins one private directory snapshot, requires that exact
+After the producer completes the package, transfer the exact six-member
+directory into storage controlled by the independent reviewer; do not run the
+review command against the producer's mutable custody path. `verify-output`
+then pins that reviewer-controlled private directory snapshot, requires the exact
 inventory, rehashes every member with role-specific size bounds, reparses the
 request/review/candidate, imports the corpus, replays the qualification archive,
 and checks every manifest-to-evidence binding. The content-addressed package may
@@ -154,8 +172,9 @@ An offline replay can validate the retained bytes and their internal consistency
 it does not require the reviewer's current checkout to match that historical
 producer digest. It also cannot prove which process ran, when operations
 occurred, or that the selected storage is nonvolatile. Those claims require
-separately retained producer source plus reviewed host, operator, storage, and
-lifecycle attestation. This verification is evidence review only; a separate
+separately retained producer source plus reviewed host environment, operator,
+storage/custody, lifecycle/recovery, and monitoring evidence. This verification
+is evidence review only; a separate
 trusted reviewer and authority workflow remain necessary before any verifier
 can authorize claim upgrades.
 
@@ -163,7 +182,7 @@ can authorize claim upgrades.
 
 `verification_native_linux_deployment_review_v2` is the reviewer-side bridge
 from one completed six-member publication to
-`ReviewedVerifierDeploymentV3`. It replays the exact publication before and
+`ReviewedVerifierDeploymentV4`. It replays the exact publication before and
 after independently acquiring every member, strictly reimports the retained
 corpus and qualification archive, checks every available candidate, report,
 closure, corpus, root, role, digest, size, and mode binding, and replays the
@@ -173,16 +192,17 @@ only the candidate and qualification-archive identities. That preserves the
 producer-request, implementation, input-custody, execution-root, and completion
 identities and assertions under the deployment-review digest.
 
-The API returns only `ReviewedVerifierDeploymentV3`. It does not issue a
+The API returns only `ReviewedVerifierDeploymentV4`. It does not issue a
 `VerifierQualificationV2`, approval, activation, authority state, claim-status
 change, or journal entry. The public acquisition snapshot is likewise
 explicitly authority-inert and is not accepted as review input; callers must
 use the publication path so the package is replayed again.
 
 The CLI exclusively creates one mode-`0400` review file. Its resolved output
-path must be disjoint from the publication in both directions, its parent must
-be a current-user-owned mode-`0700` directory, and one pinned parent directory
-descriptor is held and rechecked throughout review and publication. The writer
+path, reviewer-input path, and publication must be pairwise disjoint; both
+reviewer-input and output parents must be current-user-owned mode-`0700`
+directories. Pinned parent and input descriptors are held and rechecked
+throughout review and publication. The writer
 reserves the final name with `O_EXCL` at mode `0600`, writes and durably syncs
 the complete bytes, performs repeated descriptor-bound readback, and closes
 the writable descriptor. All acceptance-critical input, source-set, inventory,
@@ -203,12 +223,12 @@ production evidence boundary.
 
 ### Experimental identity rotation
 
-Requiring the complete output manifest, distinct Mac host-attestation evidence,
-and the corrected Mac runtime-closure identity in
-`ReviewedVerifierDeploymentV3` intentionally rotates new deployment-review
-digests. Experimental `/2` reviewed-deployment and Mac closure records are
-retired and are not accepted or reinterpreted by the `/3` parser. No production
-authority evidence existed under those identities.
+Requiring categorized native host, operator, evidence-storage,
+lifecycle/recovery, and monitoring evidence in
+`ReviewedVerifierDeploymentV4` intentionally rotates new deployment-review
+digests. Experimental `/2` and `/3` reviewed-deployment records are retired and
+are not accepted or reinterpreted by the `/4` parser. No production authority
+evidence existed under those identities.
 
 `verification_deployment_review_v2.py` is also a member of the qualification
 operator's defined implementation source set. Consequently this schema change
@@ -231,8 +251,9 @@ still needs:
   archive rather than the synthetic CI corpus;
 - retained declarative runtime-closure evidence and an independent closure
   review bound to the exact candidate;
-- reviewed nonvolatile storage plus host/operator implementation attestation;
-  and
+- reviewed nonvolatile storage plus the required host/operator implementation
+  evidence; the separate host-attestation digest is optional at baseline and
+  required for high assurance; and
 - the explicit deployment-review handoff described above, qualification
   issuance, approval, activation,
   rollback-independent authority state, lifecycle/recovery evidence, and

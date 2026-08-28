@@ -20,18 +20,18 @@ from proofgraph.verification_deployment_review_v2 import (
     MacRunnerSigningEvidenceV2,
     NativeRuntimeClosureBasisEvidenceV2,
     NativeRuntimeClosureBasisV2,
-    ReviewedVerifierDeploymentV3,
+    ReviewedVerifierDeploymentV4,
     VerificationDeploymentReviewV2Error,
     _exact_candidate,
     _require_candidate_qualification_alias_binding,
     _require_mac_operational_timeout_binding,
     mac_vm_runtime_closure_digest_v3,
-    parse_reviewed_verifier_deployment_v3,
-    read_reviewed_verifier_deployment_v3,
+    parse_reviewed_verifier_deployment_v4,
+    read_reviewed_verifier_deployment_v4,
     review_native_pre_control_runtime_closure_v2,
-    review_verifier_deployment_v3,
-    reviewed_verifier_deployment_v3_bytes,
-    write_reviewed_verifier_deployment_v3,
+    review_verifier_deployment_v4,
+    reviewed_verifier_deployment_v4_bytes,
+    write_reviewed_verifier_deployment_v4,
 )
 from proofgraph.verification_qualification_archive_v2 import (
     LINUX_QUALIFICATION_BUNDLE_KIND_V2,
@@ -132,6 +132,64 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
         self.assertFalse(closure.trace_only_evidence_accepted)
         self.assertFalse(closure.qualification_created)
 
+    def test_native_operational_evidence_cannot_reuse_nested_candidate_digest(
+        self,
+    ) -> None:
+        nested_digest = next(
+            item.content_digest
+            for item in self.candidate.environment_manifest.critical_files
+            if item.role == "executor-worker"
+        )
+        previous = self.review.native_host_environment_evidence_digest
+        assert previous is not None
+        retained = tuple(
+            sorted(
+                {
+                    *self.review.retained_external_evidence_digests,
+                    nested_digest,
+                }
+                - {previous}
+            )
+        )
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "external evidence cannot reuse",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                native_host_environment_evidence_digest=nested_digest,
+                retained_external_evidence_digests=retained,
+            )
+
+    def test_native_operational_evidence_cannot_reuse_closure_derived_digest(
+        self,
+    ) -> None:
+        closure = self.review.native_runtime_closure_review
+        assert closure is not None
+        nested_digest = closure.request_contract_digest
+        previous = self.review.native_host_environment_evidence_digest
+        assert previous is not None
+        retained = tuple(
+            sorted(
+                {
+                    *self.review.retained_external_evidence_digests,
+                    nested_digest,
+                }
+                - {previous}
+            )
+        )
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "external evidence cannot reuse",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                native_host_environment_evidence_digest=nested_digest,
+                retained_external_evidence_digests=retained,
+            )
+
     def test_trace_only_empty_and_mutated_closure_evidence_fail(self) -> None:
         with self.assertRaises((SchemaValidationError, ValueError)):
             NativeRuntimeClosureBasisEvidenceV2(
@@ -183,7 +241,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 ),
                 label="strict-archive-import",
             )
-            reviewed = review_verifier_deployment_v3(
+            reviewed = review_verifier_deployment_v4(
                 candidate=self.candidate,
                 qualification_archive=archive,
                 reviewer_conclusion=(
@@ -194,6 +252,21 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 reviewer_statement="Exact archive and deployment reviewed.",
                 native_qualification_output_manifest=output_manifest.to_dict(),
                 native_runtime_closure_review=closure,
+                native_host_environment_evidence_digest=(
+                    self.review.native_host_environment_evidence_digest
+                ),
+                native_operator_installation_execution_evidence_digest=(
+                    self.review.native_operator_installation_execution_evidence_digest
+                ),
+                native_evidence_storage_durability_custody_digest=(
+                    self.review.native_evidence_storage_durability_custody_digest
+                ),
+                native_lifecycle_cleanup_recovery_evidence_digest=(
+                    self.review.native_lifecycle_cleanup_recovery_evidence_digest
+                ),
+                native_operational_monitoring_plan_digest=(
+                    self.review.native_operational_monitoring_plan_digest
+                ),
             )
         self.assertEqual(reviewed.qualification_archive_digest, archive.archive_digest)
         self.assertEqual(reviewed.candidate_digest, self.candidate.candidate_digest)
@@ -222,7 +295,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
         ), self.assertRaisesRegex(
             VerificationDeploymentReviewV2Error, "report"
         ):
-            review_verifier_deployment_v3(
+            review_verifier_deployment_v4(
                 candidate=other_candidate,
                 qualification_archive=_archive(),
                 reviewer_conclusion=(
@@ -241,7 +314,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
         ), self.assertRaisesRegex(
             VerificationDeploymentReviewV2Error, "closure review"
         ):
-            review_verifier_deployment_v3(
+            review_verifier_deployment_v4(
                 candidate=self.candidate,
                 qualification_archive=_archive(),
                 reviewer_conclusion=(
@@ -260,7 +333,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
         ), self.assertRaisesRegex(
             VerificationDeploymentReviewV2Error, "archive"
         ):
-            review_verifier_deployment_v3(
+            review_verifier_deployment_v4(
                 candidate=self.candidate,
                 qualification_archive=archive,
                 reviewer_conclusion=(
@@ -502,7 +575,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 "report",
             ),
         ):
-            review_verifier_deployment_v3(
+            review_verifier_deployment_v4(
                 candidate=other_corpus_candidate,
                 qualification_archive=_archive(),
                 reviewer_conclusion=(
@@ -529,49 +602,49 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 )
 
     def test_canonical_bytes_parser_and_file_round_trip_fail_closed(self) -> None:
-        payload = reviewed_verifier_deployment_v3_bytes(self.review)
-        self.assertEqual(parse_reviewed_verifier_deployment_v3(payload), self.review)
-        mutated = ReviewedVerifierDeploymentV3.from_dict(self.review.to_dict())
+        payload = reviewed_verifier_deployment_v4_bytes(self.review)
+        self.assertEqual(parse_reviewed_verifier_deployment_v4(payload), self.review)
+        mutated = ReviewedVerifierDeploymentV4.from_dict(self.review.to_dict())
         object.__setattr__(mutated, "reviewer_statement", "Post-issuance mutation.")
         with self.assertRaises(VerificationDeploymentReviewV2Error):
-            reviewed_verifier_deployment_v3_bytes(mutated)
+            reviewed_verifier_deployment_v4_bytes(mutated)
         decoded = json.loads(payload)
         decoded["candidate_digest"] = fixture_digest("substituted-candidate")
         with self.assertRaises(VerificationDeploymentReviewV2Error):
-            parse_reviewed_verifier_deployment_v3(canonical_json_bytes(decoded))
+            parse_reviewed_verifier_deployment_v4(canonical_json_bytes(decoded))
         duplicate = payload.replace(
             b'{"activation_created":false,',
             b'{"activation_created":false,"activation_created":false,',
             1,
         )
         with self.assertRaises(VerificationDeploymentReviewV2Error):
-            parse_reviewed_verifier_deployment_v3(duplicate)
+            parse_reviewed_verifier_deployment_v4(duplicate)
         too_deep = (b'[' * 70) + (b']' * 70)
         with self.assertRaisesRegex(VerificationDeploymentReviewV2Error, "depth"):
-            parse_reviewed_verifier_deployment_v3(too_deep)
+            parse_reviewed_verifier_deployment_v4(too_deep)
         huge_integer = payload.replace(b'"schema_version":1', b'"schema_version":' + b"9" * 40, 1)
         with self.assertRaises(VerificationDeploymentReviewV2Error):
-            parse_reviewed_verifier_deployment_v3(huge_integer)
+            parse_reviewed_verifier_deployment_v4(huge_integer)
 
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary).resolve() / "review.json"
             self.assertEqual(
-                write_reviewed_verifier_deployment_v3(path, self.review), path
+                write_reviewed_verifier_deployment_v4(path, self.review), path
             )
-            self.assertEqual(read_reviewed_verifier_deployment_v3(path), self.review)
+            self.assertEqual(read_reviewed_verifier_deployment_v4(path), self.review)
             self.assertEqual(path.stat().st_mode & 0o777, 0o400)
             with self.assertRaisesRegex(
                 VerificationDeploymentReviewV2Error, "already exists"
             ):
-                write_reviewed_verifier_deployment_v3(path, self.review)
+                write_reviewed_verifier_deployment_v4(path, self.review)
             path.chmod(0o600)
             path.write_bytes(payload + b"\n")
             path.chmod(0o400)
             with self.assertRaises(VerificationDeploymentReviewV2Error):
-                read_reviewed_verifier_deployment_v3(path)
+                read_reviewed_verifier_deployment_v4(path)
 
     def test_reader_rejects_mode_0600_incomplete_residue(self) -> None:
-        payload = reviewed_verifier_deployment_v3_bytes(self.review)
+        payload = reviewed_verifier_deployment_v4_bytes(self.review)
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary).resolve() / "incomplete-review.json"
             path.write_bytes(payload)
@@ -580,11 +653,11 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 VerificationDeploymentReviewV2Error,
                 "not a committed private file",
             ):
-                read_reviewed_verifier_deployment_v3(path)
+                read_reviewed_verifier_deployment_v4(path)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_file_api_rejects_shared_parent_and_parent_substitution(self) -> None:
-        payload = reviewed_verifier_deployment_v3_bytes(self.review)
+        payload = reviewed_verifier_deployment_v4_bytes(self.review)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             shared = root / "shared"
@@ -595,7 +668,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 VerificationDeploymentReviewV2Error,
                 "not shared-writable",
             ):
-                write_reviewed_verifier_deployment_v3(target, self.review)
+                write_reviewed_verifier_deployment_v4(target, self.review)
             self.assertFalse(target.exists())
             target.write_bytes(payload)
             target.chmod(0o400)
@@ -603,14 +676,14 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 VerificationDeploymentReviewV2Error,
                 "not shared-writable",
             ):
-                read_reviewed_verifier_deployment_v3(target)
+                read_reviewed_verifier_deployment_v4(target)
 
             private = root / "private"
             private.mkdir(mode=0o700)
             stable_target = private / "review.json"
-            write_reviewed_verifier_deployment_v3(stable_target, self.review)
+            write_reviewed_verifier_deployment_v4(stable_target, self.review)
             displaced = root / "displaced"
-            real_parse = deployment_review_v2.parse_reviewed_verifier_deployment_v3
+            real_parse = deployment_review_v2.parse_reviewed_verifier_deployment_v4
 
             def substitute_parent(candidate_payload: bytes):
                 private.rename(displaced)
@@ -619,18 +692,18 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
 
             with mock.patch.object(
                 deployment_review_v2,
-                "parse_reviewed_verifier_deployment_v3",
+                "parse_reviewed_verifier_deployment_v4",
                 side_effect=substitute_parent,
             ), self.assertRaisesRegex(
                 VerificationDeploymentReviewV2Error,
                 "parent path was substituted",
             ):
-                read_reviewed_verifier_deployment_v3(stable_target)
+                read_reviewed_verifier_deployment_v4(stable_target)
 
     def test_reader_cleanup_failure_does_not_mask_custody_error(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary).resolve() / "incomplete-review.json"
-            write_reviewed_verifier_deployment_v3(path, self.review)
+            write_reviewed_verifier_deployment_v4(path, self.review)
             real_close = os.close
 
             def close_then_report(descriptor: int) -> None:
@@ -643,7 +716,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 side_effect=close_then_report,
             ):
                 self.assertEqual(
-                    read_reviewed_verifier_deployment_v3(path),
+                    read_reviewed_verifier_deployment_v4(path),
                     self.review,
                 )
 
@@ -656,7 +729,7 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                 VerificationDeploymentReviewV2Error,
                 "not a committed private file",
             ):
-                read_reviewed_verifier_deployment_v3(path)
+                read_reviewed_verifier_deployment_v4(path)
 
     def test_writer_preserves_precommit_residue_and_translates_state(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -672,14 +745,14 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                     "failed before commit.*mode-0600 incomplete target was preserved",
                 ),
             ):
-                write_reviewed_verifier_deployment_v3(path, self.review)
+                write_reviewed_verifier_deployment_v4(path, self.review)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(
                 path.read_bytes(),
-                reviewed_verifier_deployment_v3_bytes(self.review),
+                reviewed_verifier_deployment_v4_bytes(self.review),
             )
             with self.assertRaises(VerificationDeploymentReviewV2Error):
-                read_reviewed_verifier_deployment_v3(path)
+                read_reviewed_verifier_deployment_v4(path)
 
     def test_writer_preserves_ambiguous_mode_0400_commit(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -713,9 +786,9 @@ class NativeDeploymentReviewV2Tests(unittest.TestCase):
                     "commit outcome is ambiguous.*requires independent verification",
                 ),
             ):
-                write_reviewed_verifier_deployment_v3(path, self.review)
+                write_reviewed_verifier_deployment_v4(path, self.review)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o400)
-            self.assertEqual(read_reviewed_verifier_deployment_v3(path), self.review)
+            self.assertEqual(read_reviewed_verifier_deployment_v4(path), self.review)
 
 
 class MacDeploymentReviewV2Tests(unittest.TestCase):
@@ -750,6 +823,77 @@ class MacDeploymentReviewV2Tests(unittest.TestCase):
                 self.review,
                 deployment_review_digest="",
                 native_qualification_output_manifest={"unexpected": True},
+            )
+
+    def test_mac_operational_evidence_cannot_reuse_nested_candidate_digest(
+        self,
+    ) -> None:
+        nested_digest = self.review.candidate.image_manifest.kernel_image_digest
+        previous = self.review.mac_host_environment_evidence_digest
+        assert previous is not None
+        retained = tuple(
+            sorted(
+                {
+                    *self.review.retained_external_evidence_digests,
+                    nested_digest,
+                }
+                - {previous}
+            )
+        )
+        with mock.patch(
+            "proofgraph.verification_deployment_review_v2."
+            "_reviewed_mac_build_chain",
+            return_value=self.chain,
+        ), self.assertRaisesRegex(
+            SchemaValidationError,
+            "external reviewer evidence cannot reuse",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                mac_host_environment_evidence_digest=nested_digest,
+                retained_external_evidence_digests=retained,
+            )
+
+    def test_mac_operational_evidence_cannot_reuse_embedded_build_digest(
+        self,
+    ) -> None:
+        bundle = self.review.mac_build_review_bundle
+        assert bundle is not None
+        final_spec = json.loads(
+            next(
+                item.payload
+                for item in bundle.blobs
+                if item.role == "final-build-spec"
+            )
+        )
+        nested_digest = final_spec["init_build_contract"]["toolchain"][
+            "tree_digest"
+        ]
+        previous = self.review.mac_host_environment_evidence_digest
+        assert previous is not None
+        retained = tuple(
+            sorted(
+                {
+                    *self.review.retained_external_evidence_digests,
+                    nested_digest,
+                }
+                - {previous}
+            )
+        )
+        with mock.patch(
+            "proofgraph.verification_deployment_review_v2."
+            "_reviewed_mac_build_chain",
+            return_value=self.chain,
+        ), self.assertRaisesRegex(
+            SchemaValidationError,
+            "external reviewer evidence cannot reuse",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                mac_host_environment_evidence_digest=nested_digest,
+                retained_external_evidence_digests=retained,
             )
 
     def test_mac_completion_manifest_is_required_canonical_and_strictly_bound(
@@ -902,7 +1046,7 @@ class MacDeploymentReviewV2Tests(unittest.TestCase):
                 return_value=self.chain,
             ),
         ):
-            reviewed = review_verifier_deployment_v3(
+            reviewed = review_verifier_deployment_v4(
                 candidate=candidate,
                 qualification_archive=archive,
                 reviewer_conclusion=self.review.reviewer_conclusion,
@@ -928,6 +1072,24 @@ class MacDeploymentReviewV2Tests(unittest.TestCase):
                 ),
                 mac_independent_boot_replay_evidence_digests=(
                     self.review.mac_independent_boot_replay_evidence_digests
+                ),
+                mac_host_containment_evidence=(
+                    self.review.mac_host_containment_evidence
+                ),
+                mac_host_environment_evidence_digest=(
+                    self.review.mac_host_environment_evidence_digest
+                ),
+                mac_operator_installation_execution_evidence_digest=(
+                    self.review.mac_operator_installation_execution_evidence_digest
+                ),
+                mac_evidence_storage_durability_custody_digest=(
+                    self.review.mac_evidence_storage_durability_custody_digest
+                ),
+                mac_lifecycle_cleanup_recovery_evidence_digest=(
+                    self.review.mac_lifecycle_cleanup_recovery_evidence_digest
+                ),
+                mac_operational_monitoring_plan_digest=(
+                    self.review.mac_operational_monitoring_plan_digest
                 ),
                 host_attestation_digest=self.review.host_attestation_digest,
             )
@@ -1179,7 +1341,7 @@ class MacDeploymentReviewV2Tests(unittest.TestCase):
                 "live lifecycle evidence",
             ),
         ):
-            review_verifier_deployment_v3(
+            review_verifier_deployment_v4(
                 candidate=self.review.candidate,
                 qualification_archive=archive,
                 reviewer_conclusion=(
@@ -1292,13 +1454,24 @@ class MacDeploymentReviewV2Tests(unittest.TestCase):
                 ),
             ),
         )
+        replaced_build_evidence = {
+            *self.review.mac_independent_build_replay_evidence_digests,
+            *(
+                digest
+                for item in self.review.mac_build_provenance_basis_evidence
+                for digest in (
+                    item.provenance_manifest_digest,
+                    item.direct_binary_recipe_review_digest,
+                )
+            ),
+        }
         retained = tuple(
             sorted(
                 {
-                    *self.review.mac_host_runtime_closure_evidence_digests,
-                    signing.code_signature_assessment_evidence_digest,
-                    signing.entitlement_manifest_digest,
-                    *self.review.mac_independent_boot_replay_evidence_digests,
+                    *(
+                        set(self.review.retained_external_evidence_digests)
+                        - replaced_build_evidence
+                    ),
                     basis[0].provenance_manifest_digest,
                     basis[0].direct_binary_recipe_review_digest,
                 }
@@ -1338,7 +1511,7 @@ class MacDeploymentReviewV2Tests(unittest.TestCase):
         # reopen this synthetic review fixture's deliberately different tiny
         # image, so the fail-closed boundary is the candidate union itself.
         with self.assertRaisesRegex(SchemaValidationError, "candidate"):
-            ReviewedVerifierDeploymentV3.from_dict(self.review.to_dict())
+            ReviewedVerifierDeploymentV4.from_dict(self.review.to_dict())
 
 
 if __name__ == "__main__":

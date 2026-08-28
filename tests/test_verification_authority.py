@@ -525,27 +525,80 @@ class VerifierAuthorityV2ResolutionTests(VerifierAuthorityV2Fixture):
                         **self.resolve_keywords(chain),
                     )
 
-    def test_approval_certifier_cannot_approve_own_review_or_qualification(self) -> None:
+    def test_authority_decision_roles_must_be_pairwise_distinct(self) -> None:
         original = self.make_chain()
         review = self.deployment_reviews[original[1].deployment_review_digest]
-        for identity in (review.reviewed_by, original[1].qualified_by):
-            with self.subTest(identity=identity):
-                approval = replace(
-                    original[2],
-                    approval_digest="",
-                    approved_by=identity,
-                ).with_digest()
-                activation = replace(
-                    original[3],
-                    activation_digest="",
-                    approval_digest=approval.approval_digest,
-                ).with_digest()
-                chain = original[0], original[1], approval, activation
-                with self.assertRaisesRegex(VerifierAuthorityError, "self-approve"):
+        cases = (
+            ("reviewer-qualifier", review.reviewed_by, None, None),
+            ("reviewer-approver", None, review.reviewed_by, None),
+            ("reviewer-activator", None, None, review.reviewed_by),
+            (
+                "qualifier-approver",
+                None,
+                original[1].qualified_by,
+                None,
+            ),
+            (
+                "qualifier-activator",
+                None,
+                None,
+                original[1].qualified_by,
+            ),
+            ("approver-activator", None, None, original[2].approved_by),
+        )
+        for label, qualified_by, approved_by, activated_by in cases:
+            with self.subTest(pair=label):
+                qualification = original[1]
+                if qualified_by is not None:
+                    qualification = replace(
+                        qualification,
+                        qualification_digest="",
+                        qualified_by=qualified_by,
+                    ).with_digest()
+                approval = self.make_approval(original[0], qualification)
+                if approved_by is not None:
+                    approval = replace(
+                        approval,
+                        approval_digest="",
+                        approved_by=approved_by,
+                    ).with_digest()
+                activation = self.make_activation(
+                    original[0], qualification, approval
+                )
+                if activated_by is not None:
+                    activation = replace(
+                        activation,
+                        activation_digest="",
+                        activated_by=activated_by,
+                    ).with_digest()
+                chain = original[0], qualification, approval, activation
+                with self.assertRaisesRegex(
+                    VerifierAuthorityError, "roles must be pairwise distinct"
+                ):
                     self.resolver(chain).resolve_for_issuance(
                         activation.activation_digest,
                         **self.resolve_keywords(chain),
                     )
+
+    def test_four_distinct_authority_decision_roles_resolve(self) -> None:
+        chain = self.make_chain()
+        review = self.deployment_reviews[chain[1].deployment_review_digest]
+        self.assertEqual(
+            len(
+                {
+                    review.reviewed_by,
+                    chain[1].qualified_by,
+                    chain[2].approved_by,
+                    chain[3].activated_by,
+                }
+            ),
+            4,
+        )
+        active = self.resolver(chain).resolve_for_issuance(
+            chain[3].activation_digest,
+            **self.resolve_keywords(chain),
+        )
+        self.assertEqual(active.activation, chain[3])
 
     def test_issued_context_seals_deployment_review_identity(self) -> None:
         chain = self.make_chain()

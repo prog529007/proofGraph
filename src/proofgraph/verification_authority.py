@@ -49,7 +49,7 @@ from .verification_authority_state_v2 import (
 )
 
 if TYPE_CHECKING:
-    from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV3
+    from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 
 
 VERIFIER_PROFILE_V2_RECORD_TYPE = "proofgraph.verifier-profile/2"
@@ -608,7 +608,7 @@ class ActiveVerifierV2:
     """Factory-sealed context proving an exact verifier chain was resolved."""
 
     profile: VerifierProfileV2
-    deployment_review: ReviewedVerifierDeploymentV3
+    deployment_review: ReviewedVerifierDeploymentV4
     qualification: VerifierQualificationV2
     approval: VerifierApprovalV2
     activation: VerifierActivationV2
@@ -620,7 +620,7 @@ class ActiveVerifierV2:
         *,
         _factory_token: object,
         profile: VerifierProfileV2,
-        deployment_review: ReviewedVerifierDeploymentV3,
+        deployment_review: ReviewedVerifierDeploymentV4,
         qualification: VerifierQualificationV2,
         approval: VerifierApprovalV2,
         activation: VerifierActivationV2,
@@ -692,7 +692,7 @@ class _ActiveVerifierIdentitySeal:
 
     reference: weakref.ReferenceType[ActiveVerifierV2]
     profile: VerifierProfileV2
-    deployment_review: ReviewedVerifierDeploymentV3
+    deployment_review: ReviewedVerifierDeploymentV4
     qualification: VerifierQualificationV2
     approval: VerifierApprovalV2
     activation: VerifierActivationV2
@@ -1011,7 +1011,7 @@ class VerifierAuthorityResolverV2:
         self,
         *,
         profiles: Iterable[VerifierProfileV2],
-        deployment_reviews: Iterable[ReviewedVerifierDeploymentV3],
+        deployment_reviews: Iterable[ReviewedVerifierDeploymentV4],
         qualifications: Iterable[VerifierQualificationV2],
         approvals: Iterable[VerifierApprovalV2],
         activations: Iterable[VerifierActivationV2],
@@ -1020,14 +1020,14 @@ class VerifierAuthorityResolverV2:
     ) -> None:
         # Local import avoids a module cycle: reviewed deployments use the
         # authority enums and construct the qualification record defined here.
-        from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV3
+        from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 
         self._profiles = _index_records(
             profiles, VerifierProfileV2, "profile_digest"
         )
         self._deployment_reviews = _index_records(
             deployment_reviews,
-            ReviewedVerifierDeploymentV3,
+            ReviewedVerifierDeploymentV4,
             "deployment_review_digest",
         )
         self._qualifications = _index_records(
@@ -1064,6 +1064,31 @@ class VerifierAuthorityResolverV2:
                     "one profile_id/profile_version cannot substitute multiple "
                     "platform, architecture, or backend profiles"
                 )
+
+    def _require_authority_state_store_identity(
+        self,
+        authority_state_store: TrustedVerifierAuthorityStateStoreV2,
+    ) -> TrustedVerifierAuthorityStateStoreV2:
+        """Require the exact process-sealed store bound at resolver creation."""
+
+        if type(self) is not VerifierAuthorityResolverV2:
+            raise VerifierAuthorityError("authority resolver has an inexact type")
+        try:
+            checked = require_trusted_verifier_authority_state_store_v2(
+                authority_state_store
+            )
+            bound = require_trusted_verifier_authority_state_store_v2(
+                self._authority_state_store
+            )
+        except Exception as exc:
+            raise VerifierAuthorityError(
+                "authority resolver state-store binding is invalid"
+            ) from exc
+        if checked is not bound:
+            raise VerifierAuthorityError(
+                "authority resolver state-store identity was substituted"
+            )
+        return checked
 
     def _require_complete_authority_state_materialized(
         self,
@@ -1419,19 +1444,23 @@ class VerifierAuthorityResolverV2:
             raise VerifierAuthorityError("deployment review postdates qualification")
         if qualified_at > approved_at:
             raise VerifierAuthorityError("qualification postdates approval")
-        # The approval allowlist is the external trust root, so its named
-        # certifier cannot approve their own deployment review or qualification.
-        # Review and qualification may be performed by the same evidence-review
-        # service; activation remains an operational selection independently
-        # controlled by the enabled-activation allowlist.
-        if approval.approved_by in {
-            deployment_review.reviewed_by,
-            qualification.qualified_by,
-        }:
-            raise VerifierAuthorityError(
-                "approval certifier cannot self-approve a deployment review "
-                "or qualification"
-            )
+        # The independently trusted approval and activation selections do not
+        # make a self-issued record chain safe.  Enforce the same separation at
+        # consumption as the offline authority controller enforces at authoring,
+        # so hand-built but selected records cannot bypass governance policy.
+        decision_roles = (
+            ("reviewer", deployment_review.reviewed_by),
+            ("qualifier", qualification.qualified_by),
+            ("approver", approval.approved_by),
+            ("activator", activation.activated_by),
+        )
+        for index, (left_role, left_identity) in enumerate(decision_roles):
+            for right_role, right_identity in decision_roles[index + 1 :]:
+                if left_identity == right_identity:
+                    raise VerifierAuthorityError(
+                        "authority decision roles must be pairwise distinct: "
+                        f"{left_role} and {right_role} share an identity"
+                    )
         if not valid_from <= activated_at < valid_until:
             raise VerifierAuthorityError(
                 "activation is outside the approval validity interval"
@@ -1513,10 +1542,9 @@ class VerifierAuthorityResolverV2:
     ) -> str:
         """Linearize one post-execution authority recheck against current state."""
 
-        if authority_state_store is not self._authority_state_store:
-            raise VerifierAuthorityError(
-                "live ActiveVerifierV2 authority-state store was substituted"
-            )
+        authority_state_store = self._require_authority_state_store_identity(
+            authority_state_store
+        )
         try:
             authority_state, observed_at = (
                 authority_state_store.observe_current_live_state()

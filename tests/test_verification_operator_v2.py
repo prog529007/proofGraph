@@ -17,7 +17,7 @@ from proofgraph.verification_authority_ingestion_v2 import (
     write_verifier_authority_record_v2,
 )
 from proofgraph.verification_deployment_review_v2 import (
-    write_reviewed_verifier_deployment_v3,
+    write_reviewed_verifier_deployment_v4,
 )
 from tests.verification_deployment_review_v2_fixtures import (
     fixture_digest,
@@ -55,7 +55,7 @@ class VerificationOperatorV2Tests(unittest.TestCase):
         repository = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temporary:
             target = (Path(temporary) / "reviewed-deployment.json").absolute()
-            write_reviewed_verifier_deployment_v3(target, review)
+            write_reviewed_verifier_deployment_v4(target, review)
             completed = subprocess.run(
                 (
                     sys.executable,
@@ -76,8 +76,9 @@ class VerificationOperatorV2Tests(unittest.TestCase):
         summary = json.loads(completed.stdout.decode("utf-8"))
         self.assertEqual(
             summary["artifact"],
-            "proofgraph.reviewed-verifier-deployment-inspection/3",
+            "proofgraph.reviewed-verifier-deployment-inspection/4",
         )
+        self.assertEqual(summary["source_record_type"], review.record_type)
         self.assertEqual(
             summary["deployment_review_digest"], review.deployment_review_digest
         )
@@ -89,6 +90,27 @@ class VerificationOperatorV2Tests(unittest.TestCase):
             review.native_qualification_output_manifest["output_manifest_digest"],
         )
         self.assertIsNone(summary["mac_qualification_output_manifest_digest"])
+        self.assertEqual(
+            summary["native_host_environment_evidence_digest"],
+            review.native_host_environment_evidence_digest,
+        )
+        self.assertEqual(
+            summary["native_operator_installation_execution_evidence_digest"],
+            review.native_operator_installation_execution_evidence_digest,
+        )
+        self.assertEqual(
+            summary["native_evidence_storage_durability_custody_digest"],
+            review.native_evidence_storage_durability_custody_digest,
+        )
+        self.assertEqual(
+            summary["native_lifecycle_cleanup_recovery_evidence_digest"],
+            review.native_lifecycle_cleanup_recovery_evidence_digest,
+        )
+        self.assertEqual(
+            summary["native_operational_monitoring_plan_digest"],
+            review.native_operational_monitoring_plan_digest,
+        )
+        self.assertIsNone(summary["mac_host_containment_evidence"])
         self.assertEqual(summary["authority_effect"], "none")
         self.assertFalse(summary["qualification_created"])
         self.assertFalse(summary["approval_created"])
