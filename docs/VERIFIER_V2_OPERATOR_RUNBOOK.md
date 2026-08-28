@@ -45,6 +45,16 @@ equality before running the existing fixed corpus. They return (and may
 exclusively write) a reviewable, authority-inert qualification evidence archive.
 They deliberately do not construct `VerifierQualificationV2`.
 
+The experimental native-Linux production-host wrapper described in
+[`NATIVE_LINUX_V2_QUALIFICATION_OPERATOR.md`](NATIVE_LINUX_V2_QUALIFICATION_OPERATOR.md)
+adds a canonical run request, persisted corpus input, independently authored
+runtime-closure review, live pre/post recapture, and a manifest-last retained
+evidence directory around that lower-level function. Independence is an
+external governance requirement; the review record identifies its author but
+does not authenticate that identity. Its manifest records
+producer assertions and the operator's defined implementation source-set
+digest; neither is a host attestation or an authority decision.
+
 Archive import does more than recheck hashes: it reconstructs the fixed suite
 and replays retained requests, aliases, nonces, resource limits, input/output
 trees, exact channel outcomes, and structural observations. Deployment review
@@ -87,20 +97,30 @@ decision.
 ## Native Linux sequence
 
 1. Install one exact x86-64 or ARM64 Linux environment and create a private
-   mode-`0700` execution/qualification root.
+   mode-`0700` execution root plus a dedicated, initially empty mode-`0700`
+   qualification directory beneath it.
 2. Determine the exact regular-file runtime closure for every checker and the
    qualification probe. Construct exact `ExecutableBindingV2` records and an
    exact `LocalExecutorV2`/`LocalExecutorV2Arm64` from those files.
 3. Call `capture_native_linux_verifier_candidate_v2` with explicit semantic
-   roles for every critical file. Persist the returned candidate with
-   `write_verifier_candidate_v2` in a current-user-owned parent that is not
-   group- or world-writable.
-4. Independently inspect the candidate, especially the runtime closure and
-   semantic registry/policy. Work from a clean locked checkout/artifact.
-5. Call `run_and_export_native_linux_qualification_evidence_v2` with that same
-   live executor, candidate, private qualification root, and a new archive
-   path.
-6. Transfer the candidate and qualification archive for independent review.
+   roles for every critical file and export the exact unexecuted operational
+   corpus input archive.
+4. Independently inspect the candidate, runtime closure, semantic
+   registry/policy, and external closure evidence; then persist the resulting
+   `NativePreControlRuntimeClosureReviewV2` outside every execution root.
+5. Follow
+   [`NATIVE_LINUX_V2_QUALIFICATION_OPERATOR.md`](NATIVE_LINUX_V2_QUALIFICATION_OPERATOR.md)
+   to create one canonical request, run preflight, execute the wrapper, and
+   independently reopen its six-member manifest-last publication.
+6. Transfer that complete publication together with the separately retained
+   closure evidence, host/toolchain attestation, and storage/lifecycle evidence
+   for independent review.
+
+`run_and_export_native_linux_qualification_evidence_v2` remains the
+lower-level authority-inert harness used by the wrapper. Calling it directly
+is useful for development and live CI, but does not provide the wrapper's
+request custody, input archive, pre/post recapture, or completed-publication
+contract.
 
 ## Mac-hosted Linux VM sequence
 

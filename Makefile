@@ -21,6 +21,7 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_execution_journal_v2 \
 	tests.test_verification_operational_qualification_v2 \
 	tests.test_verification_live_linux_qualification_v2 \
+	tests.test_verification_native_linux_operator_v2 \
 	tests.test_verification_operator_v2 \
 	tests.test_verification_qualification_v2 \
 	tests.test_verification_runtime_v2 \
