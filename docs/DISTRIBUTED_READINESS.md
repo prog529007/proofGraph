@@ -14,10 +14,11 @@ The experimental implementation and intended production mapping are specified
 in [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md).
 That work lives on an explicitly experimental branch and does not change this
 readiness claim: a local durable broker is not a tested multi-host runtime.
-The cross-platform verifier boundary and native-Darwin shadow executor are
-described in
-[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md). They define
-what a future verifier must prove; they do not qualify a host or deployment.
+The cross-platform verifier boundary, legacy native-Darwin shadow executor, and
+separately versioned native Darwin V2 baseline path are described in
+[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md). The V2
+framework can route an exactly approved native Mac verifier, but these records
+and CI jobs do not themselves qualify, approve, or enable a host or deployment.
 
 ## Ready single-writer topology
 
@@ -191,16 +192,16 @@ independent campaigns.
 
 ## Cross-platform verifier readiness boundary
 
-Linux x86-64 remains the historical locked certification reference. Darwin is
-currently a portable development environment plus an authority-ineligible
-native Seatbelt shadow executor. The native lane performs real
-isolation/adversarial tests, but
+Linux x86-64 remains the historical locked certification reference. Darwin has
+both the unchanged authority-ineligible research shadow and a separate native
+Darwin V2 baseline candidate. The V2 lane performs real isolation/adversarial
+tests and an operational semantic corpus, but
 the checked-in Linux/Darwin differential tests currently compare synthetic
-fingerprints rather than executing a joined cross-host corpus. Version 2 cannot
-enforce the current exact memory ceiling, cannot deny ordinary socket creation
-or local socket-pair IPC with Linux-equivalent semantics, uses a parent-monitored
-rather than kernel-atomic aggregate output cap, and relies on deprecated/private
-`sandbox-exec`/SBPL interfaces.
+fingerprints rather than executing a joined cross-host corpus. Native Darwin V2
+uses parent-monitored plus final peak-RSS acceptance rather than a kernel-atomic
+aggregate memory quota, does not deny ordinary socket creation or local
+socket-pair IPC, and relies on deprecated/private `sandbox-exec`/SBPL
+interfaces. Those facts keep it baseline-only rather than high assurance.
 
 The distributed contract is now platform-neutral without pretending those
 gaps are solved. A stable worker execution environment is used only for
@@ -221,18 +222,16 @@ authority-ineligible low-level Linux V2 executor now implements descriptor-bound
 startup plus bounded parent capture/harvesting. The separate production runtime,
 factory-sealed validation/audit/reproduction evidence, and generation-separated
 closure route are implemented, but they resolve only through retained
-qualification evidence, an exact `ReviewedVerifierDeploymentV4`, one owner
-`VerifierApprovalV3`, and authenticated V3 state that currently enables that
-approval. The distributed worker and transport remain outside that authority
-route. Native
-Darwin reaches the intended Linux guarantee level only after a supported
-isolation design,
-exact resource enforcement, toolchain and OS manifests, adversarial and
-differential qualification, lifecycle testing, a versioned core executor
-successor, and fresh approvals. The first production-Mac path is instead the
-separately bound Mac-hosted Linux verifier VM. “Appliance” is not a role or
-authority term, and containers or ordinary runtime probes are not VM
-qualification. See `CROSS_PLATFORM_VERIFICATION.md` for the full gates.
+qualification evidence, an exact platform-specific external review, one owner
+`VerifierApprovalV3`, and authenticated V3 state that enables that approval.
+The distributed worker and transport remain outside that authority route.
+Native Darwin V2 now has the separate executor, OS/toolchain identity,
+adversarial qualification, review schema, runtime, archive, and reproduction
+integration needed to enter that same baseline lifecycle; no live deployment
+has yet supplied and activated the external records. The Mac-hosted Linux VM
+remains a separate, intact alternative. “Appliance” is not a role or authority
+term, and containers or ordinary runtime probes are not VM qualification. See
+`CROSS_PLATFORM_VERIFICATION.md` for the full gates.
 
 ## Verification evidence
 

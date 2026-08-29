@@ -55,6 +55,14 @@ jobs:
       - run: make check-portable
       - run: make check-darwin-portable
       - run: make check-darwin-seatbelt-experimental
+      - name: Select a canonical Xcode developer directory
+        shell: bash
+        run: |
+          selected="$(python3 -c 'from pathlib import Path; print(Path("/Applications/Xcode.app/Contents/Developer").resolve(strict=True))')"
+          printf 'DARWIN_V2_DEVELOPER_DIR=%s\n' "$selected" >> "$GITHUB_ENV"
+          xcodebuild -version
+      - name: Exercise the experimental native Darwin V2 baseline path
+        run: make check-darwin-v2-experimental
       - run: make check-macos-verifier-vm-runner
 
   browser:

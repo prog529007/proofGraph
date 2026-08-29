@@ -40,11 +40,12 @@ never appends or promotes campaign state.
 The coordinator's configured verification boundary is distinct from a worker's
 execution environment, but the emulator does not yet bind that configuration to
 the process that performs replay. Linux x86-64 remains the historical locked
-certification reference; native Darwin currently has only an authority-ineligible
-shadow executor. See
+certification reference. The legacy native Darwin shadow remains
+authority-ineligible; a separate native Darwin V2 baseline path is now
+authority-integrated but has no live reviewed and enabled deployment. See
 [`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md). No host,
-image, VM, or remote management service has a live V4 deployment review, V3
-approval, or authenticated state enablement because of this branch.
+image, VM, or remote management service has a live platform-specific deployment
+review, V3 approval, or authenticated state enablement because of this branch.
 
 ## Implemented local milestone
 
@@ -313,15 +314,14 @@ separate production runtime, exact execution-evidence generations, authority
 resolver, and V2 closure path now exist; they remain inert without the live
 qualification evidence, exact `ReviewedVerifierDeploymentV4`, owner-issued
 `VerifierApprovalV3`, and authenticated approval enablement/lifecycle chain in
-[`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md). Native Darwin has a
-real authority-ineligible Seatbelt shadow executor and
-differential-observation records, but it is not production-equivalent. The
-worker/verification-boundary contract is
-platform-neutral so
-Darwin can be qualified later without conflating it with a worker or relabelling
-Linux. See `CROSS_PLATFORM_VERIFICATION.md` for the exact gaps and qualification
-gates. “Appliance” is not a ProofGraph role or authority term; use
-“Mac-hosted Linux verifier VM” for that concrete deployment design.
+[`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md). Native Darwin now has
+two explicitly separate paths: the unchanged authority-ineligible research
+shadow and the native Darwin V2 baseline candidate. The latter has its own
+executor, qualification, review, runtime, archive, and reproduction identities
+and can enter the common authority lifecycle only after external review, owner
+approval, and authenticated enablement. It is not a high-assurance profile or
+a worker attestation. “Appliance” is not a ProofGraph role or authority term;
+use “Mac-hosted Linux verifier VM” for that separate deployment design.
 
 ## Rollout sequence
 
@@ -334,11 +334,12 @@ gates. “Appliance” is not a ProofGraph role or authority term; use
 3. **Process split.** Run coordinator and workers as separate local processes
    with no shared journal access. Test crashes and restarts at every boundary.
 4. **Verifier-environment evidence and review.** Keep Linux x86-64 V1 as the
-   historical locked reference; review Linux V2 deployments independently
-   against retained qualification evidence. Run native Darwin only in
+   historical locked reference; review Linux V2 and native Darwin V2
+   deployments independently against their retained platform-specific
+   qualification evidence. Keep the older Darwin research executor in
    shadow/differential mode. Review the reproducible read-only Linux VM plus
-   its Mac host/runner as the first production-Mac deployment path; neither the
-   VM nor the host becomes a new ProofGraph role.
+   its Mac host/runner as a separate Mac deployment path; neither the VM nor
+   the host becomes a new ProofGraph role.
 5. **Private multi-host canary.** Replace the emulator with PostgreSQL,
    S3/MinIO, and authenticated pull HTTPS. Run disposable campaigns only.
 6. **Operational hardening.** Add quotas, observability, backup/restore,
@@ -404,8 +405,8 @@ This experiment does not claim:
 - compatibility guarantees for the experimental persistence or wire schema;
 - remote solver/toolchain interchangeability without a versioned,
   toolchain-bound component identity;
-- native Darwin verifier authority, production equivalence from hosted CI, or
-  immutable-VM qualification from Docker/Colima;
+- a live reviewed, approved, and enabled native Darwin deployment, production
+  equivalence from hosted CI, or immutable-VM qualification from Docker/Colima;
 - proof that the named checker executed merely because a checked completion is
   canonically well formed; or
 - suitability of this branch as a base for mainline or other agents.

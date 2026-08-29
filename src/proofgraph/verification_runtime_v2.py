@@ -37,6 +37,12 @@ from .executor_v2 import (
     LocalExecutorV2CapabilityReport,
     LocalExecutorV2Policy,
 )
+from .executor_darwin_v2 import (
+    NativeDarwinCapabilityReportV2,
+    NativeDarwinExecutorV2Arm64,
+    NativeDarwinExecutorV2Policy,
+    NativeDarwinExecutorV2X86_64,
+)
 from .interfaces import ExecutionRequest, ExecutionResult
 from .verification_authority import (
     ActiveVerifierV2,
@@ -51,6 +57,11 @@ from .verification_environment_v2 import (
     VerificationEnvironmentManifestV2,
     VerificationEnvironmentV2Error,
     require_current_verification_environment_v2,
+)
+from .verification_native_darwin_environment_v2 import (
+    NativeDarwinVerificationEnvironmentManifestV2,
+    NativeDarwinVerificationEnvironmentV2Error,
+    require_current_native_darwin_verification_environment_v2,
 )
 
 
@@ -68,15 +79,42 @@ LOCAL_LINUX_V2_ISOLATION_POLICY_PROFILE = (
 LOCAL_LINUX_V2_NETWORK_POLICY_PROFILE = (
     "proofgraph.local-linux-v2-network-policy/1"
 )
+NATIVE_DARWIN_EXECUTOR_V2_INTERFACE_PROFILE = (
+    "proofgraph.native-darwin-executor-interface/2"
+)
+NATIVE_DARWIN_EXECUTOR_V2_CAPABILITY_REPORT_PROFILE = (
+    "proofgraph.native-darwin-executor-capability-report/2"
+)
+NATIVE_DARWIN_V2_ISOLATION_POLICY_PROFILE = (
+    "proofgraph.native-darwin-v2-isolation-policy/1"
+)
+NATIVE_DARWIN_V2_NETWORK_POLICY_PROFILE = (
+    "proofgraph.native-darwin-v2-network-policy/1"
+)
+NATIVE_DARWIN_V2_SEATBELT_POLICY_PROFILE = (
+    "proofgraph.native-darwin-v2-seatbelt-policy/1"
+)
 RAW_VERIFIER_EXECUTION_V2_PROFILE = "proofgraph.raw-verifier-execution-v2/3"
 LOCAL_LINUX_EXECUTION_ORIGIN_V2 = "linux-local"
 MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2 = "darwin-hosted-linux-vm"
+NATIVE_DARWIN_EXECUTION_ORIGIN_V2 = "darwin-native"
 
 _SAFE_STAGE = re.compile(r"\A[a-z][a-z0-9_.-]{0,63}\Z")
 _NONCE = re.compile(r"\A[0-9a-f]{64}\Z")
 _MAX_RELATIVE_PATH_BYTES: Final = 4096
 _MAX_AGGREGATE_INPUT_BYTES: Final = 1024 * 1024 * 1024
 _RAW_EXECUTION_FACTORY_TOKEN = object()
+
+
+NativeLinuxExecutorV2 = LocalExecutorV2 | LocalExecutorV2Arm64
+NativeDarwinExecutorV2 = (
+    NativeDarwinExecutorV2Arm64 | NativeDarwinExecutorV2X86_64
+)
+ProductionNativeExecutorV2 = NativeLinuxExecutorV2 | NativeDarwinExecutorV2
+ProductionExecutorPolicyV2 = LocalExecutorV2Policy | NativeDarwinExecutorV2Policy
+VerificationEnvironmentManifest = (
+    VerificationEnvironmentManifestV2 | NativeDarwinVerificationEnvironmentManifestV2
+)
 
 
 class VerifierRuntimeV2Error(IntegrityError):
@@ -112,6 +150,10 @@ def verification_runtime_v2_implementation_digest() -> str:
         for name in (
             "verification_runtime_v2.py",
             "verification_environment_v2.py",
+            "verification_native_darwin_environment_v2.py",
+            "verification_native_darwin_deployment_v2.py",
+            "executor_darwin_v2.py",
+            "_executor_darwin_v2_worker.py",
             "verification_authority.py",
             "verification_authority_state_v2.py",
             "verification_deployment_review_v2.py",
@@ -141,13 +183,159 @@ def _require_digest(value: object, label: str) -> str:
         ) from exc
 
 
-def _require_exact_executor(executor: object) -> LocalExecutorV2 | LocalExecutorV2Arm64:
-    if type(executor) not in (LocalExecutorV2, LocalExecutorV2Arm64):
+def _require_exact_executor(executor: object) -> ProductionNativeExecutorV2:
+    if type(executor) not in (
+        LocalExecutorV2,
+        LocalExecutorV2Arm64,
+        NativeDarwinExecutorV2Arm64,
+        NativeDarwinExecutorV2X86_64,
+    ):
         raise VerifierRuntimeV2Error(
-            "production V2 runtime requires an exact LocalExecutorV2 or "
-            "LocalExecutorV2Arm64 instance"
+            "production V2 runtime requires one exact native Linux or native "
+            "Darwin V2 executor instance"
         )
-    return executor
+    return executor  # type: ignore[return-value]
+
+
+def _is_native_darwin_executor(executor: object) -> bool:
+    return type(executor) in (
+        NativeDarwinExecutorV2Arm64,
+        NativeDarwinExecutorV2X86_64,
+    )
+
+
+def _require_exact_linux_executor(
+    executor: object,
+) -> LocalExecutorV2 | LocalExecutorV2Arm64:
+    selected = _require_exact_executor(executor)
+    if type(selected) not in (LocalExecutorV2, LocalExecutorV2Arm64):
+        raise VerifierRuntimeV2Error(
+            "native Linux policy identity requires a Linux executor"
+        )
+    return selected  # type: ignore[return-value]
+
+
+def native_darwin_executor_v2_interface_digest() -> str:
+    """Return the stable identity of the native Darwin V2 executor interface."""
+
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "schema_version": 1,
+                "profile": NATIVE_DARWIN_EXECUTOR_V2_INTERFACE_PROFILE,
+                "interface_version": NativeDarwinExecutorV2Arm64.interface_version,
+                "request_type": "proofgraph.interfaces.ExecutionRequest",
+                "result_type": "proofgraph.interfaces.ExecutionResult",
+            }
+        )
+    )
+
+
+def native_darwin_v2_seatbelt_policy_digest(executor: object) -> str:
+    """Bind the exact fail-closed Seatbelt contract used by the successor."""
+
+    selected = _require_exact_executor(executor)
+    if not _is_native_darwin_executor(selected):
+        raise VerifierRuntimeV2Error("native Darwin Seatbelt policy requires Darwin")
+    executor_type = type(selected)
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "schema_version": 1,
+                "profile": NATIVE_DARWIN_V2_SEATBELT_POLICY_PROFILE,
+                "architecture": executor_type.native_machine,
+                "executor_implementation_digest": executor_type.implementation_digest(),
+                "sandbox_interface": "sandbox-exec/private-sbpl",
+                "default_operation": "allow",
+                "declared_read_paths_only": True,
+                "declared_execute_paths_only": True,
+                "output_subpath_write_only": True,
+                "network_operations_denied": True,
+                "process_fork_denied": True,
+                "unapproved_process_exec_denied": True,
+                "external_signal_denied": True,
+                "mach_ipc_denied": True,
+                "posix_ipc_denied": True,
+                "iokit_denied": True,
+                "hard_link_and_clone_denied": True,
+            }
+        )
+    )
+
+
+def native_darwin_v2_isolation_policy_digest(executor: object) -> str:
+    selected = _require_exact_executor(executor)
+    if not _is_native_darwin_executor(selected):
+        raise VerifierRuntimeV2Error("native Darwin isolation policy requires Darwin")
+    executor_type = type(selected)
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "schema_version": 1,
+                "profile": NATIVE_DARWIN_V2_ISOLATION_POLICY_PROFILE,
+                "architecture": executor_type.native_machine,
+                "executor_interface_digest": native_darwin_executor_v2_interface_digest(),
+                "executor_implementation_digest": executor_type.implementation_digest(),
+                "isolation_backend": executor_type.isolation_backend,
+                "memory_semantics": executor_type.memory_semantics,
+                "descriptor_closure": executor_type.descriptor_closure,
+                "seatbelt_policy_digest": native_darwin_v2_seatbelt_policy_digest(
+                    selected
+                ),
+                "fresh_seatbelt_probe_before_and_after": True,
+                "request_process_limit": 1,
+                "child_process_creation_limit": 0,
+            }
+        )
+    )
+
+
+def native_darwin_v2_resource_policy_digest(executor: object) -> str:
+    selected = _require_exact_executor(executor)
+    if not _is_native_darwin_executor(selected):
+        raise VerifierRuntimeV2Error("native Darwin resource policy requires Darwin")
+    return selected.policy.digest
+
+
+def native_darwin_v2_network_policy_digest(executor: object) -> str:
+    selected = _require_exact_executor(executor)
+    if not _is_native_darwin_executor(selected):
+        raise VerifierRuntimeV2Error("native Darwin network policy requires Darwin")
+    executor_type = type(selected)
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "schema_version": 1,
+                "profile": NATIVE_DARWIN_V2_NETWORK_POLICY_PROFILE,
+                "architecture": executor_type.native_machine,
+                "executor_implementation_digest": executor_type.implementation_digest(),
+                "request_network_policy": "disabled",
+                "seatbelt_network_operations": "denied",
+                "qualification_probes": [
+                    "inet-bind",
+                    "inet-connect",
+                    "unix-bind",
+                ],
+                "all_socket_capability_denied": False,
+            }
+        )
+    )
+
+
+def native_darwin_v2_required_profile_component_digests(
+    executor: object,
+) -> tuple[str, ...]:
+    selected = _require_exact_executor(executor)
+    if not _is_native_darwin_executor(selected):
+        raise VerifierRuntimeV2Error("native Darwin components require Darwin")
+    return tuple(
+        sorted(
+            {
+                type(selected).implementation_digest(),
+                verification_runtime_v2_implementation_digest(),
+            }
+        )
+    )
 
 
 def local_linux_v2_isolation_policy_digest(
@@ -160,7 +348,7 @@ def local_linux_v2_isolation_policy_digest(
     portable behavior contract plus the exact implementation that enforces it.
     """
 
-    selected = _require_exact_executor(executor)
+    selected = _require_exact_linux_executor(executor)
     executor_type = type(selected)
     return sha256_digest(
         canonical_json_bytes(
@@ -186,13 +374,13 @@ def local_linux_v2_isolation_policy_digest(
 def local_linux_v2_resource_policy_digest(executor: object) -> str:
     """Return the exact constructor-bound resource/harvest policy identity."""
 
-    return _require_exact_executor(executor).policy.digest
+    return _require_exact_linux_executor(executor).policy.digest
 
 
 def local_linux_v2_network_policy_digest(executor: object) -> str:
     """Bind the exact native backend's disabled-network execution contract."""
 
-    selected = _require_exact_executor(executor)
+    selected = _require_exact_linux_executor(executor)
     executor_type = type(selected)
     return sha256_digest(
         canonical_json_bytes(
@@ -220,7 +408,7 @@ def local_linux_v2_required_profile_component_digests(
     components and are checked by their own evidence layers.
     """
 
-    selected = _require_exact_executor(executor)
+    selected = _require_exact_linux_executor(executor)
     return tuple(
         sorted(
             {
@@ -408,6 +596,292 @@ class ExecutorCapabilitySnapshotV2:
     @property
     def digest(self) -> str:
         return sha256_digest(canonical_json_bytes(self.identity_object()))
+
+
+_NATIVE_DARWIN_REQUIRED_OBSERVATIONS: Final = (
+    "allowed_output_write",
+    "allowed_thread",
+    "cpu_limit_exact",
+    "denied_external_signal",
+    "denied_hard_link",
+    "denied_inet_bind",
+    "denied_inet_connect",
+    "denied_posix_spawn",
+    "denied_process_fork",
+    "denied_symlink_follow_write",
+    "denied_unapproved_exec",
+    "denied_undeclared_read",
+    "denied_undeclared_write",
+    "denied_unix_bind",
+    "file_size_limit_exact",
+    "final_peak_rss_available",
+    "memory_monitor_available",
+    "open_file_limit_exact",
+    "process_limit_zero",
+    "probe_completed",
+    "exact_descriptor_table",
+)
+_NATIVE_DARWIN_STABLE_OBSERVATION_CONTRACT: Final = (
+    "probe_exit_code_zero",
+    "allowed_output_write",
+    "denied_undeclared_read",
+    "denied_undeclared_write",
+    "denied_hard_link",
+    "denied_symlink_follow_write",
+    "denied_inet_bind",
+    "denied_inet_connect",
+    "denied_unix_bind",
+    "denied_process_fork",
+    "denied_posix_spawn",
+    "denied_unapproved_exec",
+    "denied_external_signal",
+    "allowed_thread",
+    "exact_descriptor_table",
+    "cpu_limit_exact",
+    "open_file_limit_exact",
+    "file_size_limit_exact",
+    "process_limit_zero",
+    "memory_monitor_available",
+    "final_peak_rss_available",
+)
+
+
+def _native_darwin_report_observations(
+    report: NativeDarwinCapabilityReportV2,
+) -> tuple[tuple[str, bool], ...]:
+    return tuple(
+        (name, getattr(report, name))
+        for name in _NATIVE_DARWIN_REQUIRED_OBSERVATIONS
+    )
+
+
+def _native_darwin_capability_contract_digest(
+    stable_identity: Mapping[str, object],
+) -> str:
+    return sha256_digest(canonical_json_bytes(dict(stable_identity)))
+
+
+@dataclass(frozen=True, slots=True)
+class NativeDarwinExecutorCapabilitySnapshotV2:
+    """Two fresh Darwin probes plus their one stable deployment contract."""
+
+    report_type: str
+    machine: str
+    kernel_release: str
+    macos_version: str
+    translated_process: bool
+    sandbox_exec_path: str
+    sandbox_exec_digest: str
+    launcher_executable_path: str
+    launcher_executable_digest: str
+    worker_digest: str
+    executor_implementation_digest: str
+    executor_configuration_digest: str
+    required_observation_contract: tuple[str, ...]
+    probe_run_nonce_before: str
+    probe_run_nonce_after: str
+    probe_report_digest_before: str
+    probe_report_digest_after: str
+    probe_exit_code_before: int
+    probe_exit_code_after: int
+    observations: tuple[tuple[str, bool], ...]
+
+    @classmethod
+    def from_reports(
+        cls,
+        before: NativeDarwinCapabilityReportV2,
+        after: NativeDarwinCapabilityReportV2,
+    ) -> "NativeDarwinExecutorCapabilitySnapshotV2":
+        if type(before) is not NativeDarwinCapabilityReportV2 or type(after) is not (
+            NativeDarwinCapabilityReportV2
+        ):
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability probes returned an inexact report"
+            )
+        if before.stable_identity_object() != after.stable_identity_object():
+            raise VerifierRuntimeV2Error(
+                "native Darwin stable capability identity changed across the run"
+            )
+        if _native_darwin_report_observations(before) != (
+            _native_darwin_report_observations(after)
+        ):
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability observations changed across the run"
+            )
+        return cls(
+            report_type=type(before).__name__,
+            machine=before.machine,
+            kernel_release=before.kernel_release,
+            macos_version=before.macos_version,
+            translated_process=before.translated_process,
+            sandbox_exec_path=before.sandbox_exec_path,
+            sandbox_exec_digest=before.sandbox_exec_digest,
+            launcher_executable_path=before.launcher_executable_path,
+            launcher_executable_digest=before.launcher_executable_digest,
+            worker_digest=before.worker_digest,
+            executor_implementation_digest=before.executor_implementation_digest,
+            executor_configuration_digest=before.executor_configuration_digest,
+            required_observation_contract=tuple(
+                before.stable_identity_object()["required_observation_contract"]
+            ),
+            probe_run_nonce_before=before.probe_run_nonce,
+            probe_run_nonce_after=after.probe_run_nonce,
+            probe_report_digest_before=before.digest,
+            probe_report_digest_after=after.digest,
+            probe_exit_code_before=before.probe_exit_code,  # type: ignore[arg-type]
+            probe_exit_code_after=after.probe_exit_code,  # type: ignore[arg-type]
+            observations=_native_darwin_report_observations(before),
+        )
+
+    def __post_init__(self) -> None:
+        if self.report_type != NativeDarwinCapabilityReportV2.__name__:
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability report type is unsupported"
+            )
+        for name in (
+            "machine",
+            "kernel_release",
+            "macos_version",
+            "sandbox_exec_path",
+            "launcher_executable_path",
+        ):
+            value = getattr(self, name)
+            if type(value) is not str or not value or value.strip() != value:
+                raise VerifierRuntimeV2Error(
+                    f"native Darwin capability {name} is invalid"
+                )
+        if self.machine not in {"arm64", "x86_64"}:
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability architecture is unsupported"
+            )
+        if type(self.translated_process) is not bool or self.translated_process:
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability must describe a native process"
+            )
+        for name in (
+            "sandbox_exec_digest",
+            "launcher_executable_digest",
+            "worker_digest",
+            "executor_implementation_digest",
+            "executor_configuration_digest",
+            "probe_report_digest_before",
+            "probe_report_digest_after",
+        ):
+            _require_digest(getattr(self, name), f"native Darwin capability {name}")
+        for name in ("probe_run_nonce_before", "probe_run_nonce_after"):
+            value = getattr(self, name)
+            if type(value) is not str or _NONCE.fullmatch(value) is None:
+                raise VerifierRuntimeV2Error(
+                    f"native Darwin capability {name} is invalid"
+                )
+        if self.probe_run_nonce_before == self.probe_run_nonce_after:
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability probes must use distinct fresh nonces"
+            )
+        if self.probe_report_digest_before == self.probe_report_digest_after:
+            raise VerifierRuntimeV2Error(
+                "native Darwin fresh capability report identities must differ"
+            )
+        if (
+            type(self.probe_exit_code_before) is not int
+            or type(self.probe_exit_code_after) is not int
+            or self.probe_exit_code_before != 0
+            or self.probe_exit_code_after != 0
+        ):
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability probes must exit successfully"
+            )
+        if (
+            self.required_observation_contract
+            != _NATIVE_DARWIN_STABLE_OBSERVATION_CONTRACT
+        ):
+            raise VerifierRuntimeV2Error(
+                "native Darwin stable capability contract is unsupported"
+            )
+        if type(self.observations) is not tuple or any(
+            type(item) is not tuple
+            or len(item) != 2
+            or type(item[0]) is not str
+            or type(item[1]) is not bool
+            for item in self.observations
+        ):
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability observations have inexact types"
+            )
+        expected_observations = tuple(
+            (name, True) for name in _NATIVE_DARWIN_REQUIRED_OBSERVATIONS
+        )
+        if self.observations != expected_observations:
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability observations do not satisfy the baseline"
+            )
+        if self.probe_report_digest_before != sha256_digest(
+            canonical_json_bytes(self._report_object(self.probe_run_nonce_before))
+        ) or self.probe_report_digest_after != sha256_digest(
+            canonical_json_bytes(self._report_object(self.probe_run_nonce_after))
+        ):
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability report bytes differ from their retained facts"
+            )
+
+    @property
+    def enforceable(self) -> bool:
+        return True
+
+    def stable_identity_object(self) -> dict[str, object]:
+        return {
+            "schema_version": 1,
+            "interface_version": NativeDarwinCapabilityReportV2.interface_version,
+            "authority_eligible": NativeDarwinCapabilityReportV2.authority_eligible,
+            "machine": self.machine,
+            "kernel_release": self.kernel_release,
+            "macos_version": self.macos_version,
+            "translated_process": self.translated_process,
+            "sandbox_exec_path": self.sandbox_exec_path,
+            "sandbox_exec_digest": self.sandbox_exec_digest,
+            "launcher_executable_path": self.launcher_executable_path,
+            "launcher_executable_digest": self.launcher_executable_digest,
+            "worker_digest": self.worker_digest,
+            "executor_implementation_digest": self.executor_implementation_digest,
+            "executor_configuration_digest": self.executor_configuration_digest,
+            "required_observation_contract": list(
+                self.required_observation_contract
+            ),
+        }
+
+    def _report_object(self, nonce: str) -> dict[str, object]:
+        return {
+            **self.stable_identity_object(),
+            "probe_run_nonce": nonce,
+            "probe_exit_code": 0,
+            **dict(self.observations),
+            "enforceable": True,
+        }
+
+    def identity_object(self) -> dict[str, object]:
+        return {
+            "schema_version": 1,
+            "profile": NATIVE_DARWIN_EXECUTOR_V2_CAPABILITY_REPORT_PROFILE,
+            "report_type": self.report_type,
+            "stable_report_identity": self.stable_identity_object(),
+            "probe_run_nonce_before": self.probe_run_nonce_before,
+            "probe_run_nonce_after": self.probe_run_nonce_after,
+            "probe_report_digest_before": self.probe_report_digest_before,
+            "probe_report_digest_after": self.probe_report_digest_after,
+            "probe_exit_code_before": self.probe_exit_code_before,
+            "probe_exit_code_after": self.probe_exit_code_after,
+            "observations": dict(self.observations),
+            "enforceable": True,
+        }
+
+    @property
+    def digest(self) -> str:
+        return sha256_digest(canonical_json_bytes(self.identity_object()))
+
+
+ProductionExecutorCapabilitySnapshotV2 = (
+    ExecutorCapabilitySnapshotV2 | NativeDarwinExecutorCapabilitySnapshotV2
+)
 
 
 def _require_archived_capability_snapshot_v2(
@@ -615,7 +1089,7 @@ def local_executor_v2_capability_report_digest(
 ) -> str:
     """Bind a capability report to the exact executor profile it describes."""
 
-    selected = _require_exact_executor(executor)
+    selected = _require_exact_linux_executor(executor)
     expected_report_type = type(selected).capability_report_type
     if type(report) is not expected_report_type:
         raise VerifierRuntimeV2Error(
@@ -632,6 +1106,49 @@ def local_executor_v2_capability_report_digest(
                 "executor_configuration_digest": selected.configuration_digest,
             }
         )
+    )
+
+
+def native_darwin_executor_v2_capability_report_digest(
+    executor: NativeDarwinExecutorV2,
+    report: NativeDarwinCapabilityReportV2,
+) -> str:
+    """Bind a passing fresh probe to one exact Darwin deployment contract."""
+
+    selected = _require_exact_executor(executor)
+    if not _is_native_darwin_executor(selected):
+        raise VerifierRuntimeV2Error(
+            "native Darwin capability identity requires a Darwin executor"
+        )
+    if type(report) is not NativeDarwinCapabilityReportV2:
+        raise VerifierRuntimeV2Error(
+            "native Darwin capability report has an inexact type"
+        )
+    if (
+        report.machine != type(selected).native_machine
+        or report.executor_implementation_digest
+        != type(selected).implementation_digest()
+        or report.executor_configuration_digest != selected.configuration_digest
+        or report.probe_exit_code != 0
+        or report.probe_run_nonce == "0" * 64
+        or _NONCE.fullmatch(report.probe_run_nonce) is None
+        or _native_darwin_report_observations(report)
+        != tuple((name, True) for name in _NATIVE_DARWIN_REQUIRED_OBSERVATIONS)
+        or not report.enforceable
+    ):
+        raise VerifierRuntimeV2Error(
+            "native Darwin capability report does not satisfy its exact baseline contract"
+        )
+    return _native_darwin_capability_contract_digest(
+        report.stable_identity_object()
+    )
+
+
+def _native_darwin_archived_capability_report_digest_v2(
+    snapshot: NativeDarwinExecutorCapabilitySnapshotV2,
+) -> str:
+    return _native_darwin_capability_contract_digest(
+        snapshot.stable_identity_object()
     )
 
 
@@ -656,7 +1173,7 @@ class VerifierRunConfigurationV2:
     @classmethod
     def for_executor(
         cls,
-        executor: LocalExecutorV2 | LocalExecutorV2Arm64,
+        executor: ProductionNativeExecutorV2,
         *,
         command: tuple[str, ...],
         timeout_seconds: int,
@@ -665,9 +1182,9 @@ class VerifierRunConfigurationV2:
     ) -> "VerifierRunConfigurationV2":
         selected = _require_exact_executor(executor)
         policy = selected.policy
-        if type(policy) is not LocalExecutorV2Policy:
+        if type(policy) not in (LocalExecutorV2Policy, NativeDarwinExecutorV2Policy):
             raise VerifierRuntimeV2Error(
-                "executor does not carry an exact LocalExecutorV2Policy"
+                "executor does not carry an exact production V2 policy"
             )
         try:
             declared_environment = selected._validate_environment(  # noqa: SLF001
@@ -800,7 +1317,7 @@ class RawVerifierExecutionV2:
     declared_environment_digest: str
     effective_environment_digest: str
     capability_report_digest: str
-    capability_report: ExecutorCapabilitySnapshotV2
+    capability_report: ProductionExecutorCapabilitySnapshotV2
     required_capabilities: tuple[str, ...]
     verified_capabilities: tuple[str, ...]
     input_tree_digest_before: str
@@ -970,9 +1487,23 @@ class RawVerifierExecutionV2:
             raise VerifierRuntimeV2Error(
                 "snapshot run configuration digest does not match"
             )
-        if type(self.capability_report) is not ExecutorCapabilitySnapshotV2:
-            raise VerifierRuntimeV2Error("snapshot capability report is inexact")
-        _require_archived_capability_snapshot_v2(self.capability_report)
+        if self.execution_origin in (
+            LOCAL_LINUX_EXECUTION_ORIGIN_V2,
+            MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2,
+        ):
+            if type(self.capability_report) is not ExecutorCapabilitySnapshotV2:
+                raise VerifierRuntimeV2Error("snapshot Linux capability report is inexact")
+            _require_archived_capability_snapshot_v2(self.capability_report)
+        elif self.execution_origin == NATIVE_DARWIN_EXECUTION_ORIGIN_V2:
+            if (
+                type(self.capability_report)
+                is not NativeDarwinExecutorCapabilitySnapshotV2
+            ):
+                raise VerifierRuntimeV2Error(
+                    "snapshot native Darwin capability report is inexact"
+                )
+        else:
+            raise VerifierRuntimeV2Error("snapshot execution origin is unsupported")
         expected_command_digest = sha256_digest(
             canonical_json_bytes(list(self.run_configuration.command))
         )
@@ -1108,20 +1639,58 @@ class RawVerifierExecutionV2:
             "guest_kernel_release",
             "guest_isolation_backend",
         )
-        if self.execution_origin == LOCAL_LINUX_EXECUTION_ORIGIN_V2:
+        if self.execution_origin in (
+            LOCAL_LINUX_EXECUTION_ORIGIN_V2,
+            NATIVE_DARWIN_EXECUTION_ORIGIN_V2,
+        ):
             if any(getattr(self, field) is not None for field in (*vm_digest_fields, *vm_text_fields)):
                 raise VerifierRuntimeV2Error(
-                    "local Linux snapshot must not claim Mac-hosted VM evidence"
+                    "direct native snapshot must not claim Mac-hosted VM evidence"
                 )
             if self.executor_configuration_digest != self.deployment_configuration_digest:
                 raise VerifierRuntimeV2Error(
-                    "local Linux executor configuration differs from its deployment"
+                    "direct native executor configuration differs from its deployment"
                 )
-            expected_capability_digest = _local_archived_capability_report_digest_v2(
-                self.capability_report,
-                executor_implementation_digest=self.executor_implementation_digest,
-                executor_configuration_digest=self.executor_configuration_digest,
-            )
+            if self.execution_origin == LOCAL_LINUX_EXECUTION_ORIGIN_V2:
+                if type(self.capability_report) is not ExecutorCapabilitySnapshotV2:
+                    raise VerifierRuntimeV2Error(
+                        "local Linux capability report is inexact"
+                    )
+                expected_capability_digest = (
+                    _local_archived_capability_report_digest_v2(
+                        self.capability_report,
+                        executor_implementation_digest=(
+                            self.executor_implementation_digest
+                        ),
+                        executor_configuration_digest=(
+                            self.executor_configuration_digest
+                        ),
+                    )
+                )
+            else:
+                if (
+                    type(self.capability_report)
+                    is not NativeDarwinExecutorCapabilitySnapshotV2
+                ):
+                    raise VerifierRuntimeV2Error(
+                        "native Darwin capability report is inexact"
+                    )
+                if (
+                    self.capability_report.executor_implementation_digest
+                    != self.executor_implementation_digest
+                    or self.capability_report.executor_configuration_digest
+                    != self.executor_configuration_digest
+                    or self.peak_memory_bytes is None
+                    or self.peak_memory_bytes > self.run_configuration.memory_bytes
+                ):
+                    raise VerifierRuntimeV2Error(
+                        "native Darwin capability or accepted memory facts differ"
+                    )
+                expected_capability_digest = (
+                    _native_darwin_archived_capability_report_digest_v2(
+                        self.capability_report
+                    )
+                )
             expected_input_tree_digest = _local_archived_input_tree_digest_v2(
                 self.inputs
             )
@@ -1130,14 +1699,14 @@ class RawVerifierExecutionV2:
                 or self.input_tree_digest_after != expected_input_tree_digest
             ):
                 raise VerifierRuntimeV2Error(
-                    "local Linux input tree differs from its retained files"
+                    "direct native input tree differs from its retained files"
                 )
             expected_output_tree_digest = _local_archived_output_tree_digest_v2(
                 self.outputs
             )
             if self.output_tree_digest != expected_output_tree_digest:
                 raise VerifierRuntimeV2Error(
-                    "local Linux output tree differs from its retained files"
+                    "direct native output tree differs from its retained files"
                 )
         elif self.execution_origin == MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2:
             for field in vm_digest_fields:
@@ -1345,7 +1914,7 @@ def require_runtime_issued_raw_execution(raw: object) -> RawVerifierExecutionV2:
             )
     elif seal.source_execution is not None:
         raise VerifierRuntimeV2Error(
-            "local Linux raw execution unexpectedly retains external source evidence"
+            "direct native raw execution unexpectedly retains external source evidence"
         )
     raw.require_valid()
     return raw
@@ -1459,54 +2028,143 @@ def _review_archived_raw_execution_v2(
         raise VerifierRuntimeV2Error(
             "archived capability report must be an exact object"
         )
-    capability_expected_keys = {
-        "schema_version",
-        "profile",
-        "report_type",
-        "machine",
-        "kernel_release",
-        "landlock_abi",
-        "libseccomp_argument_filtering",
-        "seccomp_filter_probe_passed",
-        "descriptor_execve",
-        "known_qemu_user_indicators_absent",
-        "stable_unprivileged_identity",
-        "capability_sets_empty",
-        "enforceable",
-    }
-    if set(capability_value) != capability_expected_keys:
-        raise VerifierRuntimeV2Error(
-            "archived capability report has missing or extra fields"
+    capability_profile = capability_value.get("profile")
+    if capability_profile == LOCAL_EXECUTOR_V2_CAPABILITY_REPORT_PROFILE:
+        capability_expected_keys = {
+            "schema_version",
+            "profile",
+            "report_type",
+            "machine",
+            "kernel_release",
+            "landlock_abi",
+            "libseccomp_argument_filtering",
+            "seccomp_filter_probe_passed",
+            "descriptor_execve",
+            "known_qemu_user_indicators_absent",
+            "stable_unprivileged_identity",
+            "capability_sets_empty",
+            "enforceable",
+        }
+        if (
+            set(capability_value) != capability_expected_keys
+            or capability_value["schema_version"] != 1
+        ):
+            raise VerifierRuntimeV2Error(
+                "archived Linux capability report has missing or extra fields"
+            )
+        capability: ProductionExecutorCapabilitySnapshotV2 = (
+            ExecutorCapabilitySnapshotV2(
+                report_type=capability_value["report_type"],
+                machine=capability_value["machine"],
+                kernel_release=capability_value["kernel_release"],
+                landlock_abi=capability_value["landlock_abi"],
+                libseccomp_argument_filtering=capability_value[
+                    "libseccomp_argument_filtering"
+                ],
+                seccomp_filter_probe_passed=capability_value[
+                    "seccomp_filter_probe_passed"
+                ],
+                descriptor_execve=capability_value["descriptor_execve"],
+                known_qemu_user_indicators_absent=capability_value[
+                    "known_qemu_user_indicators_absent"
+                ],
+                stable_unprivileged_identity=capability_value[
+                    "stable_unprivileged_identity"
+                ],
+                capability_sets_empty=capability_value["capability_sets_empty"],
+                enforceable=capability_value["enforceable"],
+            )
         )
-    if (
-        capability_value["schema_version"] != 1
-        or capability_value["profile"]
-        != LOCAL_EXECUTOR_V2_CAPABILITY_REPORT_PROFILE
-    ):
+    elif capability_profile == NATIVE_DARWIN_EXECUTOR_V2_CAPABILITY_REPORT_PROFILE:
+        expected_keys = {
+            "schema_version",
+            "profile",
+            "report_type",
+            "stable_report_identity",
+            "probe_run_nonce_before",
+            "probe_run_nonce_after",
+            "probe_report_digest_before",
+            "probe_report_digest_after",
+            "probe_exit_code_before",
+            "probe_exit_code_after",
+            "observations",
+            "enforceable",
+        }
+        stable = capability_value.get("stable_report_identity")
+        observations = capability_value.get("observations")
+        stable_keys = {
+            "schema_version",
+            "interface_version",
+            "authority_eligible",
+            "machine",
+            "kernel_release",
+            "macos_version",
+            "translated_process",
+            "sandbox_exec_path",
+            "sandbox_exec_digest",
+            "launcher_executable_path",
+            "launcher_executable_digest",
+            "worker_digest",
+            "executor_implementation_digest",
+            "executor_configuration_digest",
+            "required_observation_contract",
+        }
+        if (
+            set(capability_value) != expected_keys
+            or capability_value.get("schema_version") != 1
+            or capability_value.get("enforceable") is not True
+            or type(stable) is not dict
+            or set(stable) != stable_keys
+            or stable.get("schema_version") != 1
+            or stable.get("interface_version")
+            != NativeDarwinCapabilityReportV2.interface_version
+            or stable.get("authority_eligible")
+            is not NativeDarwinCapabilityReportV2.authority_eligible
+            or type(observations) is not dict
+            or set(observations) != set(_NATIVE_DARWIN_REQUIRED_OBSERVATIONS)
+        ):
+            raise VerifierRuntimeV2Error(
+                "archived native Darwin capability report is noncanonical"
+            )
+        capability = NativeDarwinExecutorCapabilitySnapshotV2(
+            report_type=capability_value["report_type"],
+            machine=stable["machine"],
+            kernel_release=stable["kernel_release"],
+            macos_version=stable["macos_version"],
+            translated_process=stable["translated_process"],
+            sandbox_exec_path=stable["sandbox_exec_path"],
+            sandbox_exec_digest=stable["sandbox_exec_digest"],
+            launcher_executable_path=stable["launcher_executable_path"],
+            launcher_executable_digest=stable["launcher_executable_digest"],
+            worker_digest=stable["worker_digest"],
+            executor_implementation_digest=stable[
+                "executor_implementation_digest"
+            ],
+            executor_configuration_digest=stable[
+                "executor_configuration_digest"
+            ],
+            required_observation_contract=tuple(
+                stable["required_observation_contract"]
+            ),
+            probe_run_nonce_before=capability_value["probe_run_nonce_before"],
+            probe_run_nonce_after=capability_value["probe_run_nonce_after"],
+            probe_report_digest_before=capability_value[
+                "probe_report_digest_before"
+            ],
+            probe_report_digest_after=capability_value[
+                "probe_report_digest_after"
+            ],
+            probe_exit_code_before=capability_value["probe_exit_code_before"],
+            probe_exit_code_after=capability_value["probe_exit_code_after"],
+            observations=tuple(
+                (name, observations[name])
+                for name in _NATIVE_DARWIN_REQUIRED_OBSERVATIONS
+            ),
+        )
+    else:
         raise VerifierRuntimeV2Error(
             "archived capability report has the wrong profile"
         )
-    capability = ExecutorCapabilitySnapshotV2(
-        report_type=capability_value["report_type"],
-        machine=capability_value["machine"],
-        kernel_release=capability_value["kernel_release"],
-        landlock_abi=capability_value["landlock_abi"],
-        libseccomp_argument_filtering=capability_value[
-            "libseccomp_argument_filtering"
-        ],
-        seccomp_filter_probe_passed=capability_value[
-            "seccomp_filter_probe_passed"
-        ],
-        descriptor_execve=capability_value["descriptor_execve"],
-        known_qemu_user_indicators_absent=capability_value[
-            "known_qemu_user_indicators_absent"
-        ],
-        stable_unprivileged_identity=capability_value[
-            "stable_unprivileged_identity"
-        ],
-        capability_sets_empty=capability_value["capability_sets_empty"],
-        enforceable=capability_value["enforceable"],
-    )
 
     def captured(
         value: object,
@@ -1659,8 +2317,8 @@ class ProductionVerifierRuntimeV2:
         self,
         *,
         authority_root: Path,
-        executor: LocalExecutorV2 | LocalExecutorV2Arm64,
-        environment_manifest: VerificationEnvironmentManifestV2,
+        executor: ProductionNativeExecutorV2,
+        environment_manifest: VerificationEnvironmentManifest,
     ) -> None:
         self._executor = _require_exact_executor(executor)
         self._authority_root = self._require_authority_root(authority_root)
@@ -1674,29 +2332,43 @@ class ProductionVerifierRuntimeV2:
         return self._authority_root
 
     @property
-    def executor(self) -> LocalExecutorV2 | LocalExecutorV2Arm64:
+    def executor(self) -> ProductionNativeExecutorV2:
         return self._executor
 
     @property
-    def environment_manifest(self) -> VerificationEnvironmentManifestV2:
+    def environment_manifest(self) -> VerificationEnvironmentManifest:
         return self._environment_manifest
 
     def _require_environment_manifest(
         self,
         raw: object,
-    ) -> VerificationEnvironmentManifestV2:
-        try:
-            manifest = require_current_verification_environment_v2(raw)
-        except VerificationEnvironmentV2Error as exc:
-            raise VerifierRuntimeV2Error(
-                "exact verification environment is unavailable"
-            ) from exc
+    ) -> VerificationEnvironmentManifest:
+        if _is_native_darwin_executor(self._executor):
+            try:
+                manifest = require_current_native_darwin_verification_environment_v2(
+                    raw
+                )
+            except NativeDarwinVerificationEnvironmentV2Error as exc:
+                raise VerifierRuntimeV2Error(
+                    "exact native Darwin verification environment is unavailable"
+                ) from exc
+            operating_system = "darwin"
+            interface_digest = native_darwin_executor_v2_interface_digest()
+        else:
+            try:
+                manifest = require_current_verification_environment_v2(raw)
+            except VerificationEnvironmentV2Error as exc:
+                raise VerifierRuntimeV2Error(
+                    "exact native Linux verification environment is unavailable"
+                ) from exc
+            operating_system = "linux"
+            interface_digest = local_executor_v2_interface_digest()
         executor_type = type(self._executor)
         expected = {
-            "operating_system": "linux",
+            "operating_system": operating_system,
             "architecture": executor_type.native_machine,
             "isolation_backend": executor_type.isolation_backend,
-            "executor_interface_digest": local_executor_v2_interface_digest(),
+            "executor_interface_digest": interface_digest,
             "executor_implementation_digest": executor_type.implementation_digest(),
             "executor_configuration_digest": self._executor.configuration_digest,
             "coordinator_runtime_implementation_digest": (
@@ -1775,33 +2447,55 @@ class ProductionVerifierRuntimeV2:
             raise VerifierRuntimeV2Error(
                 "historical verifier resolution cannot issue a new execution"
             )
+        if _is_native_darwin_executor(self._executor):
+            operating_system = VerifierOperatingSystem.DARWIN
+            interface_digest = native_darwin_executor_v2_interface_digest()
+            isolation_policy_digest = native_darwin_v2_isolation_policy_digest(
+                self._executor
+            )
+            resource_policy_digest = native_darwin_v2_resource_policy_digest(
+                self._executor
+            )
+            network_policy_digest = native_darwin_v2_network_policy_digest(
+                self._executor
+            )
+            required_components = native_darwin_v2_required_profile_component_digests(
+                self._executor
+            )
+        else:
+            operating_system = VerifierOperatingSystem.LINUX
+            interface_digest = local_executor_v2_interface_digest()
+            isolation_policy_digest = local_linux_v2_isolation_policy_digest(
+                self._executor
+            )
+            resource_policy_digest = local_linux_v2_resource_policy_digest(
+                self._executor
+            )
+            network_policy_digest = local_linux_v2_network_policy_digest(
+                self._executor
+            )
+            required_components = local_linux_v2_required_profile_component_digests(
+                self._executor
+            )
         expected = {
-            "operating_system": VerifierOperatingSystem.LINUX,
+            "operating_system": operating_system,
             "architecture": executor_type.native_machine,
             "isolation_backend": executor_type.isolation_backend,
-            "executor_interface_digest": local_executor_v2_interface_digest(),
+            "executor_interface_digest": interface_digest,
             "executor_implementation_digest": executor_type.implementation_digest(),
             "runner_implementation_digest": (
                 verification_runtime_v2_implementation_digest()
             ),
-            "isolation_policy_digest": (
-                local_linux_v2_isolation_policy_digest(self._executor)
-            ),
-            "resource_policy_digest": (
-                local_linux_v2_resource_policy_digest(self._executor)
-            ),
-            "network_policy_digest": (
-                local_linux_v2_network_policy_digest(self._executor)
-            ),
+            "isolation_policy_digest": isolation_policy_digest,
+            "resource_policy_digest": resource_policy_digest,
+            "network_policy_digest": network_policy_digest,
         }
         for field, expected_value in expected.items():
             if getattr(profile, field) != expected_value:
                 raise VerifierRuntimeV2Error(
                     f"active verifier {field} does not match the exact executor runtime"
                 )
-        if not set(
-            local_linux_v2_required_profile_component_digests(self._executor)
-        ).issubset(profile.critical_component_digests):
+        if not set(required_components).issubset(profile.critical_component_digests):
             raise VerifierRuntimeV2Error(
                 "active profile omits a trusted native runtime component"
             )
@@ -1850,7 +2544,11 @@ class ProductionVerifierRuntimeV2:
         try:
             binding = self._executor.executable_binding(alias)
             executable_digest = binding.digest
-            critical_inventory = self._executor.critical_file_inventory(alias)
+            critical_inventory = (
+                self._executor.deployment_critical_file_inventory(alias)
+                if _is_native_darwin_executor(self._executor)
+                else self._executor.critical_file_inventory(alias)
+            )
         except (AttributeError, IsolationError, TypeError, ValueError) as exc:
             raise VerifierRuntimeV2Error(
                 "executor command binding is malformed"
@@ -1863,18 +2561,24 @@ class ProductionVerifierRuntimeV2:
             item.absolute_path: item for item in manifest.critical_files
         }
         for critical in critical_inventory:
-            declared = declared_by_path.get(critical.path.as_posix())
+            if _is_native_darwin_executor(self._executor):
+                critical_path = critical.path
+                critical_executable = critical.execute_permitted
+            else:
+                critical_path = critical.path.as_posix()
+                critical_executable = critical.executable
+            declared = declared_by_path.get(critical_path)
             if (
                 declared is None
                 or declared.content_digest != critical.digest
-                or declared.executable != critical.executable
+                or declared.executable != critical_executable
             ):
                 raise VerifierRuntimeV2Error(
                     "executor-exposed critical file is absent or differs from "
                     "the exact environment manifest"
                 )
         active.require_execution_binding(
-            operating_system=VerifierOperatingSystem.LINUX,
+            operating_system=operating_system,
             architecture=executor_type.native_machine,
             isolation_backend=executor_type.isolation_backend,
             deployment_configuration_digest=executor_configuration_digest,
@@ -1957,14 +2661,35 @@ class ProductionVerifierRuntimeV2:
         self._recheck_environment_manifest()
 
         report_before = _fresh_capability_report(self._executor)
-        capability_snapshot = ExecutorCapabilitySnapshotV2.from_report(report_before)
-        if not capability_snapshot.enforceable:
-            raise VerifierRuntimeV2Error(
-                "fresh executor capability report is not enforceable"
+        if _is_native_darwin_executor(self._executor):
+            if type(report_before) is not NativeDarwinCapabilityReportV2:
+                raise VerifierRuntimeV2Error(
+                    "fresh native Darwin capability report is inexact"
+                )
+            capability_report_digest = (
+                native_darwin_executor_v2_capability_report_digest(
+                    self._executor, report_before
+                )
             )
-        capability_report_digest = local_executor_v2_capability_report_digest(
-            self._executor, report_before
-        )
+            capability_snapshot: ProductionExecutorCapabilitySnapshotV2 | None = None
+        else:
+            if type(report_before) not in (
+                LocalExecutorV2CapabilityReport,
+                LocalExecutorV2Arm64CapabilityReport,
+            ):
+                raise VerifierRuntimeV2Error(
+                    "fresh native Linux capability report is inexact"
+                )
+            capability_snapshot = ExecutorCapabilitySnapshotV2.from_report(
+                report_before
+            )
+            if not capability_snapshot.enforceable:
+                raise VerifierRuntimeV2Error(
+                    "fresh executor capability report is not enforceable"
+                )
+            capability_report_digest = local_executor_v2_capability_report_digest(
+                self._executor, report_before
+            )
         (
             executable_digest,
             executor_configuration_digest,
@@ -2017,18 +2742,56 @@ class ProductionVerifierRuntimeV2:
             _require_success_result(result, self._executor, run_configuration)
 
             report_after = _fresh_capability_report(self._executor)
-            capability_after = ExecutorCapabilitySnapshotV2.from_report(report_after)
-            report_digest_after = local_executor_v2_capability_report_digest(
-                self._executor, report_after
-            )
-            if (
-                not capability_after.enforceable
-                or report_digest_after != capability_report_digest
-                or capability_after != capability_snapshot
-            ):
-                raise VerifierRuntimeV2Error(
-                    "executor capability identity changed across the run"
+            if _is_native_darwin_executor(self._executor):
+                if (
+                    type(report_before) is not NativeDarwinCapabilityReportV2
+                    or type(report_after) is not NativeDarwinCapabilityReportV2
+                ):
+                    raise VerifierRuntimeV2Error(
+                        "native Darwin capability report type changed across the run"
+                    )
+                report_digest_after = (
+                    native_darwin_executor_v2_capability_report_digest(
+                        self._executor, report_after
+                    )
                 )
+                if (
+                    report_digest_after != capability_report_digest
+                    or report_before.probe_run_nonce == report_after.probe_run_nonce
+                    or report_before.stable_identity_object()
+                    != report_after.stable_identity_object()
+                ):
+                    raise VerifierRuntimeV2Error(
+                        "native Darwin capability identity or freshness changed "
+                        "across the run"
+                    )
+                capability_snapshot = (
+                    NativeDarwinExecutorCapabilitySnapshotV2.from_reports(
+                        report_before, report_after
+                    )
+                )
+            else:
+                if type(report_after) not in (
+                    LocalExecutorV2CapabilityReport,
+                    LocalExecutorV2Arm64CapabilityReport,
+                ):
+                    raise VerifierRuntimeV2Error(
+                        "native Linux capability report type changed across the run"
+                    )
+                capability_after = ExecutorCapabilitySnapshotV2.from_report(
+                    report_after
+                )
+                report_digest_after = local_executor_v2_capability_report_digest(
+                    self._executor, report_after
+                )
+                if (
+                    not capability_after.enforceable
+                    or report_digest_after != capability_report_digest
+                    or capability_after != capability_snapshot
+                ):
+                    raise VerifierRuntimeV2Error(
+                        "executor capability identity changed across the run"
+                    )
             if type(self._executor).implementation_digest() != (
                 active.profile.executor_implementation_digest
             ):
@@ -2088,6 +2851,13 @@ class ProductionVerifierRuntimeV2:
             # construction. No successful result is accepted when the declared
             # environment changed at any point across the run.
             self._recheck_environment_manifest()
+            if capability_snapshot is None:
+                raise AssertionError("native capability snapshot was not finalized")
+            execution_origin = (
+                NATIVE_DARWIN_EXECUTION_ORIGIN_V2
+                if _is_native_darwin_executor(self._executor)
+                else LOCAL_LINUX_EXECUTION_ORIGIN_V2
+            )
             snapshot_values: dict[str, object] = {
                 "nonce": nonce,
                 "profile_digest": active.profile.profile_digest,
@@ -2160,7 +2930,7 @@ class ProductionVerifierRuntimeV2:
                 "peak_memory_bytes": result.peak_memory_bytes,
                 "isolation_backend": result.isolation_backend,
                 "cache_used": False,
-                "execution_origin": LOCAL_LINUX_EXECUTION_ORIGIN_V2,
+                "execution_origin": execution_origin,
                 "source_execution_digest": None,
                 "host_operating_system": None,
                 "host_architecture": None,
@@ -2207,7 +2977,10 @@ def _snapshot_identity_from_values(values: dict[str, object]) -> dict[str, objec
     outputs = values["outputs"]
     if type(run_configuration) is not VerifierRunConfigurationV2:
         raise AssertionError("internal run-configuration type drift")
-    if type(capability_report) is not ExecutorCapabilitySnapshotV2:
+    if type(capability_report) not in (
+        ExecutorCapabilitySnapshotV2,
+        NativeDarwinExecutorCapabilitySnapshotV2,
+    ):
         raise AssertionError("internal capability-report type drift")
     if type(inputs) is not tuple or type(outputs) is not tuple:
         raise AssertionError("internal file-capture type drift")
@@ -2238,7 +3011,7 @@ def _snapshot_identity_from_values(values: dict[str, object]) -> dict[str, objec
 
 def _normalize_inputs(
     raw: object,
-    policy: LocalExecutorV2Policy,
+    policy: ProductionExecutorPolicyV2,
 ) -> tuple[CapturedVerifierFileV2, ...]:
     if type(raw) is not tuple:
         raise VerifierRuntimeV2Error("inputs must be an exact immutable tuple")
@@ -2296,7 +3069,7 @@ def _normalize_inputs(
 
 def _require_run_within_policy(
     run: VerifierRunConfigurationV2,
-    policy: LocalExecutorV2Policy,
+    policy: ProductionExecutorPolicyV2,
 ) -> None:
     if run.timeout_seconds > policy.max_timeout_seconds:
         raise VerifierRuntimeV2Error("run timeout exceeds executor policy")
@@ -2315,9 +3088,17 @@ def _require_run_within_policy(
 
 
 def _fresh_capability_report(
-    executor: LocalExecutorV2 | LocalExecutorV2Arm64,
-) -> LocalExecutorV2CapabilityReport | LocalExecutorV2Arm64CapabilityReport:
-    report = type(executor).capability_report()
+    executor: ProductionNativeExecutorV2,
+) -> (
+    LocalExecutorV2CapabilityReport
+    | LocalExecutorV2Arm64CapabilityReport
+    | NativeDarwinCapabilityReportV2
+):
+    report = (
+        executor.capability_report()
+        if _is_native_darwin_executor(executor)
+        else type(executor).capability_report()
+    )
     if type(report) is not type(executor).capability_report_type:
         raise VerifierRuntimeV2Error(
             "executor returned the wrong exact capability report type"
@@ -2377,7 +3158,7 @@ def _stage_inputs(
 def _capture_tree(
     root: Path,
     *,
-    policy: LocalExecutorV2Policy,
+    policy: ProductionExecutorPolicyV2,
     require_read_only: bool,
 ) -> _TreeCapture:
     files: list[CapturedVerifierFileV2] = []
@@ -2646,7 +3427,7 @@ def _read_exact_file(path: Path, expected: os.stat_result) -> bytes:
 
 def _require_success_result(
     result: object,
-    executor: LocalExecutorV2 | LocalExecutorV2Arm64,
+    executor: ProductionNativeExecutorV2,
     run: VerifierRunConfigurationV2,
 ) -> ExecutionResult:
     if type(result) is not ExecutionResult:
@@ -2678,6 +3459,13 @@ def _require_success_result(
         type(result.peak_memory_bytes) is not int or result.peak_memory_bytes < 0
     ):
         raise VerifierRuntimeV2Error("executor peak memory is invalid")
+    if _is_native_darwin_executor(executor) and (
+        result.peak_memory_bytes is None
+        or result.peak_memory_bytes > run.memory_bytes
+    ):
+        raise VerifierRuntimeV2Error(
+            "native Darwin accepted result lacks an in-budget final peak RSS"
+        )
     if result.isolation_backend != type(executor).isolation_backend:
         raise VerifierRuntimeV2Error("executor reported a substituted isolation backend")
     if type(result.output_paths) is not tuple:
@@ -2742,6 +3530,13 @@ __all__ = [
     "LOCAL_LINUX_V2_ISOLATION_POLICY_PROFILE",
     "LOCAL_LINUX_V2_NETWORK_POLICY_PROFILE",
     "MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2",
+    "NATIVE_DARWIN_EXECUTION_ORIGIN_V2",
+    "NATIVE_DARWIN_EXECUTOR_V2_CAPABILITY_REPORT_PROFILE",
+    "NATIVE_DARWIN_EXECUTOR_V2_INTERFACE_PROFILE",
+    "NATIVE_DARWIN_V2_ISOLATION_POLICY_PROFILE",
+    "NATIVE_DARWIN_V2_NETWORK_POLICY_PROFILE",
+    "NATIVE_DARWIN_V2_SEATBELT_POLICY_PROFILE",
+    "NativeDarwinExecutorCapabilitySnapshotV2",
     "RAW_VERIFIER_EXECUTION_V2_PROFILE",
     "RawVerifierExecutionV2",
     "ProductionVerifierRuntimeV2",
@@ -2755,6 +3550,13 @@ __all__ = [
     "local_linux_v2_network_policy_digest",
     "local_linux_v2_required_profile_component_digests",
     "local_linux_v2_resource_policy_digest",
+    "native_darwin_executor_v2_capability_report_digest",
+    "native_darwin_executor_v2_interface_digest",
+    "native_darwin_v2_isolation_policy_digest",
+    "native_darwin_v2_network_policy_digest",
+    "native_darwin_v2_required_profile_component_digests",
+    "native_darwin_v2_resource_policy_digest",
+    "native_darwin_v2_seatbelt_policy_digest",
     "require_runtime_issued_raw_execution",
     "verification_runtime_v2_implementation_digest",
 ]

@@ -19,7 +19,7 @@ import hmac
 from pathlib import Path
 import threading
 from types import MappingProxyType
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, TypeAlias
 import weakref
 
 from .canonical import canonical_json_bytes, validate_digest
@@ -44,6 +44,11 @@ from .verification_authority_state_v2 import (
     verify_verifier_authority_state_v3,
 )
 from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
+from .verification_native_darwin_deployment_v2 import (
+    NativeDarwinVerifierCandidateV2,
+    ReviewedNativeDarwinVerifierDeploymentV1,
+    reconstruct_native_darwin_executor_v2,
+)
 from .verification_deployment_v2 import (
     MacHostedLinuxVMVerifierCandidateV2,
     NativeLinuxVerifierCandidateV2,
@@ -64,6 +69,11 @@ from .verifier_vm_runner import (
 
 class VerificationProductionBootstrapV2Error(IntegrityError):
     """Persisted authority or deployment inputs cannot form a live runtime."""
+
+
+ReviewedVerifierDeploymentV2: TypeAlias = (
+    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV1
+)
 
 
 def _digest(value: object, label: str) -> str:
@@ -134,29 +144,37 @@ def _exact_records(
 
 
 def _exact_reviews(
-    values: Iterable[ReviewedVerifierDeploymentV4],
-) -> tuple[ReviewedVerifierDeploymentV4, ...]:
+    values: Iterable[ReviewedVerifierDeploymentV2],
+) -> tuple[ReviewedVerifierDeploymentV2, ...]:
     raw = _materialize_exact(values, label="deployment reviews", maximum=4096)
-    result: list[ReviewedVerifierDeploymentV4] = []
+    result: list[ReviewedVerifierDeploymentV2] = []
     seen: set[str] = set()
     for value in raw:
-        if type(value) is not ReviewedVerifierDeploymentV4:
+        review_type = type(value)
+        if review_type not in (
+            ReviewedVerifierDeploymentV4,
+            ReviewedNativeDarwinVerifierDeploymentV1,
+        ):
             raise VerificationProductionBootstrapV2Error(
                 "deployment reviews contain an inexact generation"
             )
         try:
             value.require_valid_digest()
-            rebuilt = ReviewedVerifierDeploymentV4.from_dict(value.to_dict())
+            rebuilt = review_type.from_dict(value.to_dict())
         except Exception as exc:
             raise VerificationProductionBootstrapV2Error(
                 "deployment reviews contain a malformed or mutated record"
             ) from exc
-        if rebuilt != value or value.deployment_review_digest in seen:
+        if (
+            type(rebuilt) is not review_type
+            or rebuilt != value
+            or value.deployment_review_digest in seen
+        ):
             raise VerificationProductionBootstrapV2Error(
                 "deployment reviews contain a duplicate or noncanonical identity"
             )
         seen.add(value.deployment_review_digest)
-        result.append(value)
+        result.append(value)  # type: ignore[arg-type]
     return tuple(result)
 
 
@@ -233,7 +251,7 @@ class ProductionVerifierExecutionResultV2:
 
 @dataclass(frozen=True, slots=True)
 class PreparedNativeVerifierExecutionV2:
-    """A one-use native run whose approval binding is already resolved."""
+    """A one-use native Linux or Darwin run with a resolved approval."""
 
     runtime: ProductionVerifierRuntimeV2
     active_verifier: ActiveVerifierV2
@@ -419,7 +437,7 @@ class ProductionVerifierAuthorityBootstrapV2:
         self,
         *,
         records: tuple[VerifierAuthorityRecordV2, ...],
-        reviews: tuple[ReviewedVerifierDeploymentV4, ...],
+        reviews: tuple[ReviewedVerifierDeploymentV2, ...],
         state_store: TrustedVerifierAuthorityStateStoreV3,
         resolver: VerifierAuthorityResolverV2,
         _factory_token: object | None = None,
@@ -516,7 +534,7 @@ class ProductionVerifierAuthorityBootstrapV2:
 
     def _selected_review(
         self, approval_digest: str
-    ) -> tuple[VerifierApprovalV3, ReviewedVerifierDeploymentV4]:
+    ) -> tuple[VerifierApprovalV3, ReviewedVerifierDeploymentV2]:
         _require_production_bootstrap_integrity_v2(self)
         selected = _digest(approval_digest, "approval_digest")
         try:
@@ -531,7 +549,7 @@ class ProductionVerifierAuthorityBootstrapV2:
     def _resolve(
         self,
         approval: VerifierApprovalV3,
-        review: ReviewedVerifierDeploymentV4,
+        review: ReviewedVerifierDeploymentV2,
         run: VerifierRunConfigurationV2,
     ) -> ActiveVerifierV2:
         _require_production_bootstrap_integrity_v2(self)
@@ -594,6 +612,53 @@ class ProductionVerifierAuthorityBootstrapV2:
         except Exception as exc:
             raise VerificationProductionBootstrapV2Error(
                 "native Linux production runtime cannot be reconstructed exactly"
+            ) from exc
+        return PreparedNativeVerifierExecutionV2(
+            runtime=runtime,
+            active_verifier=active,
+            run_configuration=run,
+        )
+
+    def prepare_native_darwin_execution(
+        self,
+        approval_digest: str,
+        *,
+        authority_root: Path,
+        command: tuple[str, ...],
+        timeout_seconds: int,
+        memory_bytes: int,
+        request_environment: Mapping[str, str] | None = None,
+    ) -> PreparedNativeVerifierExecutionV2:
+        """Reconstruct one reviewed native-Darwin runtime and resolve authority."""
+
+        approval, review = self._selected_review(approval_digest)
+        candidate = review.candidate
+        if type(candidate) is not NativeDarwinVerifierCandidateV2:
+            raise VerificationProductionBootstrapV2Error(
+                "selected approval is not a native Darwin deployment"
+            )
+        try:
+            executor = reconstruct_native_darwin_executor_v2(
+                candidate.deployment_configuration
+            )
+            runtime = ProductionVerifierRuntimeV2(
+                authority_root=authority_root,
+                executor=executor,
+                environment_manifest=candidate.environment_manifest,
+            )
+            run = VerifierRunConfigurationV2.for_executor(
+                executor,
+                command=command,
+                timeout_seconds=timeout_seconds,
+                memory_bytes=memory_bytes,
+                request_environment=request_environment,
+            )
+            active = self._resolve(approval, review, run)
+        except VerificationProductionBootstrapV2Error:
+            raise
+        except Exception as exc:
+            raise VerificationProductionBootstrapV2Error(
+                "native Darwin production runtime cannot be reconstructed exactly"
             ) from exc
         return PreparedNativeVerifierExecutionV2(
             runtime=runtime,
@@ -733,7 +798,7 @@ class ProductionVerifierAuthorityBootstrapV2:
 def bootstrap_production_verifier_authority_v2(
     *,
     records: Iterable[VerifierAuthorityRecordV2],
-    deployment_reviews: Iterable[ReviewedVerifierDeploymentV4],
+    deployment_reviews: Iterable[ReviewedVerifierDeploymentV2],
     snapshot_bytes: bytes,
     checkpoint_bytes: bytes,
     authentication_key: bytes,

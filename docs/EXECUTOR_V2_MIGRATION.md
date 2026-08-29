@@ -33,7 +33,7 @@ An authority-capable successor must have all of the following:
 - a distinct closure route and record generation;
 - a locked implementation, critical toolchain, policy, registry, and declared
   deployment-environment boundary;
-- one exact `ReviewedVerifierDeploymentV4` retaining the operational
+- one exact platform-specific reviewed deployment retaining the operational
   qualification evidence;
 - one owner-issued `VerifierApprovalV3` binding that review, scope, validity
   window, and run configuration; and
@@ -175,6 +175,8 @@ V1 implementation closure is untouched.
 | `verification_execution_archive_v2.py` | deterministic live-only export, authority-inert parse, external-journal-gated historical review, and distinct durable V3/V4 evidence snapshots | Preserve execution resolution across coordinator restart without promoting structural records or weakening live factories. |
 | `verification_native_linux_operator_v2.py` | manifest-last six-member native Linux qualification publication and strict replay | Produce durable, content-addressed, authority-inert native qualification evidence without making a review or authority decision. |
 | `verification_native_linux_deployment_review_v2.py` | exact publication acquisition and explicit `ReviewedVerifierDeploymentV4` handoff | Preserve the complete producer/custody manifest under an external deployment-review digest without issuing an approval, changing authority state, or writing a journal. |
+| `executor_darwin_v2.py` and `_executor_darwin_v2_worker.py` | exact ARM64/x86-64 native Darwin executors; `core.darwin-executor/2`; architecture-specific Seatbelt backends | Execute under the separately versioned baseline Darwin boundary without reinterpreting the legacy research shadow executor. |
+| `verification_native_darwin_environment_v2.py`, `verification_native_darwin_deployment_v2.py`, and `verification_native_darwin_qualification_v2.py` | exact Darwin environment/candidate/review records and `run_native_darwin_qualification_v2` | Produce and independently review authority-inert baseline qualification evidence for a native Mac before any separate owner approval or activation. |
 
 Every V2 execution record should bind, at minimum, the subject and stage,
 canonical input digests, command and executable bytes, toolchain and
@@ -184,11 +186,11 @@ digests, timestamp, and the record it supports. An immutable snapshot must
 reconstruct or replay these bindings from retained evidence; accepting a
 caller-authored record with a valid self-digest is insufficient.
 
-An approval names one exact profile, one exact
-`ReviewedVerifierDeploymentV4`, one certification scope, and one run
+An approval names one exact profile, one exact platform-specific reviewed
+deployment, one certification scope, and one run
 configuration; a collection such as “Linux or Mac” cannot be approved as one
 boundary. This does not restrict ProofGraph to one machine or OS image. Many
-Linux, Mac-hosted Linux-VM, and future native-Darwin deployments may be
+Linux, Mac-hosted Linux-VM, and native-Darwin deployments may be
 reviewed and approved concurrently. The stable profile identifies the
 checker/executor/policy contract, the review binds the deployment-specific
 environment and retained qualification evidence, and the approval binds the
@@ -339,17 +341,17 @@ The intended sequence is:
    deployment and run configuration needs its own review and approval.
 4. Only after authenticated V3 state enables that approval, allow fresh Linux V2 evidence into
    `ClosureRepositoryV2`; keep V1 and V2 histories independently replayable.
-5. Continue native Darwin as a shadow lane until it has a supported reviewed
-   isolation interface and demonstrates the baseline filesystem, network,
-   process, resource, output, toolchain, and execution-evidence contract.
-   Exact aggregate memory, denial of all socket creation, immutable-host
-   attestation, and full lifecycle/recovery exercises are high-assurance
-   additions, not reasons to reject a sound baseline implementation.
+5. Preserve the old native Darwin research shadow as authority-inert. Qualify
+   the separately versioned native Darwin V2 successor against its exact
+   baseline filesystem, external-network, process, resource, output,
+   toolchain, and execution-evidence contract. Its deprecated/private Seatbelt
+   interface, monitored/final peak-RSS acceptance, and residual local socket
+   capability are declared baseline semantics, not high-assurance claims.
 6. Run the same real verification corpus through the enabled Linux V2
    candidate and the exact Darwin candidate. Require identical mathematical
    decisions and document every allowed raw-process difference.
 7. Freeze Darwin as its own package/profile/environment, then obtain a separate
-   `ReviewedVerifierDeploymentV4` and `VerifierApprovalV3`, and enable that
+   `ReviewedNativeDarwinVerifierDeploymentV1` and `VerifierApprovalV3`, and enable that
    approval through authenticated state. Never widen or
    replace the Linux approval with a multi-platform label.
 8. Only then may fresh Darwin evidence enter `ClosureRepositoryV2`, subject to
@@ -366,9 +368,10 @@ Linux. The implementation calls this a “Mac-hosted Linux verifier VM”;
 
 ## Nonclaims
 
-This contract does not state that `LocalExecutorV2` is approved, enabled, or
-closure-authorizing; that a Linux V2 deployment has a live review, approval,
-or state enablement; that native Darwin is equivalent to Linux; that a
+This contract does not state that `LocalExecutorV2` or either native Darwin V2
+executor is approved, enabled, or closure-authorizing; that a Linux or Darwin
+V2 deployment has a live review, approval, or state enablement; that native
+Darwin has identical Linux kernel semantics; that a
 distributed worker can mint evidence; or that any historical approval covers
 a successor executor. It defines the conditions under which those conclusions
 could later be reviewed and made by the appropriate owner without weakening

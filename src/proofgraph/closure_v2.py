@@ -199,6 +199,7 @@ def closure_v2_implementation_digest() -> str:
         "verification_authority.py",
         "verification_authority_state_v2.py",
         "verification_deployment_review_v2.py",
+        "verification_native_darwin_deployment_v2.py",
         "verification_execution_archive_v2.py",
         "verification_execution_v2.py",
         "verification_runtime_v2.py",

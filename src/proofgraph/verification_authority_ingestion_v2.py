@@ -36,6 +36,9 @@ from .verification_authority import (
     VerifierRevocationV3,
 )
 from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
+from .verification_native_darwin_deployment_v2 import (
+    ReviewedNativeDarwinVerifierDeploymentV1,
+)
 from .verification_authority_state_v2 import (
     TrustedVerifierAuthorityStateStoreV3,
     require_trusted_verifier_authority_state_store_v3,
@@ -60,6 +63,9 @@ VerifierAuthorityRecordClassV2: TypeAlias = (
     type[VerifierProfileV2]
     | type[VerifierApprovalV3]
     | type[VerifierRevocationV3]
+)
+ReviewedVerifierDeploymentV2: TypeAlias = (
+    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV1
 )
 
 
@@ -660,7 +666,7 @@ def read_verifier_authority_record_v2(
 def assemble_verifier_authority_resolver_v2(
     *,
     records: Iterable[VerifierAuthorityRecordV2],
-    deployment_reviews: Iterable[ReviewedVerifierDeploymentV4],
+    deployment_reviews: Iterable[ReviewedVerifierDeploymentV2],
     authority_state_store: TrustedVerifierAuthorityStateStoreV3,
 ) -> VerifierAuthorityResolverV2:
     """Assemble a resolver without deriving trust from ingested records.
@@ -693,18 +699,22 @@ def assemble_verifier_authority_resolver_v2(
         ) from exc
 
     for review in exact_reviews:
-        if type(review) is not ReviewedVerifierDeploymentV4:
+        review_type = type(review)
+        if review_type not in (
+            ReviewedVerifierDeploymentV4,
+            ReviewedNativeDarwinVerifierDeploymentV1,
+        ):
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews must contain exact reviewed deployments"
             )
         try:
             review.require_valid_digest()
-            rebuilt = ReviewedVerifierDeploymentV4.from_dict(review.to_dict())
+            rebuilt = review_type.from_dict(review.to_dict())
         except Exception as exc:
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews contains a malformed reviewed deployment"
             ) from exc
-        if type(rebuilt) is not ReviewedVerifierDeploymentV4 or rebuilt != review:
+        if type(rebuilt) is not review_type or rebuilt != review:
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews contains a noncanonical reviewed deployment"
             )

@@ -104,6 +104,7 @@ from .verification_execution_journal_v2 import (
 from .verification_runtime_v2 import (
     LOCAL_LINUX_EXECUTION_ORIGIN_V2,
     MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2,
+    NATIVE_DARWIN_EXECUTION_ORIGIN_V2,
     RawVerifierExecutionV2,
     _review_archived_raw_execution_v2,
     require_runtime_issued_raw_execution,
@@ -144,6 +145,17 @@ _MAX_JSON_DEPTH: Final = 64
 _LENGTH_BYTES: Final = 8
 _PATH_RE = re.compile(r"\A[a-z0-9][a-z0-9_./-]{0,254}\Z")
 _ENTRY_ROLES: Final = frozenset({"blob", "raw", "validation", "audit", "reproduction"})
+_RAW_SOURCE_VALIDATION_BY_ORIGIN: Final = MappingProxyType(
+    {
+        LOCAL_LINUX_EXECUTION_ORIGIN_V2: "runtime-factory-live",
+        MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2: (
+            "mac-vm-runtime-factory-live-at-export"
+        ),
+        NATIVE_DARWIN_EXECUTION_ORIGIN_V2: (
+            "native-darwin-runtime-factory-live"
+        ),
+    }
+)
 
 
 class VerificationExecutionArchiveV2Error(IntegrityError):
@@ -157,6 +169,7 @@ def verification_execution_archive_v2_implementation_digest() -> str:
     names = (
         "bundle.py",
         "canonical.py",
+        "executor_darwin_v2.py",
         "executor_v2.py",
         "errors.py",
         "graph.py",
@@ -172,6 +185,8 @@ def verification_execution_archive_v2_implementation_digest() -> str:
         "verification_execution_archive_v2.py",
         "verification_execution_journal_v2.py",
         "verification_execution_v2.py",
+        "verification_native_darwin_deployment_v2.py",
+        "verification_native_darwin_environment_v2.py",
         "verification_runtime_v2.py",
         "verification_vm_runtime_v2.py",
     )
@@ -711,6 +726,15 @@ def _record_path(namespace: str, digest: str) -> str:
     return f"records/{namespace}/{digest.removeprefix('sha256:')}.json"
 
 
+def _raw_source_validation(execution_origin: object) -> str:
+    try:
+        return _RAW_SOURCE_VALIDATION_BY_ORIGIN[execution_origin]  # type: ignore[index]
+    except (KeyError, TypeError) as exc:
+        raise VerificationExecutionArchiveV2Error(
+            "raw execution has an unsupported source-validation origin"
+        ) from exc
+
+
 def _raw_archive_record(
     builder: _ArchiveBuilder,
     raw_value: RawVerifierExecutionV2,
@@ -729,11 +753,7 @@ def _raw_archive_record(
             "record_type": EXECUTION_EVIDENCE_RAW_RECORD_V2,
             "snapshot_digest": raw.snapshot_digest,
             "identity": raw.identity_object(),
-            "source_validation": (
-                "runtime-factory-live"
-                if raw.execution_origin == LOCAL_LINUX_EXECUTION_ORIGIN_V2
-                else "mac-vm-runtime-factory-live-at-export"
-            ),
+            "source_validation": _raw_source_validation(raw.execution_origin),
         },
     )
     return path
@@ -1105,11 +1125,7 @@ def _review_raw_records(
             raise VerificationExecutionArchiveV2Error(
                 "archived raw execution failed exact schema/content review"
             ) from exc
-        expected_source = (
-            "runtime-factory-live"
-            if raw.execution_origin == LOCAL_LINUX_EXECUTION_ORIGIN_V2
-            else "mac-vm-runtime-factory-live-at-export"
-        )
+        expected_source = _raw_source_validation(raw.execution_origin)
         if value["source_validation"] != expected_source:
             raise VerificationExecutionArchiveV2Error(
                 "raw source-validation declaration is inconsistent"
@@ -1128,6 +1144,9 @@ def _historical_active(
 ) -> ActiveVerifierV2:
     if raw.execution_origin == LOCAL_LINUX_EXECUTION_ORIGIN_V2:
         operating_system = VerifierOperatingSystem.LINUX
+        architecture = raw.capability_report.machine
+    elif raw.execution_origin == NATIVE_DARWIN_EXECUTION_ORIGIN_V2:
+        operating_system = VerifierOperatingSystem.DARWIN
         architecture = raw.capability_report.machine
     elif raw.execution_origin == MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2:
         operating_system = VerifierOperatingSystem.DARWIN

@@ -12,12 +12,10 @@ assurance. A verifier becomes authoritative only through this chain:
 1. a versioned verifier profile binds the exact checker, critical toolchain
    components, executor implementation, isolation policy, resource semantics,
    and required runtime capabilities;
-2. an authority-inert operator publication retains the exact candidate,
-   conformance evidence, custody boundary, and platform-specific completion
-   manifest;
-3. an external deployment reviewer records a
-   `ReviewedVerifierDeploymentV4` conclusion over that exact publication and
-   closure evidence without approving it;
+2. an authority-inert qualification package retains the exact candidate and
+   conformance evidence, with the platform's declared custody/closure inputs;
+3. an external deployment reviewer records the platform-specific exact
+   reviewed-deployment conclusion over that evidence without approving it;
 4. an owner issues one scope- and time-bounded `VerifierApprovalV3` that binds
    that exact review, certification scope, and run configuration;
 5. authenticated complete-replacement authority state enables that approval,
@@ -147,15 +145,38 @@ identities, and fixes completeness to `not-established`. It cannot be used as
 declarative image or package/build dependency closure; a green trace only
 helps locate omissions.
 
-## Mac profiles
+## Native Darwin profile
 
-The existing native-Darwin Seatbelt executor remains a shadow and differential
-testing implementation. `/usr/bin/sandbox-exec` and SBPL are deprecated/private
-interfaces, and the experimental executor intentionally has no authority path.
+The original `proofgraph_research` native-Darwin executor remains a shadow and
+differential-testing implementation with no authority path. It is not upgraded
+or reinterpreted by the new work.
 
-The intended first production Mac deployment path is instead a Mac-hosted,
-native-architecture Linux verifier VM using Apple's
-Virtualization.framework:
+The additive native Darwin V2 successor is a separate ARM64/x86-64 baseline
+profile. It binds the exact launcher, worker, declared checker/runtime closure,
+`sandbox-exec` bytes, Seatbelt policy, OS build, executor configuration, and
+fresh pre/post capability observations. It denies undeclared filesystem access,
+external bind/connect, fork/spawn, unapproved exec, and external signals while
+retaining threads. The production runtime gives it coordinator-owned staging
+and the same one-shot approval resolution, evidence issuance, archive/journal,
+and closure lifecycle used by the other V2 paths.
+
+Its limitations are part of the profile rather than hidden: Seatbelt/SBPL is a
+deprecated private interface, residual unbound socket and `socketpair`
+capability exists, and memory is a monitored/final peak-RSS acceptance ceiling
+rather than a kernel-atomic job quota. This is sufficient only for the declared
+portable baseline on an exactly reviewed trusted host. It is not high assurance
+and no live native Mac deployment is approved or enabled in this checkout.
+
+Qualification through `run_native_darwin_qualification_v2` is authority-inert.
+It must be retained and independently replayed, then bound into one exact
+`ReviewedNativeDarwinVerifierDeploymentV1`. A separate owner approval and
+authenticated state enablement are still mandatory. CI does not substitute for
+those decisions.
+
+## Mac-hosted Linux VM profile
+
+The separate Mac-hosted, native-architecture Linux verifier VM path using
+Apple's Virtualization.framework remains intact:
 
 - Apple Silicon hosts run an ARM64 Linux profile; Intel hosts run an x86-64
   Linux profile;
@@ -193,11 +214,10 @@ producer request, source-custody, and manifest-last binding. This makes the
 Linux and Mac-hosted paths structurally parallel without claiming that either
 deployment has actually been approved or enabled.
 
-This is the production-target verifier design *hosted by a Mac*, not a claim
-that Darwin and Linux have identical kernel behavior or that a current
-deployment is authoritative. Native App Sandbox/XPC packaging may later
-support a separate fixed-checker Darwin profile with explicitly versioned
-resource semantics.
+This is a Linux verifier *hosted by a Mac*, not the native Darwin V2 profile.
+The two routes have separate platform, executor, qualification, review, and
+approval identities. Neither route has an approved and enabled live deployment
+merely because its framework integration or CI regression suite passes.
 
 ## Authority boundary
 
@@ -247,7 +267,7 @@ is required.
 
 `verification_authority_controller_v2.py` is the offline authoring boundary.
 It issues one `VerifierApprovalV3` directly from an exact
-`ReviewedVerifierDeploymentV4` and exact run configuration, and it may issue an
+platform-specific reviewed deployment and exact run configuration, and it may issue an
 approval-wide `VerifierRevocationV3`. It enforces record integrity and
 chronology, but does not add intervening authority principals and does not
 require the reviewer and owner to be different people.
@@ -256,11 +276,11 @@ The controller can also author genesis or exactly linked successor snapshot
 and checkpoint bytes; it never installs them.
 
 `verification_production_bootstrap_v2.py` is the coordinator-side use boundary.
-It requires the exact materialized records and V4 reviews, authenticates the
+It requires the exact materialized records and platform-specific reviews, authenticates the
 snapshot/checkpoint pair, compares the checkpoint with an explicitly supplied
 rollback-independent newest-head digest, and only then creates the trusted
-state store and resolver. It reconstructs either the native Linux executor or
-Mac-hosted Linux VM adapter from the selected review before resolving a one-use
+state store and resolver. It reconstructs the selected native Linux executor,
+native Darwin executor, or Mac-hosted Linux VM adapter before resolving a one-use
 approval capability. Authentication key bytes are used for that operation and
 are not retained by the bootstrap object. The module is a composition API, not
 a daemon, key store, newest-head service, or authority author.

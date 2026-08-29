@@ -19,7 +19,12 @@ image, bootstrap, guest environment, command registry, protocol/resource
 limits, operational checker set, and fixed qualification commands. It derives
 the separate Darwin-host profile while retaining the Linux guest identities.
 
-Both candidates:
+For native Darwin V2, the separate composer checks the exact architecture
+executor, launcher/worker/Seatbelt identities, current Darwin environment and
+OS build, declared checker/runtime closure, policy, registry, and operational
+corpus. It derives a Darwin profile without relabelling either Linux path.
+
+All three candidates:
 
 - are canonical content-addressed records;
 - retain the exact semantic `ValidatorRegistry` and `AcceptancePolicy`;
@@ -29,7 +34,7 @@ Both candidates:
   authority-state change occurred; and
 - can be exclusively persisted and stability-checked with mode `0400`.
 
-The native candidate additionally retains the complete canonical executor
+The native Linux candidate additionally retains the complete canonical executor
 constructor configuration: policy, executable alias/path/digest bindings,
 runtime read/execute files, system read files, launcher/worker identities, and
 execution roots. `reconstruct_native_linux_executor_v2` rebuilds checker and
@@ -38,6 +43,13 @@ process's launcher Python and installed worker module, and reconstruction
 requires those ambient package identities and the resulting full configuration
 bytes to match the retained record exactly. It performs no dependency discovery
 or `PATH` lookup.
+
+The native Darwin candidate likewise retains the exact constructor and
+environment boundary and is reconstructed only by
+`reconstruct_native_darwin_executor_v2`. Its memory contract is monitored/final
+peak-RSS acceptance, and its Seatbelt/SBPL dependency is explicitly a
+deprecated private interface. Those facts make it baseline-only rather than
+high assurance; they are not silently represented as Linux semantics.
 
 The `run_and_export_*_qualification_evidence_v2` functions recompose the
 candidate from the current live deployment and require exact candidate
@@ -64,6 +76,13 @@ deployment review stores that exact manifest inside
 `ReviewedVerifierDeploymentV4`; it is not a detachable wrapper that later
 authority records could discard.
 
+The native Darwin V2 qualification API and its deliberately authority-inert
+handoff are described in
+[`NATIVE_DARWIN_V2_QUALIFICATION.md`](NATIVE_DARWIN_V2_QUALIFICATION.md).
+`run_native_darwin_qualification_v2` produces a reviewed in-memory evidence
+bundle which can be exported through the shared qualification archive. It does
+not self-approve, alter state, or claim a live production deployment.
+
 Archive import does more than recheck hashes: it reconstructs the fixed suite
 and replays retained requests, aliases, nonces, resource limits, input/output
 trees, exact channel outcomes, and structural observations. Deployment review
@@ -84,11 +103,11 @@ links. `authority-record` deliberately reports that file presence neither
 trusts nor enables an approval. These comparisons remain
 authority-inert.
 
-`verification_deployment_review_v2` now provides the bounded canonical
-reviewed-deployment record and its exclusive persistence APIs. A separate
-reviewer uses it to bind the exact candidate, qualification archive,
-platform-specific completion manifest, runtime closure evidence, and reviewer
-conclusion in one `ReviewedVerifierDeploymentV4`. The owner can then use
+`verification_deployment_review_v2` provides the bounded canonical Linux/VM
+reviewed-deployment record and its exclusive persistence APIs; native Darwin
+uses its separately versioned exact review record. A separate reviewer binds
+the exact candidate, qualification archive, platform-specific custody/closure
+evidence, and reviewer conclusion without granting authority. The owner can then use
 `issue_verifier_approval_v3` to bind that exact review, one certification
 scope, one validity window, and one exact `VerifierRunConfigurationV2` in a
 single `VerifierApprovalV3`. The review and approval are distinct records, but
@@ -184,6 +203,52 @@ lower-level authority-inert harness used by the wrapper. Calling it directly
 is useful for development and live CI, but does not provide the wrapper's
 request custody, input archive, pre/post recapture, or completed-publication
 contract.
+
+## Native Darwin V2 sequence
+
+1. On the intended native ARM64 or x86-64 Mac, create private mode-`0700`
+   execution and qualification roots. Select an exact native Python/checker
+   runtime and construct `NativeDarwinExecutableBindingV2` records containing
+   its complete declared read/execute closure.
+2. Construct the exact architecture-specific
+   `NativeDarwinExecutorV2Arm64`/`NativeDarwinExecutorV2X86_64` and run its
+   fresh capability report. A passing report establishes only the declared
+   baseline controls on that host; it is not approval or attestation.
+3. Keep the sandbox child launcher's exact path/content identity separate from
+   the Python interpreter running the authority coordinator. Declare the
+   coordinator executable and its runtime files explicitly through
+   `coordinator_runtime_files`; the observed-runtime helper is only a starting
+   inventory, not a completeness claim. Call
+   `capture_native_darwin_verifier_candidate_v2` with that declaration, the
+   exact registry, acceptance policy, operational corpus, and any additional
+   critical files. Independently retain the canonical candidate, corpus input,
+   environment, runtime/toolchain closure, containment/custody,
+   runner-signing, and Seatbelt-policy review evidence required by the native
+   Darwin review.
+4. Call `run_native_darwin_qualification_v2` with that exact candidate, corpus,
+   reconstructed executor, and fresh qualification root. Export and
+   independently re-import the returned bundle through the shared
+   `darwin-native-v2` qualification archive path. The installed
+   `proofgraph-native-darwin-qualification-v2` command provides this narrow
+   run/replay boundary, but it is not a manifest-last custody wrapper or a
+   deployment review.
+5. A separate reviewer may use
+   `proofgraph-native-darwin-deployment-review-v1 review-output` to bind those
+   exact bytes and the required external evidence into one
+   `ReviewedNativeDarwinVerifierDeploymentV1` with conclusion
+   `complete-for-baseline`. This record remains authority-inert.
+6. Only a later owner-issued `VerifierApprovalV3` plus authenticated state
+   enablement can authorize an exact run configuration. Prepare native Darwin
+   execution through the production bootstrap and retain its distinct
+   `darwin-native` execution origin; never substitute it for a Linux or VM
+   approval.
+
+This path is experimental and baseline-only. It does not claim a supported
+public Apple sandbox API, kernel-atomic aggregate memory, denial of every
+socket/IPC primitive, immutable-host attestation, or a live approved deployment.
+See
+[`NATIVE_DARWIN_V2_QUALIFICATION.md`](NATIVE_DARWIN_V2_QUALIFICATION.md) for the
+exact non-authority boundary.
 
 ## Mac-hosted Linux VM sequence
 
@@ -321,8 +386,9 @@ and approval owner to be different people:
 1. review the declared critical closure, constrained corpus coverage, and the
    exact candidate/profile;
 2. review the retained semantic/adversarial qualification evidence;
-3. persist a canonical `ReviewedVerifierDeploymentV4` with
-   `write_reviewed_verifier_deployment_v4`;
+3. persist the canonical platform-specific reviewed deployment (Linux/VM use
+   `ReviewedVerifierDeploymentV4`; native Darwin uses
+   `ReviewedNativeDarwinVerifierDeploymentV1`);
 4. have the owner call `issue_verifier_approval_v3` with that exact review and
    exact `VerifierRunConfigurationV2`, plus the intended certification scope
    and validity window. Durably publish the resulting `VerifierApprovalV3`
@@ -347,9 +413,9 @@ and approval owner to be different people:
    state-selected material fails bootstrap; other cross-paired deployment or
    run-configuration material in the selected chain fails no later than
    preparation;
-8. prepare the selected native Linux or Mac-hosted Linux VM runtime through
-   that bootstrap. It reconstructs the exact deployment and resolves one
-   pending approval/run capability;
+8. prepare the selected native Linux, native Darwin V2, or Mac-hosted Linux VM
+   runtime through that bootstrap. It reconstructs the exact deployment and
+   resolves one pending approval/run capability;
 9. execute the prepared attempt. The runtime claims the capability once and
    supplies the evidence timestamp only after successful execution, post-run
    identity checks, cleanup, and a fresh authority-state recheck. Do not cache

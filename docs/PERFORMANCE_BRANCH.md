@@ -91,6 +91,13 @@ approved packages.
   records deprecated/private sandbox interfaces, socket/socketpair,
   dynamic-library, memory, output-quota, TOCTOU, and attestation gaps; neither a
   green probe nor matching Linux behavior grants certification authority.
+- A separate native Darwin V2 successor now implements the baseline candidate,
+  live qualification, external-review, approval/state, runtime, archive, and
+  closure surfaces under distinct ARM64/x86-64 identities. It explicitly binds
+  Seatbelt's private/deprecated interface and monitored/final peak-RSS
+  acceptance semantics. This is baseline-authority-capable framework work, not
+  a live approved deployment or a high-assurance claim; the older shadow lane
+  remains unchanged.
 - An independent, authority-ineligible Linux V2 executor candidate removes the
   historical launcher's request-working-directory import shape without
   changing its frozen bytes. It descriptor-binds the isolated helper and
@@ -230,11 +237,13 @@ not be hidden by relocking approved packages.
 3. Qualify each versioned verifier deployment independently. Linux V1 remains
    the historical locked reference; the additive Linux V2 executor, authority
    runtime, evidence generations, and closure successor now provide the
-   isolated path to qualify. Native Darwin remains a Seatbelt differential
-   shadow. The intended first production-Mac candidate would be a separately
-   qualified and bound Mac-hosted Linux verifier VM, with exact
-   image/toolchain identities and the same adversarial and resource-budget
-   gates. “Appliance” is not a ProofGraph role or authority term.
+   isolated path to qualify. The older native Darwin research executor remains
+   a Seatbelt differential shadow, while the separate native Darwin V2
+   baseline candidate now has its own qualification/review/runtime path. The
+   independently qualified Mac-hosted Linux verifier VM remains an intact
+   alternative with exact image/toolchain identities and its own adversarial
+   and resource-budget gates. “Appliance” is not a ProofGraph role or authority
+   term.
 4. Version action-wave identities before parallelizing independent exploration
    or Lean leaves.  Keep the skeptic, final audit, and independent Lean replay
    as quality barriers.

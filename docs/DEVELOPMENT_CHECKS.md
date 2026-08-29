@@ -15,7 +15,7 @@ rather than trusting the package's open-ended lower-bound declaration.
 - `make check-package-entry-points` builds a wheel in a disposable directory,
   from a staged copy of the tracked and intended untracked source, installs it
   into a fresh virtual environment, runs `--help` through the core command and
-  all five installed verifier/operator aliases, and confirms that the retired
+  all seven installed verifier/operator aliases, and confirms that the retired
   V2 deployment-review aliases were not installed. The dedicated CI job catches
   packaging and `pyproject.toml` drift that `PYTHONPATH=src` tests cannot see
   without leaving wheel-build products in the checkout. This is a packaging
@@ -30,6 +30,9 @@ rather than trusting the package's open-ended lower-bound declaration.
   publication and manifest-bound review handoff, journal-gated durable
   execution-evidence reopen, VM
   image/PID1/protocol/runner contracts, reproduction V3, and closure V2.
+  It also exercises the native-Darwin deployment-review CLI's portable private
+  file-custody boundary, exact external-evidence byte handoff, path
+  disjointness, mutation detection, and exclusive authority-inert output.
 - `make check-darwin-portable` requires a native Darwin ARM64 or x86-64
   process, rejects indeterminate/Rosetta-translated execution, and runs the
   focused Darwin/doctor regression suite. It verifies portable development
@@ -168,11 +171,13 @@ machine architecture before invoking the Darwin portable gate. The doctor exits
 nonzero when a requested profile is missing; it does not silently downgrade a
 required lane to skipped tests.
 
-The Darwin lanes establish native portable capability, exercise the
-authority-ineligible shadow executor, and compile/test the Mac-hosted Linux VM
-control plane plus its producer/reviewer evidence boundaries. They do not
-change or wrap the locked core executor, create a native Darwin deployment
-review or approval, boot the locked guest artifact, exercise a physical
+The Darwin lanes establish native portable capability, exercise the unchanged
+authority-ineligible shadow executor, run the separate native Darwin V2
+baseline qualification and authority-integration regressions, and compile/test
+the Mac-hosted Linux VM control plane plus its producer/reviewer evidence
+boundaries. They do not change or wrap the locked core executor, create a live
+native Darwin deployment review or approval, boot the locked guest artifact,
+exercise a physical
 laptop's lifecycle, or certify any deployment. “Appliance” is not a ProofGraph
 role or authority term; neither an ordinary Docker/Colima container nor these
 runtime checks review or approve a Mac-hosted Linux verifier VM. See

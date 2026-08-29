@@ -7,9 +7,9 @@ import multiprocessing
 import os
 from pathlib import Path
 import tempfile
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.closure_v2 import claim_status_v2
@@ -19,6 +19,7 @@ from proofgraph.verification_authority import (
     VerifierApprovalV3,
     VerifierAssuranceTier,
     VerifierAuthorityResolverV2,
+    VerifierOperatingSystem,
     VerifierProfileV2,
 )
 from proofgraph.verification_deployment_review_v2 import (
@@ -30,6 +31,7 @@ from proofgraph.verification_execution_archive_v2 import (
     ExecutionEvidenceArchiveV2,
     VerificationExecutionArchiveV2Error,
     _historical_active,
+    _raw_source_validation,
     _encode_archive,
     build_execution_evidence_archive_v2,
     parse_execution_evidence_archive_v2,
@@ -51,6 +53,9 @@ from proofgraph.verification_execution_v2 import (
     issue_validation_execution_v2,
 )
 from proofgraph.verification_runtime_v2 import (
+    LOCAL_LINUX_EXECUTION_ORIGIN_V2,
+    MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2,
+    NATIVE_DARWIN_EXECUTION_ORIGIN_V2,
     VerifierRuntimeV2Error,
     _review_archived_raw_execution_v2,
     require_runtime_issued_raw_execution,
@@ -159,6 +164,7 @@ class ExecutionEvidenceArchiveImplementationIdentityTests(unittest.TestCase):
         expected = {
             "bundle.py",
             "canonical.py",
+            "executor_darwin_v2.py",
             "executor_v2.py",
             "errors.py",
             "graph.py",
@@ -174,6 +180,8 @@ class ExecutionEvidenceArchiveImplementationIdentityTests(unittest.TestCase):
             "verification_execution_archive_v2.py",
             "verification_execution_journal_v2.py",
             "verification_execution_v2.py",
+            "verification_native_darwin_deployment_v2.py",
+            "verification_native_darwin_environment_v2.py",
             "verification_runtime_v2.py",
             "verification_vm_runtime_v2.py",
         }
@@ -199,6 +207,60 @@ class ExecutionEvidenceArchiveImplementationIdentityTests(unittest.TestCase):
                     verification_execution_archive_v2_implementation_digest(),
                     baseline,
                 )
+
+
+class ExecutionEvidenceArchiveOriginTests(unittest.TestCase):
+    def test_each_origin_has_an_explicit_noninterchangeable_source_label(self) -> None:
+        self.assertEqual(
+            _raw_source_validation(LOCAL_LINUX_EXECUTION_ORIGIN_V2),
+            "runtime-factory-live",
+        )
+        self.assertEqual(
+            _raw_source_validation(MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2),
+            "mac-vm-runtime-factory-live-at-export",
+        )
+        self.assertEqual(
+            _raw_source_validation(NATIVE_DARWIN_EXECUTION_ORIGIN_V2),
+            "native-darwin-runtime-factory-live",
+        )
+        with self.assertRaisesRegex(
+            VerificationExecutionArchiveV2Error, "unsupported source-validation"
+        ):
+            _raw_source_validation("unknown-origin")
+
+    def test_native_darwin_historical_resolution_uses_direct_host_coordinates(
+        self,
+    ) -> None:
+        raw = SimpleNamespace(
+            execution_origin=NATIVE_DARWIN_EXECUTION_ORIGIN_V2,
+            capability_report=SimpleNamespace(machine="arm64"),
+            approval_digest=sha256_digest(b"darwin-approval"),
+            authority_timestamp="2026-08-29T13:00:00Z",
+            certification_scope_digest=sha256_digest(b"darwin-scope"),
+            isolation_backend="darwin-seatbelt-rlimit-arm64/2",
+            deployment_configuration_digest=sha256_digest(
+                b"darwin-deployment-configuration"
+            ),
+            environment_manifest_digest=sha256_digest(b"darwin-environment"),
+            run_configuration_digest=sha256_digest(b"darwin-run-configuration"),
+        )
+        resolver = Mock()
+        active = object()
+        resolver.resolve_historical.return_value = active
+
+        self.assertIs(_historical_active(raw, resolver), active)
+        resolver.resolve_historical.assert_called_once_with(
+            raw.approval_digest,
+            evidence_issued_at=raw.authority_timestamp,
+            minimum_assurance_tier=VerifierAssuranceTier.BASELINE,
+            certification_scope_digest=raw.certification_scope_digest,
+            operating_system=VerifierOperatingSystem.DARWIN,
+            architecture="arm64",
+            isolation_backend=raw.isolation_backend,
+            deployment_configuration_digest=raw.deployment_configuration_digest,
+            environment_manifest_digest=raw.environment_manifest_digest,
+            run_configuration_digest=raw.run_configuration_digest,
+        )
 
 
 def authority_resolver_for(*issuances: object) -> VerifierAuthorityResolverV2:

@@ -1,6 +1,6 @@
 """Offline authoring for the simplified verifier authority chain.
 
-One exact :class:`ReviewedVerifierDeploymentV4` is the complete,
+One exact, generation-separated reviewed deployment is the complete,
 authority-inert deployment record.  This module can bind that record and one
 exact run configuration into an owner-issued approval, or revoke that approval.
 It does not create a second qualification decision or activation record, trust
@@ -16,13 +16,16 @@ record stages or principals.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import TypeVar
+from typing import TypeAlias, TypeVar
 
 from .errors import IntegrityError
 from .models import StrictModel
 from .verification_authority import VerifierApprovalV3, VerifierRevocationV3
 from .verification_authority_state_v2 import author_verifier_authority_state_v3
 from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
+from .verification_native_darwin_deployment_v2 import (
+    ReviewedNativeDarwinVerifierDeploymentV1,
+)
 from .verification_runtime_v2 import VerifierRunConfigurationV2
 
 
@@ -31,6 +34,9 @@ class VerificationAuthorityControllerV2Error(IntegrityError):
 
 
 _RecordT = TypeVar("_RecordT", bound=StrictModel)
+ReviewedVerifierDeploymentV2: TypeAlias = (
+    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV1
+)
 
 
 def _exact_record(
@@ -55,6 +61,18 @@ def _exact_record(
             f"{label} is not its exact canonical record"
         )
     return value
+
+
+def _exact_review(value: object) -> ReviewedVerifierDeploymentV2:
+    expected = type(value)
+    if expected not in (
+        ReviewedVerifierDeploymentV4,
+        ReviewedNativeDarwinVerifierDeploymentV1,
+    ):
+        raise VerificationAuthorityControllerV2Error(
+            "reviewed deployment has an unsupported exact generation"
+        )
+    return _exact_record(value, expected, label="reviewed deployment")
 
 
 def _timestamp(value: str, *, label: str) -> datetime:
@@ -108,7 +126,7 @@ def _exact_run_configuration(value: object) -> VerifierRunConfigurationV2:
 
 
 def issue_verifier_approval_v3(
-    review: ReviewedVerifierDeploymentV4,
+    review: ReviewedVerifierDeploymentV2,
     run_configuration: VerifierRunConfigurationV2,
     *,
     certification_scope_digest: str,
@@ -119,11 +137,7 @@ def issue_verifier_approval_v3(
 ) -> VerifierApprovalV3:
     """Bind one exact reviewed deployment and run configuration for approval."""
 
-    exact_review = _exact_record(
-        review,
-        ReviewedVerifierDeploymentV4,
-        label="reviewed deployment",
-    )
+    exact_review = _exact_review(review)
     exact_run = _exact_run_configuration(run_configuration)
     try:
         approval = VerifierApprovalV3(
@@ -151,7 +165,7 @@ def issue_verifier_approval_v3(
 
 
 def _require_bound_approval(
-    review: ReviewedVerifierDeploymentV4,
+    review: ReviewedVerifierDeploymentV2,
     approval: VerifierApprovalV3,
 ) -> VerifierApprovalV3:
     exact = _exact_record(
@@ -179,7 +193,7 @@ def _require_bound_approval(
 
 
 def issue_verifier_revocation_v3(
-    review: ReviewedVerifierDeploymentV4,
+    review: ReviewedVerifierDeploymentV2,
     approval: VerifierApprovalV3,
     *,
     reason: str,
@@ -190,11 +204,7 @@ def issue_verifier_revocation_v3(
 ) -> VerifierRevocationV3:
     """Derive one approval-wide revocation from the exact deployment chain."""
 
-    exact_review = _exact_record(
-        review,
-        ReviewedVerifierDeploymentV4,
-        label="reviewed deployment",
-    )
+    exact_review = _exact_review(review)
     exact_approval = _require_bound_approval(exact_review, approval)
     try:
         revocation = VerifierRevocationV3(

@@ -20,6 +20,10 @@ from proofgraph.executor_v2 import (
     LocalExecutorV2CapabilityReport,
     LocalExecutorV2Policy,
 )
+from proofgraph.executor_darwin_v2 import (
+    NativeDarwinExecutorV2Arm64,
+    NativeDarwinExecutorV2Policy,
+)
 from proofgraph.interfaces import ExecutionRequest, ExecutionResult
 from proofgraph.verification_authority import (
     ActiveVerifierV2,
@@ -43,6 +47,7 @@ from proofgraph.verification_execution_v2 import (
 )
 from proofgraph.verification_runtime_v2 import (
     ExecutorCapabilitySnapshotV2,
+    NativeDarwinExecutorCapabilitySnapshotV2,
     ProductionVerifierRuntimeV2,
     RawVerifierExecutionV2,
     VerifierRunConfigurationV2,
@@ -94,6 +99,10 @@ class VerificationRuntimeV2ImplementationIdentityTests(unittest.TestCase):
         expected = {
             "verification_runtime_v2.py",
             "verification_environment_v2.py",
+            "verification_native_darwin_environment_v2.py",
+            "verification_native_darwin_deployment_v2.py",
+            "executor_darwin_v2.py",
+            "_executor_darwin_v2_worker.py",
             "verification_authority.py",
             "verification_authority_state_v2.py",
             "verification_deployment_review_v2.py",
@@ -126,6 +135,47 @@ class VerificationRuntimeV2ImplementationIdentityTests(unittest.TestCase):
                     verification_runtime_v2_implementation_digest(),
                     baseline,
                 )
+
+    def test_linux_policy_helpers_reject_native_darwin_executors(self) -> None:
+        executor = object.__new__(NativeDarwinExecutorV2Arm64)
+        executor.policy = NativeDarwinExecutorV2Policy()
+        for helper in (
+            local_linux_v2_isolation_policy_digest,
+            local_linux_v2_resource_policy_digest,
+            local_linux_v2_network_policy_digest,
+            local_linux_v2_required_profile_component_digests,
+            local_executor_v2_capability_report_digest,
+        ):
+            with self.subTest(helper=helper.__name__), self.assertRaisesRegex(
+                VerifierRuntimeV2Error, "requires a Linux executor"
+            ):
+                if helper is local_executor_v2_capability_report_digest:
+                    helper(executor, object())
+                else:
+                    helper(executor)
+
+    def test_darwin_capability_snapshot_requires_exact_scalar_types(self) -> None:
+        from tests.test_executor_darwin_v2 import _capability_report
+
+        before = _capability_report()
+        after = replace(before, probe_run_nonce="b" * 64)
+        snapshot = NativeDarwinExecutorCapabilitySnapshotV2.from_reports(
+            before,
+            after,
+        )
+        with self.assertRaisesRegex(
+            VerifierRuntimeV2Error, "exit successfully"
+        ):
+            replace(snapshot, probe_exit_code_before=False)
+        with self.assertRaisesRegex(
+            VerifierRuntimeV2Error, "inexact types"
+        ):
+            replace(
+                snapshot,
+                observations=tuple(
+                    (name, 1) for name, _value in snapshot.observations
+                ),
+            )
 
 
 class PortableRuntimeFixture:

@@ -3,7 +3,8 @@
 	doctor check-python-version check-frozen-rounds check-lean-declarations check-portable \
 	check-package-entry-points \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
-	check-darwin-seatbelt-experimental check-macos-verifier-vm-runner \
+	check-darwin-seatbelt-experimental check-darwin-v2-experimental \
+	check-macos-verifier-vm-runner \
 	check-linux-verifier-vm-guest-init \
 	check-strace-runtime-trace \
 	check-linux-v2-experimental check-linux-v2-arm64-experimental \
@@ -30,6 +31,7 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_native_linux_deployment_review_v2 \
 	tests.test_verification_native_linux_operator_v2 \
 	tests.test_verification_native_linux_runtime_closure_v2 \
+	tests.test_verification_native_darwin_deployment_review_cli_v2 \
 	tests.test_verification_macos_vm_operator_v2 \
 	tests.test_verification_macos_vm_deployment_review_v2 \
 	tests.test_verification_operator_v2 \
@@ -56,6 +58,20 @@ LINUX_V2_X86_64_FRAMEWORK_SMOKE_TESTS := \
 LINUX_V2_ARM64_FRAMEWORK_SMOKE_TESTS := \
 	tests.test_verification_qualification_v2.VerificationQualificationV2Tests.test_exact_arm64_executor_uses_its_distinct_profile_and_report \
 	tests.test_verification_runtime_v2.ProductionVerifierRuntimeV2Tests.test_arm64_executor_requires_its_distinct_profile_and_report
+
+DARWIN_V2_DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
+DARWIN_V2_TEST_RUNTIME := $(DARWIN_V2_DEVELOPER_DIR)/Library/Frameworks/Python3.framework/Versions/3.9
+DARWIN_V2_TEST_PYTHON := $(DARWIN_V2_TEST_RUNTIME)/Resources/Python.app/Contents/MacOS/Python
+
+DARWIN_V2_FRAMEWORK_TEST_MODULES := \
+	tests.test_executor_darwin_v2 \
+	tests.test_verification_native_darwin_environment_v2 \
+	tests.test_verification_native_darwin_deployment_v2 \
+	tests.test_verification_native_darwin_review_workflow_v2 \
+	tests.test_verification_native_darwin_qualification_v2 \
+	tests.test_verification_native_darwin_authority_v2 \
+	tests.test_verification_native_darwin_operator_cli_v2 \
+	tests.test_verification_native_darwin_deployment_review_cli_v2
 
 PORTABLE_TEST_MODULES := \
 	tests.test_research \
@@ -194,6 +210,8 @@ check-package-entry-points: check-python-version
 			proofgraph-native-linux-qualification-v2 \
 			proofgraph-native-linux-deployment-review-v4 \
 			proofgraph-native-linux-runtime-closure-trace-v2 \
+			proofgraph-native-darwin-qualification-v2 \
+			proofgraph-native-darwin-deployment-review-v1 \
 			proofgraph-macos-vm-qualification-v2 \
 			proofgraph-macos-vm-deployment-review-v4; do \
 			test -x "$$temporary/venv/bin/$$command"; \
@@ -223,6 +241,14 @@ check-darwin-portable:
 check-darwin-seatbelt-experimental:
 	PYTHONPATH=src python3 -c 'import json; from proofgraph_research._experimental_darwin_verifier import probe_darwin_seatbelt_capabilities; report = probe_darwin_seatbelt_capabilities(); assert report.probe_completed and report.required_shadow_observations_pass; assert not report.authority_eligible and not report.production_equivalent and not report.exact_memory_limit_enforced; print(json.dumps(report.to_dict(), sort_keys=True))'
 	PYTHONPATH=src python3 -m unittest -v tests.test_research_experimental_darwin_verifier
+
+check-darwin-v2-experimental: check-python-version
+	test "$$(uname -s)" = Darwin
+	test -x /usr/bin/sandbox-exec
+	test -x "$(DARWIN_V2_TEST_PYTHON)"
+	test -d "$(DARWIN_V2_TEST_RUNTIME)"
+	test "$$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$(DARWIN_V2_TEST_RUNTIME)")" = "$(DARWIN_V2_TEST_RUNTIME)"
+	PROOFGRAPH_DARWIN_V2_TEST_RUNTIME="$(DARWIN_V2_TEST_RUNTIME)" PROOFGRAPH_DARWIN_V2_TEST_PYTHON="$(DARWIN_V2_TEST_PYTHON)" PYTHONPATH=src python3 -m unittest -v $(DARWIN_V2_FRAMEWORK_TEST_MODULES)
 
 check-macos-verifier-vm-runner:
 	test "$$(uname -s)" = Darwin

@@ -4,6 +4,7 @@ from dataclasses import fields, replace
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -54,6 +55,7 @@ from proofgraph.reproduction_v3 import (
     ReproductionExecutionRecordV4,
     ReproductionExecutionSnapshotV4,
     ReproductionIssuanceV3,
+    _qualified_execution_platform_v3,
     _reproduction_semantic_equivalence_digest,
     canonical_reproduction_request_v3,
     canonical_reproduction_result_v3,
@@ -75,6 +77,9 @@ from proofgraph.verification_authority_controller_v2 import (
     issue_verifier_approval_v3,
 )
 from proofgraph.verification_runtime_v2 import (
+    LOCAL_LINUX_EXECUTION_ORIGIN_V2,
+    MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2,
+    NATIVE_DARWIN_EXECUTION_ORIGIN_V2,
     ProductionVerifierRuntimeV2,
     RawVerifierExecutionV2,
     VerifierRunConfigurationV2,
@@ -122,6 +127,7 @@ class ReproductionImplementationIdentityTests(unittest.TestCase):
         for target in (
             "verification_authority_state_v2.py",
             "verification_deployment_review_v2.py",
+            "verification_native_darwin_deployment_v2.py",
         ):
             def altered(path: Path, selected: str = target) -> bytes:
                 payload = original_read_bytes(path)
@@ -138,6 +144,75 @@ class ReproductionImplementationIdentityTests(unittest.TestCase):
                     reproduction_v3_issuer_implementation_digest(),
                     baseline,
                 )
+
+
+class ReproductionV3ExecutionPlatformTests(unittest.TestCase):
+    def test_native_darwin_uses_the_native_host_bundle_platform(self) -> None:
+        configuration_digest = digest("native-darwin-configuration")
+        active = SimpleNamespace(
+            profile=SimpleNamespace(
+                operating_system=VerifierOperatingSystem.DARWIN,
+                architecture="arm64",
+            )
+        )
+        raw = SimpleNamespace(
+            execution_origin=NATIVE_DARWIN_EXECUTION_ORIGIN_V2,
+            capability_report=SimpleNamespace(machine="arm64"),
+            executor_configuration_digest=configuration_digest,
+            deployment_configuration_digest=configuration_digest,
+        )
+        self.assertEqual(
+            _qualified_execution_platform_v3(active, raw),
+            ("Darwin", "arm64"),
+        )
+
+        raw.capability_report.machine = "x86_64"
+        with self.assertRaisesRegex(
+            ReproductionExecutionErrorV3, "inconsistent execution boundary"
+        ):
+            _qualified_execution_platform_v3(active, raw)
+
+    def test_existing_linux_and_mac_vm_platforms_remain_linux(self) -> None:
+        configuration_digest = digest("linux-configuration")
+        linux_active = SimpleNamespace(
+            profile=SimpleNamespace(
+                operating_system=VerifierOperatingSystem.LINUX,
+                architecture="x86_64",
+            )
+        )
+        linux_raw = SimpleNamespace(
+            execution_origin=LOCAL_LINUX_EXECUTION_ORIGIN_V2,
+            executor_configuration_digest=configuration_digest,
+            deployment_configuration_digest=configuration_digest,
+        )
+        self.assertEqual(
+            _qualified_execution_platform_v3(linux_active, linux_raw),
+            ("Linux", "x86_64"),
+        )
+
+        host_configuration_digest = digest("mac-vm-host-configuration")
+        mac_active = SimpleNamespace(
+            profile=SimpleNamespace(
+                operating_system=VerifierOperatingSystem.DARWIN,
+                architecture="arm64",
+            ),
+            deployment_review=SimpleNamespace(
+                deployment_configuration_digest=host_configuration_digest
+            ),
+        )
+        mac_raw = SimpleNamespace(
+            execution_origin=MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2,
+            host_operating_system="darwin",
+            host_architecture="arm64",
+            host_configuration_digest=host_configuration_digest,
+            guest_operating_system="linux",
+            guest_architecture="aarch64",
+            guest_isolation_backend="linux-landlock-seccomp-v2",
+        )
+        self.assertEqual(
+            _qualified_execution_platform_v3(mac_active, mac_raw),
+            ("Linux", "aarch64"),
+        )
 
 
 class ReproductionV3Fixture(unittest.TestCase):

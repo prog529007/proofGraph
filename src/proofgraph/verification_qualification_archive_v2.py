@@ -53,6 +53,13 @@ from .verification_vm_qualification_v2 import (
     MacHostedLinuxVMQualificationStructuralEvidenceV2,
     review_mac_hosted_linux_vm_qualification_bundle_v2,
 )
+from .verification_native_darwin_qualification_v2 import (
+    NativeDarwinQualificationBundleV2,
+    NativeDarwinQualificationProbeEvidenceV2,
+    NativeDarwinQualificationReportV2,
+    NativeDarwinQualificationStructuralEvidenceV2,
+    review_native_darwin_qualification_bundle_v2,
+)
 
 
 QUALIFICATION_BUNDLE_ARCHIVE_V2_RECORD_TYPE: Final = (
@@ -60,6 +67,7 @@ QUALIFICATION_BUNDLE_ARCHIVE_V2_RECORD_TYPE: Final = (
 )
 LINUX_QUALIFICATION_BUNDLE_KIND_V2: Final = "linux-native-v2"
 MAC_VM_QUALIFICATION_BUNDLE_KIND_V2: Final = "darwin-hosted-linux-vm-v2"
+NATIVE_DARWIN_QUALIFICATION_BUNDLE_KIND_V2: Final = "darwin-native-v2"
 
 _MANIFEST_PATH: Final = "manifest.json"
 _REPORT_PATH: Final = "records/report.json"
@@ -78,7 +86,11 @@ MAX_QUALIFICATION_BUNDLE_ARCHIVE_V2_BYTES: Final = (
 
 _ENTRY_ROLES: Final = frozenset({"blob", "probe", "report", "structural"})
 _BUNDLE_KINDS: Final = frozenset(
-    {LINUX_QUALIFICATION_BUNDLE_KIND_V2, MAC_VM_QUALIFICATION_BUNDLE_KIND_V2}
+    {
+        LINUX_QUALIFICATION_BUNDLE_KIND_V2,
+        MAC_VM_QUALIFICATION_BUNDLE_KIND_V2,
+        NATIVE_DARWIN_QUALIFICATION_BUNDLE_KIND_V2,
+    }
 )
 
 
@@ -539,7 +551,8 @@ def _entry(path: str, role: str, payload: bytes) -> QualificationArchiveEntryV2:
 
 def _bundle_payloads(
     bundle: VerificationQualificationBundleV2
-    | MacHostedLinuxVMQualificationBundleV2,
+    | MacHostedLinuxVMQualificationBundleV2
+    | NativeDarwinQualificationBundleV2,
 ) -> tuple[str, tuple[str, ...], tuple[str, ...], dict[str, tuple[str, bytes]]]:
     if type(bundle) is VerificationQualificationBundleV2:
         review_qualification_bundle_v2(bundle)
@@ -547,6 +560,9 @@ def _bundle_payloads(
     elif type(bundle) is MacHostedLinuxVMQualificationBundleV2:
         review_mac_hosted_linux_vm_qualification_bundle_v2(bundle)
         bundle_kind = MAC_VM_QUALIFICATION_BUNDLE_KIND_V2
+    elif type(bundle) is NativeDarwinQualificationBundleV2:
+        review_native_darwin_qualification_bundle_v2(bundle)
+        bundle_kind = NATIVE_DARWIN_QUALIFICATION_BUNDLE_KIND_V2
     else:
         raise VerificationQualificationArchiveV2Error(
             "qualification archive export requires an exact supported bundle type"
@@ -588,7 +604,8 @@ def _bundle_payloads(
 
 def export_qualification_bundle_archive_v2(
     bundle: VerificationQualificationBundleV2
-    | MacHostedLinuxVMQualificationBundleV2,
+    | MacHostedLinuxVMQualificationBundleV2
+    | NativeDarwinQualificationBundleV2,
 ) -> QualificationBundleArchiveV2:
     """Serialize a reviewed bundle without granting it any new authority."""
 
@@ -795,13 +812,65 @@ def _import_mac_vm_bundle(
     return bundle
 
 
+def _import_native_darwin_bundle(
+    manifest: QualificationBundleArchiveManifestV2,
+    members: dict[str, bytes],
+) -> NativeDarwinQualificationBundleV2:
+    report = _parse_record(
+        NativeDarwinQualificationReportV2,
+        members[manifest.report_path],
+        label="native Darwin qualification report",
+    )
+    _require_identity_blob_bounds(
+        identity_blob_digests=report.identity_blob_digests,
+        manifest=manifest,
+        members=members,
+    )
+    probes = tuple(
+        _parse_record(
+            NativeDarwinQualificationProbeEvidenceV2,
+            members[path],
+            label=f"native Darwin qualification probe {index}",
+        )
+        for index, path in enumerate(manifest.probe_paths)
+    )
+    structural = tuple(
+        _parse_record(
+            NativeDarwinQualificationStructuralEvidenceV2,
+            members[path],
+            label=f"native Darwin qualification structural record {index}",
+        )
+        for index, path in enumerate(manifest.structural_paths)
+    )
+    blobs = tuple(
+        QualificationEvidenceBlobV2.capture(members[entry.path])
+        for entry in manifest.entries
+        if entry.role == "blob"
+    )
+    bundle = NativeDarwinQualificationBundleV2(
+        report=report,
+        probe_evidence=probes,
+        structural_evidence=structural,
+        blobs=tuple(sorted(blobs, key=lambda item: item.payload_digest)),
+    )
+    try:
+        review_native_darwin_qualification_bundle_v2(bundle)
+    except Exception as exc:
+        raise VerificationQualificationArchiveV2Error(
+            "imported native Darwin qualification bundle failed exact review"
+        ) from exc
+    return bundle
+
+
 def _import_archive_bytes(
     archive_bytes: bytes,
     *,
     expected_kind: str | None,
 ) -> tuple[
     QualificationBundleArchiveManifestV2,
-    VerificationQualificationBundleV2 | MacHostedLinuxVMQualificationBundleV2,
+    VerificationQualificationBundleV2
+    | MacHostedLinuxVMQualificationBundleV2
+    | NativeDarwinQualificationBundleV2,
 ]:
     members = _decode_ustar(archive_bytes)
     manifest = _parse_manifest(members[0][1])
@@ -814,6 +883,8 @@ def _import_archive_bytes(
         bundle = _import_linux_bundle(manifest, member_map)
     elif manifest.bundle_kind == MAC_VM_QUALIFICATION_BUNDLE_KIND_V2:
         bundle = _import_mac_vm_bundle(manifest, member_map)
+    elif manifest.bundle_kind == NATIVE_DARWIN_QUALIFICATION_BUNDLE_KIND_V2:
+        bundle = _import_native_darwin_bundle(manifest, member_map)
     else:
         raise VerificationQualificationArchiveV2Error(
             "qualification archive has an unsupported bundle kind"
@@ -825,7 +896,11 @@ def import_qualification_bundle_archive_v2(
     archive: bytes | QualificationBundleArchiveV2,
     *,
     expected_kind: str | None = None,
-) -> VerificationQualificationBundleV2 | MacHostedLinuxVMQualificationBundleV2:
+) -> (
+    VerificationQualificationBundleV2
+    | MacHostedLinuxVMQualificationBundleV2
+    | NativeDarwinQualificationBundleV2
+):
     """Strictly reconstruct and review a persisted qualification bundle.
 
     The returned object is independently reviewable but is intentionally not a
@@ -872,6 +947,22 @@ def import_qualification_bundle_archive_v2(
     ):
         raise VerificationQualificationArchiveV2Error(
             "qualification archive wrapper differs from its canonical payload"
+        )
+    return bundle
+
+
+def import_native_darwin_qualification_bundle_archive_v2(
+    archive: bytes | QualificationBundleArchiveV2,
+) -> NativeDarwinQualificationBundleV2:
+    """Import only a native-Darwin V2 qualification package."""
+
+    bundle = import_qualification_bundle_archive_v2(
+        archive,
+        expected_kind=NATIVE_DARWIN_QUALIFICATION_BUNDLE_KIND_V2,
+    )
+    if type(bundle) is not NativeDarwinQualificationBundleV2:
+        raise VerificationQualificationArchiveV2Error(
+            "qualification archive did not reconstruct a native Darwin bundle"
         )
     return bundle
 
@@ -1252,6 +1343,7 @@ def read_qualification_bundle_archive_v2(path: Path) -> QualificationBundleArchi
 __all__ = [
     "LINUX_QUALIFICATION_BUNDLE_KIND_V2",
     "MAC_VM_QUALIFICATION_BUNDLE_KIND_V2",
+    "NATIVE_DARWIN_QUALIFICATION_BUNDLE_KIND_V2",
     "MAX_QUALIFICATION_BUNDLE_ARCHIVE_V2_BYTES",
     "QUALIFICATION_BUNDLE_ARCHIVE_V2_RECORD_TYPE",
     "QualificationArchiveEntryV2",
@@ -1261,6 +1353,7 @@ __all__ = [
     "export_qualification_bundle_archive_v2",
     "import_linux_qualification_bundle_archive_v2",
     "import_mac_vm_qualification_bundle_archive_v2",
+    "import_native_darwin_qualification_bundle_archive_v2",
     "import_qualification_bundle_archive_v2",
     "read_qualification_bundle_archive_v2",
     "write_qualification_bundle_archive_v2",

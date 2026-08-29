@@ -52,6 +52,11 @@ from .executor_v2 import (
     LocalExecutorV2Arm64,
     LocalExecutorV2Policy,
 )
+from .executor_darwin_v2 import (
+    NativeDarwinExecutableBindingV2,
+    NativeDarwinExecutorV2Arm64,
+    NativeDarwinExecutorV2X86_64,
+)
 from .interfaces import ExecutionRequest, ExecutionResult
 from .models import (
     AcceptancePolicy,
@@ -67,12 +72,19 @@ from .verification_environment_v2 import (
     VerificationEnvironmentManifestV2,
     require_current_verification_environment_v2,
 )
+from .verification_native_darwin_environment_v2 import (
+    NativeDarwinVerificationEnvironmentManifestV2,
+    require_current_native_darwin_verification_environment_v2,
+)
 from .verification_execution_v2 import (
     VerificationExecutionV2Error,
     review_validator_result_bytes_v2,
 )
 from .verification_qualification_v2 import QualificationEvidenceBlobV2
-from .verification_runtime_v2 import local_executor_v2_capability_report_digest
+from .verification_runtime_v2 import (
+    local_executor_v2_capability_report_digest,
+    native_darwin_executor_v2_capability_report_digest,
+)
 from .verification_vm_runtime_v2 import (
     MAC_HOSTED_LINUX_VERIFIER_ISOLATION_BACKEND,
     _require_topology,
@@ -2040,7 +2052,18 @@ def _require_root(
         raise OperationalQualificationV2Error(
             "qualification root must be private and current-user-owned"
         )
-    roots = tuple(item.path for item in executor._execution_roots)  # noqa: SLF001
+    raw_roots = executor._execution_roots  # noqa: SLF001
+    if type(executor) in (
+        NativeDarwinExecutorV2Arm64,
+        NativeDarwinExecutorV2X86_64,
+    ):
+        if any(type(item) is not type(Path()) for item in raw_roots):
+            raise OperationalQualificationV2Error(
+                "native Darwin executor roots have an inexact shape"
+            )
+        roots = tuple(raw_roots)
+    else:
+        roots = tuple(item.path for item in raw_roots)
     if not any(item == selected or item in selected.parents for item in roots):
         raise OperationalQualificationV2Error(
             "qualification root is outside the executor execution roots"
@@ -2209,6 +2232,206 @@ def run_operational_qualification_v2(
         case_evidence_digests=case_digests,
         timeout_evidence_digest=timeout_evidence.evidence_digest,
         evidence_digests=tuple(sorted({*case_digests, timeout_evidence.evidence_digest})),
+    ).with_digest()
+    required = {
+        *(item.payload_digest for item in corpus_bundle.blobs),
+        *(digest for item in case_evidence for digest in item.retained_blob_digests),
+        *timeout_evidence.retained_blob_digests,
+    }
+    bundle = OperationalQualificationBundleV2(
+        report=report,
+        corpus=corpus,
+        case_evidence=case_evidence,
+        timeout_evidence=timeout_evidence,
+        blobs=tuple(evidence_blobs[digest] for digest in sorted(required)),
+    )
+    review_operational_qualification_bundle_v2(bundle)
+    return _register_operational_bundle_v2(bundle)
+
+
+def run_native_darwin_operational_qualification_v2(
+    *,
+    corpus_bundle: OperationalQualificationCorpusBundleV2,
+    profile: VerifierProfileV2,
+    environment_manifest: NativeDarwinVerificationEnvironmentManifestV2,
+    executor: NativeDarwinExecutorV2Arm64 | NativeDarwinExecutorV2X86_64,
+    qualification_root: Path,
+) -> OperationalQualificationBundleV2:
+    """Run the shared semantic corpus through the exact native Darwin boundary."""
+
+    corpus = review_operational_qualification_corpus_v2(corpus_bundle)
+    selected_profile = _require_exact_record(
+        profile, VerifierProfileV2, "verifier profile"
+    )
+    selected_manifest = _require_exact_record(
+        environment_manifest,
+        NativeDarwinVerificationEnvironmentManifestV2,
+        "native Darwin environment manifest",
+    )
+    try:
+        if (
+            require_current_native_darwin_verification_environment_v2(
+                selected_manifest
+            )
+            is not selected_manifest
+        ):
+            raise OperationalQualificationV2Error(
+                "native Darwin environment manifest was substituted"
+            )
+    except Exception as exc:
+        if isinstance(exc, OperationalQualificationV2Error):
+            raise
+        raise OperationalQualificationV2Error(
+            "native Darwin operational environment is unavailable or drifted"
+        ) from exc
+    if type(executor) not in (
+        NativeDarwinExecutorV2Arm64,
+        NativeDarwinExecutorV2X86_64,
+    ):
+        raise OperationalQualificationV2Error(
+            "native Darwin operational qualification requires one exact executor"
+        )
+    selected_executor = executor
+    root = _require_root(qualification_root, selected_executor)  # type: ignore[arg-type]
+    if (
+        selected_profile.validator_registry_digest != corpus.validator_registry.digest
+        or selected_profile.verification_policy_digest != corpus.acceptance_policy.digest
+        or selected_manifest.executor_configuration_digest
+        != selected_executor.configuration_digest
+        or selected_profile.executor_implementation_digest
+        != type(selected_executor).implementation_digest()
+    ):
+        raise OperationalQualificationV2Error(
+            "native Darwin corpus/profile/environment/executor identities differ"
+        )
+    validator_checker_digests = {
+        item.executable_digest for item in corpus.command_specs
+    }
+    reproduction_only_checker_digests = set(
+        corpus.reproduction_only_checker_bindings.values()
+    )
+    if (
+        validator_checker_digests & reproduction_only_checker_digests
+        or tuple(
+            sorted(
+                {
+                    *validator_checker_digests,
+                    *reproduction_only_checker_digests,
+                }
+            )
+        )
+        != selected_profile.checker_identity_digests
+    ):
+        raise OperationalQualificationV2Error(
+            "native Darwin checker partition differs from the exact profile"
+        )
+    for spec in corpus.command_specs:
+        try:
+            binding = selected_executor.executable_binding(spec.executable_alias)
+        except (AttributeError, IsolationError, TypeError, ValueError) as exc:
+            raise OperationalQualificationV2Error(
+                "native Darwin checker alias cannot be resolved exactly"
+            ) from exc
+        if (
+            type(binding) is not NativeDarwinExecutableBindingV2
+            or binding.digest != spec.executable_digest
+        ):
+            raise OperationalQualificationV2Error(
+                "native Darwin checker binding differs from its command spec"
+            )
+    for alias, digest in corpus.reproduction_only_checker_bindings.items():
+        binding = selected_executor.executable_binding(alias)
+        if (
+            type(binding) is not NativeDarwinExecutableBindingV2
+            or binding.digest != digest
+        ):
+            raise OperationalQualificationV2Error(
+                "native Darwin reproduction binding differs from its corpus"
+            )
+    timeout_binding = selected_executor.executable_binding(
+        corpus.timeout_control_executable_alias
+    )
+    if (
+        type(timeout_binding) is not NativeDarwinExecutableBindingV2
+        or timeout_binding.digest != corpus.timeout_control_executable_digest
+    ):
+        raise OperationalQualificationV2Error(
+            "native Darwin timeout binding differs from its corpus"
+        )
+    report_before = selected_executor.capability_report()
+    capability_digest = native_darwin_executor_v2_capability_report_digest(
+        selected_executor, report_before
+    )
+    corpus_blobs = {item.payload_digest: item for item in corpus_bundle.blobs}
+    evidence_blobs: dict[str, QualificationEvidenceBlobV2] = dict(corpus_blobs)
+    workflows = {item.digest: item for item in corpus.workflow_specs}
+    commands = {item.digest: item for item in corpus.command_specs}
+    evidence: list[OperationalQualificationEvidenceV2] = []
+    for case in corpus.cases:
+        workflow = workflows[case.workflow_spec_digest]
+        spec = commands[case.command_spec_digest]
+        evidence.append(
+            _run_case(
+                corpus=corpus,
+                case=case,
+                workflow=workflow,
+                spec=spec,
+                final_stage=(workflow.command_spec_digests[-1] == spec.digest),
+                executor=selected_executor,  # type: ignore[arg-type]
+                root=root,
+                corpus_blobs=corpus_blobs,
+                evidence_blobs=evidence_blobs,
+            )
+        )
+    timeout_evidence = _run_timeout_control(
+        corpus=corpus,
+        executor=selected_executor,  # type: ignore[arg-type]
+        root=root,
+        evidence_blobs=evidence_blobs,
+    )
+    report_after = selected_executor.capability_report()
+    if (
+        report_before.probe_run_nonce == report_after.probe_run_nonce
+        or report_before.stable_identity_object()
+        != report_after.stable_identity_object()
+        or native_darwin_executor_v2_capability_report_digest(
+            selected_executor, report_after
+        )
+        != capability_digest
+        or require_current_native_darwin_verification_environment_v2(
+            selected_manifest
+        )
+        is not selected_manifest
+    ):
+        raise OperationalQualificationV2Error(
+            "native Darwin operational deployment changed across the corpus"
+        )
+    case_evidence = tuple(evidence)
+    case_digests = tuple(sorted(item.evidence_digest for item in case_evidence))
+    report = OperationalQualificationReportV2(
+        execution_transport=OperationalExecutionTransportV2.NATIVE_LOCAL_EXECUTOR,
+        profile_digest=selected_profile.profile_digest,
+        environment_manifest_digest=selected_manifest.environment_manifest_digest,
+        deployment_configuration_digest=selected_executor.configuration_digest,
+        capability_report_digest=capability_digest,
+        validator_registry_digest=corpus.validator_registry.digest,
+        acceptance_policy_digest=corpus.acceptance_policy.digest,
+        corpus_digest=corpus.corpus_digest,
+        workflow_spec_digests=tuple(item.digest for item in corpus.workflow_specs),
+        command_spec_digests=tuple(item.digest for item in corpus.command_specs),
+        operational_validator_checker_identity_digests=tuple(
+            sorted(validator_checker_digests)
+        ),
+        reproduction_only_checker_identity_digests=tuple(
+            sorted(reproduction_only_checker_digests)
+        ),
+        checker_identity_digests=selected_profile.checker_identity_digests,
+        transport_identity_blob_digests=(),
+        case_evidence_digests=case_digests,
+        timeout_evidence_digest=timeout_evidence.evidence_digest,
+        evidence_digests=tuple(
+            sorted({*case_digests, timeout_evidence.evidence_digest})
+        ),
     ).with_digest()
     required = {
         *(item.payload_digest for item in corpus_bundle.blobs),
@@ -4649,6 +4872,7 @@ __all__ = [
     "review_operational_qualification_bundle_v2",
     "review_operational_qualification_corpus_v2",
     "run_mac_hosted_linux_vm_operational_qualification_v2",
+    "run_native_darwin_operational_qualification_v2",
     "run_operational_qualification_v2",
     "write_operational_qualification_corpus_input_archive_v2",
 ]

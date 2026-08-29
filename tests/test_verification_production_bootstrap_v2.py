@@ -15,6 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.executor_v2 import LocalExecutorV2, LocalExecutorV2Policy
+from proofgraph.executor_darwin_v2 import (
+    NativeDarwinExecutorV2Arm64,
+    NativeDarwinExecutorV2Policy,
+)
 from proofgraph.verification_authority import (
     VerifierAuthorityResolverV2,
 )
@@ -42,6 +46,9 @@ from proofgraph.verifier_vm import VerifierVMRunStage
 from tests.verification_deployment_review_v2_fixtures import (
     make_fixture_native_candidate_v2,
     make_reviewed_native_deployment_v2,
+)
+from tests.test_verification_native_darwin_deployment_v2 import (
+    NativeDarwinDeploymentV2Tests,
 )
 
 
@@ -103,6 +110,44 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             approval,
         )
         cls.native_approval = approval
+
+        NativeDarwinDeploymentV2Tests.setUpClass()
+        darwin_review = replace(
+            NativeDarwinDeploymentV2Tests.review,
+            deployment_review_digest="",
+            reviewed_at="2026-08-27T09:00:00Z",
+        ).with_digest()
+        darwin_configuration = (
+            darwin_review.candidate.deployment_configuration.executor_configuration
+        )
+        darwin_executor = object.__new__(NativeDarwinExecutorV2Arm64)
+        darwin_executor.policy = NativeDarwinExecutorV2Policy(
+            **dict(darwin_configuration["policy"])
+        )
+        darwin_run = VerifierRunConfigurationV2.for_executor(
+            darwin_executor,
+            command=("checker", "candidate.json"),
+            timeout_seconds=5,
+            memory_bytes=128 * 1024 * 1024,
+            request_environment={"MODE": "strict"},
+        )
+        darwin_approval = issue_verifier_approval_v3(
+            darwin_review,
+            darwin_run,
+            certification_scope_digest=_digest("bootstrap-darwin-scope"),
+            approved_by="bootstrap-approval-certifier",
+            approved_at="2026-08-27T11:00:00Z",
+            valid_from="2026-08-27T11:00:00Z",
+            valid_until="2026-09-27T11:00:00Z",
+        )
+        cls.darwin_review = darwin_review
+        cls.darwin_executor = darwin_executor
+        cls.darwin_run = darwin_run
+        cls.darwin_records = (
+            darwin_review.candidate.profile,
+            darwin_approval,
+        )
+        cls.darwin_approval = darwin_approval
 
         from tests.test_verification_vm_runtime_v2 import (
             MacHostedLinuxVerifierRuntimeV2Tests,
@@ -248,6 +293,14 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             reviews=(self.mac_review,),
             approval_digest=self.mac_approval.approval_digest,
             mac_chain=self.mac_reviewed_build_chain,
+        )
+
+    def _darwin_bootstrap(self, label: str):
+        return self._bootstrap(
+            label=label,
+            records=self.darwin_records,
+            reviews=(self.darwin_review,),
+            approval_digest=self.darwin_approval.approval_digest,
         )
 
     @staticmethod
@@ -671,6 +724,104 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
                 subject_digest=_digest("native-plan-subject"),
                 stage="validation",
                 inputs=(("candidate.json", b"candidate", "ordinary"),),
+            )
+        runtime.execute.assert_not_called()
+
+    def test_native_darwin_plan_derives_resolution_and_keeps_native_paths_distinct(
+        self,
+    ) -> None:
+        bootstrap, _key, _authority_id, _snapshot, _checkpoint = (
+            self._darwin_bootstrap("native-darwin-plan")
+        )
+        runtime = mock.Mock(spec=ProductionVerifierRuntimeV2)
+        runtime.execute.return_value = object()
+        resolver_patch, resolver_calls = self._resolver_spy()
+        with (
+            mock.patch.object(
+                bootstrap_v2,
+                "reconstruct_native_darwin_executor_v2",
+                return_value=self.darwin_executor,
+            ) as reconstruct,
+            mock.patch.object(
+                bootstrap_v2,
+                "ProductionVerifierRuntimeV2",
+                return_value=runtime,
+            ) as runtime_constructor,
+            resolver_patch,
+        ):
+            plan = bootstrap.prepare_native_darwin_execution(
+                self.darwin_approval.approval_digest,
+                authority_root=self.root,
+                command=self.darwin_run.command,
+                timeout_seconds=self.darwin_run.timeout_seconds,
+                memory_bytes=self.darwin_run.memory_bytes,
+                request_environment=dict(self.darwin_run.request_environment),
+            )
+        reconstruct.assert_called_once_with(
+            self.darwin_review.candidate.deployment_configuration
+        )
+        runtime_constructor.assert_called_once_with(
+            authority_root=self.root,
+            executor=self.darwin_executor,
+            environment_manifest=(
+                self.darwin_review.candidate.environment_manifest
+            ),
+        )
+        self.assertEqual(len(resolver_calls), 1)
+        self._assert_resolver_fields(
+            resolver_calls[0],
+            self.darwin_approval,
+            self.darwin_review,
+            self.darwin_run,
+        )
+        self.assertEqual(plan.run_configuration, self.darwin_run)
+
+        subject_digest = _digest("native-darwin-plan-subject")
+        inputs = (("candidate.json", b"candidate", "ordinary"),)
+        result = plan.execute(
+            subject_digest=subject_digest,
+            stage="validation",
+            inputs=inputs,
+        )
+        self.assertIs(result.raw_execution, runtime.execute.return_value)
+        self.assertIs(result.active_verifier, plan.active_verifier)
+        runtime.execute.assert_called_once_with(
+            plan.active_verifier,
+            subject_digest=subject_digest,
+            stage="validation",
+            command=self.darwin_run.command,
+            inputs=inputs,
+            timeout_seconds=self.darwin_run.timeout_seconds,
+            memory_bytes=self.darwin_run.memory_bytes,
+            request_environment=dict(self.darwin_run.request_environment),
+        )
+        runtime.reset_mock()
+
+        with self.assertRaisesRegex(
+            VerificationProductionBootstrapV2Error,
+            "not a native Linux deployment",
+        ):
+            bootstrap.prepare_native_execution(
+                self.darwin_approval.approval_digest,
+                authority_root=self.root,
+                command=self.darwin_run.command,
+                timeout_seconds=self.darwin_run.timeout_seconds,
+                memory_bytes=self.darwin_run.memory_bytes,
+            )
+
+        substituted = replace(
+            plan.run_configuration,
+            timeout_seconds=plan.run_configuration.timeout_seconds + 1,
+        )
+        object.__setattr__(plan, "run_configuration", substituted)
+        with self.assertRaisesRegex(
+            VerificationProductionBootstrapV2Error,
+            "differs from the resolved approval",
+        ):
+            plan.execute(
+                subject_digest=subject_digest,
+                stage="validation",
+                inputs=inputs,
             )
         runtime.execute.assert_not_called()
 

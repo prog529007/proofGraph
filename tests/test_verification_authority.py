@@ -442,7 +442,9 @@ class VerificationAuthorityV2Tests(unittest.TestCase):
         revocation = self._revocation(effective_at="2026-08-28T12:00:00Z")
         active = self._resolver(revocations=(revocation,)).resolve_historical(
             self.approval.approval_digest,
-            evidence_issued_at="2026-08-29T00:00:00Z",
+            evidence_issued_at=(
+                self.store.current_state.approval_lifecycles[0].enabled_at
+            ),
             **self._resolve_keywords(),
         )
         self.assertIs(active.approval, self.approval)

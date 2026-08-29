@@ -60,6 +60,7 @@ from .verification_authority import (
 from .verification_runtime_v2 import (
     LOCAL_LINUX_EXECUTION_ORIGIN_V2,
     MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2,
+    NATIVE_DARWIN_EXECUTION_ORIGIN_V2,
     CapturedVerifierFileV2,
     RawVerifierExecutionV2,
     require_runtime_issued_raw_execution,
@@ -97,6 +98,7 @@ _ISSUER_SOURCE_NAMES = (
     "verification_authority.py",
     "verification_authority_state_v2.py",
     "verification_deployment_review_v2.py",
+    "verification_native_darwin_deployment_v2.py",
     "verification_runtime_v2.py",
     "verification_vm_runtime_v2.py",
 )
@@ -720,6 +722,53 @@ class _DerivedV3:
     execution_record: ReproductionExecutionRecordV4
 
 
+def _qualified_execution_platform_v3(
+    active: ActiveVerifierV2,
+    raw: RawVerifierExecutionV2,
+) -> tuple[str, str]:
+    """Return the bundle platform for one already-validated authority run."""
+
+    if raw.execution_origin == LOCAL_LINUX_EXECUTION_ORIGIN_V2:
+        if active.profile.operating_system is not VerifierOperatingSystem.LINUX:
+            raise ReproductionExecutionErrorV3(
+                "local reproduction requires a Linux verifier profile"
+            )
+        if raw.executor_configuration_digest != raw.deployment_configuration_digest:
+            raise ReproductionExecutionErrorV3(
+                "local runtime executor configuration differs from the active deployment"
+            )
+        return "Linux", active.profile.architecture
+    if raw.execution_origin == NATIVE_DARWIN_EXECUTION_ORIGIN_V2:
+        if (
+            active.profile.operating_system is not VerifierOperatingSystem.DARWIN
+            or raw.capability_report.machine != active.profile.architecture
+            or raw.executor_configuration_digest
+            != raw.deployment_configuration_digest
+        ):
+            raise ReproductionExecutionErrorV3(
+                "native Darwin reproduction has an inconsistent execution boundary"
+            )
+        return "Darwin", active.profile.architecture
+    if raw.execution_origin == MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2:
+        if (
+            active.profile.operating_system is not VerifierOperatingSystem.DARWIN
+            or raw.host_operating_system != "darwin"
+            or raw.host_architecture != active.profile.architecture
+            or raw.host_configuration_digest
+            != active.deployment_review.deployment_configuration_digest
+            or raw.guest_operating_system != "linux"
+            or raw.guest_architecture not in {"aarch64", "x86_64"}
+            or raw.guest_isolation_backend is None
+        ):
+            raise ReproductionExecutionErrorV3(
+                "Mac-hosted reproduction has an inconsistent Darwin-host/Linux-guest boundary"
+            )
+        return "Linux", raw.guest_architecture
+    raise ReproductionExecutionErrorV3(
+        "raw reproduction execution origin is unsupported"
+    )
+
+
 def _require_active_raw_binding(
     context: _ContextV3,
     active_value: object,
@@ -796,35 +845,9 @@ def _require_active_raw_binding(
             raise ReproductionExecutionErrorV3(
                 f"raw execution {field} differs from the active authority chain"
             )
-    if raw.execution_origin == LOCAL_LINUX_EXECUTION_ORIGIN_V2:
-        if active.profile.operating_system is not VerifierOperatingSystem.LINUX:
-            raise ReproductionExecutionErrorV3(
-                "local reproduction requires a Linux verifier profile"
-            )
-        if raw.executor_configuration_digest != raw.deployment_configuration_digest:
-            raise ReproductionExecutionErrorV3(
-                "local runtime executor configuration differs from the active deployment"
-            )
-        expected_bundle_machine = active.profile.architecture
-    elif raw.execution_origin == MAC_HOSTED_LINUX_VM_EXECUTION_ORIGIN_V2:
-        if (
-            active.profile.operating_system is not VerifierOperatingSystem.DARWIN
-            or raw.host_operating_system != "darwin"
-            or raw.host_architecture != active.profile.architecture
-            or raw.host_configuration_digest
-            != active.deployment_review.deployment_configuration_digest
-            or raw.guest_operating_system != "linux"
-            or raw.guest_architecture not in {"aarch64", "x86_64"}
-            or raw.guest_isolation_backend is None
-        ):
-            raise ReproductionExecutionErrorV3(
-                "Mac-hosted reproduction has an inconsistent Darwin-host/Linux-guest boundary"
-            )
-        expected_bundle_machine = raw.guest_architecture
-    else:
-        raise ReproductionExecutionErrorV3(
-            "raw reproduction execution origin is unsupported"
-        )
+    expected_bundle_system, expected_bundle_machine = (
+        _qualified_execution_platform_v3(active, raw)
+    )
     if active.profile.validator_registry_digest != context.registry.digest:
         raise ReproductionExecutionErrorV3(
             "active verifier is bound to another validator registry"
@@ -857,11 +880,21 @@ def _require_active_raw_binding(
         )
     required_platform = context.bundle.manifest.required_platform
     if (
-        required_platform.get("system") != "Linux"
+        required_platform.get("system") != expected_bundle_system
         or required_platform.get("machine") != expected_bundle_machine
     ):
+        if expected_bundle_system == "Linux":
+            message = (
+                "bundle platform does not match the qualified Linux execution "
+                "environment"
+            )
+        else:
+            message = (
+                "bundle platform does not match the qualified Darwin execution "
+                "environment"
+            )
         raise ReproductionExecutionErrorV3(
-            "bundle platform does not match the qualified Linux execution environment"
+            message
         )
     if raw.subject_digest != context.route_subject.digest:
         raise ReproductionExecutionErrorV3(

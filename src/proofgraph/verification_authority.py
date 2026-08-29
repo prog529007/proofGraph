@@ -49,6 +49,13 @@ from .verification_authority_state_v2 import (
 
 if TYPE_CHECKING:
     from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
+    from .verification_native_darwin_deployment_v2 import (
+        ReviewedNativeDarwinVerifierDeploymentV1,
+    )
+
+    ReviewedVerifierDeploymentV2 = (
+        ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV1
+    )
 
 
 VERIFIER_PROFILE_V2_RECORD_TYPE = "proofgraph.verifier-profile/2"
@@ -438,7 +445,7 @@ class ActiveVerifierV2:
     """Factory-sealed context proving an exact verifier approval was resolved."""
 
     profile: VerifierProfileV2
-    deployment_review: ReviewedVerifierDeploymentV4
+    deployment_review: ReviewedVerifierDeploymentV2
     approval: VerifierApprovalV3
     authority_timestamp: str
     historical_resolution: bool
@@ -448,7 +455,7 @@ class ActiveVerifierV2:
         *,
         _factory_token: object,
         profile: VerifierProfileV2,
-        deployment_review: ReviewedVerifierDeploymentV4,
+        deployment_review: ReviewedVerifierDeploymentV2,
         approval: VerifierApprovalV3,
         authority_timestamp: str,
         historical_resolution: bool,
@@ -518,7 +525,7 @@ class _ActiveVerifierIdentitySeal:
 
     reference: weakref.ReferenceType[ActiveVerifierV2]
     profile: VerifierProfileV2
-    deployment_review: ReviewedVerifierDeploymentV4
+    deployment_review: ReviewedVerifierDeploymentV2
     approval: VerifierApprovalV3
     profile_digest: str
     deployment_review_digest: str
@@ -813,7 +820,7 @@ class VerifierAuthorityResolverV2:
         self,
         *,
         profiles: Iterable[VerifierProfileV2],
-        deployment_reviews: Iterable[ReviewedVerifierDeploymentV4],
+        deployment_reviews: Iterable[ReviewedVerifierDeploymentV2],
         approvals: Iterable[VerifierApprovalV3],
         authority_state_store: TrustedVerifierAuthorityStateStoreV3,
         revocations: Iterable[VerifierRevocationV3] = (),
@@ -821,13 +828,19 @@ class VerifierAuthorityResolverV2:
         # Local import avoids a module cycle: reviewed deployments use the
         # authority enums defined here.
         from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
+        from .verification_native_darwin_deployment_v2 import (
+            ReviewedNativeDarwinVerifierDeploymentV1,
+        )
 
         self._profiles = _index_records(
             profiles, VerifierProfileV2, "profile_digest"
         )
         self._deployment_reviews = _index_records(
             deployment_reviews,
-            ReviewedVerifierDeploymentV4,
+            (
+                ReviewedVerifierDeploymentV4,
+                ReviewedNativeDarwinVerifierDeploymentV1,
+            ),
             "deployment_review_digest",
         )
         self._approvals = _index_records(
@@ -1244,34 +1257,39 @@ class VerifierAuthorityResolverV2:
 
 def _index_records(
     records: Iterable[_RecordT],
-    expected_type: type[_RecordT],
+    expected_type: type[_RecordT] | tuple[type[_RecordT], ...],
     identity_field: str,
 ) -> Mapping[str, _RecordT]:
+    expected_types = (
+        expected_type if type(expected_type) is tuple else (expected_type,)
+    )
+    expected_name = " or ".join(item.__name__ for item in expected_types)
     if isinstance(records, (str, bytes)):
         raise VerifierAuthorityError(
-            f"{expected_type.__name__} records must be an iterable of records"
+            f"{expected_name} records must be an iterable of records"
         )
     indexed: dict[str, _RecordT] = {}
     for record in records:
-        if type(record) is not expected_type:
+        record_type = type(record)
+        if record_type not in expected_types:
             raise VerifierAuthorityError(
-                f"authority input must contain exact {expected_type.__name__} records"
+                f"authority input must contain exact {expected_name} records"
             )
         try:
             record.require_valid_digest()
-            reparsed = expected_type.from_dict(record.to_dict())
+            reparsed = record_type.from_dict(record.to_dict())
         except (TypeError, ValueError) as exc:
             raise VerifierAuthorityError(
-                f"invalid persisted {expected_type.__name__} record"
+                f"invalid persisted {expected_name} record"
             ) from exc
-        if reparsed != record:
+        if type(reparsed) is not record_type or reparsed != record:
             raise VerifierAuthorityError(
-                f"{expected_type.__name__} is not its canonical exact record"
+                f"{expected_name} is not its canonical exact record"
             )
         identity = getattr(record, identity_field)
         if identity in indexed:
             raise VerifierAuthorityError(
-                f"duplicate {expected_type.__name__} identity {identity}"
+                f"duplicate {expected_name} identity {identity}"
             )
         indexed[identity] = record
     return MappingProxyType(indexed)
