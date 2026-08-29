@@ -1,0 +1,1 @@
+{"candidate_id":"tuza-delta8","gate_id":"independent-checker-path","rationale":"A packing T and triangle-hitting edge set Y with |Y| <= 2|T| directly certify the inequality without separate optimality proofs.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

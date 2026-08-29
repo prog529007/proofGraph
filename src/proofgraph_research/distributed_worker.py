@@ -1,4 +1,9 @@
-"""Pinned authority-inert worker loop for distributed research leases."""
+"""Pinned authority-inert worker loop for distributed research leases.
+
+The optional control binding lets a dynamically enrolled worker activate,
+observe a drain request, finish its current lease, and acknowledge the drain
+before taking more work.  It does not give the worker mathematical authority.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,7 @@ import binascii
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import secrets
 import stat
 import threading
 import time
@@ -22,6 +28,10 @@ from .distributed_http import (
     DistributedLeaseCredential,
     DistributedLeaseGrant,
 )
+from .distributed_control import (
+    DistributedWorkerActivationRequest,
+    DistributedWorkerDrainAcknowledgement,
+)
 from .distributed_wire import (
     MAX_COMPLETION_BUNDLE_BYTES,
     MAX_WORK_BUNDLE_BYTES,
@@ -29,6 +39,10 @@ from .distributed_wire import (
     DistributedWireError,
     WorkBundle,
     _decode_canonical_object,
+)
+from .runtime_activity import (
+    ResearchRuntimeActivityError,
+    ResearchRuntimeActivitySource,
 )
 
 
@@ -42,6 +56,7 @@ MAX_COMPLETION_OUTBOX_BYTES = (
 _OUTBOX_SUFFIX = ".completion-outbox.json"
 _MAX_COORDINATOR_ORIGIN_BYTES = 4096
 _MAX_SQLITE_INTEGER = (1 << 63) - 1
+_MAX_CONTROL_RECONCILIATIONS = 4
 
 
 class DistributedWorkerError(RuntimeError):
@@ -283,6 +298,10 @@ class DistributedWorkerAgent:
         cache: ContentAddressedStore,
         spool_directory: str | Path,
         heartbeat_interval_seconds: float = 10.0,
+        runtime_activity_path: str | Path | None = None,
+        activity_report_interval_seconds: float = 1.0,
+        control_principal_id: str | None = None,
+        control_enrollment_digest: str | None = None,
         completion_attempts: int = 3,
         retry_delay_seconds: float = 0.25,
         sleep: Callable[[float], None] = time.sleep,
@@ -318,6 +337,11 @@ class DistributedWorkerAgent:
             or heartbeat_interval_seconds <= 0
         ):
             raise DistributedWorkerError("heartbeat interval must be positive")
+        if (
+            type(activity_report_interval_seconds) not in (int, float)
+            or activity_report_interval_seconds <= 0
+        ):
+            raise DistributedWorkerError("activity report interval must be positive")
         if type(completion_attempts) is not int or not 1 <= completion_attempts <= 100:
             raise DistributedWorkerError("completion attempt count is invalid")
         if (
@@ -326,6 +350,19 @@ class DistributedWorkerAgent:
             or not callable(sleep)
         ):
             raise DistributedWorkerError("worker retry configuration is invalid")
+        if (control_principal_id is None) != (control_enrollment_digest is None):
+            raise DistributedWorkerError(
+                "worker control principal and enrollment must be configured together"
+            )
+        if control_principal_id is not None:
+            if type(control_principal_id) is not str or not control_principal_id:
+                raise DistributedWorkerError("worker control principal is invalid")
+            try:
+                validate_digest(control_enrollment_digest)  # type: ignore[arg-type]
+            except (TypeError, ValueError) as exc:
+                raise DistributedWorkerError(
+                    "worker control enrollment is invalid"
+                ) from exc
         spool = Path(spool_directory)
         if spool.is_symlink():
             raise DistributedWorkerError("worker spool cannot be a symlink")
@@ -350,6 +387,16 @@ class DistributedWorkerAgent:
         self.acknowledged_spool_directory = acknowledged_spool
         self.quarantine_spool_directory = quarantine_spool
         self.heartbeat_interval_seconds = float(heartbeat_interval_seconds)
+        self.runtime_activity_source = (
+            None
+            if runtime_activity_path is None
+            else ResearchRuntimeActivitySource(runtime_activity_path)
+        )
+        self.activity_report_interval_seconds = float(
+            activity_report_interval_seconds
+        )
+        self.control_principal_id = control_principal_id
+        self.control_enrollment_digest = control_enrollment_digest
         self.completion_attempts = completion_attempts
         self.retry_delay_seconds = float(retry_delay_seconds)
         self._sleep = sleep
@@ -360,15 +407,22 @@ class DistributedWorkerAgent:
         replayed = self._replay_pending_outbox()
         if replayed is not None:
             return replayed
+        if not self._control_may_claim():
+            return DistributedWorkerRun(status="idle")
 
         grant: DistributedLeaseGrant | None = None
         selected_route: tuple[str, str] | None = None
         for worker_identity, checker_identity in self.capabilities:
-            grant = self.client.claim(
-                self.consumer_id,
-                worker_identity,
-                checker_identity,
-            )
+            try:
+                grant = self.client.claim(
+                    self.consumer_id,
+                    worker_identity,
+                    checker_identity,
+                )
+            except DistributedHTTPError as exc:
+                if self._claim_rejected_by_control_transition(exc):
+                    return DistributedWorkerRun(status="idle")
+                raise
             if grant is not None:
                 selected_route = (worker_identity, checker_identity)
                 break
@@ -384,6 +438,7 @@ class DistributedWorkerAgent:
 
         stop_heartbeat = threading.Event()
         heartbeat_errors: list[BaseException] = []
+        stop_activity = threading.Event()
 
         def heartbeat_loop() -> None:
             while not stop_heartbeat.wait(self.heartbeat_interval_seconds):
@@ -393,8 +448,45 @@ class DistributedWorkerAgent:
                     heartbeat_errors.append(exc)
                     stop_heartbeat.set()
 
+        def report_activity_once() -> None:
+            source = self.runtime_activity_source
+            if source is None:
+                return
+            try:
+                activity = source.read()
+                if activity is None or (
+                    activity.campaign_digest != work.campaign_digest
+                    or activity.action_digest != work.action_digest
+                    or activity.node_envelope_digest
+                    != work.node_envelope_digest
+                ):
+                    return
+                self.client.report_activity(grant, activity)
+            except (
+                DistributedHTTPError,
+                OSError,
+                ValueError,
+                ResearchRuntimeActivityError,
+            ):
+                # Activity is disposable and authority-inert.  A malformed,
+                # racing, or temporarily unavailable sidecar must never abort
+                # the exact worker/completion path.
+                return
+
+        def activity_loop() -> None:
+            report_activity_once()
+            while not stop_activity.wait(self.activity_report_interval_seconds):
+                report_activity_once()
+
         heartbeat = threading.Thread(target=heartbeat_loop, daemon=True)
+        activity_thread = (
+            None
+            if self.runtime_activity_source is None
+            else threading.Thread(target=activity_loop, daemon=True)
+        )
         heartbeat.start()
+        if activity_thread is not None:
+            activity_thread.start()
         try:
             inputs = self._resolve_inputs(grant)
             attempt = self.attempt_executor.execute(
@@ -404,7 +496,7 @@ class DistributedWorkerAgent:
             completion = CompletionBundle.bind(grant.work_bundle, attempt)
             completion_payload = completion.to_bytes()
             outbox_record = _CompletionOutboxRecord.bind(
-                self.client.base_url,
+                self.client.coordinator_origin,
                 grant,
                 completion_payload,
             )
@@ -421,7 +513,13 @@ class DistributedWorkerAgent:
             return submitted
         finally:
             stop_heartbeat.set()
+            stop_activity.set()
             heartbeat.join(timeout=max(1.0, self.heartbeat_interval_seconds * 2))
+            if activity_thread is not None:
+                activity_thread.join(
+                    timeout=max(1.0, self.activity_report_interval_seconds * 2)
+                )
+                report_activity_once()
 
     def run_until_idle(self, *, max_completed: int) -> tuple[DistributedWorkerRun, ...]:
         if type(max_completed) is not int or not 1 <= max_completed <= 100_000:
@@ -433,6 +531,95 @@ class DistributedWorkerAgent:
                 return tuple(completed)
             completed.append(result)
         return tuple(completed)
+
+    def _control_may_claim(self) -> bool:
+        """Activate on entry and acknowledge a settled drain between leases."""
+
+        principal_id = self.control_principal_id
+        enrollment_digest = self.control_enrollment_digest
+        if principal_id is None or enrollment_digest is None:
+            return True
+        for _attempt in range(_MAX_CONTROL_RECONCILIATIONS):
+            status = self.client.worker_control_status(
+                worker_principal_id=principal_id,
+                enrollment_digest=enrollment_digest,
+            )
+            worker_state = status.worker.state
+            if worker_state == "active":
+                return True
+            now = status.observed_at_unix_ms
+            if worker_state == "pending":
+                request = DistributedWorkerActivationRequest.bind(
+                    coordinator_id=status.coordinator_id,
+                    coordinator_epoch=status.coordinator_epoch,
+                    worker_principal_id=principal_id,
+                    enrollment_digest=enrollment_digest,
+                    idempotency_key=f"worker-activate-{secrets.token_hex(16)}",
+                    expected_revision=status.revision,
+                    issued_at_unix_ms=now,
+                    expires_at_unix_ms=now + 60_000,
+                )
+                try:
+                    self.client.activate_worker(request)
+                except DistributedHTTPError as exc:
+                    if exc.status == 409 and exc.reason_code in {
+                        "control_conflict",
+                        "worker_control_conflict",
+                    }:
+                        continue
+                    raise
+                return True
+            if worker_state == "drain_requested":
+                acknowledgement = DistributedWorkerDrainAcknowledgement.bind(
+                    coordinator_id=status.coordinator_id,
+                    coordinator_epoch=status.coordinator_epoch,
+                    worker_principal_id=principal_id,
+                    enrollment_digest=enrollment_digest,
+                    idempotency_key=f"worker-drain-{secrets.token_hex(16)}",
+                    expected_revision=status.revision,
+                    issued_at_unix_ms=now,
+                    expires_at_unix_ms=now + 60_000,
+                )
+                try:
+                    self.client.acknowledge_drained(acknowledgement)
+                except DistributedHTTPError as exc:
+                    if (
+                        exc.status == 409
+                        and exc.reason_code == "worker_has_active_lease"
+                    ):
+                        return False
+                    if exc.status == 409 and exc.reason_code in {
+                        "control_conflict",
+                        "worker_control_conflict",
+                    }:
+                        continue
+                    raise
+                return False
+            if worker_state == "drained":
+                return False
+            raise DistributedWorkerError("worker control state is unsupported")
+        # Unrelated operator updates may repeatedly invalidate a snapshot.  A
+        # bounded worker turn yields idle and lets the next poll reconcile; it
+        # must not turn normal control contention into a process failure.
+        return False
+
+    def _claim_rejected_by_control_transition(
+        self,
+        error: DistributedHTTPError,
+    ) -> bool:
+        """Reconcile a lifecycle change between status and atomic claim."""
+
+        if self.control_principal_id is None:
+            return False
+        transitioned = (
+            error.status == 403 and error.reason_code == "worker_not_active"
+        ) or (
+            error.status == 401 and error.reason_code == "authentication_failed"
+        )
+        if not transitioned:
+            return False
+        self._control_may_claim()
+        return True
 
     def _resolve_inputs(self, grant: DistributedLeaseGrant) -> dict[str, bytes]:
         resolved: dict[str, bytes] = {}
@@ -458,7 +645,8 @@ class DistributedWorkerAgent:
                 cached = self.cache.get(item.payload_digest)
                 item.require_payload(cached)
                 payload = cached
-            assert payload is not None
+            if payload is None:  # pragma: no cover - both branches assign it
+                raise DistributedWorkerError("worker input resolution returned no bytes")
             if sha256_digest(payload) != item.payload_digest:
                 raise DistributedWorkerError("worker cached input digest changed")
             resolved[item.payload_digest] = payload
@@ -708,7 +896,10 @@ class DistributedWorkerAgent:
                 raise
             self._acknowledge_entry(path)
             return result
-        assert last_error is not None
+        if last_error is None:  # pragma: no cover - attempts are validated positive
+            raise DistributedWorkerError(
+                "worker completion stopped without a receipt or transport error"
+            )
         rejection = self._definitive_rejection(last_error)
         if rejection is not None:
             self._quarantine_entry(path, rejection)
@@ -740,7 +931,7 @@ class DistributedWorkerAgent:
             if path.name != record.expected_filename:
                 self._quarantine_entry(path, "filename_mismatch")
                 continue
-            if record.coordinator_origin != self.client.base_url:
+            if record.coordinator_origin != self.client.coordinator_origin:
                 self._quarantine_entry(path, "coordinator_mismatch")
                 continue
             consumer = record.credential.consumer_id.rsplit(":", 1)

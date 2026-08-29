@@ -14,9 +14,9 @@ from dataclasses import dataclass
 from ._experimental_sqlite_broker import (
     ExperimentalBrokerError,
     ExperimentalBrokerWorkState,
-    ExperimentalSQLiteResearchBroker,
 )
 from .campaign import ResearchCampaignRunner
+from .distributed_backends import DistributedCoordinatorBrokerBackend
 from .distributed_contract import (
     ResearchWorkCompletion,
     ResearchWorkOrder,
@@ -76,15 +76,15 @@ class ExperimentalDistributedResearchCoordinator:
     def __init__(
         self,
         runner: ResearchCampaignRunner,
-        broker: ExperimentalSQLiteResearchBroker,
+        broker: DistributedCoordinatorBrokerBackend,
     ) -> None:
         if type(runner) is not ResearchCampaignRunner:
             raise ExperimentalBrokerError(
                 "experimental coordinator requires an exact campaign runner"
             )
-        if type(broker) is not ExperimentalSQLiteResearchBroker:
+        if not isinstance(broker, DistributedCoordinatorBrokerBackend):
             raise ExperimentalBrokerError(
-                "experimental coordinator requires an exact SQLite broker"
+                "experimental coordinator requires a coordinator broker backend"
             )
         self.runner = runner
         self.broker = broker

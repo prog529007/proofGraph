@@ -93,9 +93,22 @@ class ExactSpiderDistributedLaunchTests(unittest.TestCase):
         self.assertNotEqual(prepared.worker_spool_root(0), prepared.worker_spool_root(1))
         self.assertNotEqual(prepared.worker_cache_root(0), self.launch.store_root)
         self.assertIn("--distributed-state", prepared.web_ui_argv())
+        self.assertIn("--distributed-activity", prepared.web_ui_argv())
         self.assertEqual(
             prepared.web_ui_kwargs()["distributed_state_path"],
             prepared.broker_database_path,
+        )
+        self.assertEqual(
+            prepared.web_ui_kwargs()["distributed_activity_path"],
+            prepared.activity_database_path,
+        )
+        self.assertIn(
+            prepared.activity_database_path.as_posix().encode(),
+            prepared.topology_payload,
+        )
+        self.assertIn(
+            prepared.worker_activity_path(0).as_posix().encode(),
+            prepared.topology_payload,
         )
         self.assertNotIn(b"offline-exact-spider-shell-fixture", prepared.topology_payload)
 
@@ -279,6 +292,7 @@ class ExactSpiderDistributedLaunchTests(unittest.TestCase):
                     self.assertEqual(broker.state(work.work_digest).status, "completed")
 
         report = run_exact_spider_distributed_launch(prepared)
+        self.assertTrue(prepared.activity_database_path.is_file())
         self.assertEqual(
             report.campaign_result.spec.campaign_digest,
             self.launch.locator.campaign_digest,

@@ -7,6 +7,7 @@
   const MIN_GRAPH_SCALE = 0.04;
   const MAX_GRAPH_SCALE = 20;
   const PAN_THRESHOLD_PX = 3;
+  const CONTROL_REQUEST_PROFILE = "proofgraph.research.web-ui-control-request/1";
   const LEAN_CHECK_ACTION_KINDS = new Set([
     "check-cubic3dc-lean-assembly",
     "check-cubic3dc-lean-leaf",
@@ -19,21 +20,28 @@
     "active-node", "artifact-preview", "blocker-count", "blocker-list",
     "campaign-digest", "checker-summary", "clear-filters", "close-inspector",
     "connection-status", "copy-preview", "cursor-value", "dossier-content",
+    "control-audits", "control-feedback", "control-operator", "control-pause-resume",
+    "control-priority", "control-set-priority", "control-state", "control-token",
+    "control-workers",
     "dossier-panel", "execution-lane", "filter-search", "filter-status",
     "filter-type", "fit-graph", "frontier-count", "frontier-list",
-    "fleet-consumers", "fleet-state", "fleet-summary", "fleet-work-list",
+    "fleet-activity-summary", "fleet-consumers", "fleet-state", "fleet-summary",
+    "fleet-topology", "fleet-topology-links", "fleet-topology-nodes", "fleet-work-list",
     "graph-camera", "graph-edges", "graph-empty", "graph-nodes",
     "graph-viewport", "inspector-heading", "inspector-kicker",
     "lifecycle-badge", "lifecycle-detail", "load-error",
     "load-error-message", "node-detail", "proof-graph", "refresh-button",
     "research-readiness-badge", "research-readiness-detail",
     "resource-meters", "resource-mini", "retry-button", "show-unselected",
-    "toast", "zoom-in", "zoom-out"
+    "toast", "ui-mode-label", "zoom-in", "zoom-out"
   ].map((id) => [id, document.getElementById(id)]));
 
   const state = {
     snapshot: null,
     activity: null,
+    control: null,
+    controlBusy: false,
+    controlFeedback: "",
     fleet: null,
     events: [],
     eventCursor: 0,
@@ -305,12 +313,14 @@
       const snapshot = liveView.snapshot;
       const activity = liveView.activity;
       const fleet = liveView.fleet;
-      if (!snapshot || !activity || !fleet || liveView.campaign_digest !== snapshot.campaign_digest) {
+      const control = liveView.control;
+      if (!snapshot || !activity || !fleet || !control || liveView.campaign_digest !== snapshot.campaign_digest) {
         throw new Error("live campaign view is malformed");
       }
       state.snapshot = snapshot;
       state.activity = activity;
       state.fleet = fleet;
+      state.control = control;
       state.events.push(...eventResult.events);
       if (state.events.length > 3000) state.events.splice(0, state.events.length - 3000);
       state.eventCursor = eventResult.cursor;
@@ -335,6 +345,7 @@
     renderFrontier();
     renderGraph();
     renderFleet();
+    renderControl();
     renderTimeline();
     renderResearchReadiness();
     renderDossier();
@@ -781,6 +792,7 @@
 
   function renderFleet() {
     const fleet = state.fleet;
+    renderFleetTopology(fleet);
     if (!fleet || fleet.state !== "available") {
       const label = fleet && fleet.state === "unavailable" ? "Unavailable" : "Not configured";
       dom["fleet-state"].textContent = label;
@@ -830,15 +842,391 @@
     if (!consumers.length) {
       replace(dom["fleet-consumers"], element("li", "fleet-empty", "No consumer has retained lease history yet."));
     } else {
+      const reports = new Map();
+      distributedActivityRows(fleet).forEach((report) => {
+        if (!reports.has(report.consumer_id)) reports.set(report.consumer_id, report);
+      });
       replace(dom["fleet-consumers"], ...consumers.map((consumer) => {
+        const report = reports.get(consumer.consumer_id) || null;
         const item = element("li", "fleet-consumer");
+        item.dataset.activityState = report ? report.state : "historical";
         item.append(
           element("strong", "", consumer.consumer_id),
-          element("span", "", `${consumer.leased_work_count} leased · ${consumer.completed_work_count} staged · ${consumer.acknowledged_work_count} imported`)
+          element("span", "", report
+            ? distributedActivitySummary(report)
+            : `${consumer.leased_work_count} leased · ${consumer.completed_work_count} staged · ${consumer.acknowledged_work_count} imported`)
         );
+        item.tabIndex = 0;
+        item.setAttribute("role", "button");
+        item.addEventListener("click", () => select({
+          type: report ? "remote worker activity" : "distributed consumer",
+          value: report || consumer,
+        }));
+        item.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            item.click();
+          }
+        });
         return item;
       }));
     }
+  }
+
+  function currentControlCampaign() {
+    const campaigns = state.control && Array.isArray(state.control.campaigns)
+      ? state.control.campaigns
+      : [];
+    const digest = state.snapshot && state.snapshot.campaign_digest;
+    return campaigns.find((campaign) => campaign.campaign_digest === digest) || null;
+  }
+
+  function renderControl() {
+    const control = state.control;
+    const available = Boolean(control && control.configured && control.state === "available");
+    const panel = document.getElementById("operator-control");
+    panel.dataset.state = available ? "available" : control && control.state || "unconfigured";
+    dom["ui-mode-label"].textContent = available
+      ? "Observer + authenticated coordinator control"
+      : "Read-only observer";
+    dom["control-state"].textContent = available
+      ? `Revision ${Number(control.revision || 0)}`
+      : control && control.state === "unavailable" ? "Unavailable" : "Not configured";
+    dom["control-state"].className = `badge ${available ? "badge-live" : "badge-neutral"}`;
+
+    const campaign = available ? currentControlCampaign() : null;
+    dom["control-pause-resume"].disabled = !campaign || state.controlBusy;
+    dom["control-set-priority"].disabled = !campaign || state.controlBusy;
+    if (campaign) {
+      const paused = campaign.state === "paused";
+      dom["control-pause-resume"].textContent = paused ? "Resume new claims" : "Pause new claims";
+      if (document.activeElement !== dom["control-priority"]) {
+        dom["control-priority"].value = String(Number(campaign.priority || 0));
+      }
+      if (!state.controlBusy && !dom["control-feedback"].dataset.transient) {
+        dom["control-feedback"].textContent = paused
+          ? "New claims for this campaign are paused; existing leases may finish."
+          : "New claims are admitted by coordinator priority.";
+      }
+    } else if (!available) {
+      dom["control-feedback"].textContent = control && control.state === "unavailable"
+        ? "The operational control plane cannot be reached."
+        : "Control is disabled for this observer.";
+    } else {
+      dom["control-feedback"].textContent = "This campaign is not registered for steering.";
+    }
+
+    const workers = available && Array.isArray(control.workers) ? control.workers : [];
+    if (!workers.length) {
+      replace(dom["control-workers"], element("li", "fleet-empty", available
+        ? "No worker enrollment is registered."
+        : "No coordinator control plane is attached."));
+    } else {
+      replace(dom["control-workers"], ...workers.map((worker) => {
+        const item = element("li", "control-worker");
+        item.dataset.state = worker.state;
+        const copy = element("div", "control-worker-copy");
+        copy.append(
+          element("strong", "", worker.principal_id),
+          element("span", "", `${titleCase(worker.state)} · ${titleCase(worker.enrollment_source)} enrollment`)
+        );
+        item.append(copy);
+        if (worker.state === "active") {
+          const drain = element("button", "graph-button control-drain", "Drain");
+          drain.type = "button";
+          drain.disabled = state.controlBusy;
+          drain.addEventListener("click", () => submitControl({
+            command_kind: "drain",
+            principal_id: worker.principal_id,
+            schema_version: 1,
+          }, `Drain requested for ${worker.principal_id}`));
+          item.append(drain);
+        }
+        return item;
+      }));
+    }
+
+    const audits = available && Array.isArray(control.recent_audits)
+      ? control.recent_audits
+      : [];
+    if (!audits.length) {
+      replace(dom["control-audits"], element("li", "fleet-empty", "No accepted transition is recorded."));
+    } else {
+      replace(dom["control-audits"], ...audits.slice(0, 12).map((audit) => {
+        const item = element("li", "control-audit");
+        item.append(
+          element("strong", "", `${titleCase(audit.command_kind)} · ${audit.target_kind}`),
+          element("span", "", `${audit.prior_state} → ${audit.new_state}`),
+          element("small", "", `r${audit.new_revision} · ${audit.actor_principal_id}`)
+        );
+        item.tabIndex = 0;
+        item.setAttribute("role", "button");
+        item.addEventListener("click", () => select({ type: "operational control audit", value: audit }));
+        return item;
+      }));
+    }
+    if (state.controlFeedback) {
+      dom["control-feedback"].textContent = state.controlFeedback;
+    }
+  }
+
+  function canonicalJSON(value) {
+    if (Array.isArray(value)) return `[${value.map(canonicalJSON).join(",")}]`;
+    if (value && typeof value === "object") {
+      return `{${Object.keys(value).sort().map((key) => (
+        `${JSON.stringify(key)}:${canonicalJSON(value[key])}`
+      )).join(",")}}`;
+    }
+    return JSON.stringify(value);
+  }
+
+  function controlIdempotencyKey() {
+    const words = new Uint32Array(4);
+    crypto.getRandomValues(words);
+    return `ui-${Array.from(words, (word) => word.toString(16).padStart(8, "0")).join("")}`;
+  }
+
+  async function submitControl(command, successMessage) {
+    if (state.controlBusy || !state.control || state.control.state !== "available") return;
+    const bearer = dom["control-token"].value;
+    const operator = dom["control-operator"].value.trim();
+    if (!operator || !bearer) {
+      state.controlFeedback = "Enter the operator ID and bearer kept by this coordinator.";
+      dom["control-feedback"].textContent = state.controlFeedback;
+      return;
+    }
+    const now = Date.now();
+    const envelope = {
+      command,
+      coordinator_epoch: state.control.coordinator_epoch,
+      coordinator_id: state.control.coordinator_id,
+      expected_revision: state.control.revision,
+      expires_at_unix_ms: now + 60000,
+      idempotency_key: controlIdempotencyKey(),
+      issued_at_unix_ms: now,
+      operator_principal_id: operator,
+      profile: CONTROL_REQUEST_PROFILE,
+      schema_version: 1,
+    };
+    state.controlBusy = true;
+    dom["control-feedback"].dataset.transient = "true";
+    state.controlFeedback = "Applying fenced coordinator command…";
+    dom["control-feedback"].textContent = state.controlFeedback;
+    renderControl();
+    try {
+      const exactBody = canonicalJSON(envelope);
+      const postExactEnvelope = () => fetch("/api/v1/control", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/json",
+        },
+        body: exactBody,
+      });
+      let response;
+      try {
+        response = await postExactEnvelope();
+      } catch (_ambiguousResponse) {
+        // One byte-exact retry exercises the coordinator's idempotency record
+        // if the first request committed but its response was lost.
+        response = await postExactEnvelope();
+      }
+      let value;
+      try {
+        value = await response.json();
+      } catch (_error) {
+        throw new Error(`HTTP ${response.status}: invalid control response`);
+      }
+      if (!response.ok) {
+        const message = value && value.error && value.error.message;
+        throw new Error(message || `HTTP ${response.status}`);
+      }
+      if (!value.control || value.authority_effect !== "none") {
+        throw new Error("control response is malformed");
+      }
+      state.control = value.control;
+      state.controlFeedback = successMessage;
+      dom["control-feedback"].textContent = state.controlFeedback;
+      showToast(successMessage);
+    } catch (error) {
+      state.controlFeedback = error instanceof Error ? error.message : String(error);
+      dom["control-feedback"].textContent = state.controlFeedback;
+      await refresh({ force: true });
+    } finally {
+      state.controlBusy = false;
+      delete dom["control-feedback"].dataset.transient;
+      renderControl();
+    }
+  }
+
+  function distributedActivityRows(fleet) {
+    const activity = fleet && fleet.activity;
+    return activity && activity.state === "available" && Array.isArray(activity.activity_rows)
+      ? activity.activity_rows
+      : [];
+  }
+
+  function distributedActivitySummary(report) {
+    if (!report) return "No authenticated activity report";
+    if (report.state === "stale") {
+      return `Stale · heartbeat ${humanDuration(report.age_ms)} old`;
+    }
+    const parts = [
+      titleCase(report.phase),
+      humanDuration(report.elapsed_ms),
+      `${Number(report.event_count || 0)} events`,
+      `${Number(report.tool_calls || 0)} tools`,
+    ];
+    if (Number(report.network_requests || 0)) parts.push(`${report.network_requests} web`);
+    return parts.join(" · ");
+  }
+
+  function renderFleetTopology(fleet) {
+    const reports = distributedActivityRows(fleet);
+    const historical = fleet && Array.isArray(fleet.observed_consumers)
+      ? fleet.observed_consumers
+      : [];
+    const workers = new Map();
+    historical.forEach((consumer) => workers.set(consumer.consumer_id, {
+      consumerId: consumer.consumer_id,
+      principalId: String(consumer.consumer_id || "").split(":", 1)[0] || "worker",
+      report: null,
+      value: consumer,
+    }));
+    reports.forEach((report) => {
+      const current = workers.get(report.consumer_id);
+      if (current && current.report) return;
+      workers.set(report.consumer_id, {
+        consumerId: report.consumer_id,
+        principalId: report.principal_id,
+        report,
+        value: report,
+      });
+    });
+    const entries = [...workers.values()].sort((left, right) => (
+      left.consumerId.localeCompare(right.consumerId)
+    ));
+    const counts = fleet && fleet.activity && fleet.activity.counts || {};
+    if (fleet && fleet.activity && fleet.activity.state === "unavailable") {
+      dom["fleet-activity-summary"].textContent = "Activity source unavailable";
+    } else if (!entries.length) {
+      dom["fleet-activity-summary"].textContent = "No live reports";
+    } else {
+      dom["fleet-activity-summary"].textContent = [
+        `${Number(counts.active || 0)} active`,
+        `${Number(counts.finishing || 0)} finishing`,
+        `${Number(counts.stale || 0)} stale`,
+      ].join(" · ");
+    }
+
+    const actions = [...new Set(
+      reports.map((report) => report.action_digest).filter((digest) => digestPattern.test(digest)),
+    )].sort();
+    const height = Math.max(180, entries.length * 76 + 34, actions.length * 84 + 34);
+    dom["fleet-topology"].setAttribute("viewBox", `0 0 900 ${height}`);
+    const coordinator = { x: 24, y: Math.max(18, height / 2 - 29), width: 190, height: 58 };
+    const actionPositions = new Map(actions.map((digest, index) => [digest, {
+      x: 345,
+      y: (height * (index + 1) / (actions.length + 1)) - 27,
+      width: 190,
+      height: 54,
+    }]));
+    const workerPositions = new Map(entries.map((entry, index) => [entry.consumerId, {
+      x: actions.length ? 675 : 395,
+      y: (height * (index + 1) / (entries.length + 1)) - 29,
+      width: 200,
+      height: 58,
+    }]));
+
+    const line = (from, to, className) => svgElement("path", {
+      class: className,
+      d: `M ${from.x + from.width} ${from.y + from.height / 2} C ${from.x + from.width + 55} ${from.y + from.height / 2}, ${to.x - 55} ${to.y + to.height / 2}, ${to.x} ${to.y + to.height / 2}`,
+    });
+    const links = [];
+    actionPositions.forEach((position) => links.push(line(coordinator, position, "fleet-topology-link")));
+    entries.forEach((entry) => {
+      const target = workerPositions.get(entry.consumerId);
+      const source = entry.report && actionPositions.get(entry.report.action_digest) || coordinator;
+      links.push(line(source, target, `fleet-topology-link state-${entry.report ? entry.report.state : "historical"}`));
+    });
+
+    const node = ({ position, kicker, label, detail, kind, stateName, onSelect }) => {
+      const group = svgElement("g", {
+        class: "fleet-topology-node",
+        transform: `translate(${position.x} ${position.y})`,
+        tabindex: "0",
+        role: "button",
+        "data-kind": kind,
+        "data-state": stateName || "historical",
+        "aria-label": `${kicker}: ${label}`,
+      });
+      group.append(
+        svgElement("rect", { width: position.width, height: position.height, rx: 9 }),
+      );
+      const kickerText = svgElement("text", { class: "fleet-node-kicker", x: 13, y: 16 });
+      kickerText.textContent = kicker;
+      const labelText = svgElement("text", { class: "fleet-node-label", x: 13, y: 34 });
+      labelText.textContent = label.slice(0, 29);
+      const detailText = svgElement("text", { class: "fleet-node-detail", x: 13, y: 49 });
+      detailText.textContent = detail.slice(0, 35);
+      group.append(kickerText, labelText, detailText);
+      group.addEventListener("click", onSelect);
+      group.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          group.dispatchEvent(new MouseEvent("click"));
+        }
+      });
+      return group;
+    };
+    const nodes = [node({
+      position: coordinator,
+      kicker: "AUTHORITY OWNER",
+      label: "Coordinator",
+      detail: fleet && fleet.state === "available" ? "fenced · journal writer" : "not connected",
+      kind: "coordinator",
+      stateName: fleet && fleet.state === "available" ? "active" : "historical",
+      onSelect: () => select({ type: "distributed coordinator", value: {
+        authority_effect: "operational only",
+        campaign_digest: state.snapshot && state.snapshot.campaign_digest,
+        fleet_state: fleet && fleet.state,
+        journal_writer: true,
+      } }),
+    })];
+    actionPositions.forEach((position, digest) => {
+      const action = (state.snapshot && state.snapshot.actions || [])
+        .find((candidate) => candidate.action_digest === digest);
+      nodes.push(node({
+        position,
+        kicker: "ASSIGNED ACTION",
+        label: action ? actionLabel(action) : shortDigest(digest, 18),
+        detail: shortDigest(digest, 24),
+        kind: "action",
+        stateName: "active",
+        onSelect: () => select({ type: "distributed action assignment", value: action || {
+          action_digest: digest,
+        } }),
+      }));
+    });
+    entries.forEach((entry) => {
+      const report = entry.report;
+      nodes.push(node({
+        position: workerPositions.get(entry.consumerId),
+        kicker: report ? `${String(report.state).toUpperCase()} WORKER` : "OBSERVED WORKER",
+        label: entry.consumerId,
+        detail: report ? `${entry.principalId} · ${titleCase(report.phase)}` : entry.principalId,
+        kind: "worker",
+        stateName: report ? report.state : "historical",
+        onSelect: () => select({
+          type: report ? "remote worker activity" : "distributed consumer",
+          value: entry.value,
+        }),
+      }));
+    });
+    replace(dom["fleet-topology-links"], ...links);
+    replace(dom["fleet-topology-nodes"], ...nodes);
   }
 
   function renderDossier() {
@@ -1153,6 +1541,31 @@
         await navigator.clipboard.writeText(state.previewText);
         showToast("Preview copied");
       }
+    });
+    dom["control-pause-resume"].addEventListener("click", () => {
+      const campaign = currentControlCampaign();
+      if (!campaign) return;
+      const commandKind = campaign.state === "paused" ? "resume" : "pause";
+      submitControl({
+        campaign_digest: campaign.campaign_digest,
+        command_kind: commandKind,
+        schema_version: 1,
+      }, commandKind === "pause" ? "New claims paused" : "New claims resumed");
+    });
+    dom["control-set-priority"].addEventListener("click", () => {
+      const campaign = currentControlCampaign();
+      const priority = Number(dom["control-priority"].value);
+      if (!campaign || !Number.isInteger(priority) || priority < 0 || priority > 1000) {
+        state.controlFeedback = "Priority must be an integer from 0 to 1000.";
+        renderControl();
+        return;
+      }
+      submitControl({
+        campaign_digest: campaign.campaign_digest,
+        command_kind: "prioritize",
+        priority,
+        schema_version: 1,
+      }, `Campaign priority set to ${priority}`);
     });
 
     dom["graph-viewport"].addEventListener("wheel", (event) => {

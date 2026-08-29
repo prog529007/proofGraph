@@ -9,6 +9,21 @@ The source-of-truth file currently has SHA-256
 
 ## Active boundary
 
+- Distributed POC: the 2026-08-29 pre-canary checkpoint implements the seven
+  planned protocol steps—static topology/runtime reconciliation, structural
+  backend seams, private leaf-pinned mTLS, distributed activity/fleet UI,
+  dynamic join/drain and controlled claims, typed operator steering, and
+  authority-inert child-campaign joins. These are locally integration-tested;
+  concrete shared network backends, durable control recovery, an operator
+  launcher, and a physical multi-host canary remain next. See
+  [`docs/DISTRIBUTED_CONTROL_PLANE.md`](docs/DISTRIBUTED_CONTROL_PLANE.md).
+- Target selection: the frozen 2026-08-29 evidence tournament ranks 18
+  prospective finite graph-theory targets. Total coloring at maximum degree six
+  and Tuza at maximum degree eight are co-leaders separated only by a
+  deterministic tie-break; an empirical onboarding bake-off is required before
+  a full campaign. See
+  [`docs/PROBLEM_TOURNAMENT_2026_08_29.md`](docs/PROBLEM_TOURNAMENT_2026_08_29.md).
+
 - Phase 0: reconstruct historical traces for the Ramsey doubly saturated
   family and Seymour's Second Neighborhood Conjecture at degree 8.
 - Phase 1: the runtime MVP's exact roadmap exit has been demonstrated, while

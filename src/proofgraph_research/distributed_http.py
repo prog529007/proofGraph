@@ -1,10 +1,12 @@
-"""Authenticated loopback transport for the first process-split POC.
+"""Authenticated transport for the process-split distributed POC.
 
 This service is intentionally small: it exposes the durable broker through
 bounded canonical requests while one fenced coordinator process remains the
 only owner of SQLite, CAS, and journal mutation objects.  Plain HTTP is allowed
-only on loopback for same-host logical workers.  A non-loopback bind requires
-an injected TLS context; public or untrusted deployment remains out of scope.
+only on loopback for same-host logical workers.  The static remote-worker path
+requires a frozen endpoint, mutual TLS, an exact server-certificate pin, and
+application credentials bound to the client certificate and enrollment.
+Public or untrusted deployment remains out of scope.
 """
 
 from __future__ import annotations
@@ -24,15 +26,52 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from proofgraph.canonical import canonical_json_bytes, validate_digest
+from proofgraph.canonical import (
+    SchemaValidationError,
+    canonical_json_bytes,
+    sha256_digest,
+    validate_digest,
+)
 
 from ._experimental_sqlite_broker import (
     ExperimentalBrokerConflict,
     ExperimentalBrokerError,
     ExperimentalBrokerLeaseLost,
-    ExperimentalSQLiteResearchBroker,
+)
+from .distributed_backends import (
+    DistributedControlledClaimBrokerBackend,
+    DistributedDrainAwareBrokerBackend,
+    DistributedLeaseBrokerBackend,
+    DistributedObjectService,
+    require_distributed_object_service,
+)
+from .distributed_activity import (
+    DistributedActivityConflict,
+    DistributedActivityError,
+    DistributedActivityRecorder,
+)
+from .distributed_control import (
+    DistributedControlApplication,
+    DistributedControlConflict,
+    DistributedControlError,
+    DistributedControlReplayRejected,
+    DistributedControlReceipt,
+    DistributedControlUnauthorized,
+    DistributedWorkerActivationRequest,
+    DistributedWorkerControlStatus,
+    DistributedWorkerDrainAcknowledgement,
+    ExperimentalDistributedControlPlane,
 )
 from .distributed_runtime import CoordinatorFence, CoordinatorFenceLost
+from .distributed_static import (
+    DISTRIBUTED_PRINCIPAL_PATTERN,
+    StaticCoordinatorEndpoint,
+)
+from .runtime_activity import (
+    MAX_RUNTIME_ACTIVITY_BYTES,
+    ResearchRuntimeActivityError,
+    ResearchRuntimeActivityRecord,
+)
 from .distributed_wire import (
     MAX_COMPLETION_BUNDLE_BYTES,
     MAX_WORK_BUNDLE_BYTES,
@@ -50,16 +89,25 @@ HEARTBEAT_REQUEST_PROFILE = "proofgraph.research.distributed-heartbeat-request/1
 HEARTBEAT_RESPONSE_PROFILE = "proofgraph.research.distributed-heartbeat-response/1"
 COMPLETION_REQUEST_PROFILE = "proofgraph.research.distributed-completion-request/1"
 COMPLETION_RECEIPT_PROFILE = "proofgraph.research.distributed-completion-receipt/1"
+ACTIVITY_REQUEST_PROFILE = "proofgraph.research.distributed-activity-request/1"
+ACTIVITY_RECEIPT_PROFILE = "proofgraph.research.distributed-activity-receipt/1"
+WORKER_CONTROL_RECEIPT_PROFILE = (
+    "proofgraph.research.distributed-worker-control-receipt/1"
+)
+WORKER_CONTROL_STATUS_REQUEST_PROFILE = (
+    "proofgraph.research.distributed-worker-control-status-request/1"
+)
 ERROR_RESPONSE_PROFILE = "proofgraph.research.distributed-error/1"
 
 MAX_CONTROL_REQUEST_BYTES = 16 * 1024
 MAX_COMPLETION_REQUEST_BYTES = (MAX_COMPLETION_BUNDLE_BYTES * 4 // 3) + 64 * 1024
+MAX_ACTIVITY_REQUEST_BYTES = (MAX_RUNTIME_ACTIVITY_BYTES * 4 // 3) + 32 * 1024
 MAX_CLAIM_RESPONSE_BYTES = (MAX_WORK_BUNDLE_BYTES * 4 // 3) + 64 * 1024
 _LABEL = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.:@+-]{0,127}\Z")
 # Principal and worker-chosen labels are joined with one literal colon before
 # entering the broker.  Keeping the components delimiter-free makes that
 # binding unambiguous and bounds the combined broker consumer label.
-_ROUTING_LABEL = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.@+-]{0,62}\Z")
+_ROUTING_LABEL = re.compile(DISTRIBUTED_PRINCIPAL_PATTERN)
 _TOKEN = re.compile(r"\A[A-Za-z0-9_.~+-]{32,256}\Z")
 
 
@@ -86,6 +134,62 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     ) -> None:
         del request, response, code, message, headers, new_url
         return None
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Normal verified HTTPS plus an exact DER certificate identity pin."""
+
+    def __init__(
+        self,
+        host: str,
+        *,
+        expected_certificate_digest: str,
+        **kwargs,  # type: ignore[no-untyped-def]
+    ) -> None:
+        self._expected_certificate_digest = _digest(
+            expected_certificate_digest,
+            "server_certificate_digest",
+        )
+        super().__init__(host, **kwargs)
+
+    def connect(self) -> None:
+        super().connect()
+        certificate = (
+            None
+            if self.sock is None
+            else self.sock.getpeercert(binary_form=True)
+        )
+        if (
+            type(certificate) is not bytes
+            or sha256_digest(certificate) != self._expected_certificate_digest
+        ):
+            self.close()
+            raise ssl.SSLCertVerificationError(
+                "coordinator TLS certificate differs from its pinned identity"
+            )
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """urllib handler installing the certificate-pinning connection."""
+
+    def __init__(
+        self,
+        *,
+        context: ssl.SSLContext,
+        expected_certificate_digest: str,
+    ) -> None:
+        super().__init__(context=context)
+        self._expected_certificate_digest = expected_certificate_digest
+
+    def https_open(self, request):  # type: ignore[no-untyped-def]
+        def connection(host: str, **kwargs):  # type: ignore[no-untyped-def]
+            return _PinnedHTTPSConnection(
+                host,
+                expected_certificate_digest=self._expected_certificate_digest,
+                **kwargs,
+            )
+
+        return self.do_open(connection, request, context=self._context)
 
 
 def _label(value: object, name: str) -> str:
@@ -139,6 +243,7 @@ class DistributedWorkerPrincipal:
     bearer_token: str
     bootstrap_manifest_digest: str
     capabilities: tuple[tuple[str, str], ...]
+    client_certificate_digest: str | None = None
 
     def __post_init__(self) -> None:
         _routing_label(self.principal_id, "principal_id")
@@ -156,9 +261,27 @@ class DistributedWorkerPrincipal:
             )
         if tuple(validated) != tuple(sorted(set(validated))):
             raise DistributedHTTPError(400, "invalid_capabilities")
+        if self.client_certificate_digest is not None:
+            _digest(self.client_certificate_digest, "client_certificate_digest")
 
     def permits(self, worker: str, checker: str) -> bool:
         return (worker, checker) in self.capabilities
+
+    def authenticate_client_certificate(self, certificate_der: object) -> None:
+        """Require the configured TLS workload identity, when present.
+
+        TLS chain validation is performed by the injected server context.  The
+        additional digest pin prevents one certificate trusted by that context
+        from impersonating another pre-enrolled principal.
+        """
+
+        if self.client_certificate_digest is None:
+            return
+        if (
+            type(certificate_der) is not bytes
+            or sha256_digest(certificate_der) != self.client_certificate_digest
+        ):
+            raise DistributedHTTPError(401, "workload_identity_failed")
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,16 +356,117 @@ class FencedBrokerService:
 
     def __init__(
         self,
-        broker: ExperimentalSQLiteResearchBroker,
+        broker: DistributedLeaseBrokerBackend,
         fence: CoordinatorFence,
+        *,
+        object_service: DistributedObjectService | None = None,
+        activity_recorder: DistributedActivityRecorder | None = None,
+        control_plane: ExperimentalDistributedControlPlane | None = None,
     ) -> None:
-        if type(broker) is not ExperimentalSQLiteResearchBroker:
-            raise TypeError("distributed service requires the exact SQLite broker")
+        if not isinstance(broker, DistributedLeaseBrokerBackend):
+            raise TypeError("distributed service requires a lease broker backend")
         if type(fence) is not CoordinatorFence:
             raise TypeError("distributed service requires an exact coordinator fence")
+        selected_objects = (
+            getattr(broker, "store", None)
+            if object_service is None
+            else object_service
+        )
+        objects = require_distributed_object_service(selected_objects)
+        if activity_recorder is not None and not isinstance(
+            activity_recorder, DistributedActivityRecorder
+        ):
+            raise TypeError("distributed activity recorder has an invalid interface")
+        if control_plane is not None and type(
+            control_plane
+        ) is not ExperimentalDistributedControlPlane:
+            raise TypeError("distributed control plane has the wrong type")
+        if control_plane is not None and control_plane.fence is not fence:
+            raise DistributedHTTPError(400, "control_fence_mismatch")
+        if control_plane is not None and not isinstance(
+            broker,
+            DistributedControlledClaimBrokerBackend,
+        ):
+            raise DistributedHTTPError(400, "controlled_claim_backend_required")
+        if control_plane is not None and not isinstance(
+            broker,
+            DistributedDrainAwareBrokerBackend,
+        ):
+            raise DistributedHTTPError(400, "drain_aware_backend_required")
         fence.require_current()
         self._broker = broker
+        self._objects = objects
+        self._activity_recorder = activity_recorder
+        self.control_plane = control_plane
         self._fence = fence
+
+    def worker_control_status(self, bearer_token: str) -> DistributedWorkerControlStatus:
+        control = self.control_plane
+        if control is None:
+            raise DistributedHTTPError(404, "control_not_configured")
+        with self._fence.guard():
+            return control.worker_control_status(bearer_token)
+
+    def acknowledge_worker_drained(
+        self,
+        acknowledgement: DistributedWorkerDrainAcknowledgement,
+        *,
+        worker_credential_token: str,
+    ) -> DistributedControlApplication:
+        """Accept a drain acknowledgement only after every lease is settled."""
+
+        control = self.control_plane
+        if control is None:
+            raise DistributedHTTPError(404, "control_not_configured")
+        if not isinstance(self._broker, DistributedDrainAwareBrokerBackend):
+            raise DistributedHTTPError(503, "drain_aware_backend_required")
+        with self._fence.guard():
+            if self._broker.has_active_lease_for_principal(
+                acknowledgement.worker_principal_id
+            ):
+                raise DistributedHTTPError(409, "worker_has_active_lease")
+            return control.acknowledge_worker_drained(
+                acknowledgement,
+                worker_credential_token=worker_credential_token,
+            )
+
+    def resolve_transport_principal(
+        self,
+        bearer_token: str,
+    ) -> DistributedWorkerPrincipal:
+        """Resolve dynamic membership without retaining a fixed plaintext map."""
+
+        control = self.control_plane
+        if control is None:
+            raise DistributedHTTPError(401, "authentication_failed")
+        try:
+            worker = control.resolve_worker_for_transport(bearer_token)
+        except DistributedControlUnauthorized as exc:
+            raise DistributedHTTPError(401, "authentication_failed") from exc
+        return DistributedWorkerPrincipal(
+            principal_id=worker.principal_id,
+            bearer_token=bearer_token,
+            bootstrap_manifest_digest=worker.bootstrap_manifest_digest,
+            capabilities=tuple(
+                (
+                    item.worker_identity_digest,
+                    item.checker_identity_digest,
+                )
+                for item in worker.capabilities
+            ),
+            client_certificate_digest=worker.client_certificate_digest,
+        )
+
+    def _resolved_inputs(self, lease) -> dict[str, bytes]:  # type: ignore[no-untyped-def]
+        """Resolve and rehash the lease's exact ordinary-object references."""
+
+        resolved: dict[str, bytes] = {}
+        for payload_digest in lease.work.input_blob_digests:
+            payload = self._objects.get(payload_digest)
+            if type(payload) is not bytes or sha256_digest(payload) != payload_digest:
+                raise DistributedHTTPError(500, "object_integrity_failure")
+            resolved[payload_digest] = payload
+        return resolved
 
     def claim(
         self,
@@ -261,13 +485,36 @@ class FencedBrokerService:
         if not principal.permits(worker, checker):
             raise DistributedHTTPError(403, "capability_not_authorized")
         with self._fence.guard() as epoch:
-            lease = self._broker.claim(broker_consumer, worker, checker)
+            control = self.control_plane
+            if control is None:
+                lease = self._broker.claim(broker_consumer, worker, checker)
+            else:
+                if not control.worker_may_claim(principal.principal_id):
+                    raise DistributedHTTPError(403, "worker_not_active")
+                if not isinstance(
+                    self._broker,
+                    DistributedControlledClaimBrokerBackend,
+                ):
+                    raise DistributedHTTPError(
+                        503,
+                        "controlled_claim_backend_required",
+                    )
+                policy = control.active_campaign_priority_view()
+                lease = self._broker.claim_controlled(
+                    broker_consumer,
+                    worker,
+                    checker,
+                    tuple(
+                        (item.campaign_digest, item.priority)
+                        for item in policy.active_campaigns
+                    ),
+                )
             if lease is None:
                 return None
             bundle = WorkBundle.bind(
                 lease.work,
                 lease.action,
-                lease.resolved_inputs(),
+                self._resolved_inputs(lease),
             )
             return DistributedLeaseGrant(
                 DistributedLeaseCredential(
@@ -314,9 +561,11 @@ class FencedBrokerService:
                 lease.work.checker_identity_digest,
             ):
                 raise DistributedHTTPError(403, "capability_not_authorized")
-            for candidate, payload in lease.input_blobs:
-                if candidate == digest:
-                    return payload
+            if digest in lease.work.input_blob_digests:
+                payload = self._objects.get(digest)
+                if type(payload) is not bytes or sha256_digest(payload) != digest:
+                    raise DistributedHTTPError(500, "object_integrity_failure")
+                return payload
         raise DistributedHTTPError(404, "input_not_in_lease")
 
     def heartbeat(
@@ -353,7 +602,7 @@ class FencedBrokerService:
             work_bundle = WorkBundle.bind(
                 lease.work,
                 lease.action,
-                lease.resolved_inputs(),
+                self._resolved_inputs(lease),
             )
             completion_bundle = CompletionBundle.from_bytes(
                 completion_payload,
@@ -364,6 +613,45 @@ class FencedBrokerService:
             if completion != completion_bundle.completion:
                 raise DistributedHTTPError(409, "completion_receipt_mismatch")
             return completion.work_digest, completion.completion_digest
+
+    def record_activity(
+        self,
+        principal: DistributedWorkerPrincipal,
+        credential: DistributedLeaseCredential,
+        activity: ResearchRuntimeActivityRecord,
+    ) -> str:
+        """Correlate one disposable report to its authenticated exact lease."""
+
+        if self._activity_recorder is None:
+            raise DistributedHTTPError(404, "activity_not_configured")
+        if type(activity) is not ResearchRuntimeActivityRecord:
+            raise DistributedHTTPError(400, "invalid_activity")
+        activity.__post_init__()
+        with self._fence.guard():
+            lease = self._resume(credential, allow_completed=True)
+            if not lease.consumer_id.startswith(
+                f"{principal.principal_id}:"
+            ) or not principal.permits(
+                lease.work.worker_identity_digest,
+                lease.work.checker_identity_digest,
+            ):
+                raise DistributedHTTPError(403, "capability_not_authorized")
+            if (
+                activity.campaign_digest != lease.work.campaign_digest
+                or activity.action_digest != lease.work.action_digest
+                or activity.node_envelope_digest
+                != lease.work.node_envelope_digest
+                or credential.work_digest != lease.work.work_digest
+                or credential.generation != lease.generation
+            ):
+                raise DistributedHTTPError(409, "activity_lease_mismatch")
+            return self._activity_recorder.record(
+                principal_id=principal.principal_id,
+                consumer_id=lease.consumer_id,
+                work_digest=lease.work.work_digest,
+                generation=lease.generation,
+                activity=activity,
+            )
 
 
 class _DistributedHTTPServer(ThreadingHTTPServer):
@@ -388,18 +676,148 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
 
-    def _principal(self) -> DistributedWorkerPrincipal:
+    def _bearer_token(self) -> str:
         header = self.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
             raise DistributedHTTPError(401, "authentication_required")
         token = header[7:]
+        if _TOKEN.fullmatch(token) is None:
+            raise DistributedHTTPError(401, "authentication_failed")
+        return token
+
+    def _peer_certificate(self) -> bytes | None:
+        if isinstance(self.connection, ssl.SSLSocket):
+            certificate = self.connection.getpeercert(binary_form=True)
+            return certificate if type(certificate) is bytes else None
+        return None
+
+    def _principal(self) -> DistributedWorkerPrincipal:
+        token = self._bearer_token()
+        if self.server.service.control_plane is not None:
+            matched = self.server.service.resolve_transport_principal(token)
+            matched.authenticate_client_certificate(self._peer_certificate())
+            return matched
         matched: DistributedWorkerPrincipal | None = None
         for principal in self.server.principals:
             if hmac.compare_digest(token, principal.bearer_token):
                 matched = principal
         if matched is None:
             raise DistributedHTTPError(401, "authentication_failed")
+        matched.authenticate_client_certificate(self._peer_certificate())
         return matched
+
+    def _worker_control_receipt(self, application) -> None:  # type: ignore[no-untyped-def]
+        self._json(
+            HTTPStatus.OK,
+            {
+                "profile": WORKER_CONTROL_RECEIPT_PROFILE,
+                "receipt": application.receipt.to_dict(),
+                "replayed": application.replayed,
+            },
+        )
+
+    def _control_worker_view(
+        self,
+        *,
+        principal_id: str,
+        enrollment_digest: str,
+        allowed_states: frozenset[str],
+    ):  # type: ignore[no-untyped-def]
+        control = self.server.service.control_plane
+        if control is None:
+            raise DistributedHTTPError(404, "control_not_configured")
+        matching = tuple(
+            worker
+            for worker in control.snapshot(audit_limit=0).workers
+            if worker.principal_id == principal_id
+            and worker.enrollment_digest == enrollment_digest
+        )
+        if len(matching) != 1 or matching[0].state not in allowed_states:
+            raise DistributedHTTPError(409, "worker_control_conflict")
+        certificate = self._peer_certificate()
+        if (
+            type(certificate) is not bytes
+            or sha256_digest(certificate) != matching[0].client_certificate_digest
+        ):
+            raise DistributedHTTPError(401, "workload_identity_failed")
+        return control, matching[0]
+
+    def _activate_worker(self) -> None:
+        request = DistributedWorkerActivationRequest.from_bytes(
+            self._body(MAX_CONTROL_REQUEST_BYTES)
+        )
+        control, _worker = self._control_worker_view(
+            principal_id=request.worker_principal_id,
+            enrollment_digest=request.enrollment_digest,
+            # Authentication must not suppress an exact idempotent replay
+            # after a later lifecycle transition.  The control plane checks
+            # replay before applying the pending -> active state rule.
+            allowed_states=frozenset(
+                {"pending", "active", "drain_requested", "drained"}
+            ),
+        )
+        application = control.activate_worker(
+            request,
+            worker_credential_token=self._bearer_token(),
+        )
+        self._worker_control_receipt(application)
+
+    def _worker_control_status(self) -> None:
+        raw = _decode_canonical_object(
+            self._body(MAX_CONTROL_REQUEST_BYTES),
+            label="worker control status request",
+            maximum=MAX_CONTROL_REQUEST_BYTES,
+        )
+        body = _exact(
+            raw,
+            frozenset(
+                {
+                    "enrollment_digest",
+                    "profile",
+                    "worker_principal_id",
+                }
+            ),
+            "worker_control_status_request",
+        )
+        if body["profile"] != WORKER_CONTROL_STATUS_REQUEST_PROFILE:
+            raise DistributedHTTPError(400, "worker_control_status_profile_mismatch")
+        principal_id = _routing_label(
+            body["worker_principal_id"],
+            "worker_principal_id",
+        )
+        enrollment_digest = _digest(
+            body["enrollment_digest"],
+            "enrollment_digest",
+        )
+        self._control_worker_view(
+            principal_id=principal_id,
+            enrollment_digest=enrollment_digest,
+            allowed_states=frozenset(
+                {"pending", "active", "drain_requested", "drained"}
+            ),
+        )
+        status = self.server.service.worker_control_status(self._bearer_token())
+        if (
+            status.worker.principal_id != principal_id
+            or status.worker.enrollment_digest != enrollment_digest
+        ):
+            raise DistributedHTTPError(409, "worker_control_status_mismatch")
+        self._json(HTTPStatus.OK, status.to_dict())
+
+    def _acknowledge_drained(self) -> None:
+        acknowledgement = DistributedWorkerDrainAcknowledgement.from_bytes(
+            self._body(MAX_CONTROL_REQUEST_BYTES)
+        )
+        _control, _worker = self._control_worker_view(
+            principal_id=acknowledgement.worker_principal_id,
+            enrollment_digest=acknowledgement.enrollment_digest,
+            allowed_states=frozenset({"drain_requested", "drained"}),
+        )
+        application = self.server.service.acknowledge_worker_drained(
+            acknowledgement,
+            worker_credential_token=self._bearer_token(),
+        )
+        self._worker_control_receipt(application)
 
     def _body(self, maximum: int) -> bytes:
         if self.headers.get("Transfer-Encoding") is not None:
@@ -446,6 +864,15 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         try:
+            if self.path == "/v1/activate":
+                self._activate_worker()
+                return
+            if self.path == "/v1/control-state":
+                self._worker_control_status()
+                return
+            if self.path == "/v1/drain-ack":
+                self._acknowledge_drained()
+                return
             principal = self._principal()
             if self.path == "/v1/claim":
                 raw = _decode_canonical_object(
@@ -540,6 +967,38 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if self.path == "/v1/activity":
+                raw = _decode_canonical_object(
+                    self._body(MAX_ACTIVITY_REQUEST_BYTES),
+                    label="activity request",
+                    maximum=MAX_ACTIVITY_REQUEST_BYTES,
+                )
+                body = _exact(
+                    raw,
+                    frozenset({"activity_base64", "credential", "profile"}),
+                    "activity_request",
+                )
+                if body["profile"] != ACTIVITY_REQUEST_PROFILE:
+                    raise DistributedHTTPError(400, "activity_profile_mismatch")
+                activity_payload = _base64_bytes(
+                    body["activity_base64"],
+                    "activity",
+                    MAX_RUNTIME_ACTIVITY_BYTES,
+                )
+                status = self.server.service.record_activity(
+                    principal,
+                    DistributedLeaseCredential.from_dict(body["credential"]),
+                    ResearchRuntimeActivityRecord.from_bytes(activity_payload),
+                )
+                self._json(
+                    HTTPStatus.OK,
+                    {
+                        "profile": ACTIVITY_RECEIPT_PROFILE,
+                        "status": status,
+                    },
+                )
+                return
+
             if self.path == "/v1/complete":
                 raw = _decode_canonical_object(
                     self._body(MAX_COMPLETION_REQUEST_BYTES),
@@ -578,6 +1037,18 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
             raise DistributedHTTPError(404, "route_not_found")
         except DistributedHTTPError as exc:
             self._error(exc)
+        except DistributedControlUnauthorized as exc:
+            del exc
+            self._error(DistributedHTTPError(401, "control_authentication_failed"))
+        except (DistributedControlConflict, DistributedControlReplayRejected) as exc:
+            del exc
+            self._error(DistributedHTTPError(409, "control_conflict"))
+        except (DistributedControlError, SchemaValidationError) as exc:
+            del exc
+            self._error(DistributedHTTPError(400, "control_request_rejected"))
+        except DistributedActivityConflict as exc:
+            del exc
+            self._error(DistributedHTTPError(409, "activity_conflict"))
         except (DistributedWireError, ExperimentalBrokerConflict) as exc:
             del exc
             self._error(DistributedHTTPError(409, "completion_conflict"))
@@ -587,6 +1058,9 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
         except ExperimentalBrokerError as exc:
             del exc
             self._error(DistributedHTTPError(400, "broker_request_rejected"))
+        except (DistributedActivityError, ResearchRuntimeActivityError) as exc:
+            del exc
+            self._error(DistributedHTTPError(400, "activity_request_rejected"))
         except Exception as exc:  # fail closed without reflecting internals
             del exc
             self._error(DistributedHTTPError(500, "internal_error"))
@@ -638,7 +1112,9 @@ def create_distributed_server(
         raise DistributedHTTPError(400, "invalid_bind_address")
     if type(service) is not FencedBrokerService:
         raise TypeError("server requires an exact fenced broker service")
-    if type(principals) is not tuple or not principals:
+    if type(principals) is not tuple or (
+        not principals and service.control_plane is None
+    ):
         raise DistributedHTTPError(400, "invalid_principals")
     if any(type(item) is not DistributedWorkerPrincipal for item in principals):
         raise DistributedHTTPError(400, "invalid_principals")
@@ -646,6 +1122,20 @@ def create_distributed_server(
         {item.bearer_token for item in principals}
     ) != len(principals):
         raise DistributedHTTPError(400, "duplicate_principal")
+    certificate_bound = service.control_plane is not None or any(
+        item.client_certificate_digest is not None for item in principals
+    )
+    if certificate_bound and tls_context is None:
+        raise DistributedHTTPError(400, "tls_required_for_workload_identity")
+    if (
+        certificate_bound
+        and tls_context is not None
+        and tls_context.verify_mode == ssl.CERT_NONE
+    ):
+        raise DistributedHTTPError(
+            400,
+            "client_certificate_verification_required",
+        )
     if tls_context is None and not _loopback(host):
         raise DistributedHTTPError(400, "tls_required_for_non_loopback")
     server = _DistributedHTTPServer((host, port), service, principals)
@@ -654,25 +1144,87 @@ def create_distributed_server(
     return server
 
 
+def create_mtls_server_context(
+    *,
+    certificate_file: str,
+    private_key_file: str,
+    client_ca_file: str,
+) -> ssl.SSLContext:
+    """Build a strict server context for pre-enrolled worker certificates."""
+
+    for value, label in (
+        (certificate_file, "certificate_file"),
+        (private_key_file, "private_key_file"),
+        (client_ca_file, "client_ca_file"),
+    ):
+        if type(value) is not str or not value or value.strip() != value:
+            raise DistributedHTTPError(400, f"invalid_{label}")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        context.load_cert_chain(certificate_file, private_key_file)
+        context.load_verify_locations(cafile=client_ca_file)
+    except (OSError, ssl.SSLError) as exc:
+        raise DistributedHTTPError(400, "invalid_server_tls_material") from exc
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def create_mtls_client_context(
+    *,
+    server_ca_file: str,
+    certificate_file: str,
+    private_key_file: str,
+) -> ssl.SSLContext:
+    """Build a hostname-verifying client context with one worker identity."""
+
+    for value, label in (
+        (server_ca_file, "server_ca_file"),
+        (certificate_file, "certificate_file"),
+        (private_key_file, "private_key_file"),
+    ):
+        if type(value) is not str or not value or value.strip() != value:
+            raise DistributedHTTPError(400, f"invalid_{label}")
+    try:
+        context = ssl.create_default_context(
+            purpose=ssl.Purpose.SERVER_AUTH,
+            cafile=server_ca_file,
+        )
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(certificate_file, private_key_file)
+    except (OSError, ssl.SSLError) as exc:
+        raise DistributedHTTPError(400, "invalid_client_tls_material") from exc
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
 class DistributedHTTPClient:
     """Small canonical client used by pinned worker agents."""
 
     def __init__(
         self,
-        base_url: str,
+        base_url: str | StaticCoordinatorEndpoint,
         bearer_token: str,
         *,
         timeout_seconds: float = 30.0,
         tls_context: ssl.SSLContext | None = None,
     ) -> None:
+        endpoint: StaticCoordinatorEndpoint | None = None
+        if type(base_url) is StaticCoordinatorEndpoint:
+            endpoint = base_url
+            endpoint.__post_init__()
+            configured_url = endpoint.base_url
+        else:
+            configured_url = base_url
         if (
-            type(base_url) is not str
-            or not base_url
-            or base_url.strip() != base_url
+            type(configured_url) is not str
+            or not configured_url
+            or configured_url.strip() != configured_url
         ):
             raise DistributedHTTPError(400, "invalid_base_url")
         try:
-            parsed = urllib.parse.urlsplit(base_url)
+            parsed = urllib.parse.urlsplit(configured_url)
             port = parsed.port
         except ValueError as exc:
             raise DistributedHTTPError(400, "invalid_base_url") from exc
@@ -695,12 +1247,38 @@ class DistributedHTTPClient:
             raise DistributedHTTPError(400, "invalid_timeout")
         if tls_context is not None and not isinstance(tls_context, ssl.SSLContext):
             raise DistributedHTTPError(400, "invalid_tls_context")
-        self.base_url = base_url.rstrip("/")
+        if endpoint is not None and tls_context is None:
+            raise DistributedHTTPError(400, "mtls_context_required")
+        if (
+            endpoint is not None
+            and tls_context is not None
+            and (
+                tls_context.verify_mode != ssl.CERT_REQUIRED
+                or not tls_context.check_hostname
+            )
+        ):
+            raise DistributedHTTPError(400, "server_verification_required")
+        self.base_url = configured_url.rstrip("/")
+        self.endpoint = endpoint
+        self.coordinator_origin = (
+            self.base_url if endpoint is None else endpoint.endpoint_digest
+        )
         self.bearer_token = bearer_token
         self.timeout_seconds = float(timeout_seconds)
         self.tls_context = tls_context
         handlers: list[urllib.request.BaseHandler] = [_NoRedirectHandler()]
-        if tls_context is not None:
+        if endpoint is not None:
+            if tls_context is None:  # pragma: no cover - guarded above
+                raise DistributedHTTPError(400, "mtls_context_required")
+            handlers.append(
+                _PinnedHTTPSHandler(
+                    context=tls_context,
+                    expected_certificate_digest=(
+                        endpoint.server_certificate_digest
+                    ),
+                )
+            )
+        elif tls_context is not None:
             handlers.append(urllib.request.HTTPSHandler(context=tls_context))
         self._opener = urllib.request.build_opener(*handlers)
 
@@ -742,7 +1320,21 @@ class DistributedHTTPClient:
         *,
         maximum_response_bytes: int,
     ) -> bytes | None:
-        payload = canonical_json_bytes(value)
+        return self._request_bytes(
+            path,
+            canonical_json_bytes(value),
+            maximum_response_bytes=maximum_response_bytes,
+        )
+
+    def _request_bytes(
+        self,
+        path: str,
+        payload: bytes,
+        *,
+        maximum_response_bytes: int,
+    ) -> bytes | None:
+        if type(payload) is not bytes:
+            raise DistributedHTTPError(400, "invalid_request_payload")
         request = urllib.request.Request(
             self.base_url + path,
             data=payload,
@@ -786,6 +1378,153 @@ class DistributedHTTPClient:
             raise DistributedHTTPError(exc.code, reason) from exc
         except urllib.error.URLError as exc:
             raise DistributedHTTPError(503, "transport_unavailable") from exc
+
+    @staticmethod
+    def _worker_control_application(payload: bytes) -> DistributedControlApplication:
+        raw = _decode_canonical_object(
+            payload,
+            label="worker control receipt",
+            maximum=MAX_CONTROL_REQUEST_BYTES,
+        )
+        body = _exact(
+            raw,
+            frozenset({"profile", "receipt", "replayed"}),
+            "worker_control_receipt",
+        )
+        if (
+            body["profile"] != WORKER_CONTROL_RECEIPT_PROFILE
+            or type(body["replayed"]) is not bool
+        ):
+            raise DistributedHTTPError(502, "worker_control_receipt_mismatch")
+        try:
+            receipt = DistributedControlReceipt.from_dict(body["receipt"])
+            receipt.require_valid_digest()
+        except (SchemaValidationError, TypeError, ValueError) as exc:
+            raise DistributedHTTPError(
+                502,
+                "worker_control_receipt_mismatch",
+            ) from exc
+        return DistributedControlApplication(
+            receipt=receipt,
+            replayed=body["replayed"],  # type: ignore[arg-type]
+        )
+
+    @staticmethod
+    def _require_worker_control_binding(
+        application: DistributedControlApplication,
+        request: (
+            DistributedWorkerActivationRequest
+            | DistributedWorkerDrainAcknowledgement
+        ),
+        *,
+        command_kind: str,
+        prior_state: str,
+        new_state: str,
+    ) -> DistributedControlApplication:
+        """Reject a valid receipt that belongs to another worker request."""
+
+        receipt = application.receipt
+        if (
+            receipt.request_digest != request.request_digest
+            or receipt.coordinator_id != request.coordinator_id
+            or receipt.coordinator_epoch != request.coordinator_epoch
+            or receipt.idempotency_key != request.idempotency_key
+            or receipt.actor_principal_id != request.worker_principal_id
+            or receipt.command_kind != command_kind
+            or receipt.target_kind != "worker"
+            or receipt.target_id != request.worker_principal_id
+            or receipt.prior_state != prior_state
+            or receipt.new_state != new_state
+            or receipt.prior_revision != request.expected_revision
+            or receipt.new_revision != request.expected_revision + 1
+        ):
+            raise DistributedHTTPError(502, "worker_control_receipt_mismatch")
+        return application
+
+    def activate_worker(
+        self,
+        request: DistributedWorkerActivationRequest,
+    ) -> DistributedControlApplication:
+        """Activate one pending, credential- and certificate-bound worker."""
+
+        if type(request) is not DistributedWorkerActivationRequest:
+            raise DistributedHTTPError(400, "invalid_worker_activation")
+        response = self._request_bytes(
+            "/v1/activate",
+            request.to_bytes(),
+            maximum_response_bytes=MAX_CONTROL_REQUEST_BYTES,
+        )
+        if response is None:
+            raise DistributedHTTPError(502, "worker_control_response_missing")
+        return self._require_worker_control_binding(
+            self._worker_control_application(response),
+            request,
+            command_kind="activate",
+            prior_state="pending",
+            new_state="active",
+        )
+
+    def worker_control_status(
+        self,
+        *,
+        worker_principal_id: str,
+        enrollment_digest: str,
+    ) -> DistributedWorkerControlStatus:
+        """Read this certificate- and bearer-bound worker's lifecycle state."""
+
+        principal = _routing_label(worker_principal_id, "worker_principal_id")
+        enrollment = _digest(enrollment_digest, "enrollment_digest")
+        response = self._request(
+            "/v1/control-state",
+            {
+                "enrollment_digest": enrollment,
+                "profile": WORKER_CONTROL_STATUS_REQUEST_PROFILE,
+                "worker_principal_id": principal,
+            },
+            maximum_response_bytes=MAX_CONTROL_REQUEST_BYTES,
+        )
+        if response is None:
+            raise DistributedHTTPError(502, "worker_control_status_missing")
+        try:
+            status = DistributedWorkerControlStatus.from_bytes(response)
+        except (SchemaValidationError, TypeError, ValueError) as exc:
+            raise DistributedHTTPError(
+                502,
+                "worker_control_status_mismatch",
+            ) from exc
+        if (
+            status.worker.principal_id != principal
+            or status.worker.enrollment_digest != enrollment
+            or (
+                self.endpoint is not None
+                and status.coordinator_id != self.endpoint.coordinator_id
+            )
+        ):
+            raise DistributedHTTPError(502, "worker_control_status_mismatch")
+        return status
+
+    def acknowledge_drained(
+        self,
+        acknowledgement: DistributedWorkerDrainAcknowledgement,
+    ) -> DistributedControlApplication:
+        """Acknowledge that this authenticated draining worker has stopped."""
+
+        if type(acknowledgement) is not DistributedWorkerDrainAcknowledgement:
+            raise DistributedHTTPError(400, "invalid_worker_drain_ack")
+        response = self._request_bytes(
+            "/v1/drain-ack",
+            acknowledgement.to_bytes(),
+            maximum_response_bytes=MAX_CONTROL_REQUEST_BYTES,
+        )
+        if response is None:
+            raise DistributedHTTPError(502, "worker_control_response_missing")
+        return self._require_worker_control_binding(
+            self._worker_control_application(response),
+            acknowledgement,
+            command_kind="drain_ack",
+            prior_state="drain_requested",
+            new_state="drained",
+        )
 
     def claim(
         self,
@@ -864,7 +1603,8 @@ class DistributedHTTPClient:
             },
             maximum_response_bytes=MAX_CONTROL_REQUEST_BYTES,
         )
-        assert payload is not None
+        if payload is None:
+            raise DistributedHTTPError(502, "missing_heartbeat_response")
         raw = _decode_canonical_object(
             payload, label="heartbeat response", maximum=MAX_CONTROL_REQUEST_BYTES
         )
@@ -880,6 +1620,56 @@ class DistributedHTTPClient:
             _positive(body["lease_expires_ns"], "lease_expiry"),
             grant.work_bundle,
         )
+
+    def report_activity(
+        self,
+        grant: DistributedLeaseGrant,
+        activity: ResearchRuntimeActivityRecord,
+    ) -> str:
+        """Publish one authority-inert heartbeat bound to the current grant."""
+
+        if type(grant) is not DistributedLeaseGrant:
+            raise DistributedHTTPError(400, "invalid_lease_grant")
+        grant.__post_init__()
+        if type(activity) is not ResearchRuntimeActivityRecord:
+            raise DistributedHTTPError(400, "invalid_activity")
+        activity.__post_init__()
+        work = grant.work_bundle.work_order
+        if (
+            activity.campaign_digest != work.campaign_digest
+            or activity.action_digest != work.action_digest
+            or activity.node_envelope_digest != work.node_envelope_digest
+        ):
+            raise DistributedHTTPError(400, "activity_grant_mismatch")
+        response = self._request(
+            "/v1/activity",
+            {
+                "activity_base64": base64.b64encode(activity.to_bytes()).decode(
+                    "ascii"
+                ),
+                "credential": grant.credential.to_dict(),
+                "profile": ACTIVITY_REQUEST_PROFILE,
+            },
+            maximum_response_bytes=MAX_CONTROL_REQUEST_BYTES,
+        )
+        if response is None:
+            raise DistributedHTTPError(502, "missing_activity_response")
+        raw = _decode_canonical_object(
+            response,
+            label="activity receipt",
+            maximum=MAX_CONTROL_REQUEST_BYTES,
+        )
+        body = _exact(
+            raw,
+            frozenset({"profile", "status"}),
+            "activity_receipt",
+        )
+        if (
+            body["profile"] != ACTIVITY_RECEIPT_PROFILE
+            or body["status"] not in {"recorded", "duplicate", "outdated"}
+        ):
+            raise DistributedHTTPError(502, "activity_receipt_mismatch")
+        return body["status"]  # type: ignore[return-value]
 
     def complete(
         self,
@@ -902,7 +1692,8 @@ class DistributedHTTPClient:
             },
             maximum_response_bytes=MAX_CONTROL_REQUEST_BYTES,
         )
-        assert response is not None
+        if response is None:
+            raise DistributedHTTPError(502, "missing_completion_response")
         raw = _decode_canonical_object(
             response,
             label="completion receipt",
@@ -933,6 +1724,8 @@ def serve_in_thread(server: ThreadingHTTPServer) -> tuple[threading.Thread, str]
 
 
 __all__ = [
+    "ACTIVITY_RECEIPT_PROFILE",
+    "ACTIVITY_REQUEST_PROFILE",
     "CLAIM_REQUEST_PROFILE",
     "CLAIM_RESPONSE_PROFILE",
     "COMPLETION_RECEIPT_PROFILE",
@@ -946,6 +1739,11 @@ __all__ = [
     "HEARTBEAT_REQUEST_PROFILE",
     "HEARTBEAT_RESPONSE_PROFILE",
     "INPUT_REQUEST_PROFILE",
+    "MAX_ACTIVITY_REQUEST_BYTES",
+    "WORKER_CONTROL_RECEIPT_PROFILE",
+    "WORKER_CONTROL_STATUS_REQUEST_PROFILE",
+    "create_mtls_client_context",
+    "create_mtls_server_context",
     "create_distributed_server",
     "serve_in_thread",
 ]

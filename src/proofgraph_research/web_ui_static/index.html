@@ -237,6 +237,26 @@
               <span><b>0</b> imported</span>
               <span><b>0</b> exhausted</span>
             </div>
+            <div class="fleet-topology-block">
+              <div class="fleet-topology-heading">
+                <div>
+                  <h3>Collaboration map</h3>
+                  <p>Coordinator-owned work assignment and authenticated worker activity</p>
+                </div>
+                <span id="fleet-activity-summary" class="fleet-activity-summary">No live reports</span>
+              </div>
+              <div class="fleet-topology-viewport">
+                <svg
+                  id="fleet-topology"
+                  viewBox="0 0 900 180"
+                  role="img"
+                  aria-label="Distributed coordinator, assigned actions, and worker processes"
+                >
+                  <g id="fleet-topology-links"></g>
+                  <g id="fleet-topology-nodes"></g>
+                </svg>
+              </div>
+            </div>
             <div class="fleet-columns">
               <div>
                 <h3>Delivery queue</h3>
@@ -249,6 +269,51 @@
                 <ul id="fleet-consumers" class="fleet-consumers">
                   <li class="fleet-empty">Consumers appear after their first lease.</li>
                 </ul>
+              </div>
+            </div>
+            <div id="operator-control" class="operator-control" data-state="unconfigured">
+              <div class="operator-control-heading">
+                <div>
+                  <p class="eyebrow">Typed · fenced · audited</p>
+                  <h3>Coordinator control</h3>
+                </div>
+                <span id="control-state" class="badge badge-neutral">Not configured</span>
+              </div>
+              <p class="operator-control-copy">
+                Pause or prioritize new claims and drain workers. These are operational commands; they cannot create proof status or closure.
+              </p>
+              <div class="control-auth-grid">
+                <label>
+                  <span>Operator ID</span>
+                  <input id="control-operator" type="text" value="operator" autocomplete="off" spellcheck="false">
+                </label>
+                <label>
+                  <span>Bearer (memory only)</span>
+                  <input id="control-token" type="password" autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+              <div class="control-command-row">
+                <button id="control-pause-resume" class="graph-button control-primary" type="button" disabled>Pause new claims</button>
+                <label class="control-priority-label">
+                  <span>Priority</span>
+                  <input id="control-priority" type="number" min="0" max="1000" step="1" value="0">
+                </label>
+                <button id="control-set-priority" class="graph-button" type="button" disabled>Set priority</button>
+              </div>
+              <p id="control-feedback" class="control-feedback" role="status" aria-live="polite">Control is disabled for this observer.</p>
+              <div class="control-columns">
+                <div>
+                  <h4>Membership</h4>
+                  <ul id="control-workers" class="control-list">
+                    <li class="fleet-empty">No coordinator control plane is attached.</li>
+                  </ul>
+                </div>
+                <div>
+                  <h4>Recent accepted commands</h4>
+                  <ol id="control-audits" class="control-list">
+                    <li class="fleet-empty">Accepted transitions appear here.</li>
+                  </ol>
+                </div>
               </div>
             </div>
           </section>
@@ -346,7 +411,7 @@
     </main>
 
     <footer class="footer-note">
-      <span>Read-only observer</span>
+      <span id="ui-mode-label">Read-only observer</span>
       <span aria-hidden="true">·</span>
       <span>No proof, trust, or certification authority is inferred by this interface.</span>
     </footer>

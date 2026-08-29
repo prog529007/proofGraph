@@ -1,0 +1,1 @@
+{"candidate_id":"planar-vizing-delta6","gate_id":"independent-checker-path","rationale":"Check the embedding and edge coloring directly; replay non-colorability with SAT/LRAT on the frozen graph.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

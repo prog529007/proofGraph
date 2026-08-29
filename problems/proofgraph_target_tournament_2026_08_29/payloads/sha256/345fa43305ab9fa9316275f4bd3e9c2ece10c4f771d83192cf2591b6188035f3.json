@@ -1,0 +1,1 @@
+{"candidate_id":"hajos-delta6","gate_id":"independent-checker-path","rationale":"An explicit list of simple cycles whose edge sets partition E(G) is a compact certificate.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

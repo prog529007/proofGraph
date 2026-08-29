@@ -2,15 +2,17 @@
 
 Status: the first single-host, process-split distributed POC, its pinned
 Exact-Spider campaign launcher, restart-safe worker completion outbox, and
-focused crash-boundary regressions are implemented on
-`dev/distributed-poc-integrated` as of 2026-08-28. Its interfaces and SQLite
-state remain experimental and private. In addition to result-free fixtures,
-the launcher has now been exercised by two retained live model-backed
-Exact-Spider runs: V1 proved transport/parity while exposing an expired-token
-failure, and V2 completed every reachable workflow route with four successful
-Codex calls and two passing Lean leaves. The exact results and nonclaims are in
+focused crash-boundary regressions were implemented by 2026-08-28. The
+2026-08-29 checkpoint additionally implements a canonical static private
+topology, real mTLS workload identity, replaceable backend seams, distributed
+activity, a fenced dynamic control protocol, typed UI steering, and
+child-campaign portfolio joins. See
+[`DISTRIBUTED_CONTROL_PLANE.md`](DISTRIBUTED_CONTROL_PLANE.md) for that current
+surface and its exact nonclaims. The earlier launcher has been exercised by two
+retained live model-backed Exact-Spider runs; their results are in
 [`SPIDER_EXACT41_DISTRIBUTED_POC.md`](SPIDER_EXACT41_DISTRIBUTED_POC.md).
-This remains a same-host POC, not a multi-host or production-readiness claim.
+This remains a locally integration-tested POC, not a physical multi-host or
+production-readiness claim.
 
 This document defines the first distributed shape for ProofGraph. It extends
 the canonical pre-transport seam in `DISTRIBUTED_READINESS.md`; it does not
@@ -92,14 +94,16 @@ JSON parsing, reject duplicate or extra fields, and cross-check all nested
 identities against the originating work.
 
 `FencedBrokerService`, `DistributedHTTPClient`, and the small HTTP server expose
-claim, input fetch, heartbeat, and completion. Every work operation requires a
-bearer-authenticated managed principal whose server-side configuration records
-a bootstrap-manifest digest and allowlists the advertised worker/checker
-identity pair. The bearer proves possession of the configured token; the POC
-does not remotely attest that the process actually booted the recorded
-manifest. Plain HTTP is accepted only on loopback. A caller may inject an
-`SSLContext`, and the server refuses a non-loopback bind without TLS;
-client-certificate identity and mTLS authorization are not implemented.
+claim, input fetch, heartbeat, activity, completion, and worker lifecycle
+routes. Every work operation requires a bearer-authenticated managed principal
+whose server-side configuration records a bootstrap-manifest digest and
+allowlists the advertised worker/checker identity pair. The bearer proves
+possession of the configured token; the POC does not remotely attest that the
+process actually booted the recorded manifest. Plain HTTP remains loopback-only.
+The private static path now requires CA-verified mutual TLS, pins the server
+leaf at the client and each worker leaf at the coordinator, and additionally
+binds bearer, bootstrap, enrollment, route, coordinator, backend, and campaign
+identities to a secret-free canonical topology.
 
 `DistributedWorkerAgent` has no journal, coordinator store path, broker handle,
 or adapter. It claims a supported route, rehashes every cache hit and download,
@@ -162,12 +166,14 @@ run through the process launcher.
 
 The read-only fleet projection and web UI expose exact campaign-filtered counts,
 bounded deterministic delivery rows, observed consumer labels, retries,
-expired-but-not-yet-transitioned leases, and dead letters. The observer opens
-SQLite in `mode=ro`, never performs lease expiry, reports persisted status
-separately from `lease_expired`/`expiry_transition_due`, and omits credentials,
-hashes, payloads, paths, and diagnostics. The journal snapshot and broker view
-come from separate stores and are explicitly reported as non-atomic and
-authority-inert.
+expired-but-not-yet-transitioned leases, and dead letters. An independent
+activity observer adds authenticated worker phase/tool/network progress and a
+collaboration map. The observers open their SQLite sources in `mode=ro`, never
+perform lifecycle changes, and omit credentials, hashes, payloads, paths, and
+diagnostics. An explicitly co-located control plane adds scoped pause/resume,
+priority, and drain commands plus membership/audit state; the standalone UI CLI
+remains read-only. Journal, broker, activity, and control views are explicitly
+non-atomic and authority-inert.
 
 SQLite transactions arbitrate broker state across threads and processes; the
 coordinator filesystem CAS supplies digest-verified ordinary and quarantine
@@ -187,12 +193,12 @@ current distributed runtime itself is intentionally Linux/POSIX scoped.
 | Concern | Implemented single-host POC | Later multi-host mapping |
 | --- | --- | --- |
 | campaign authority | one POSIX-locked coordinator with durable epoch | one operator-selected, fenced coordinator deployment |
-| broker/control state | SQLite | PostgreSQL |
+| broker/control state | SQLite lease broker; process-local experimental control registry | shared transactional broker/control store, likely PostgreSQL |
 | ordinary and quarantine bytes | coordinator filesystem CAS; per-worker filesystem cache/spool | S3 or MinIO, with distinct ordinary and quarantine access paths |
-| worker transport | pinned loopback endpoint, per-invocation bearers, authenticated HTTP; injectable TLS context | authenticated HTTPS worker-pull API |
-| service identity | managed principal plus allowlisted bootstrap and worker/checker routes | mTLS workload identity plus application authorization |
+| worker transport | pinned loopback path plus canonical static HTTPS/mTLS worker-pull composition | deploy the same private API across physical hosts |
+| service identity | CA-verified and leaf-pinned mTLS, unique bearer, enrollment/bootstrap, and route authorization | managed issuance, rotation, revocation, and remote attestation if required |
 | concurrency | fixed spawn-based fleet; concurrent fixture campaigns, but failover/claim competition for the one open order in the Exact-Spider launcher | horizontally scaled pull workers across campaigns or a separately versioned action-wave protocol |
-| operations view | campaign-filtered read-only SQLite fleet projection in the existing UI | authenticated metrics/event projection |
+| operations view | fleet and activity projections plus optional authenticated fenced control panel | durable authenticated metrics/event/control projection |
 
 SQLite is the single-host control database, not a proposed shared multi-host
 database. The filesystem CAS is coordinator-local; workers obtain inputs over
@@ -203,12 +209,11 @@ rows and HTTPS messages retain bounded canonical records and references.
 
 Workers already pull work. This avoids inbound worker endpoints, lets workers
 advertise a supported identity pair, and makes an empty queue explicit. The POC
-authenticates every work operation with a bearer principal and independently
-checks its allowlisted worker/checker route. Before a multi-host run, transport
-must use authenticated TLS with deliberate certificate and principal handling;
-the present injectable TLS context is transport encryption support, not an
-mTLS identity implementation. A valid service identity or lease is never
-evidence that a mathematical result is valid.
+authenticates every private-static work operation with mTLS, an exact worker
+leaf pin, a unique bearer principal, and its allowlisted worker/checker route.
+The physical multi-host canary still needs operator-installed certificates and
+secrets plus concrete shared backends. A valid service identity or lease is
+never evidence that a mathematical result is valid.
 
 ## Authority and byte flow
 
@@ -311,11 +316,10 @@ TLS for any non-loopback bind. Errors return bounded reason codes without
 reflecting internal exceptions. These controls are sufficient for managed
 same-host logical workers; they are not a public-service security claim.
 
-Before any untrusted or Internet-reachable deployment, the transport must add:
+Before any untrusted or Internet-reachable deployment, the system must add:
 
-- mTLS service identity and authorization scoped to campaign, worker identity,
-  checker identity, and permitted object operations (the current generic TLS
-  context and bearer allowlist do not provide this);
+- managed certificate and credential issuance, rotation, revocation, and
+  durable enrollment state beyond the current operator-installed mTLS files;
 - short-lived, least-privilege object grants, with separate ordinary-read and
   quarantine-write permissions and no worker promotion permission;
 - admission control, rate limits, queue quotas, and tenant resource accounting
@@ -353,23 +357,27 @@ checker output trusted.
    Exact-Spider workflow, and retained broker, journal, CAS, per-invocation
    telemetry, and exact local-shadow evidence. See the
    [experiment report](SPIDER_EXACT41_DISTRIBUTED_POC.md).
-6. **Private multi-host canary -- next.** Add a shared transactional broker,
-   shared digest-addressed object service, and fully configured authenticated
-   TLS. Run disposable campaigns before longer research.
-7. **Separate protocol work -- later.** Design automatic coordinator failover,
-   multi-writer semantics (if ever needed), and within-campaign action waves as
-   versioned successors rather than flags on this prototype.
+6. **Private-fleet protocol -- complete as a local POC.** Canonical static
+   topology, backend/object protocols, leaf-pinned mTLS, distributed activity,
+   dynamic join/drain, controlled claims, typed UI steering, and explicit
+   child-campaign joins are implemented and tested over real loopback TLS.
+7. **Physical multi-host canary -- next.** Implement concrete shared broker and
+   object-service adapters plus a small operator launcher, then run no-model and
+   bounded model-backed disposable campaigns across a real host boundary.
+8. **Separate protocol work -- later.** Persist control state, and design
+   automatic coordinator failover, multi-writer semantics (if ever needed),
+   and within-campaign action waves as versioned successors rather than flags
+   on this prototype.
 
 Each phase must preserve exact local-versus-transported terminal/frontier
 parity for deterministic fixtures. Passing a later phase does not broaden the
 mathematical authority of workers or transport components.
 
-The multi-host order is deliberate. First preserve static coordinator
-authority and secure a fixed, pre-enrolled remote worker set. Only after that
-can a versioned join/drain and credential-enrollment protocol change fleet
-membership safely. Typed UI steering belongs after those mutations have
-canonical coordinator-owned commands and audit records; the observer must not
-invent a control protocol by writing broker rows directly.
+The protocol order has now been exercised locally: static authority and mTLS
+identity precede typed join/drain, and UI steering delegates to canonical
+coordinator-owned commands rather than writing broker rows. The next evidence
+gap is deployment across a real network and concrete shared services, not
+another control-protocol sketch.
 
 ## Local verification and UI attachment
 
@@ -383,31 +391,35 @@ make check-distributed-poc
 ```
 
 For a persisted campaign, the existing read-only UI accepts the broker SQLite
-database through `--distributed-state`:
+database through `--distributed-state` and an optional activity database
+through `--distributed-activity`:
 
 ```bash
 PYTHONPATH=src python3 -m proofgraph_research.web_ui \
   --ledger CAMPAIGN_LEDGER.sqlite3 \
   --store CAMPAIGN_STORE \
   --campaign "$PROOFGRAPH_CAMPAIGN_DIGEST" \
-  --distributed-state BROKER.sqlite3
+  --distributed-state BROKER.sqlite3 \
+  --distributed-activity ACTIVITY.sqlite3
 ```
 
-The UI opens the broker in SQLite `mode=ro`; attaching it cannot claim, expire,
-retry, import, or acknowledge work. The runnable campaign surface is the pinned
+The UI opens broker/activity SQLite in `mode=ro`; attaching them cannot claim,
+expire, retry, import, or acknowledge work. The default CLI has no control
+plane. A live coordinator may instead construct the UI through the library API
+with its process-local control plane to expose authenticated pause/resume,
+priority, and drain commands. The runnable campaign surface is the pinned
 `prepare_exact_spider_distributed_launch` /
 `run_exact_spider_distributed_launch` library API, not a general-purpose
 service/worker CLI or deployment manifest. Real-run code must supply a fixed
 nonzero port; launcher tests alone use port `0`.
 
-The current live-activity file is worker-local. The launcher does not aggregate
-each worker's in-progress activity into the coordinator UI, so a long live node
-may remain visible only as leased broker work until its completion is imported.
-Likewise, a persisted lease deadline earlier than the observation time is
-historical data: an `acknowledged` row is terminal transport history and must
-not be presented as operationally `lease_expired`. Operational expiry applies
-only to a currently leased order whose conditional lease transition is still
-relevant.
+An attached distributed activity store now aggregates bounded lease-bound
+worker sidecars into active/finishing/stale UI summaries. This is disposable
+summary telemetry, not a complete event stream. Likewise, a persisted lease
+deadline earlier than the observation time is historical data: an
+`acknowledged` row is terminal transport history and must not be presented as
+operationally `lease_expired`. Operational expiry applies only to a currently
+leased order whose conditional lease transition is still relevant.
 
 ## Launcher lifetime and operational limits
 
@@ -432,12 +444,13 @@ reaping. Action-level timeouts remain necessary. This limitation is not
 evidence of a leak in a completed fixture run, and the current tests do not
 claim to prove descendant cleanup under `SIGKILL`.
 
-Fleet membership and credentials are fixed when the invocation starts. There
-is no supported dynamic worker join, drain/replacement protocol, external
-worker enrollment, campaign pause/cancel/prioritization steering, or rich
-worker-to-worker/worker-to-operator collaboration UI. The current UI is a
-read-only journal graph plus bounded broker/fleet projection. Joining,
-steering, and richer collaboration views remain post-POC work.
+The pinned Exact-Spider launcher still freezes membership and credentials when
+its invocation starts and does not attach the newer control plane. The general
+POC separately supports certificate-and-bearer-bound dynamic join/activation,
+lease-safe drain, pause/resume, priority, aggregated activity, and a
+collaboration/control view. That registry and its audits are process-local and
+restart-unsafe; there is no credential issuance/rotation/revocation,
+cancel/preemption, browser join form, or arbitrary per-node research steering.
 
 ## Crash and fault matrix
 
@@ -508,9 +521,12 @@ This experiment does not claim:
 - remote solver/toolchain interchangeability without a versioned,
   toolchain-bound component identity;
 - a universal or root-conjunction proof merely because V2 completed its
-  reachable model-backed workflow; or
-- dynamic worker joining, operator steering, or a rich distributed
-  collaboration UI.
+  reachable model-backed workflow;
+- restart-durable membership/control/audit state, automated credential
+  lifecycle, cancellation/preemption, or a production operator service;
+- automatic child-campaign scheduling or authoritative closure from a
+  portfolio join receipt; or
+- arbitrary per-node research steering or within-campaign action waves.
 
 The milestone is narrower: lock down a recoverable transport control plane
 without moving the discovery and certification moat out of the coordinator and

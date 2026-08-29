@@ -1,9 +1,11 @@
-"""Local, read-only web UI for observing one ProofGraph research campaign.
+"""Local web UI for observing one ProofGraph research campaign.
 
 The HTTP surface is deliberately small.  It serves a packaged single-page UI
 and delegates every campaign read to :class:`ResearchObserver`; it never
-queries the canonical ledger database itself and exposes no mutation method.
-The observer's disposable cursor sidecar remains the only writable state.
+queries the canonical ledger database itself.  The default CLI is read-only.
+An explicitly attached experimental control plane adds authenticated,
+operational-only coordinator commands without granting proof authority.  The
+observer's disposable cursor sidecar remains the only UI-owned writable state.
 """
 
 from __future__ import annotations
@@ -33,6 +35,27 @@ from ._experimental_fleet_projection import (
     ExperimentalFleetProjectionError,
     ExperimentalSQLiteFleetObserver,
 )
+from .distributed_activity import (
+    DistributedActivityError,
+    ExperimentalSQLiteDistributedActivityObserver,
+)
+from .distributed_control import (
+    ControlWorkerCapability,
+    DistributedControlApplication,
+    DistributedControlConflict,
+    DistributedControlError,
+    DistributedControlReplayRejected,
+    DistributedControlRequest,
+    DistributedControlUnauthorized,
+    DrainWorkerCommand,
+    ExperimentalDistributedControlPlane,
+    JoinWorkerCommand,
+    PauseCampaignCommand,
+    PrioritizeCampaignCommand,
+    ResumeCampaignCommand,
+)
+from .distributed_wire import _decode_canonical_object
+from .distributed_runtime import CoordinatorFenceLost
 from .journal import ResearchJournal
 from .observer import (
     MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES,
@@ -56,6 +79,9 @@ DEFAULT_EVENT_PAGE_SIZE = 100
 MAX_EVENT_CURSOR = (1 << 63) - 1
 MAX_REQUEST_TARGET_BYTES = 4096
 MAX_STATIC_ASSET_BYTES = 4 * 1024 * 1024
+MAX_WEB_UI_CONTROL_REQUEST_BYTES = 64 * 1024
+WEB_UI_CONTROL_REQUEST_PROFILE = "proofgraph.research.web-ui-control-request/1"
+WEB_UI_CONTROL_RECEIPT_PROFILE = "proofgraph.research.web-ui-control-receipt/1"
 
 _DECIMAL_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\Z")
 _PREVIEW_PATH_RE = re.compile(r"\A/api/v1/preview/(sha256:[0-9a-f]{64})\Z")
@@ -93,7 +119,7 @@ class _HTTPError(Exception):
 
 
 class ResearchWebUIApplication:
-    """Observer-backed request application with no campaign authority."""
+    """Observer-backed application with optional operational-only control."""
 
     def __init__(
         self,
@@ -103,6 +129,10 @@ class ResearchWebUIApplication:
         runtime_activity_path: str | Path | None = None,
         runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
         fleet_observer: ExperimentalSQLiteFleetObserver | None = None,
+        distributed_activity_observer: (
+            ExperimentalSQLiteDistributedActivityObserver | None
+        ) = None,
+        control_plane: ExperimentalDistributedControlPlane | None = None,
     ) -> None:
         if type(observer) is not ResearchObserver:
             raise TypeError("observer must be an exact ResearchObserver")
@@ -127,6 +157,16 @@ class ResearchWebUIApplication:
         ) is not ExperimentalSQLiteFleetObserver:
             raise TypeError("fleet observer has wrong type")
         self.fleet_observer = fleet_observer
+        if distributed_activity_observer is not None and type(
+            distributed_activity_observer
+        ) is not ExperimentalSQLiteDistributedActivityObserver:
+            raise TypeError("distributed activity observer has wrong type")
+        self.distributed_activity_observer = distributed_activity_observer
+        if control_plane is not None and type(
+            control_plane
+        ) is not ExperimentalDistributedControlPlane:
+            raise TypeError("distributed control plane has wrong type")
+        self.control_plane = control_plane
 
     def health(self) -> dict[str, Any]:
         return {
@@ -136,6 +176,10 @@ class ResearchWebUIApplication:
             "ok": True,
             "runtime_activity_configured": self.runtime_activity.path is not None,
             "distributed_fleet_configured": self.fleet_observer is not None,
+            "distributed_activity_configured": (
+                self.distributed_activity_observer is not None
+            ),
+            "distributed_control_configured": self.control_plane is not None,
             "schema_version": SCHEMA_VERSION,
             "service": WEB_UI_SERVICE,
             "version": WEB_UI_VERSION,
@@ -162,12 +206,103 @@ class ResearchWebUIApplication:
             "snapshot": snapshot.to_dict(),
             "activity": self.runtime_activity.view(snapshot).to_dict(),
             "fleet": fleet,
+            "control": self.control_snapshot(),
         }
+
+    def control_snapshot(self) -> dict[str, Any]:
+        """Return coordinator-owned operational state, never proof authority."""
+
+        control = self.control_plane
+        if control is None:
+            return {
+                "authority_effect": "none",
+                "authoritative_status_created": False,
+                "closure_created": False,
+                "configured": False,
+                "operational_only": True,
+                "reason_code": "distributed_control_not_configured",
+                "schema_version": SCHEMA_VERSION,
+                "state": "unconfigured",
+            }
+        try:
+            snapshot = control.snapshot()
+        except (CoordinatorFenceLost, DistributedControlError, OSError):
+            return {
+                "authority_effect": "none",
+                "authoritative_status_created": False,
+                "closure_created": False,
+                "configured": True,
+                "operational_only": True,
+                "reason_code": "distributed_control_unavailable",
+                "schema_version": SCHEMA_VERSION,
+                "state": "unavailable",
+            }
+        return {
+            **snapshot.to_dict(),
+            "configured": True,
+            "reason_code": "",
+            "state": "available",
+        }
+
+    def apply_control(
+        self,
+        value: object,
+        *,
+        bearer_token: str,
+        worker_credential_token: str | None = None,
+    ) -> tuple[DistributedControlApplication, dict[str, Any]]:
+        """Bind one strict UI envelope into the canonical control protocol."""
+
+        control = self.control_plane
+        if control is None:
+            raise _HTTPError(405, "method_not_allowed", "operator control is disabled")
+        raw = _exact_control_mapping(
+            value,
+            frozenset(
+                {
+                    "command",
+                    "coordinator_epoch",
+                    "coordinator_id",
+                    "expected_revision",
+                    "expires_at_unix_ms",
+                    "idempotency_key",
+                    "issued_at_unix_ms",
+                    "operator_principal_id",
+                    "profile",
+                    "schema_version",
+                }
+            ),
+            "control request",
+        )
+        if (
+            raw["profile"] != WEB_UI_CONTROL_REQUEST_PROFILE
+            or raw["schema_version"] != SCHEMA_VERSION
+        ):
+            raise _HTTPError(400, "control_profile_mismatch", "control profile changed")
+        command = _control_command(raw["command"])
+        request = DistributedControlRequest.bind(
+            coordinator_id=raw["coordinator_id"],  # type: ignore[arg-type]
+            coordinator_epoch=raw["coordinator_epoch"],  # type: ignore[arg-type]
+            operator_principal_id=raw["operator_principal_id"],  # type: ignore[arg-type]
+            idempotency_key=raw["idempotency_key"],  # type: ignore[arg-type]
+            expected_revision=raw["expected_revision"],  # type: ignore[arg-type]
+            issued_at_unix_ms=raw["issued_at_unix_ms"],  # type: ignore[arg-type]
+            expires_at_unix_ms=raw["expires_at_unix_ms"],  # type: ignore[arg-type]
+            command=command,
+        )
+        application = control.apply_operator_request(
+            request,
+            bearer_token=bearer_token,
+            worker_credential_token=worker_credential_token,
+        )
+        return application, self.control_snapshot()
 
     def fleet(self) -> dict[str, Any]:
         """Return bounded delivery state without changing broker lifecycle."""
 
+        activity = self.distributed_worker_activity()
         common: dict[str, Any] = {
+            "activity": activity,
             "authority": RESEARCH_OBSERVATION_AUTHORITY,
             "authority_effect": "none",
             "authoritative_status_created": False,
@@ -209,6 +344,47 @@ class ResearchWebUIApplication:
             "polling_complete": (
                 counts.pending == 0 and counts.leased == 0 and counts.completed == 0
             ),
+            "reason_code": "",
+            "state": "available",
+        }
+
+    def distributed_worker_activity(self) -> dict[str, Any]:
+        """Return authenticated remote progress with no campaign authority."""
+
+        common: dict[str, Any] = {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "campaign_digest": self.observer.campaign_digest,
+            "closure_created": False,
+            "configured": self.distributed_activity_observer is not None,
+            "schema_version": SCHEMA_VERSION,
+        }
+        if self.distributed_activity_observer is None:
+            return {
+                **common,
+                "activity_rows": [],
+                "counts": {"active": 0, "finishing": 0, "stale": 0, "total": 0},
+                "reason_code": "distributed_activity_not_configured",
+                "state": "unconfigured",
+            }
+        try:
+            snapshot = self.distributed_activity_observer.observe(
+                campaign_digest=self.observer.campaign_digest
+            )
+        except (DistributedActivityError, OSError):
+            return {
+                **common,
+                "activity_rows": [],
+                "counts": {"active": 0, "finishing": 0, "stale": 0, "total": 0},
+                "reason_code": "distributed_activity_unavailable",
+                "state": "unavailable",
+            }
+        return {
+            **common,
+            **snapshot.to_dict(),
+            "campaign_digest": self.observer.campaign_digest,
+            "configured": True,
             "reason_code": "",
             "state": "available",
         }
@@ -304,7 +480,7 @@ class ResearchWebUIServer(ThreadingHTTPServer):
 
 
 class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
-    """GET/HEAD-only handler for the bounded research observation API."""
+    """Bounded observation API plus optional authenticated control endpoint."""
 
     server: ResearchWebUIServer
     server_version = "ProofGraphResearchUI/1"
@@ -317,7 +493,10 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
         self._dispatch(head_only=True)
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
-        self._method_not_allowed()
+        if self.server.application.control_plane is None:
+            self._method_not_allowed()
+            return
+        self._dispatch_control()
 
     def do_PUT(self) -> None:  # noqa: N802 - stdlib handler API
         self._method_not_allowed()
@@ -338,11 +517,144 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
         self._method_not_allowed()
 
     def _method_not_allowed(self) -> None:
+        control_enabled = self.server.application.control_plane is not None
+        allowed = "GET, HEAD, POST" if control_enabled else "GET, HEAD"
         self._json_error(
-            _HTTPError(405, "method_not_allowed", "only GET and HEAD are allowed"),
+            _HTTPError(
+                405,
+                "method_not_allowed",
+                f"only {allowed} are allowed",
+            ),
             head_only=self.command == "HEAD",
-            extra_headers=(("Allow", "GET, HEAD"),),
+            extra_headers=(("Allow", allowed),),
         )
+
+    def _control_bearer(self) -> str:
+        authorization = self.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer ") or not authorization[7:]:
+            raise _HTTPError(
+                401,
+                "control_authentication_required",
+                "operator bearer authentication is required",
+            )
+        return authorization[7:]
+
+    def _control_body(self) -> object:
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise _HTTPError(400, "bad_request", "transfer encoding is unsupported")
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != (
+            "application/json"
+        ):
+            raise _HTTPError(415, "unsupported_media_type", "control body must be JSON")
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length) if raw_length is not None else -1
+        except ValueError as exc:
+            raise _HTTPError(400, "bad_request", "content length is invalid") from exc
+        if length < 0:
+            raise _HTTPError(411, "length_required", "content length is required")
+        if length > MAX_WEB_UI_CONTROL_REQUEST_BYTES:
+            raise _HTTPError(413, "request_too_large", "control request exceeds its cap")
+        payload = self.rfile.read(length)
+        if len(payload) != length:
+            raise _HTTPError(400, "bad_request", "control request is truncated")
+        try:
+            return _decode_canonical_object(
+                payload,
+                label="web UI control request",
+                maximum=MAX_WEB_UI_CONTROL_REQUEST_BYTES,
+            )
+        except (TypeError, ValueError) as exc:
+            raise _HTTPError(
+                400,
+                "invalid_control_request",
+                "control request must be canonical JSON",
+            ) from exc
+
+    def _dispatch_control(self) -> None:
+        try:
+            try:
+                target_bytes = self.path.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise _HTTPError(
+                    400,
+                    "bad_request",
+                    "request target must be UTF-8",
+                ) from exc
+            if len(target_bytes) > MAX_REQUEST_TARGET_BYTES:
+                raise _HTTPError(
+                    414,
+                    "uri_too_long",
+                    "request target exceeds size cap",
+                )
+            target = urlsplit(self.path)
+            if (
+                target.scheme
+                or target.netloc
+                or target.fragment
+                or target.path != "/api/v1/control"
+            ):
+                self._method_not_allowed()
+                return
+            _require_no_query(target.query)
+            worker_credential = self.headers.get("X-ProofGraph-Worker-Credential")
+            application, snapshot = self.server.application.apply_control(
+                self._control_body(),
+                bearer_token=self._control_bearer(),
+                worker_credential_token=worker_credential,
+            )
+            self._send_json(
+                200,
+                {
+                    "application": {
+                        "receipt": application.receipt.to_dict(),
+                        "replayed": application.replayed,
+                    },
+                    "authority_effect": "none",
+                    "authoritative_status_created": False,
+                    "closure_created": False,
+                    "control": snapshot,
+                    "operational_only": True,
+                    "profile": WEB_UI_CONTROL_RECEIPT_PROFILE,
+                    "schema_version": SCHEMA_VERSION,
+                },
+                head_only=False,
+            )
+        except _HTTPError as exc:
+            self._json_error(exc, head_only=False)
+        except DistributedControlUnauthorized:
+            self._json_error(
+                _HTTPError(
+                    401,
+                    "control_authentication_failed",
+                    "operator control authentication failed",
+                ),
+                head_only=False,
+            )
+        except (DistributedControlConflict, DistributedControlReplayRejected):
+            self._json_error(
+                _HTTPError(
+                    409,
+                    "control_conflict",
+                    "control revision, replay window, or transition conflicted",
+                ),
+                head_only=False,
+            )
+        except (DistributedControlError, DigestValidationError, TypeError, ValueError):
+            self._json_error(
+                _HTTPError(
+                    400,
+                    "invalid_control_request",
+                    "control request was rejected",
+                ),
+                head_only=False,
+            )
+        except Exception:
+            self.log_error("unhandled web UI control failure")
+            self._json_error(
+                _HTTPError(500, "internal_error", "control request failed"),
+                head_only=False,
+            )
 
     def _dispatch(self, *, head_only: bool) -> None:
         try:
@@ -543,6 +855,105 @@ def _require_no_query(query: str) -> None:
         raise _HTTPError(400, "bad_request", "this route accepts no query parameters")
 
 
+def _exact_control_mapping(
+    value: object,
+    fields: frozenset[str],
+    label: str,
+) -> dict[str, object]:
+    if (
+        type(value) is not dict
+        or frozenset(value) != fields
+        or any(type(key) is not str for key in value)
+    ):
+        raise _HTTPError(400, "invalid_control_request", f"{label} fields differ")
+    return value
+
+
+def _control_command(value: object):  # type: ignore[no-untyped-def]
+    if type(value) is not dict or type(value.get("command_kind")) is not str:
+        raise _HTTPError(400, "invalid_control_request", "control command is invalid")
+    kind = value["command_kind"]
+    common = frozenset({"command_kind", "schema_version"})
+    if value.get("schema_version") != SCHEMA_VERSION:
+        raise _HTTPError(400, "invalid_control_request", "command schema changed")
+    if kind in {"pause", "resume"}:
+        raw = _exact_control_mapping(
+            value,
+            common | {"campaign_digest"},
+            f"{kind} command",
+        )
+        command_type = PauseCampaignCommand if kind == "pause" else ResumeCampaignCommand
+        return command_type(campaign_digest=raw["campaign_digest"])  # type: ignore[arg-type]
+    if kind == "prioritize":
+        raw = _exact_control_mapping(
+            value,
+            common | {"campaign_digest", "priority"},
+            "prioritize command",
+        )
+        return PrioritizeCampaignCommand(
+            campaign_digest=raw["campaign_digest"],  # type: ignore[arg-type]
+            priority=raw["priority"],  # type: ignore[arg-type]
+        )
+    if kind == "drain":
+        raw = _exact_control_mapping(
+            value,
+            common | {"principal_id"},
+            "drain command",
+        )
+        return DrainWorkerCommand(principal_id=raw["principal_id"])  # type: ignore[arg-type]
+    if kind == "join":
+        raw = _exact_control_mapping(
+            value,
+            common
+            | {
+                "bootstrap_manifest_digest",
+                "capabilities",
+                "client_certificate_digest",
+                "principal_id",
+            },
+            "join command",
+        )
+        capabilities = raw["capabilities"]
+        if type(capabilities) is not list:
+            raise _HTTPError(
+                400,
+                "invalid_control_request",
+                "join capabilities must be an array",
+            )
+        pairs = []
+        for item in capabilities:
+            pair = _exact_control_mapping(
+                item,
+                frozenset(
+                    {
+                        "checker_identity_digest",
+                        "schema_version",
+                        "worker_identity_digest",
+                    }
+                ),
+                "join capability",
+            )
+            if pair["schema_version"] != SCHEMA_VERSION:
+                raise _HTTPError(
+                    400,
+                    "invalid_control_request",
+                    "capability schema changed",
+                )
+            pairs.append(
+                ControlWorkerCapability(
+                    worker_identity_digest=pair["worker_identity_digest"],  # type: ignore[arg-type]
+                    checker_identity_digest=pair["checker_identity_digest"],  # type: ignore[arg-type]
+                )
+            )
+        return JoinWorkerCommand(
+            principal_id=raw["principal_id"],  # type: ignore[arg-type]
+            bootstrap_manifest_digest=raw["bootstrap_manifest_digest"],  # type: ignore[arg-type]
+            client_certificate_digest=raw["client_certificate_digest"],  # type: ignore[arg-type]
+            capabilities=tuple(pairs),
+        )
+    raise _HTTPError(400, "invalid_control_request", "control command is unsupported")
+
+
 def _parse_decimal(value: str, label: str, maximum: int) -> int:
     if _DECIMAL_RE.fullmatch(value) is None:
         raise _HTTPError(400, "bad_request", f"{label} must be a canonical decimal")
@@ -621,6 +1032,8 @@ def create_server(
     runtime_activity_path: str | Path | None = None,
     runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
     distributed_state_path: str | Path | None = None,
+    distributed_activity_path: str | Path | None = None,
+    control_plane: ExperimentalDistributedControlPlane | None = None,
     static_root: str | Path | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = 0,
@@ -649,6 +1062,14 @@ def create_server(
                 if distributed_state_path is None
                 else ExperimentalSQLiteFleetObserver(distributed_state_path)
             ),
+            distributed_activity_observer=(
+                None
+                if distributed_activity_path is None
+                else ExperimentalSQLiteDistributedActivityObserver(
+                    distributed_activity_path
+                )
+            ),
+            control_plane=control_plane,
         )
         return ResearchWebUIServer(
             (validated_host, validated_port),
@@ -669,6 +1090,7 @@ def serve(
     runtime_activity_path: str | Path | None = None,
     runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
     distributed_state_path: str | Path | None = None,
+    distributed_activity_path: str | Path | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = DEFAULT_WEB_UI_PORT,
 ) -> None:
@@ -682,6 +1104,7 @@ def serve(
         runtime_activity_path=runtime_activity_path,
         runtime_activity_stale_after_ms=runtime_activity_stale_after_ms,
         distributed_state_path=distributed_state_path,
+        distributed_activity_path=distributed_activity_path,
         host=host,
         port=port,
     )
@@ -702,6 +1125,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--observation-index", type=Path)
     parser.add_argument("--runtime-activity", type=Path)
     parser.add_argument("--distributed-state", type=Path)
+    parser.add_argument("--distributed-activity", type=Path)
     parser.add_argument(
         "--runtime-activity-stale-after-ms",
         default=DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
@@ -724,6 +1148,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             runtime_activity_path=args.runtime_activity,
             runtime_activity_stale_after_ms=args.runtime_activity_stale_after_ms,
             distributed_state_path=args.distributed_state,
+            distributed_activity_path=args.distributed_activity,
             host=args.host,
             port=args.port,
         )
@@ -731,6 +1156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     except (
         DigestValidationError,
+        DistributedActivityError,
         ResearchRuntimeActivityError,
         ResearchWebUIError,
         ProofGraphError,
@@ -750,9 +1176,12 @@ __all__ = [
     "DEFAULT_WEB_UI_HOST",
     "DEFAULT_WEB_UI_PORT",
     "MAX_EVENT_PAGE_SIZE",
+    "MAX_WEB_UI_CONTROL_REQUEST_BYTES",
     "ResearchWebUIApplication",
     "ResearchWebUIError",
     "ResearchWebUIServer",
+    "WEB_UI_CONTROL_RECEIPT_PROFILE",
+    "WEB_UI_CONTROL_REQUEST_PROFILE",
     "create_server",
     "main",
     "serve",

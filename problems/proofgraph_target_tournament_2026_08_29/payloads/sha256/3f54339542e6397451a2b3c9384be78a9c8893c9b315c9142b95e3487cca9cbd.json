@@ -1,0 +1,1 @@
+{"candidate_id":"ssnc-control","gate_id":"frozen-finite-semantics","rationale":"Use only the exact historical problem and trace identities bound by the retained SSNC benchmark package.","retrieved_source_count":0,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

@@ -517,6 +517,25 @@ class ResearchRuntimeActivityReader:
         )
 
 
+class ResearchRuntimeActivitySource:
+    """Safely read the latest uncorrelated record for a transport relay.
+
+    The distributed worker performs the campaign/action/lease correlation
+    before publishing.  This source deliberately does not interpret absence
+    as an error and grants no authority to the returned progress record.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = _activity_path(path, require_parent=False)
+
+    def read(self) -> ResearchRuntimeActivityRecord | None:
+        try:
+            payload = _read_bounded(self.path)
+        except FileNotFoundError:
+            return None
+        return ResearchRuntimeActivityRecord.from_bytes(payload)
+
+
 def _activity_path(path: str | Path, *, require_parent: bool) -> Path:
     configured = Path(path)
     if not configured.is_absolute():
@@ -652,5 +671,6 @@ __all__ = [
     "ResearchRuntimeActivityReader",
     "ResearchRuntimeActivityRecord",
     "ResearchRuntimeActivitySink",
+    "ResearchRuntimeActivitySource",
     "ResearchRuntimeActivityView",
 ]

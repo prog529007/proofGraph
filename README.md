@@ -1229,6 +1229,24 @@ and reopens the workspace, rebuilds its derived indexes, resolves every
 reference, reruns the stored reproductions, and derives the fixture status
 again.
 
+## Distributed research checkpoint
+
+ProofGraph now has a locally integration-tested private-fleet POC: a canonical
+static topology, replaceable broker/object-service seams, leaf-pinned mTLS,
+lease-bound worker activity and collaboration UI, fenced dynamic join/drain,
+pause/resume/priority steering, and explicit child-campaign portfolio joins.
+The mathematical journal remains single-writer and none of those operational
+records can close a claim. A physical multi-host canary, concrete shared
+network backends, and durable control recovery remain next; see
+[`docs/DISTRIBUTED_CONTROL_PLANE.md`](docs/DISTRIBUTED_CONTROL_PLANE.md) and
+[`docs/DISTRIBUTED_READINESS.md`](docs/DISTRIBUTED_READINESS.md).
+
+A replayable evidence tournament ranks 18 candidate open graph problems for a
+bounded ProofGraph pilot. Total coloring at maximum degree six and Tuza at
+maximum degree eight form the top tier; the report recommends measuring both
+in an onboarding bake-off before selecting a full discovery run. See
+[`docs/PROBLEM_TOURNAMENT_2026_08_29.md`](docs/PROBLEM_TOURNAMENT_2026_08_29.md).
+
 ## Trust boundary
 
 Search programs, LLMs, and external solvers are proposal mechanisms. A

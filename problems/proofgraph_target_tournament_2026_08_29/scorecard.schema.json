@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "candidates": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_id": {"type": "string"},
+          "criteria": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "confidence_basis_points": {"maximum": 10000, "minimum": 0, "type": "integer"},
+                "criterion_id": {"type": "string"},
+                "rationale": {"maxLength": 500, "minLength": 1, "type": "string"},
+                "score": {"maximum": 100, "minimum": 0, "type": "integer"},
+                "uncertainty_codes": {
+                  "items": {"pattern": "^[a-z][a-z0-9_.:/@+-]{0,127}$", "type": "string"},
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": ["confidence_basis_points", "criterion_id", "rationale", "score", "uncertainty_codes"],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": ["candidate_id", "criteria"],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "evaluator_summary": {"maxLength": 2000, "minLength": 1, "type": "string"},
+    "global_limitation_codes": {
+      "items": {"pattern": "^[a-z][a-z0-9_.:/@+-]{0,127}$", "type": "string"},
+      "minItems": 1,
+      "type": "array"
+    },
+    "schema_version": {"const": 1, "type": "integer"},
+    "slot_id": {"type": "string"},
+    "type": {"const": "ProofGraphTournamentGlobalScorecard@1", "type": "string"}
+  },
+  "required": ["candidates", "evaluator_summary", "global_limitation_codes", "schema_version", "slot_id", "type"],
+  "type": "object"
+}

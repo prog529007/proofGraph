@@ -1,0 +1,1 @@
+{"candidate_id":"hajos-delta6","gate_id":"primary-authoritative-status-basis","rationale":"At cutoff 2026-08-29, exact-slice status is inferred from the sourced frontier; status confidence medium; launch-time recheck required=true.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

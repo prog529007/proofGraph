@@ -42,6 +42,9 @@ from proofgraph_research._experimental_sqlite_broker import (
 )
 from proofgraph_research.campaign import ResearchCampaignResult
 from proofgraph_research.distributed_contract import ResearchWorkOrder
+from proofgraph_research.distributed_activity import (
+    ExperimentalDistributedActivityStore,
+)
 from proofgraph_research.distributed_http import (
     DistributedHTTPClient,
     DistributedWorkerPrincipal,
@@ -83,7 +86,7 @@ EXACT_SPIDER_DISTRIBUTED_BOOTSTRAP_TYPE: Final[str] = (
     "proofgraph.spiders.exact-batch/DistributedWorkerBootstrap@1"
 )
 EXACT_SPIDER_DISTRIBUTED_TOPOLOGY_PROFILE: Final[str] = (
-    "proofgraph.spiders.exact-batch/same-host-distributed-topology/1"
+    "proofgraph.spiders.exact-batch/same-host-distributed-topology/2"
 )
 EXACT_SPIDER_DISTRIBUTED_EXECUTOR_PROFILE: Final[str] = (
     "proofgraph.spiders.exact-batch/heterogeneous-attempt-executor/1"
@@ -279,6 +282,7 @@ class ExactSpiderDistributedLaunchConfig:
     lease_duration_ns: int = DEFAULT_LEASE_DURATION_NS
     max_deliveries: int = DEFAULT_MAX_DELIVERIES
     heartbeat_interval_seconds: float = 10.0
+    activity_report_interval_seconds: float = 1.0
     worker_poll_interval_seconds: float = 0.25
     coordinator_poll_interval_seconds: float = 0.1
     client_timeout_seconds: float = 30.0
@@ -306,6 +310,11 @@ class ExactSpiderDistributedLaunchConfig:
             _fail("distributed max deliveries is outside its bound")
         for value, label, allow_zero in (
             (self.heartbeat_interval_seconds, "heartbeat interval", False),
+            (
+                self.activity_report_interval_seconds,
+                "activity report interval",
+                False,
+            ),
             (self.worker_poll_interval_seconds, "worker poll interval", False),
             (
                 self.coordinator_poll_interval_seconds,
@@ -648,6 +657,10 @@ class PreparedExactSpiderDistributedLaunch:
         return self.config.distributed_root / "broker.sqlite3"
 
     @property
+    def activity_database_path(self) -> Path:
+        return self.config.distributed_root / "distributed-activity.sqlite3"
+
+    @property
     def workers_root(self) -> Path:
         return self.config.distributed_root / "workers"
 
@@ -680,6 +693,10 @@ class PreparedExactSpiderDistributedLaunch:
         return canonical_json_bytes(
             {
                 "bootstrap_manifest_digest": self.bootstrap_manifest.payload_digest,
+                "activity_database_path": self.activity_database_path.as_posix(),
+                "activity_report_interval_seconds_hex": float(
+                    self.config.activity_report_interval_seconds
+                ).hex(),
                 "broker_database_path": self.broker_database_path.as_posix(),
                 "campaign_digest": self.launch.locator.campaign_digest,
                 "coordinator_cas_root": self.launch.locator.store_root.as_posix(),
@@ -725,6 +742,9 @@ class PreparedExactSpiderDistributedLaunch:
                 "workers": [
                     {
                         "cache_root": self.worker_cache_root(index).as_posix(),
+                        "runtime_activity_path": self.worker_activity_path(
+                            index
+                        ).as_posix(),
                         "principal_id": self.worker_principal_id(index),
                         "spool_root": self.worker_spool_root(index).as_posix(),
                     }
@@ -740,6 +760,7 @@ class PreparedExactSpiderDistributedLaunch:
     def web_ui_kwargs(self) -> dict[str, object]:
         values = self.launch.locator.web_ui_kwargs()
         values["distributed_state_path"] = self.broker_database_path
+        values["distributed_activity_path"] = self.activity_database_path
         return values
 
     def web_ui_argv(self) -> tuple[str, ...]:
@@ -747,6 +768,8 @@ class PreparedExactSpiderDistributedLaunch:
             *self.launch.locator.web_ui_argv(),
             "--distributed-state",
             self.broker_database_path.as_posix(),
+            "--distributed-activity",
+            self.activity_database_path.as_posix(),
         )
 
 
@@ -787,6 +810,11 @@ def prepare_exact_spider_distributed_launch(
     broker_path = prepared.broker_database_path
     if broker_path.is_symlink() or (broker_path.exists() and not broker_path.is_file()):
         _fail("distributed broker path must be a regular non-symbolic file")
+    activity_path = prepared.activity_database_path
+    if activity_path.is_symlink() or (
+        activity_path.exists() and not activity_path.is_file()
+    ):
+        _fail("distributed activity path must be a regular non-symbolic file")
     return prepared
 
 
@@ -906,6 +934,7 @@ class _WorkerEnvelope:
     runtime_activity_path: Path
     bootstrap: ExactSpiderDistributedWorkerBootstrap
     heartbeat_interval_seconds: float
+    activity_report_interval_seconds: float
     worker_poll_interval_seconds: float
     client_timeout_seconds: float
 
@@ -964,6 +993,10 @@ def _exact_spider_worker_process(
             cache=cache,
             spool_directory=envelope.spool_root,
             heartbeat_interval_seconds=envelope.heartbeat_interval_seconds,
+            runtime_activity_path=envelope.runtime_activity_path,
+            activity_report_interval_seconds=(
+                envelope.activity_report_interval_seconds
+            ),
         )
         completion_bound = bootstrap.max_steps
         while not stop_event.is_set():
@@ -1222,6 +1255,11 @@ def run_exact_spider_distributed_launch(
         and not prepared.broker_database_path.is_file()
     ):
         _fail("distributed broker path changed after preparation")
+    if prepared.activity_database_path.is_symlink() or (
+        prepared.activity_database_path.exists()
+        and not prepared.activity_database_path.is_file()
+    ):
+        _fail("distributed activity path changed after preparation")
     config = prepared.config
     started_ms = time.time_ns() // 1_000_000
     deadline = time.monotonic() + config.run_timeout_seconds
@@ -1246,6 +1284,9 @@ def run_exact_spider_distributed_launch(
                 lease_duration_ns=config.lease_duration_ns,
                 max_deliveries=config.max_deliveries,
             ) as broker:
+                activity_store = ExperimentalDistributedActivityStore(
+                    prepared.activity_database_path
+                )
                 all_work = observe_experimental_broker_fleet(
                     broker,
                     work_limit=0,
@@ -1277,7 +1318,11 @@ def run_exact_spider_distributed_launch(
                 server = create_distributed_server(
                     config.host,
                     config.port,
-                    FencedBrokerService(broker, fence),
+                    FencedBrokerService(
+                        broker,
+                        fence,
+                        activity_recorder=activity_store,
+                    ),
                     principals,
                 )
                 try:
@@ -1298,6 +1343,7 @@ def run_exact_spider_distributed_launch(
                             prepared.worker_activity_path(index),
                             prepared.worker_bootstrap,
                             config.heartbeat_interval_seconds,
+                            config.activity_report_interval_seconds,
                             config.worker_poll_interval_seconds,
                             config.client_timeout_seconds,
                         )

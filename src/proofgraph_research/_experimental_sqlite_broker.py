@@ -38,7 +38,12 @@ from proofgraph.research import (
 )
 from proofgraph.storage import ContentAddressedStore, StorageError
 
+from .distributed_backends import (
+    ActiveCampaignPriorities,
+    require_active_campaign_priorities,
+)
 from .distributed_contract import ResearchWorkCompletion, ResearchWorkOrder
+from .distributed_static import DISTRIBUTED_PRINCIPAL_PATTERN
 from .models import (
     MAX_CAMPAIGN_STEPS,
     CheckedResearchAttempt,
@@ -57,6 +62,7 @@ DEFAULT_MAX_DELIVERIES = 3
 
 _MAX_SQLITE_INTEGER = (1 << 63) - 1
 _CONSUMER_ID = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.:@+-]{0,127}\Z")
+_PRINCIPAL_ID = re.compile(DISTRIBUTED_PRINCIPAL_PATTERN)
 _LEASE_TOKEN = re.compile(r"\A[0-9a-f]{32,128}\Z")
 _STATES = ("pending", "leased", "completed", "acknowledged", "dead_letter")
 
@@ -718,19 +724,90 @@ class ExperimentalSQLiteResearchBroker:
     ) -> ExperimentalResearchLease | None:
         """Atomically lease the lowest-digest work matching both components."""
 
+        return self._claim_selected(
+            consumer_id,
+            worker_identity_digest,
+            checker_identity_digest,
+            active_campaign_priorities=None,
+        )
+
+    def claim_controlled(
+        self,
+        consumer_id: str,
+        worker_identity_digest: str,
+        checker_identity_digest: str,
+        active_campaign_priorities: ActiveCampaignPriorities,
+    ) -> ExperimentalResearchLease | None:
+        """Lease from active campaigns using priority then digest order.
+
+        The supplied tuple is a canonical, coordinator-owned policy snapshot.
+        Omitting a campaign pauses new claims for its pending work; an empty
+        tuple grants no new lease.  Existing leases are deliberately untouched.
+        """
+
+        try:
+            priorities = require_active_campaign_priorities(
+                active_campaign_priorities
+            )
+        except ValueError as exc:
+            raise ExperimentalBrokerError(
+                "active campaign priorities are not canonical"
+            ) from exc
+        return self._claim_selected(
+            consumer_id,
+            worker_identity_digest,
+            checker_identity_digest,
+            active_campaign_priorities=priorities,
+        )
+
+    def _claim_selected(
+        self,
+        consumer_id: str,
+        worker_identity_digest: str,
+        checker_identity_digest: str,
+        *,
+        active_campaign_priorities: ActiveCampaignPriorities | None,
+    ) -> ExperimentalResearchLease | None:
+        """Shared atomic claim mutation; ``None`` preserves legacy ordering."""
+
         consumer = _consumer_id(consumer_id)
         worker = _canonical_digest(worker_identity_digest, "worker identity")
         checker = _canonical_digest(checker_identity_digest, "checker identity")
-        token, raw_token = self._next_token()
         with self._transaction() as connection:
             now = self._now()
             self._expire_leases(connection, now)
-            row = connection.execute(
-                "SELECT * FROM broker_work WHERE status = 'pending' "
-                "AND worker_identity_digest = ? AND checker_identity_digest = ? "
-                "ORDER BY work_digest LIMIT 1",
-                (worker, checker),
-            ).fetchone()
+            if active_campaign_priorities == ():
+                return None
+            token, raw_token = self._next_token()
+            if active_campaign_priorities is None:
+                row = connection.execute(
+                    "SELECT * FROM broker_work WHERE status = 'pending' "
+                    "AND worker_identity_digest = ? "
+                    "AND checker_identity_digest = ? "
+                    "ORDER BY work_digest LIMIT 1",
+                    (worker, checker),
+                ).fetchone()
+            else:
+                placeholders = ",".join(
+                    "(?, ?)" for _item in active_campaign_priorities
+                )
+                parameters: list[str | int] = []
+                for campaign_digest, priority in active_campaign_priorities:
+                    parameters.extend((campaign_digest, priority))
+                parameters.extend((worker, checker))
+                row = connection.execute(
+                    "WITH active_campaigns(campaign_digest, priority) AS "
+                    f"(VALUES {placeholders}) "
+                    "SELECT broker_work.* FROM broker_work "
+                    "JOIN active_campaigns ON active_campaigns.campaign_digest = "
+                    "broker_work.campaign_digest "
+                    "WHERE broker_work.status = 'pending' "
+                    "AND broker_work.worker_identity_digest = ? "
+                    "AND broker_work.checker_identity_digest = ? "
+                    "ORDER BY active_campaigns.priority DESC, "
+                    "broker_work.campaign_digest, broker_work.work_digest LIMIT 1",
+                    parameters,
+                ).fetchone()
             if row is None:
                 return None
             work, action = self._pair_from_row(row)
@@ -1081,6 +1158,21 @@ class ExperimentalSQLiteResearchBroker:
             self._pair_from_row(row)
             self._validate_row_lifecycle(row)
             return self._state_from_row(row)
+
+    def has_active_lease_for_principal(self, principal_id: str) -> bool:
+        """Expire due leases, then test one exact transport-principal prefix."""
+
+        if type(principal_id) is not str or _PRINCIPAL_ID.fullmatch(principal_id) is None:
+            raise ExperimentalBrokerError("worker principal is invalid")
+        prefix = f"{principal_id}:"
+        with self._transaction() as connection:
+            self._expire_leases(connection, self._now())
+            row = connection.execute(
+                "SELECT 1 FROM broker_work WHERE status = 'leased' "
+                "AND substr(lease_consumer_id, 1, ?) = ? LIMIT 1",
+                (len(prefix), prefix),
+            ).fetchone()
+            return row is not None
 
     @property
     def counts(self) -> ExperimentalBrokerCounts:

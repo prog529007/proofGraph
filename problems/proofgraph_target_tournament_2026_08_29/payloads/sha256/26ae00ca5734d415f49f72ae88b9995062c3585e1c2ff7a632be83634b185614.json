@@ -1,0 +1,1 @@
+{"candidate_id":"graph-reconstruction","gate_id":"independent-checker-path","rationale":"A counterexample is a pair of nonisomorphic graphs with equal decks; certified isomorphism and nonisomorphism are required.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

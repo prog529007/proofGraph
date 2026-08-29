@@ -1,0 +1,1 @@
+{"candidate_id":"gallai-path-delta6","gate_id":"independent-checker-path","rationale":"A list of simple paths whose edges partition E(G) is a direct certificate.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

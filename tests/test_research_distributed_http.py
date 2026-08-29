@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 import unittest
 
+from proofgraph_research.distributed_activity import (
+    ExperimentalDistributedActivityStore,
+)
 from proofgraph_research.distributed_http import (
     DistributedHTTPClient,
     DistributedHTTPError,
@@ -16,6 +20,7 @@ from proofgraph_research.distributed_http import (
 )
 from proofgraph_research.distributed_runtime import CoordinatorFence
 from proofgraph_research.distributed_wire import CompletionBundle
+from proofgraph_research.runtime_activity import ResearchRuntimeActivityRecord
 
 from tests import test_research_experimental_sqlite_broker as broker_fixtures
 
@@ -97,7 +102,14 @@ class DistributedHTTPTests(unittest.TestCase):
                 ),
             ),
         )
-        service = FencedBrokerService(self.fixture.broker, self.fence)
+        self.activity_store = ExperimentalDistributedActivityStore(
+            self.fixture.root / "distributed-activity.sqlite3"
+        )
+        service = FencedBrokerService(
+            self.fixture.broker,
+            self.fence,
+            activity_recorder=self.activity_store,
+        )
         self.server = create_distributed_server(
             "127.0.0.1",
             0,
@@ -146,6 +158,52 @@ class DistributedHTTPTests(unittest.TestCase):
         self.assertEqual(grant.work_bundle.require_input_payloads(inputs), inputs)
         extended = self.client.heartbeat(grant)
         self.assertGreaterEqual(extended.lease_expires_ns, grant.lease_expires_ns)
+
+        work = extended.work_bundle.work_order
+        activity = ResearchRuntimeActivityRecord(
+            campaign_digest=work.campaign_digest,
+            action_digest=work.action_digest,
+            node_envelope_digest=work.node_envelope_digest,
+            phase="model_running",
+            sequence=1,
+            started_at_unix_ms=1,
+            updated_at_unix_ms=2,
+            elapsed_ms=1,
+            event_count=1,
+            tool_calls=0,
+            network_requests=0,
+            stdout_bytes=0,
+            stderr_bytes=0,
+            active_tool_types=(),
+            last_event_type=None,
+            last_item_type=None,
+        )
+        self.assertEqual(self.client.report_activity(extended, activity), "recorded")
+        self.assertEqual(self.client.report_activity(extended, activity), "duplicate")
+        activity_snapshot = self.activity_store.observe(
+            campaign_digest=work.campaign_digest,
+        )
+        self.assertEqual(activity_snapshot.counts.total, 1)
+        self.assertEqual(
+            activity_snapshot.activity_rows[0].principal_id,
+            self.principal.principal_id,
+        )
+        self.assertEqual(
+            activity_snapshot.activity_rows[0].consumer_id,
+            extended.credential.consumer_id,
+        )
+        with self.assertRaises(DistributedHTTPError) as activity_conflict:
+            self.client.report_activity(
+                extended,
+                replace(activity, event_count=2),
+            )
+        self.assertEqual(
+            (
+                activity_conflict.exception.status,
+                activity_conflict.exception.reason_code,
+            ),
+            (409, "activity_conflict"),
+        )
 
         attempt = self.fixture._attempt(extended.work_bundle.action)
         bundle = CompletionBundle.bind(extended.work_bundle, attempt)

@@ -1,0 +1,1 @@
+{"candidate_id":"total-coloring-delta6","gate_id":"independent-checker-path","rationale":"A vertex-and-edge color assignment has a direct local checker; SAT/LRAT covers obstruction searches.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

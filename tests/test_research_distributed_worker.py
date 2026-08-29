@@ -6,6 +6,10 @@ import unittest
 from unittest import mock
 
 from proofgraph.storage import FilesystemContentAddressedStore
+from proofgraph_research.codex_worker import CodexWorkerProgress
+from proofgraph_research.distributed_activity import (
+    ExperimentalDistributedActivityStore,
+)
 from proofgraph_research.distributed_http import (
     DistributedHTTPClient,
     DistributedHTTPError,
@@ -19,6 +23,7 @@ from proofgraph_research.distributed_worker import (
     DistributedWorkerAgent,
     DistributedWorkerError,
 )
+from proofgraph_research.runtime_activity import ResearchRuntimeActivitySink
 
 from tests import test_research_experimental_sqlite_broker as broker_fixtures
 
@@ -67,10 +72,17 @@ class DistributedWorkerTests(unittest.TestCase):
             broker_fixtures.digest("worker-bootstrap"),
             (route,),
         )
+        self.activity_store = ExperimentalDistributedActivityStore(
+            self.fixture.root / "distributed-activity.sqlite3"
+        )
         server = create_distributed_server(
             "127.0.0.1",
             0,
-            FencedBrokerService(self.fixture.broker, self.fence),
+            FencedBrokerService(
+                self.fixture.broker,
+                self.fence,
+                activity_recorder=self.activity_store,
+            ),
             (principal,),
         )
         thread, base_url = serve_in_thread(server)
@@ -141,6 +153,52 @@ class DistributedWorkerTests(unittest.TestCase):
             result.completion_digest,
             broker_result.completion.completion_digest,
         )
+
+    def test_worker_relays_existing_sidecar_without_activity_authority(self) -> None:
+        activity_path = self.fixture.root / "worker-runtime-activity.json"
+        ResearchRuntimeActivitySink(
+            activity_path,
+            campaign_digest=self.fixture.work.campaign_digest,
+            action_digest=self.fixture.work.action_digest,
+        )(
+            CodexWorkerProgress(
+                node_envelope_digest=self.fixture.work.node_envelope_digest,
+                phase="model_running",
+                sequence=3,
+                elapsed_ms=20,
+                event_count=2,
+                tool_calls=1,
+                network_requests=1,
+                stdout_bytes=100,
+                stderr_bytes=0,
+            )
+        )
+        agent = DistributedWorkerAgent(
+            DistributedHTTPClient(self.base_url, self.principal.bearer_token),
+            consumer_id="logical-worker-1",
+            capabilities=(self.route,),
+            attempt_executor=self.executor,
+            cache=self.cache,
+            spool_directory=self.spool,
+            heartbeat_interval_seconds=0.01,
+            runtime_activity_path=activity_path,
+            activity_report_interval_seconds=0.01,
+            retry_delay_seconds=0,
+        )
+
+        result = agent.run_once()
+
+        self.assertEqual(result.status, "completed")
+        snapshot = self.activity_store.observe(
+            campaign_digest=self.fixture.work.campaign_digest
+        )
+        self.assertEqual(snapshot.counts.total, 1)
+        activity = snapshot.activity_rows[0]
+        self.assertEqual(activity.action_digest, self.fixture.work.action_digest)
+        self.assertEqual(activity.sequence, 3)
+        self.assertEqual(activity.principal_id, self.principal.principal_id)
+        self.assertEqual(activity.authority_effect, "none")
+        self.assertFalse(activity.closure_created)
 
     def test_redelivery_spools_a_new_generation_without_stale_conflict(self) -> None:
         changing = FixtureExecutor(self.fixture, vary_attempts=True)

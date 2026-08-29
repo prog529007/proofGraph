@@ -2,6 +2,13 @@
 
 Status: the single-writer pre-transport contract, finite causal research loop,
 durable broker, and first fenced single-host process-split POC are implemented.
+The 2026-08-29 follow-up also implements the seven pre-canary protocol steps:
+canonical static topology/runtime reconciliation, injectable backend seams,
+leaf-pinned mTLS workload identity, distributed activity and collaboration UI,
+dynamic join/drain with controlled claims, typed operator steering, and
+authority-inert child-campaign portfolio joins. Their current composition,
+tests, and nonclaims are in
+[`DISTRIBUTED_CONTROL_PLANE.md`](DISTRIBUTED_CONTROL_PLANE.md).
 The two-run live gate closed successfully on 2026-08-24; the reviewed
 performance/broker line was reconciled into `dev/distributed-poc-integrated` at
 `f72d6db` on 2026-08-28; and the follow-up canonical wire, authenticated HTTP,
@@ -164,9 +171,11 @@ The same-host process split adds four deliberately narrow layers:
 3. The pull HTTP service bearer-authenticates a managed principal, authorizes
    its configured worker/checker route, binds every lease credential to the
    coordinator epoch, and exposes claim, input, heartbeat, and completion.
-   Plain HTTP is loopback-only; non-loopback requires an injected TLS context.
-   This is TLS-capable transport, not implemented mTLS identity or remote
-   bootstrap attestation.
+   Plain HTTP is loopback-only. The newer private-static composition requires
+   CA-verified mTLS, pins the coordinator and per-worker leaf certificates, and
+   reconciles bearer, bootstrap, route, backend, campaign, and fence identities
+   against a canonical topology. Remote bootstrap/toolchain attestation remains
+   unimplemented.
 4. `DistributedWorkerAgent` uses no journal or coordinator path. It downloads
    into an independently rehashed cache, heartbeats during the pinned
    executor/checker call, and atomically fsyncs a canonical outbox containing
@@ -176,6 +185,14 @@ The same-host process split adds four deliberately narrow layers:
    idempotent receipt, and retains stale, unauthorized, foreign-origin,
    malformed, or conflicting records under explicit quarantine reasons.
    Generation-specific names keep a stochastic redelivery distinct.
+
+The 2026-08-29 layer deliberately composes around those four original layers:
+structural broker/object protocols; canonical static topology and installed
+runtime reconciliation; private mTLS with exact client/server leaf pins;
+lease-bound activity aggregation; fenced and audited join/drain/pause/resume/
+priority control; worker lifecycle integration; and authority-inert
+child-campaign portfolio handoffs. SQLite/filesystem CAS remain the only
+concrete storage backends, and all integration evidence is still local.
 
 The no-model smoke keeps the fenced coordinator/service in the parent and
 spawns three worker processes with distinct caches and spools. They claim three
@@ -209,31 +226,32 @@ Worker counters and clean-shutdown/failure telemetry in that result describe
 only the just-finished fleet, not a durable registry. Journal, broker, topology,
 CAS, outbox, and retained delivery attribution are the durable evidence.
 
-The existing web UI can attach the broker database with
-`--distributed-state`. Its fleet endpoint opens SQLite in `mode=ro`, filters to
-the viewed campaign, and displays exact lifecycle counts, bounded deterministic
-work rows, retries, expiry-transition debt, dead letters, and observed
-consumers. It does not register or infer live workers, expire leases, expose
-credentials/payloads/paths/diagnostics, or combine journal and broker state
-atomically. Every fleet field remains operational and authority-inert.
-It is not a collaboration control plane: worker membership is fixed per
-launcher invocation, and dynamic join/drain, credential enrollment, campaign
-pause/cancel/prioritization, operator steering, and rich worker collaboration
-views remain post-POC work.
+The web UI can attach the broker database with `--distributed-state` and the
+new disposable activity database with `--distributed-activity`. Both observers
+open SQLite in `mode=ro`, filter to the viewed campaign, and display lifecycle
+rows plus coordinator-time active/finishing/stale worker summaries and a
+collaboration map. They cannot expire leases or expose credentials, and the
+journal, broker, and activity views are explicitly non-atomic and
+authority-inert. A live coordinator may additionally inject its fenced control
+plane through the library API: the UI then displays membership and accepted
+audits and offers authenticated pause/resume, priority, and drain commands.
+The normal CLI and pinned Exact-Spider launcher remain read-only/fixed-fleet.
 
-Live activity is still worker-local rather than aggregated into the
-coordinator observer. During a long model call, the UI can show a leased broker
-order but not a unified stream of the worker's local activity events. The
-fleet projection must also interpret lease timestamps together with lifecycle
-state: a past lease deadline on an `acknowledged` row is historical attribution,
-not an operationally expired order. A future typed projection should reserve
-`lease_expired` for currently actionable lease state rather than deriving it
-from the clock alone.
+The control protocol itself supports typed dynamic join, certificate-and-bearer
+activation, active-to-draining transition, and lease-free drain
+acknowledgement. The worker agent follows that lifecycle. Control state and its
+audit/idempotency registry are currently process-local and restart-unsafe;
+there is no credential issuance/rotation/revocation, cancellation/preemption,
+browser join form, or arbitrary per-node research steering. The fleet
+projection still interprets lease timestamps together with lifecycle state: a
+past deadline on an `acknowledged` row is historical attribution, not an
+operationally expired order.
 
-A later multi-host mapping may use PostgreSQL for broker/control state,
-S3/MinIO for digest-addressed ordinary and quarantine bytes, and pull-based
-HTTPS with mTLS and explicit application authorization. None of those services
-is implemented by the current POC.
+A physical multi-host mapping may use PostgreSQL for broker/control state and
+S3/MinIO for digest-addressed ordinary and quarantine bytes. Structural broker
+and object-service seams and the HTTPS/mTLS/application-authorization path are
+implemented; concrete network database/object-store adapters and a physical
+multi-host run are not.
 
 ## Live campaign evidence and the closed gate
 
@@ -424,20 +442,23 @@ seam, not stochastic research behavior.
 
 ## Current distributed boundary and next experiment
 
-The milestone's threat model is managed logical workers on one trusted Linux
+The validated threat model is managed logical workers on one trusted Linux
 host, one coordinator, no public contributor service, no multi-writer journal,
 no automatic failover, and no transport-created lemma authority. Within that
 scope, the fence, durable SQLite lifecycle, decision-first idempotent
 publication/import order, canonical work/completion bundles, separately
-rehashed inputs, pinned worker loop, three-worker-process no-model smoke, and
-operational fleet UI are implemented.
+rehashed inputs, pinned worker loop, three-worker-process no-model smoke,
+private mTLS composition, control protocol, activity/collaboration UI, and
+portfolio joins are implemented. The remote-capable path has real loopback TLS
+coverage but has not run between physical hosts.
 
-The coordinator's configured principal records a bootstrap-manifest digest and
-allowlists exact worker/checker identities. Bearer possession does not attest
-that a remote machine actually booted those bytes; mTLS workload identity and
-remote bootstrap/toolchain attestation remain multi-host work. Likewise,
-fencing means rejecting stale supported mutations, not automatic coordinator
-failover or multiple writers.
+The static topology and runtime now require CA-verified mTLS, exact coordinator
+and worker leaf-certificate pins, a unique bearer, bootstrap identity, and exact
+worker/checker capabilities. This authenticates an enrolled workload boundary;
+it does not attest that a remote process booted the named bytes. Certificate
+issuance/rotation/revocation and remote bootstrap/toolchain attestation remain
+deployment work. Likewise, fencing means rejecting stale supported mutations,
+not automatic coordinator failover or multiple writers.
 
 The expensive-worker restart gap is now closed at the POC boundary. Before
 submission, the worker atomically persists and fsyncs the exact completion and
@@ -483,11 +504,15 @@ workers one claimable order at a time: because the fixed fleet advertises all
 11 routes, workers compete for the selected route and provide lease-expiry
 failover, but do not create within-campaign parallelism. More workers improve
 redundancy/claim availability under the present semantics, not step latency
-once one worker owns the action. Pinned child-campaign or lemma shards would
-need an explicit portfolio and authoritative parent join action. Merely sharing
-CAS bytes creates no lemma authority. A canonical batch of concurrent decisions
-within one campaign is a later explicit journal-semantics change, not something
-the queue may infer.
+once one worker owns the action. The new portfolio layer supplies explicit
+child shard specs, exact terminal dossiers, coverage validation, a coordinator
+join handoff, checked parent evidence consumption, and a replayable join
+receipt. These records remain authority-inert: a domain adapter and the
+ordinary core closure path must still establish a parent theorem. Merely
+sharing CAS bytes creates no lemma authority. A canonical batch of concurrent
+decisions within one campaign is a later explicit journal-semantics change,
+not something the queue may infer. See
+[`DISTRIBUTED_PORTFOLIO.md`](DISTRIBUTED_PORTFOLIO.md).
 
 The Cubic adapter's current declared coordinator digest does not enumerate an
 imported semantic source closure as completely as the exact-spider adapter's
@@ -495,32 +520,29 @@ inventory. The first model-backed transport experiments were therefore
 correctly scoped to Exact-Spider. Strengthen Cubic's declared closure before
 advertising Cubic work as distributed-capable.
 
-The direct next steps are intentionally research-facing:
+The seven pre-canary implementation steps are complete at the local POC
+boundary. The direct next steps are now integration evidence:
 
-1. Add a bounded model-backed authentication canary before another expensive
-   campaign. The retained filesystem/initialization probe deliberately does
-   not invoke the model and therefore could not have caught V1's expired token.
-2. Begin the private multi-host canary with static membership: keep one
-   authority-owning coordinator, pre-enroll a fixed remote worker set, and add
-   the minimum shared transactional broker, digest-addressed object service,
-   and authenticated TLS/workload identity required by that topology.
-3. Preserve exact local-versus-transported acceptance parity and run
-   disposable bounded campaigns before longer research. Do not infer public
-   contributor safety or production availability from the canary.
-4. After static coordinator authority and remote security are demonstrated,
-   design a versioned join/drain and credential-enrollment protocol. Dynamic
-   membership must not be smuggled in as direct broker mutation.
-5. Add typed UI steering only after those coordinator-owned commands have
-   canonical requests, authorization, and audit records. Worker activity
-   aggregation and lifecycle-correct lease display can be improved earlier as
-   read-only projections.
-6. For useful parallel research, choose explicitly between a portfolio of
-   independent campaigns and symmetry-aware child-campaign shards with an
-   authoritative parent join. A second physical host does not make the current
-   one-open-decision frontier parallel.
-7. Add targeted real-process interruption tests where they buy evidence,
-   including descendant cleanup, without turning the POC into a deployment
-   platform.
+1. Implement one concrete shared transactional broker and one shared
+   digest-addressed object-service adapter behind the existing protocols.
+2. Add a small operator-owned coordinator/worker launcher that installs the
+   frozen topology, certificates, and secrets on the intended hosts; it need
+   not become a general deployment platform.
+3. Run a disposable no-model two-host canary covering parity, mTLS rejection,
+   dynamic activation, pause/priority, activity display, and lease-safe drain.
+4. Run a bounded model-authentication canary before spending a theorem-scale
+   budget, then exercise two child campaigns and one parent join while watching
+   the UI.
+5. Persist the control membership/audit/idempotency registry under the same
+   transactional arbitration boundary before a long unattended run; a short
+   canary may instead refreeze state after coordinator restart if this
+   limitation is explicit.
+6. Onboard and measure the top target candidates from
+   [`PROBLEM_TOURNAMENT_2026_08_29.md`](PROBLEM_TOURNAMENT_2026_08_29.md) before
+   choosing the first full discovery experiment.
+7. Add targeted VM/network interruption tests only where the canary exposes a
+   real risk; coordinator HA, action waves, and public contributors remain later
+   protocols.
 
 ## Later production hardening
 
@@ -602,10 +624,11 @@ coordinator accept/crash/replay/acknowledge recovery with exact local terminal
 and frontier parity. Before the current launcher/outbox/fault additions, the
 2026-08-28 `make check-distributed-poc` checkpoint ran 54 fence, wire, broker,
 HTTP, worker, three-process-smoke, Exact-Spider transport, fleet-projection,
-and web UI tests in 13.990 seconds and passed. The current gate definition also
-includes the focused distributed-fault and Exact-Spider distributed-launcher
-modules; no newer aggregate run count is claimed in this document. The
-post-integration portable lane then passed 329 tests in 107.237 seconds, the
+and web UI tests in 13.990 seconds and passed. On 2026-08-29 the expanded gate,
+including static topology, mTLS, activity, dynamic control, portfolio,
+distributed-fault, Exact-Spider launcher, and UI coverage, passed 112 tests in
+114.071 seconds. The expanded post-integration portable lane then passed 390
+tests in 124.408 seconds; the
 Linux isolation/runtime lane passed 51 tests in 352.471 seconds, and the
 combined Lean/Linux Cubic and Exact-Spider launcher lane passed 14 tests in
 59.907 seconds. The browser lane was not run because this VM does not currently

@@ -1,0 +1,1 @@
+{"candidate_id":"graceful-spider-control","gate_id":"independent-checker-path","rationale":"Existing Python certificate checks and Lean spider packs independently replay candidate labelings.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

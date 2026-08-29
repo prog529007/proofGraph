@@ -23,8 +23,14 @@ PORTABLE_TEST_MODULES := \
 	tests.test_cubic3dc_optional_solver_imports \
 	tests.test_cubic3dc_problem_package \
 	tests.test_research_distributed_contract \
+	tests.test_research_distributed_control \
+	tests.test_research_distributed_controlled_claim \
 	tests.test_research_distributed_faults \
 	tests.test_research_distributed_http \
+	tests.test_research_distributed_http_control \
+	tests.test_research_distributed_static \
+	tests.test_research_distributed_portfolio \
+	tests.test_research_distributed_activity \
 	tests.test_research_distributed_process_smoke \
 	tests.test_research_distributed_runtime \
 	tests.test_research_distributed_wire \
@@ -34,6 +40,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_runtime_activity \
 	tests.test_research_schema_cache \
 	tests.test_research_strategy \
+	tests.test_problem_tournament \
 	tests.test_spider_exact_batch_adapter \
 	tests.test_spider_exact_batch_distributed_transport \
 	tests.test_spider_exact_batch_codex \
@@ -103,8 +110,14 @@ DISTRIBUTED_POC_TEST_MODULES := \
 	tests.test_research_distributed_contract \
 	tests.test_research_distributed_wire \
 	tests.test_research_distributed_runtime \
+	tests.test_research_distributed_control \
+	tests.test_research_distributed_controlled_claim \
 	tests.test_research_experimental_sqlite_broker \
 	tests.test_research_distributed_http \
+	tests.test_research_distributed_http_control \
+	tests.test_research_distributed_static \
+	tests.test_research_distributed_portfolio \
+	tests.test_research_distributed_activity \
 	tests.test_research_distributed_worker \
 	tests.test_research_distributed_process_smoke \
 	tests.test_research_distributed_faults \

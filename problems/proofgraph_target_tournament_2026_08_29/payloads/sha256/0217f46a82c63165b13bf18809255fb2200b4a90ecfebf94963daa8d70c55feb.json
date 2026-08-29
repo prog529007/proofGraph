@@ -1,0 +1,1 @@
+{"candidate_id":"fan-raspaud","gate_id":"independent-checker-path","rationale":"Three perfect matchings and their empty triple intersection are direct certificates.","retrieved_source_count":3,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

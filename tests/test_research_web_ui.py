@@ -19,6 +19,15 @@ from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research._experimental_fleet_projection import (
     ExperimentalSQLiteFleetObserver,
 )
+from proofgraph_research.distributed_activity import (
+    ExperimentalDistributedActivityStore,
+)
+from proofgraph_research.distributed_control import (
+    CONTROL_SCOPES,
+    DistributedControlOperator,
+    DistributedControlOperatorCredential,
+    ExperimentalDistributedControlPlane,
+)
 from proofgraph_research.codex_worker import CodexWorkerProgress
 from proofgraph_research.components import (
     InProcessResearchExecutor,
@@ -28,8 +37,16 @@ from proofgraph_research.journal import ResearchJournal, ResearchStepDecision
 from proofgraph_research.models import ProposedResearchAction
 from proofgraph_research.observer import ResearchObserver
 from proofgraph_research.protocols import coordinator_derivation_identity_digest
-from proofgraph_research.runtime_activity import ResearchRuntimeActivitySink
-from proofgraph_research.web_ui import create_server
+from proofgraph_research.runtime_activity import (
+    ResearchRuntimeActivityRecord,
+    ResearchRuntimeActivitySink,
+)
+from proofgraph_research.distributed_runtime import CoordinatorFence
+from proofgraph_research.distributed_static import StaticWorkerEnrollment
+from proofgraph_research.web_ui import (
+    WEB_UI_CONTROL_REQUEST_PROFILE,
+    create_server,
+)
 from proofgraph_spider_research.experiment import (
     RUNTIME_LEDGER_NAME,
     RUNTIME_STORE_NAME,
@@ -92,6 +109,8 @@ class _HTTPServerFixture:
         observation_index_path: Path,
         runtime_activity_path: Path | None = None,
         distributed_state_path: Path | None = None,
+        distributed_activity_path: Path | None = None,
+        control_plane: ExperimentalDistributedControlPlane | None = None,
     ) -> None:
         self.server = create_server(
             ledger_path=ledger_path,
@@ -100,6 +119,8 @@ class _HTTPServerFixture:
             observation_index_path=observation_index_path,
             runtime_activity_path=runtime_activity_path,
             distributed_state_path=distributed_state_path,
+            distributed_activity_path=distributed_activity_path,
+            control_plane=control_plane,
             host="127.0.0.1",
             port=0,
         )
@@ -123,15 +144,21 @@ class _HTTPServerFixture:
         *,
         method: str = "GET",
         body: bytes | None = None,
+        headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
         host, port = self.server.server_address[:2]  # type: ignore[attr-defined]
         connection = http.client.HTTPConnection(host, port, timeout=5)
         try:
-            headers = {}
+            request_headers = {} if headers is None else dict(headers)
             if body is not None:
-                headers["Content-Type"] = "application/octet-stream"
-                headers["Content-Length"] = str(len(body))
-            connection.request(method, path, body=body, headers=headers)
+                request_headers.setdefault("Content-Type", "application/octet-stream")
+                request_headers["Content-Length"] = str(len(body))
+            connection.request(
+                method,
+                path,
+                body=body,
+                headers=request_headers,
+            )
             response = connection.getresponse()
             payload = response.read()
             return (
@@ -272,6 +299,17 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             "fleet-summary",
             "fleet-work-list",
             "fleet-consumers",
+            "operator-control",
+            "control-state",
+            "control-operator",
+            "control-token",
+            "control-pause-resume",
+            "control-priority",
+            "control-set-priority",
+            "control-feedback",
+            "control-workers",
+            "control-audits",
+            "ui-mode-label",
         }
         self.assertTrue(expected_ids.issubset(inventory.ids))
         self.assertEqual(len(inventory.ids), len(set(inventory.ids)))
@@ -304,6 +342,12 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b'"live \xc2\xb7 non-authoritative"',
             b"attempt.failure_facts",
             b'"Failure facts"',
+            b'fetch("/api/v1/control"',
+            b'Authorization: `Bearer ${bearer}`',
+            b'profile: CONTROL_REQUEST_PROFILE',
+            b'authority_effect !== "none"',
+            b"const exactBody = canonicalJSON(envelope);",
+            b"response = await postExactEnvelope();",
         ):
             self.assertIn(interaction_contract, script_body)
         self.assertNotIn(b'requestJson("/api/v1/activity")', script_body)
@@ -642,6 +686,33 @@ class ResearchWebUIFleetTests(_HTTPServerFixture, unittest.TestCase):
             cls.fleet_fixture.action.binding.checker_identity_digest,
         )
         assert cls.lease is not None
+        cls.activity_store = ExperimentalDistributedActivityStore(
+            cls.root / "distributed-activity.sqlite3"
+        )
+        cls.activity_store.record(
+            principal_id="host-a",
+            consumer_id="ui-observed-worker",
+            work_digest=cls.fleet_work.work_digest,
+            generation=cls.lease.generation,
+            activity=ResearchRuntimeActivityRecord(
+                campaign_digest=cls.result.spec.campaign_digest,
+                action_digest=cls.fleet_work.action_digest,
+                node_envelope_digest=cls.fleet_work.node_envelope_digest,
+                phase="model_running",
+                sequence=1,
+                started_at_unix_ms=1,
+                updated_at_unix_ms=2,
+                elapsed_ms=10,
+                event_count=2,
+                tool_calls=1,
+                network_requests=1,
+                stdout_bytes=10,
+                stderr_bytes=0,
+                active_tool_types=(),
+                last_event_type=None,
+                last_item_type=None,
+            ),
+        )
         cls.start_server(
             cls,
             ledger_path=cls.ledger_path,
@@ -649,6 +720,7 @@ class ResearchWebUIFleetTests(_HTTPServerFixture, unittest.TestCase):
             campaign_digest=cls.result.spec.campaign_digest,
             observation_index_path=cls.observation_index_path,
             distributed_state_path=cls.fleet_fixture.database,
+            distributed_activity_path=cls.activity_store.database_path,
         )
 
     @classmethod
@@ -674,6 +746,16 @@ class ResearchWebUIFleetTests(_HTTPServerFixture, unittest.TestCase):
             fleet["observed_consumers"][0]["consumer_id"],
             "ui-observed-worker",
         )
+        self.assertEqual(fleet["activity"]["state"], "available")
+        self.assertEqual(fleet["activity"]["counts"]["total"], 1)
+        self.assertEqual(
+            fleet["activity"]["activity_rows"][0]["principal_id"],
+            "host-a",
+        )
+        self.assertEqual(
+            fleet["activity"]["activity_rows"][0]["consumer_id"],
+            "ui-observed-worker",
+        )
 
         live_status, _, live_body = self.request("/api/v1/live-view")
         self.assertEqual(live_status, 200)
@@ -686,6 +768,191 @@ class ResearchWebUIFleetTests(_HTTPServerFixture, unittest.TestCase):
         )
         bad_status, _, _ = self.request("/api/v1/fleet?mutation=1")
         self.assertEqual(bad_status, 400)
+
+
+class ResearchWebUIControlTests(_HTTPServerFixture, unittest.TestCase):
+    OPERATOR_TOKEN = "O" * 64
+    WORKER_TOKEN = "W" * 64
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temporary.name) / "control-runtime"
+        cls.result = run_exact16_experiment(cls.root)
+        cls.ledger_path = cls.root / RUNTIME_LEDGER_NAME
+        cls.store_path = cls.root / RUNTIME_STORE_NAME
+        cls.observation_index_path = cls.root / "web-observation.sqlite3"
+        cls.fence = CoordinatorFence.acquire(cls.root / "control-fence")
+
+        def digest(label: str) -> str:
+            return "sha256:" + hashlib.sha256(label.encode("utf-8")).hexdigest()
+
+        cls.worker_identity = digest("ui-control-worker")
+        cls.checker_identity = digest("ui-control-checker")
+        enrollment = StaticWorkerEnrollment(
+            principal_id="ui-worker",
+            bootstrap_manifest_digest=digest("ui-worker-bootstrap"),
+            client_certificate_digest=digest("ui-worker-certificate"),
+            capabilities=((cls.worker_identity, cls.checker_identity),),
+        )
+        operator = DistributedControlOperator(
+            principal_id="ui-operator",
+            scopes=tuple(sorted(CONTROL_SCOPES)),
+        )
+        cls.control = ExperimentalDistributedControlPlane(
+            coordinator_id="ui-coordinator",
+            fence=cls.fence,
+            operator_credentials=(
+                DistributedControlOperatorCredential(
+                    operator,
+                    cls.OPERATOR_TOKEN,
+                ),
+            ),
+            static_enrollments=(enrollment,),
+            static_worker_credentials={"ui-worker": cls.WORKER_TOKEN},
+            campaign_digests=(cls.result.spec.campaign_digest,),
+        )
+        cls.start_server(
+            cls,
+            ledger_path=cls.ledger_path,
+            store_path=cls.store_path,
+            campaign_digest=cls.result.spec.campaign_digest,
+            observation_index_path=cls.observation_index_path,
+            control_plane=cls.control,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.stop_server(cls)
+        cls.fence.close()
+        cls.temporary.cleanup()
+
+    def control_body(
+        self,
+        command: dict[str, object],
+        *,
+        key: str,
+        expected_revision: int | None = None,
+    ) -> bytes:
+        snapshot = self.control.snapshot(audit_limit=0)
+        now = snapshot.observed_at_unix_ms
+        return canonical_json_bytes(
+            {
+                "command": command,
+                "coordinator_epoch": snapshot.coordinator_epoch,
+                "coordinator_id": snapshot.coordinator_id,
+                "expected_revision": (
+                    snapshot.revision
+                    if expected_revision is None
+                    else expected_revision
+                ),
+                "expires_at_unix_ms": now + 60_000,
+                "idempotency_key": key,
+                "issued_at_unix_ms": now,
+                "operator_principal_id": "ui-operator",
+                "profile": WEB_UI_CONTROL_REQUEST_PROFILE,
+                "schema_version": 1,
+            }
+        )
+
+    def post_control(
+        self,
+        body: bytes,
+        *,
+        token: str = OPERATOR_TOKEN,
+    ) -> tuple[int, dict[str, str], bytes]:
+        return self.request(
+            "/api/v1/control",
+            method="POST",
+            body=body,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+        )
+
+    def test_typed_operator_commands_are_authenticated_audited_and_live(self) -> None:
+        live_status, _, live_body = self.request("/api/v1/live-view")
+        self.assertEqual(live_status, 200)
+        live = json.loads(live_body)
+        self.assertTrue(live["control"]["configured"])
+        self.assertEqual(live["control"]["revision"], 0)
+        self.assertEqual(live["control"]["workers"][0]["state"], "active")
+
+        pause = self.control_body(
+            {
+                "campaign_digest": self.result.spec.campaign_digest,
+                "command_kind": "pause",
+                "schema_version": 1,
+            },
+            key="ui-pause",
+        )
+        missing_auth_status, _, _ = self.request(
+            "/api/v1/control",
+            method="POST",
+            body=pause,
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(missing_auth_status, 401)
+        wrong_auth_status, _, _ = self.post_control(pause, token="X" * 64)
+        self.assertEqual(wrong_auth_status, 401)
+
+        status, headers, body = self.post_control(pause)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["cache-control"], "no-store")
+        accepted = json.loads(body)
+        self.assertFalse(accepted["application"]["replayed"])
+        self.assertEqual(accepted["control"]["campaigns"][0]["state"], "paused")
+        self.assertEqual(accepted["authority_effect"], "none")
+        self.assertFalse(accepted["closure_created"])
+        self.assertNotIn(self.OPERATOR_TOKEN.encode("ascii"), body)
+
+        replay_status, _, replay_body = self.post_control(pause)
+        self.assertEqual(replay_status, 200)
+        self.assertTrue(json.loads(replay_body)["application"]["replayed"])
+
+        stale = self.control_body(
+            {
+                "campaign_digest": self.result.spec.campaign_digest,
+                "command_kind": "resume",
+                "schema_version": 1,
+            },
+            key="ui-stale-resume",
+            expected_revision=0,
+        )
+        stale_status, _, _ = self.post_control(stale)
+        self.assertEqual(stale_status, 409)
+
+        drain = self.control_body(
+            {
+                "command_kind": "drain",
+                "principal_id": "ui-worker",
+                "schema_version": 1,
+            },
+            key="ui-drain",
+        )
+        drain_status, _, drain_body = self.post_control(drain)
+        self.assertEqual(drain_status, 200)
+        self.assertEqual(
+            json.loads(drain_body)["control"]["workers"][0]["state"],
+            "drain_requested",
+        )
+        self.assertFalse(self.control.worker_may_claim("ui-worker"))
+        audits = self.control.audit_records()
+        self.assertEqual(
+            tuple(item.command_kind for item in audits),
+            ("pause", "drain"),
+        )
+        self.assertTrue(all(item.authority_effect == "none" for item in audits))
+
+        self.fence.close()
+        unavailable_status, _, unavailable_body = self.request(
+            "/api/v1/live-view"
+        )
+        self.assertEqual(unavailable_status, 200)
+        unavailable = json.loads(unavailable_body)["control"]
+        self.assertEqual(unavailable["state"], "unavailable")
+        self.assertEqual(unavailable["authority_effect"], "none")
 
 
 class ResearchWebUILiveTests(_HTTPServerFixture, unittest.TestCase):

@@ -1,0 +1,1 @@
+{"candidate_id":"ramsey-r3-10","gate_id":"independent-checker-path","rationale":"A construction is checked directly; exhaustive nonexistence should use cube-and-conquer with DRAT/LRAT replay.","retrieved_source_count":3,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

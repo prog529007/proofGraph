@@ -1,0 +1,1 @@
+{"candidate_id":"graph-reconstruction","gate_id":"frozen-finite-semantics","rationale":"Finite loopless simple undirected graphs of order at least three; the deck is a multiset of isomorphism classes of vertex-deleted cards.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}
