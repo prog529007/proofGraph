@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 import json
 import os
 from pathlib import Path
@@ -217,12 +217,16 @@ class DistributedCampaignArchiveTests(unittest.TestCase):
         )
         self.assertEqual(report.ordinary_content_ids, (self.ordinary_id,))
         self.assertEqual(report.quarantined_content_ids, (self.quarantine_id,))
-        with sqlite3.connect(restored / "sqlite" / "authority-ledger.sqlite3") as db:
+        with closing(
+            sqlite3.connect(restored / "sqlite" / "authority-ledger.sqlite3")
+        ) as db:
             self.assertEqual(
                 db.execute("SELECT value FROM journal_rows").fetchone()[0],
                 "authority-before-online-backup",
             )
-        with sqlite3.connect(restored / "sqlite" / "broker-control.sqlite3") as db:
+        with closing(
+            sqlite3.connect(restored / "sqlite" / "broker-control.sqlite3")
+        ) as db:
             self.assertEqual(
                 db.execute("SELECT value FROM broker_rows").fetchone()[0],
                 "broker-before-online-backup",
