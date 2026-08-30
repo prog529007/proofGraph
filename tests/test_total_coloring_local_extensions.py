@@ -25,6 +25,7 @@ from proofgraph_target_pilots.research import (
 )
 from proofgraph_target_pilots.theorem import (
     TotalColoringLemmaCandidate,
+    TotalColoringSkepticReport,
     TotalColoringTheoremError,
     build_total_coloring_lemma_action,
     build_total_coloring_lemma_task,
@@ -372,6 +373,14 @@ class TotalColoringLocalExtensionTests(unittest.TestCase):
         lemma_route = lemma_template.for_task(lemma_task)
         self.assertIn(objective, lemma_route.instruction)
         self.assertIn(configuration_kind, lemma_route.instruction)
+        self.assertIn(
+            repr(tuple(sorted(TotalColoringLemmaCandidate._FIELDS))),
+            lemma_route.instruction,
+        )
+        self.assertIn(
+            "source_extension_obligation_payload_digests field must not appear",
+            lemma_route.instruction,
+        )
         build_total_coloring_lemma_action(
             adapter_id="total-coloring-delta6-instance",
             frontier_digest=sha256_digest(b"focused-lemma-frontier"),
@@ -416,6 +425,15 @@ class TotalColoringLocalExtensionTests(unittest.TestCase):
         skeptic_route = skeptic_template.for_task(skeptic_task)
         self.assertIn("Explicitly audit", skeptic_route.instruction)
         self.assertIn(objective, skeptic_route.instruction)
+        self.assertIn(
+            repr(tuple(sorted(TotalColoringSkepticReport._FIELDS))),
+            skeptic_route.instruction,
+        )
+        self.assertIn(
+            "source_handoff_payload_digests, "
+            "source_extension_obligation_payload_digests",
+            skeptic_route.instruction,
+        )
         build_total_coloring_skeptic_action(
             adapter_id="total-coloring-delta6-instance",
             frontier_digest=sha256_digest(b"focused-skeptic-frontier"),
