@@ -327,6 +327,36 @@ class ResearchHandoffTests(unittest.TestCase):
         self.assertEqual(
             ResearchNodeTelemetry.from_bytes(imported.to_bytes()), imported
         )
+        partially_measured = ResearchNodeTelemetry(
+            node.payload_digest,
+            worker_digest,
+            "submitted",
+            submission.payload_digest,
+            "external process peak memory was not observed",
+            "partially_measured_external_import",
+            12,
+            None,
+            1,
+            0,
+        )
+        partially_measured.require_for(node, submission)
+        self.assertEqual(
+            ResearchNodeTelemetry.from_bytes(partially_measured.to_bytes()),
+            partially_measured,
+        )
+        with self.assertRaisesRegex(ResearchSchemaError, "both measured and unmeasured"):
+            replace(partially_measured, peak_memory_bytes=4096)
+        with self.assertRaisesRegex(ResearchSchemaError, "both measured and unmeasured"):
+            replace(
+                partially_measured,
+                wall_time_ms=None,
+                tool_calls=None,
+                network_requests=None,
+            )
+        with self.assertRaisesRegex(ResearchSchemaError, "compute budget"):
+            replace(partially_measured, wall_time_ms=60_001).require_for(
+                node, submission
+            )
         with self.assertRaisesRegex(ResearchSchemaError, "must all be null"):
             replace(imported, tool_calls=0)
         with self.assertRaisesRegex(ResearchSchemaError, "only submitted"):

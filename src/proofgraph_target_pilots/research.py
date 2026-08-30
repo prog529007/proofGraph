@@ -1,9 +1,10 @@
 """Deterministic candidate-checker-handoff seam for Total Coloring pilots.
 
-These records are not wired into the generic campaign adapter yet.  They make
-the intended causal boundary executable: an untrusted producer yields a direct
-certificate, both semantic paths accept it, and a downstream recoloring task
-consumes that exact accepted certificate rather than regenerating a solution.
+These records are wired into the target-owned generic campaign adapter and the
+distributed theorem-scale routes.  They make the intended causal boundary
+executable: an untrusted producer yields a direct certificate, both semantic
+paths accept it, and a downstream recoloring task consumes that exact accepted
+certificate rather than regenerating a solution.
 """
 
 from __future__ import annotations

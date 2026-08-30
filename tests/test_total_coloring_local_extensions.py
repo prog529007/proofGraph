@@ -381,6 +381,15 @@ class TotalColoringLocalExtensionTests(unittest.TestCase):
             "source_extension_obligation_payload_digests field must not appear",
             lemma_route.instruction,
         )
+        self.assertIn(
+            "[a-z][a-z0-9_.:/@+-]{0,127}",
+            lemma_route.instruction,
+        )
+        self.assertIn(
+            "1 through 64 unique strings",
+            lemma_route.instruction,
+        )
+        self.assertIn("at most 4096 UTF-8 bytes", lemma_route.instruction)
         build_total_coloring_lemma_action(
             adapter_id="total-coloring-delta6-instance",
             frontier_digest=sha256_digest(b"focused-lemma-frontier"),
@@ -432,6 +441,15 @@ class TotalColoringLocalExtensionTests(unittest.TestCase):
         self.assertIn(
             "source_handoff_payload_digests, "
             "source_extension_obligation_payload_digests",
+            skeptic_route.instruction,
+        )
+        self.assertIn(
+            "an array of at most 64 unique strings",
+            skeptic_route.instruction,
+        )
+        self.assertIn("at most 4096 UTF-8 bytes", skeptic_route.instruction)
+        self.assertIn(
+            "may be empty only when it is 'promising'",
             skeptic_route.instruction,
         )
         build_total_coloring_skeptic_action(

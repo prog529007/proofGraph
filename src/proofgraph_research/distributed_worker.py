@@ -58,13 +58,46 @@ _MAX_COORDINATOR_ORIGIN_BYTES = 4096
 _MAX_SQLITE_INTEGER = (1 << 63) - 1
 _MAX_CONTROL_RECONCILIATIONS = 4
 
+# These are protocol/integrity failures surfaced with a 5xx status by the
+# small HTTP client. Retrying them could hide coordinator drift. Other 5xx
+# responses are transport/service ambiguity and are safe to retry: no
+# mathematical authority is granted by a failed request, while completion
+# bytes have already been fsynced before their first submission.
+_FATAL_5XX_REASON_CODES = frozenset(
+    {
+        "activity_receipt_mismatch",
+        "claim_response_profile_mismatch",
+        "completion_receipt_mismatch",
+        "input_digest_mismatch",
+        "invalid_response_cap",
+        "invalid_response_length",
+        "missing_activity_response",
+        "missing_completion_response",
+        "missing_heartbeat_response",
+        "missing_input_response",
+        "no_content_response_body",
+        "object_integrity_failure",
+        "response_length_mismatch",
+        "response_too_large",
+        "unexpected_response_status",
+        "worker_control_receipt_mismatch",
+        "worker_control_response_missing",
+        "worker_control_status_mismatch",
+        "worker_control_status_missing",
+    }
+)
+
 
 class DistributedWorkerError(RuntimeError):
     """A remote worker cannot safely finish its authority-inert attempt."""
 
 
 class DistributedWorkerRetryableError(DistributedWorkerError):
-    """A durable completion is pending after a retryable transport failure."""
+    """An authority-inert worker turn should retry after transport ambiguity."""
+
+
+class _DistributedWorkerLeaseYield(RuntimeError):
+    """The exact lease was definitively stale before execution began."""
 
 
 def _decode_outbox_payload(value: object, *, maximum: int, label: str) -> bytes:
@@ -426,7 +459,12 @@ class DistributedWorkerAgent:
             except DistributedHTTPError as exc:
                 if self._claim_rejected_by_control_transition(exc):
                     return DistributedWorkerRun(status="idle")
+                self._raise_if_retryable_transport(exc, stage="claim")
                 raise
+            except OSError as exc:
+                raise DistributedWorkerRetryableError(
+                    "worker claim is pending after a retryable transport failure"
+                ) from exc
             if grant is not None:
                 selected_route = (worker_identity, checker_identity)
                 break
@@ -448,6 +486,18 @@ class DistributedWorkerAgent:
             while not stop_heartbeat.wait(self.heartbeat_interval_seconds):
                 try:
                     self.client.heartbeat(grant)
+                except DistributedHTTPError as exc:
+                    if self._is_retryable_transport(exc):
+                        # A missing heartbeat response is not proof that the
+                        # renewal failed. Keep renewing until a definitive
+                        # rejection or the exact attempt settles.
+                        continue
+                    heartbeat_errors.append(exc)
+                    stop_heartbeat.set()
+                except OSError:
+                    # An alternate/injected client may expose a socket or read
+                    # failure directly instead of canonicalizing it.
+                    continue
                 except BaseException as exc:
                     heartbeat_errors.append(exc)
                     stop_heartbeat.set()
@@ -492,7 +542,10 @@ class DistributedWorkerAgent:
         if activity_thread is not None:
             activity_thread.start()
         try:
-            inputs = self._resolve_inputs(grant)
+            try:
+                inputs = self._resolve_inputs(grant)
+            except _DistributedWorkerLeaseYield:
+                return DistributedWorkerRun(status="idle")
             attempt = self.attempt_executor.execute(
                 grant.work_bundle.action,
                 inputs,
@@ -506,15 +559,14 @@ class DistributedWorkerAgent:
             )
             outbox_path = self._spool(outbox_record)
             if heartbeat_errors:
+                heartbeat_error = heartbeat_errors[0]
+                if self._is_definitive_lease_loss(heartbeat_error):
+                    self._quarantine_entry(outbox_path, "stale_lease")
+                    return DistributedWorkerRun(status="idle")
                 raise DistributedWorkerError(
                     "worker lost its lease before completion submission"
-                ) from heartbeat_errors[0]
-            submitted = self._submit_outbox(outbox_path, outbox_record)
-            if submitted is None:
-                raise DistributedWorkerError(
-                    "worker completion lease was rejected after execution"
-                )
-            return submitted
+                ) from heartbeat_error
+            return self._submit_outbox(outbox_path, outbox_record)
         finally:
             stop_heartbeat.set()
             stop_activity.set()
@@ -544,10 +596,19 @@ class DistributedWorkerAgent:
         if principal_id is None or enrollment_digest is None:
             return True
         for _attempt in range(_MAX_CONTROL_RECONCILIATIONS):
-            status = self.client.worker_control_status(
-                worker_principal_id=principal_id,
-                enrollment_digest=enrollment_digest,
-            )
+            try:
+                status = self.client.worker_control_status(
+                    worker_principal_id=principal_id,
+                    enrollment_digest=enrollment_digest,
+                )
+            except DistributedHTTPError as exc:
+                self._raise_if_retryable_transport(exc, stage="control status")
+                raise
+            except OSError as exc:
+                raise DistributedWorkerRetryableError(
+                    "worker control status is pending after a retryable "
+                    "transport failure"
+                ) from exc
             worker_state = status.worker.state
             if worker_state == "active":
                 return True
@@ -571,7 +632,16 @@ class DistributedWorkerAgent:
                         "worker_control_conflict",
                     }:
                         continue
+                    self._raise_if_retryable_transport(
+                        exc,
+                        stage="control activation",
+                    )
                     raise
+                except OSError as exc:
+                    raise DistributedWorkerRetryableError(
+                        "worker control activation is pending after a retryable "
+                        "transport failure"
+                    ) from exc
                 return True
             if worker_state == "drain_requested":
                 acknowledgement = DistributedWorkerDrainAcknowledgement.bind(
@@ -597,7 +667,16 @@ class DistributedWorkerAgent:
                         "worker_control_conflict",
                     }:
                         continue
+                    self._raise_if_retryable_transport(
+                        exc,
+                        stage="control drain acknowledgement",
+                    )
                     raise
+                except OSError as exc:
+                    raise DistributedWorkerRetryableError(
+                        "worker drain acknowledgement is pending after a "
+                        "retryable transport failure"
+                    ) from exc
                 return False
             if worker_state == "drained":
                 return False
@@ -617,13 +696,51 @@ class DistributedWorkerAgent:
             return False
         transitioned = (
             error.status == 403 and error.reason_code == "worker_not_active"
-        ) or (
-            error.status == 401 and error.reason_code == "authentication_failed"
         )
         if not transitioned:
             return False
         self._control_may_claim()
         return True
+
+    @staticmethod
+    def _is_retryable_transport(error: DistributedHTTPError) -> bool:
+        """Separate service ambiguity from malformed/fail-closed responses."""
+
+        if not 500 <= error.status <= 599:
+            return False
+        reason = error.reason_code
+        if reason in _FATAL_5XX_REASON_CODES:
+            return False
+        if (
+            reason.startswith("invalid_")
+            or reason.startswith("missing_")
+            or reason.endswith("_missing")
+            or reason.endswith("_mismatch")
+            or reason.endswith("_required")
+            or "integrity" in reason
+            or "too_large" in reason
+        ):
+            return False
+        return True
+
+    @classmethod
+    def _raise_if_retryable_transport(
+        cls,
+        error: DistributedHTTPError,
+        *,
+        stage: str,
+    ) -> None:
+        if cls._is_retryable_transport(error):
+            raise DistributedWorkerRetryableError(
+                f"worker {stage} is pending after a retryable transport failure"
+            ) from error
+
+    @staticmethod
+    def _is_definitive_lease_loss(error: BaseException) -> bool:
+        return (
+            isinstance(error, DistributedHTTPError)
+            and (error.status, error.reason_code) == (409, "lease_lost")
+        )
 
     def _resolve_inputs(self, grant: DistributedLeaseGrant) -> dict[str, bytes]:
         resolved: dict[str, bytes] = {}
@@ -634,7 +751,20 @@ class DistributedWorkerAgent:
                 item.require_payload(candidate)
                 payload = candidate
             except (KeyError, OSError, TypeError, ValueError, DistributedWireError):
-                payload = self.client.input_blob(grant, item.payload_digest)
+                try:
+                    payload = self.client.input_blob(grant, item.payload_digest)
+                except DistributedHTTPError as exc:
+                    if self._is_definitive_lease_loss(exc):
+                        raise _DistributedWorkerLeaseYield(
+                            "worker input lease is stale"
+                        ) from exc
+                    self._raise_if_retryable_transport(exc, stage="input fetch")
+                    raise
+                except OSError as exc:
+                    raise DistributedWorkerRetryableError(
+                        "worker input fetch is pending after a retryable "
+                        "transport failure"
+                    ) from exc
                 item.require_payload(payload)
                 try:
                     stored = self.cache.put(payload, expected_id=item.payload_digest)
@@ -872,43 +1002,69 @@ class DistributedWorkerAgent:
         self,
         path: Path,
         record: _CompletionOutboxRecord,
-    ) -> DistributedWorkerRun | None:
+    ) -> DistributedWorkerRun:
         receipt: str | None = None
-        last_error: DistributedHTTPError | None = None
-        try:
-            for index in range(self.completion_attempts):
-                try:
-                    receipt = self.client.complete(
-                        record.grant,
-                        record.completion_bundle_payload,
-                    )
-                    break
-                except DistributedHTTPError as exc:
-                    last_error = exc
-                    if exc.status < 500 or index + 1 == self.completion_attempts:
-                        break
-                    self._sleep(self.retry_delay_seconds)
-        except Exception as exc:
-            raise DistributedWorkerError(
-                "worker completion replay failed before a durable receipt"
-            ) from exc
-        if receipt is not None:
+        last_error: DistributedHTTPError | OSError | None = None
+        for index in range(self.completion_attempts):
             try:
-                result = self._run_for_receipt(record, receipt)
-            except DistributedWorkerError:
-                self._quarantine_entry(path, "receipt_mismatch")
-                raise
+                receipt = self.client.complete(
+                    record.grant,
+                    record.completion_bundle_payload,
+                )
+                break
+            except DistributedHTTPError as exc:
+                last_error = exc
+                if (
+                    not self._is_retryable_transport(exc)
+                    or index + 1 == self.completion_attempts
+                ):
+                    break
+                self._sleep(self.retry_delay_seconds)
+            except OSError as exc:
+                last_error = exc
+                if index + 1 == self.completion_attempts:
+                    break
+                self._sleep(self.retry_delay_seconds)
+            except Exception as exc:
+                raise DistributedWorkerError(
+                    "worker completion replay failed before a durable receipt"
+                ) from exc
+        if receipt is not None:
+            # A mismatched receipt is fatal protocol drift, not evidence that
+            # this completion may be skipped. Leave the valid exact outbox in
+            # pending so a restart cannot execute the live lease again.
+            result = self._run_for_receipt(record, receipt)
             self._acknowledge_entry(path)
             return result
         if last_error is None:  # pragma: no cover - attempts are validated positive
             raise DistributedWorkerError(
                 "worker completion stopped without a receipt or transport error"
             )
+        if isinstance(last_error, OSError):
+            raise DistributedWorkerRetryableError(
+                "worker completion is durably pending after a retryable "
+                "transport failure"
+            ) from last_error
         rejection = self._definitive_rejection(last_error)
-        if rejection is not None:
+        if rejection == "stale_lease":
+            # The exact attempt remains retained as evidence, but this lease
+            # can no longer accept it. Yield one turn so a later poll can claim
+            # a fresh generation without killing the worker process.
             self._quarantine_entry(path, rejection)
-            return None
-        if last_error.status >= 500:
+            return DistributedWorkerRun(status="idle")
+        if rejection == "completion_conflict":
+            self._quarantine_entry(path, rejection)
+            raise DistributedWorkerError(
+                f"worker completion was definitively rejected: {rejection}"
+            ) from last_error
+        if rejection is not None:
+            # Authentication or request rejection is fatal, but it does not
+            # prove that the exact lease/completion can be discarded. Keep it
+            # pending to fence any restart from re-executing the same lease.
+            raise DistributedWorkerError(
+                f"worker completion was definitively rejected: {rejection}"
+            ) from last_error
+        if self._is_retryable_transport(last_error):
             # The exact completion remains fsynced in the pending outbox.  A
             # persistent worker must survive response loss (including the
             # coordinator's final quiesce race) and replay these same bytes on

@@ -19,8 +19,21 @@ are in the
 
 Every launch uses the pinned four-worker topology with at most four active
 leases. The whole A/B/C campaign permits at most 64 model actions. A model
-action has a 45-minute wall limit and at most 64 tool calls and 64 network
-requests.
+action has a 45-minute wall limit, at most 64 tool calls, and at most 64
+recorded hosted-search events. The `network_requests` counter is the latter
+observable Codex event count; it is not a claim to enumerate arbitrary egress
+from allowed command-line tools. Internet access remains enabled for these
+research routes.
+
+The live Codex boundary retains host-measured wall, tool, and network counters
+even when external-process peak memory is unavailable. Such a record is
+explicitly `partially_measured_external_import`: peak memory remains null, but
+campaign replay charges the measured wall time rather than fabricating a
+45-minute execution. If any known counter exceeds its node budget, the core
+telemetry remains unmeasured and the journal conservatively charges the full
+reservation. This distinction is required for the four-stage Wave B/C chains
+to fit their frozen budgets without pretending that missing memory telemetry
+was measured.
 
 Wave A has four exact typed inputs per obligation: target snapshot, graph,
 partial total coloring, and distinguished configuration. Wave B imports the

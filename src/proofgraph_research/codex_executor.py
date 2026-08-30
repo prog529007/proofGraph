@@ -9,11 +9,10 @@ This module closes that gap without granting the model output any authority:
 * the checker is selected by the immutable identity on the action; and
 * process failures remain ordinary, journalable research attempts.
 
-The observation records the boundary's partial telemetry exactly.  Core
-``ResearchNodeTelemetry`` has an all-or-nothing ``measured`` state, so callers
-may inject a peak-memory measurement for the same run.  Without one, the core
-record correctly remains ``unmeasured_external_import`` while the observation
-still retains the measured wall/tool/network values.
+The observation records the boundary's partial telemetry exactly.  Callers may
+inject a peak-memory measurement for the same run.  Without one, the core
+record remains an honest ``partially_measured_external_import``: measured
+wall/tool/network counters are retained and peak memory remains null.
 """
 
 from __future__ import annotations
@@ -839,12 +838,15 @@ class CodexCliResearchExecutor:
         diagnostic: str,
     ) -> ResearchNodeTelemetry:
         budget = action.envelope.budget
-        measured = (
-            peak_memory is not None
-            and result.telemetry.wall_time_ms <= budget.max_wall_time_ms
-            and peak_memory <= budget.max_peak_memory_bytes
+        bounded_known_counters = (
+            result.telemetry.wall_time_ms <= budget.max_wall_time_ms
             and result.telemetry.tool_calls <= budget.max_tool_calls
             and result.telemetry.network_requests <= budget.max_network_requests
+        )
+        measured = (
+            bounded_known_counters
+            and peak_memory is not None
+            and peak_memory <= budget.max_peak_memory_bytes
         )
         if measured:
             counters: tuple[int | None, int | None, int | None, int | None] = (
@@ -854,6 +856,14 @@ class CodexCliResearchExecutor:
                 result.telemetry.network_requests,
             )
             measurement_state = "measured"
+        elif bounded_known_counters and peak_memory is None:
+            counters = (
+                result.telemetry.wall_time_ms,
+                None,
+                result.telemetry.tool_calls,
+                result.telemetry.network_requests,
+            )
+            measurement_state = "partially_measured_external_import"
         else:
             counters = (None, None, None, None)
             measurement_state = "unmeasured_external_import"

@@ -675,7 +675,11 @@ class ResearchNodeTelemetry:
         if (self.outcome == "submitted") != (self.submission_digest is not None):
             _fail("only submitted telemetry may bind a submission digest")
         _utf8_size(self.diagnostic, "ResearchNodeTelemetry.diagnostic", MAX_DIAGNOSTIC_BYTES)
-        if type(self.measurement_state) is not str or self.measurement_state not in {"measured", "unmeasured_external_import"}:
+        if type(self.measurement_state) is not str or self.measurement_state not in {
+            "measured",
+            "partially_measured_external_import",
+            "unmeasured_external_import",
+        }:
             _fail("ResearchNodeTelemetry.measurement_state is unsupported")
         counters = (
             (self.wall_time_ms, "telemetry.wall_time_ms", MAX_WALL_TIME_MS),
@@ -686,6 +690,17 @@ class ResearchNodeTelemetry:
         if self.measurement_state == "measured":
             for value, label, maximum in counters:
                 _bounded_int(value, label, maximum)
+        elif self.measurement_state == "partially_measured_external_import":
+            present = 0
+            for value, label, maximum in counters:
+                if value is not None:
+                    _bounded_int(value, label, maximum)
+                    present += 1
+            if present == 0 or present == len(counters):
+                _fail(
+                    "partially measured external telemetry must have both "
+                    "measured and unmeasured counters"
+                )
         elif any(value is not None for value, _, _ in counters):
             _fail("unmeasured external telemetry counters must all be null")
         _version(self.schema_version, "ResearchNodeTelemetry.schema_version")
@@ -704,14 +719,25 @@ class ResearchNodeTelemetry:
         self.__post_init__()
         if self.node_envelope_digest != envelope.payload_digest:
             _fail("telemetry is bound to another envelope")
-        if self.measurement_state == "measured":
-            assert self.wall_time_ms is not None
-            assert self.peak_memory_bytes is not None
-            assert self.tool_calls is not None
-            assert self.network_requests is not None
-            if self.wall_time_ms > envelope.budget.max_wall_time_ms or self.peak_memory_bytes > envelope.budget.max_peak_memory_bytes:
+        if self.measurement_state in {
+            "measured",
+            "partially_measured_external_import",
+        }:
+            if (
+                self.wall_time_ms is not None
+                and self.wall_time_ms > envelope.budget.max_wall_time_ms
+            ) or (
+                self.peak_memory_bytes is not None
+                and self.peak_memory_bytes > envelope.budget.max_peak_memory_bytes
+            ):
                 _fail("telemetry exceeds the node compute budget")
-            if self.tool_calls > envelope.budget.max_tool_calls or self.network_requests > envelope.budget.max_network_requests:
+            if (
+                self.tool_calls is not None
+                and self.tool_calls > envelope.budget.max_tool_calls
+            ) or (
+                self.network_requests is not None
+                and self.network_requests > envelope.budget.max_network_requests
+            ):
                 _fail("telemetry exceeds the node tool/network budget")
         expected = None if submission is None else submission.payload_digest
         if self.submission_digest != expected:

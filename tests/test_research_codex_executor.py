@@ -390,6 +390,28 @@ class CodexExecutorTests(unittest.TestCase):
         self.assertIsNone(wall_attempt.telemetry.wall_time_ms)
         self.assertIn("resource-budget:wall_time_ms", wall_attempt.telemetry.diagnostic)
 
+        partial_executor, _partial_checker, _partial_store = self.executor(
+            FakeBoundary(worker_result(wall_time_ms=9)),
+            store=FilesystemContentAddressedStore(self.root / "partial-cas"),
+            peak_memory_resolver=None,
+        )
+        partial_attempt = partial_executor.execute(
+            wall_limited,
+            {wall_limited.envelope.target_digest: b"target"},
+        )
+        self.assertEqual(
+            partial_attempt.telemetry.measurement_state,
+            "partially_measured_external_import",
+        )
+        self.assertEqual(partial_attempt.telemetry.wall_time_ms, 9)
+        self.assertIsNone(partial_attempt.telemetry.peak_memory_bytes)
+        self.assertEqual(partial_attempt.telemetry.tool_calls, 1)
+        self.assertEqual(partial_attempt.telemetry.network_requests, 0)
+        self.assertIn(
+            "partial-telemetry:peak-memory-unmeasured",
+            partial_attempt.telemetry.diagnostic,
+        )
+
     def test_tiny_envelope_and_boundary_or_retention_failure_are_checked_attempts(self) -> None:
         tiny = action(
             max_output_blobs=1,

@@ -122,6 +122,7 @@ class ResearchJournalTests(unittest.TestCase):
         *,
         append_terminal: bool = True,
         legacy_decision: bool = False,
+        partial_telemetry: bool = False,
     ) -> tuple[ResearchStepDecision, ResearchStepTerminal]:
         action = action_for(self.spec.initial_frontier_digest)
         self.journal.persist_proposed_action(action)
@@ -183,9 +184,13 @@ class ResearchJournalTests(unittest.TestCase):
             "submitted",
             submission.payload_digest,
             "",
-            "measured",
+            (
+                "partially_measured_external_import"
+                if partial_telemetry
+                else "measured"
+            ),
             4,
-            4096,
+            None if partial_telemetry else 4096,
             0,
             0,
         )
@@ -260,6 +265,29 @@ class ResearchJournalTests(unittest.TestCase):
         resumed = self.journal.resume(self.spec.campaign_digest)
         self.assertEqual(resumed.decisions, (decision,))
         self.assertEqual(resumed.campaign_terminal, campaign_terminal)
+
+    def test_partial_external_wall_time_is_charged_at_measured_value(self) -> None:
+        _decision, terminal = self.commit_valid_step(partial_telemetry=True)
+
+        self.assertEqual(terminal.charged_wall_time_ms, 4)
+        self.assertNotEqual(
+            terminal.charged_wall_time_ms,
+            action_for(self.spec.initial_frontier_digest).envelope.budget.max_wall_time_ms,
+        )
+        resumed = self.journal.resume(self.spec.campaign_digest)
+        self.assertEqual(resumed.total_wall_time_ms, 4)
+        telemetry = self.journal.load_checked_attempt(
+            action_digest=terminal.action_digest,
+            submission_digest=terminal.submission_digest,
+            telemetry_digest=terminal.telemetry_digest,
+            check_result_digest=terminal.check_result_digest,
+        ).telemetry
+        self.assertEqual(
+            telemetry.measurement_state,
+            "partially_measured_external_import",
+        )
+        self.assertEqual(telemetry.wall_time_ms, 4)
+        self.assertIsNone(telemetry.peak_memory_bytes)
 
     def test_resume_reads_each_blob_namespace_once_per_integrity_pass(self) -> None:
         _, terminal = self.commit_valid_step()

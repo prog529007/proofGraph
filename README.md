@@ -1236,8 +1236,10 @@ static topology, replaceable broker/object-service seams, leaf-pinned mTLS,
 lease-bound worker activity and collaboration UI, fenced dynamic join/drain,
 pause/resume/priority steering, and explicit child-campaign portfolio joins.
 The mathematical journal remains single-writer and none of those operational
-records can close a claim. A physical multi-host canary, concrete shared
-network backends, and durable control recovery remain next; see
+records can close a claim. Durable control state and atomic claim arbitration
+now survive a fenced coordinator restart on the single-VM SQLite boundary. A
+physical multi-host canary, concrete shared network backends, and managed
+elastic enrollment remain next; see
 [`docs/DISTRIBUTED_CONTROL_PLANE.md`](docs/DISTRIBUTED_CONTROL_PLANE.md) and
 [`docs/DISTRIBUTED_READINESS.md`](docs/DISTRIBUTED_READINESS.md).
 

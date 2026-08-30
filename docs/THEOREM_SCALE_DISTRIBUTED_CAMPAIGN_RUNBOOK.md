@@ -48,7 +48,7 @@ exists” is not a pass; it must pass on the launch commit.
 | Durable restart/fault gate | Broker/control integrity succeeds on reopen under the next fence epoch; completed outbox bytes are not recomputed; stale lease/generation is rejected; worker and coordinator process interruptions leave no duplicate journal terminal | State is refrozen silently, work is rerun after a durable completion, stale mutation succeeds, or a child process survives teardown |
 | Live model/auth/network gate | Two real Codex actions overlap and complete; the source action records a hosted-search event and public HTTPS source; canonical secret-free report retained | Initialization-only success, expired auth, provider/network failure, no measurable overlap, no source retrieval, or report overwrite |
 | Portfolio and UI gate | At least two child campaigns hold overlapping leases; all child completions import; exact coverage and dossiers feed one checked parent join; receipt replays; UI switches among all campaigns and shows fleet/activity without mutation | Workers merely compete for one order; coverage/dossier substitution passes; join receipt is treated as theorem closure; selector omits a campaign |
-| Capacity gate | At least three campaign orders, four spawned workers, at least two simultaneous leases from distinct campaigns, and a bounded target rehearsal at the intended concurrency without SQLite errors, runaway swapping, or unbounded output | Single-campaign “parallelism”, persistent memory pressure, database lock failures, or missing resource telemetry |
+| Capacity gate | At least three campaign orders, four spawned workers, at least two simultaneous leases from distinct campaigns, and a bounded target rehearsal at the intended concurrency without SQLite errors, runaway swapping, or unbounded output; retain host memory/swap observations and at least partial wall/tool/search telemetry for every live model attempt | Single-campaign “parallelism”, persistent memory pressure, database lock failures, or an unexplained all-null resource record |
 | Archive/reopen gate | New secret-free archive made while mutations are paused; SQLite online backups pass integrity/foreign-key checks; exact CAS inventory verifies; independent restore/reopen succeeds; commit/tree and manifest digest retained | Live secrets enter archive, source tree is dirty, stores mutate during inventory, any database/CAS byte fails reopen, or restore is not exercised |
 
 ## Current readiness evidence
@@ -236,7 +236,12 @@ human-readable campaign IDs rather than raw digests: the 12 exact obligation
 IDs in Wave A, the three grouped-synthesis IDs in Wave B, and
 `c-global-reduction-architecture` in Wave C. Confirm that the displayed count
 matches the frozen wave and that distinct campaigns hold overlapping leases.
-Pause/resume/priority/drain affect claim admission only; they do not rewrite a
+The pinned theorem-scale UI process is currently a read-only visualization
+surface. The durable pause/resume/priority/drain protocol and authenticated UI
+widgets are implemented and tested, but the separately supervised UI is not
+attached to the coordinator-owned fenced control object. Disabled controls
+must not be treated as a launch failure. If that attachment is added later,
+those commands may affect claim admission only; they must never rewrite a
 prompt, dependency, artifact, or authority record.
 
 The frozen limits apply even though the outer supervisor timeout is a separate
@@ -246,7 +251,29 @@ failure bound:
 - Wave B: three campaigns, at most 12 model actions, three hours;
 - Wave C: one campaign, at most four model actions, two hours; and
 - all waves together: at most 64 model actions, with 45 minutes, 64 tool calls,
-  64 network requests, and 64 MiB of output per attempt.
+  64 recorded hosted-search events, and 64 MiB of output per attempt. The
+  `network_requests` field counts those observable Codex search events, not
+  arbitrary egress by an allowed command-line tool; research-route internet
+  access remains enabled.
+
+For a live Codex attempt whose peak memory cannot be sampled, verify that the
+terminal telemetry is `partially_measured_external_import`, retains the
+host-measured wall/tool/network counters, leaves peak memory null, and charges
+that measured wall time. An `unmeasured_external_import` terminal still charges
+the complete 45-minute reservation. Seeing four full-reservation charges for
+otherwise successful Wave B/C actions is a NO-GO accounting regression because
+it prevents the frozen chain from reaching `NO_ACTIONS`.
+
+The current POC does not claim an exact aggregate peak for the whole Codex
+subprocess tree and does not hard-cap it with a delegated cgroup. A `wait4`
+high-water mark would undercount overlapping descendants, so it must not be
+relabeled as that peak. For this single managed VM milestone, the accepted
+boundary is honest partial telemetry plus the 16 GiB `MemAvailable` preflight,
+four-worker concurrency rehearsal, and retained host memory/swap observations
+during the bounded promotion. Persistent pressure or swapping is a NO-GO. A
+fresh cgroup-v2 scope per live attempt, with aggregate `memory.peak`,
+`memory.max`, and swap disabled, is the direct later hardening path before
+unattended multi-host operation.
 
 Budget exhaustion, the outer supervisor timeout, or an operator `SIGINT`/`SIGTERM`
 sent to the foreground `run` command writes a partial authority-inert report
@@ -387,8 +414,9 @@ Implemented or in the launch integration path:
 - a pinned four-worker single-VM supervisor and immutable public topology;
 - fair multi-campaign scheduling and explicit child-dossier/coverage/parent
   joins;
-- a portfolio selector, collaboration graph, activity projection, and typed
-  fleet steering; and
+- a portfolio selector, collaboration graph, and activity projection, plus a
+  tested typed fleet-control protocol that is not yet attached to the separate
+  pinned read-only UI process; and
 - an operator-invoked live auth/network/concurrency canary.
 
 Later, evidence-driven work:
