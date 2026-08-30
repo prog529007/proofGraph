@@ -334,7 +334,7 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"dataset.selected",
             b'addEventListener("visibilitychange"',
             b"document.hidden",
-            b'requestJson("/api/v1/live-view")',
+            b'requestJson("/api/v1/live-view", requestedCampaign)',
             b'fleet.polling_complete === true',
             b'"Completion is durable and awaiting coordinator import"',
             b'"No mathematical conclusion is implied"',

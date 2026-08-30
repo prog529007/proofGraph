@@ -18,7 +18,7 @@
 
   const dom = Object.fromEntries([
     "active-node", "artifact-preview", "blocker-count", "blocker-list",
-    "campaign-digest", "checker-summary", "clear-filters", "close-inspector",
+    "campaign-digest", "campaign-select", "checker-summary", "clear-filters", "close-inspector",
     "connection-status", "copy-preview", "cursor-value", "dossier-content",
     "control-audits", "control-feedback", "control-operator", "control-pause-resume",
     "control-priority", "control-set-priority", "control-state", "control-token",
@@ -38,6 +38,8 @@
 
   const state = {
     snapshot: null,
+    portfolio: null,
+    selectedCampaign: null,
     activity: null,
     control: null,
     controlBusy: false,
@@ -50,6 +52,8 @@
     graphById: new Map(),
     previewText: "",
     polling: false,
+    refreshGeneration: 0,
+    refreshQueued: false,
     stopped: false,
     hashApplied: false,
     camera: { scale: 1, x: 0, y: 0, userAdjusted: false },
@@ -57,6 +61,13 @@
     graphExtent: "",
     suppressGraphClickUntil: 0
   };
+
+  function apiPath(path, campaign = state.selectedCampaign) {
+    if (!campaign) return path;
+    const target = new URL(path, location.origin);
+    target.searchParams.set("campaign", campaign);
+    return `${target.pathname}${target.search}`;
+  }
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -269,8 +280,8 @@
     if (target) target.textContent = label;
   }
 
-  async function requestJson(path) {
-    const response = await fetch(path, {
+  async function requestJson(path, campaign = state.selectedCampaign) {
+    const response = await fetch(apiPath(path, campaign), {
       method: "GET",
       cache: "no-store",
       headers: { Accept: "application/json" }
@@ -288,11 +299,14 @@
     return value;
   }
 
-  async function fetchEventPages(after) {
+  async function fetchEventPages(after, campaign = state.selectedCampaign) {
     const collected = [];
     let cursor = after;
     for (let pageNumber = 0; pageNumber < 64; pageNumber += 1) {
-      const page = await requestJson(`/api/v1/events?after=${cursor}&limit=500`);
+      const page = await requestJson(
+        `/api/v1/events?after=${cursor}&limit=500`,
+        campaign,
+      );
       if (!Array.isArray(page.events)) throw new Error("event page is malformed");
       collected.push(...page.events);
       cursor = Number(page.next_cursor);
@@ -302,22 +316,38 @@
   }
 
   async function refresh({ initial = false, force = false } = {}) {
-    if (state.polling || state.stopped || (document.hidden && !force)) return;
+    if (state.stopped || (document.hidden && !force)) return;
+    if (state.polling) {
+      if (force) state.refreshQueued = true;
+      return;
+    }
     state.polling = true;
+    const generation = state.refreshGeneration;
+    const requestedCampaign = state.selectedCampaign;
     if (initial) setConnection("connecting", "Connecting");
     try {
       const [liveView, eventResult] = await Promise.all([
-        requestJson("/api/v1/live-view"),
-        fetchEventPages(state.eventCursor)
+        requestJson("/api/v1/live-view", requestedCampaign),
+        fetchEventPages(state.eventCursor, requestedCampaign)
       ]);
+      if (
+        generation !== state.refreshGeneration
+        || requestedCampaign !== state.selectedCampaign
+      ) {
+        state.refreshQueued = true;
+        return;
+      }
       const snapshot = liveView.snapshot;
       const activity = liveView.activity;
       const fleet = liveView.fleet;
       const control = liveView.control;
-      if (!snapshot || !activity || !fleet || !control || liveView.campaign_digest !== snapshot.campaign_digest) {
+      const portfolio = liveView.portfolio;
+      if (!snapshot || !activity || !fleet || !control || !portfolio || liveView.campaign_digest !== snapshot.campaign_digest) {
         throw new Error("live campaign view is malformed");
       }
       state.snapshot = snapshot;
+      state.portfolio = portfolio;
+      state.selectedCampaign = snapshot.campaign_digest;
       state.activity = activity;
       state.fleet = fleet;
       state.control = control;
@@ -334,6 +364,10 @@
       setConnection("error", "Read failed");
     } finally {
       state.polling = false;
+      if (state.refreshQueued && !state.stopped) {
+        state.refreshQueued = false;
+        window.queueMicrotask(() => refresh({ initial: true, force: true }));
+      }
     }
   }
 
@@ -387,6 +421,7 @@
 
   function renderHeader() {
     const snapshot = state.snapshot;
+    renderCampaignSelector();
     dom["campaign-digest"].textContent = shortDigest(snapshot.campaign_digest, 18);
     dom["campaign-digest"].dataset.fullDigest = snapshot.campaign_digest;
     dom["lifecycle-badge"].textContent = titleCase(snapshot.lifecycle_status);
@@ -421,6 +456,36 @@
         Object.entries(activity).map(([key, value]) => [`runtime_${key}`, value])
       ) } : active
     });
+  }
+
+  function renderCampaignSelector() {
+    const portfolio = state.portfolio;
+    const select = dom["campaign-select"];
+    const campaigns = portfolio && Array.isArray(portfolio.campaigns)
+      ? portfolio.campaigns
+      : [];
+    select.hidden = campaigns.length <= 1;
+    if (campaigns.length <= 1) {
+      replace(select);
+      return;
+    }
+    const options = campaigns.map((campaign, index) => {
+      const status = campaign.lifecycle_status === "terminal"
+        ? campaign.stop_reason || "terminal"
+        : campaign.open_decision ? "working" : "queued";
+      const campaignLabel = typeof campaign.campaign_label === "string" && campaign.campaign_label
+        ? campaign.campaign_label
+        : titleCase(campaign.adapter_id);
+      const option = element(
+        "option",
+        "",
+        `${index + 1}. ${campaignLabel} · ${status} · ${shortDigest(campaign.campaign_digest, 10)}`,
+      );
+      option.value = campaign.campaign_digest;
+      option.selected = campaign.campaign_digest === state.selectedCampaign;
+      return option;
+    });
+    replace(select, ...options);
   }
 
   function renderChecks() {
@@ -1536,6 +1601,26 @@
         showToast("Campaign digest copied");
       }
     });
+    dom["campaign-select"].addEventListener("change", () => {
+      const selected = dom["campaign-select"].value;
+      if (!digestPattern.test(selected) || selected === state.selectedCampaign) return;
+      state.refreshGeneration += 1;
+      state.selectedCampaign = selected;
+      state.snapshot = null;
+      state.activity = null;
+      state.control = null;
+      state.fleet = null;
+      state.events = [];
+      state.eventCursor = 0;
+      state.selected = null;
+      state.hashApplied = false;
+      state.camera = { scale: 1, x: 0, y: 0, userAdjusted: false };
+      const locationUrl = new URL(location.href);
+      locationUrl.searchParams.set("campaign", selected);
+      locationUrl.hash = "";
+      history.replaceState(null, "", locationUrl);
+      refresh({ initial: true, force: true });
+    });
     dom["copy-preview"].addEventListener("click", async () => {
       if (state.previewText) {
         await navigator.clipboard.writeText(state.previewText);
@@ -1629,7 +1714,10 @@
     dom["graph-viewport"].addEventListener("pointercancel", (event) => stopDrag(event));
     dom["graph-viewport"].addEventListener("lostpointercapture", (event) => stopDrag(event));
     dom["graph-viewport"].addEventListener("click", (event) => {
-      if (performance.now() < state.suppressGraphClickUntil) {
+      // Suppress only the compatibility click emitted after a pointer drag.
+      // Keyboard activation has detail=0 and must remain available even when
+      // it immediately follows a pan gesture.
+      if (event.detail > 0 && performance.now() < state.suppressGraphClickUntil) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -1658,6 +1746,10 @@
   }
 
   async function start() {
+    const requestedCampaign = new URL(location.href).searchParams.get("campaign");
+    if (requestedCampaign && digestPattern.test(requestedCampaign)) {
+      state.selectedCampaign = requestedCampaign;
+    }
     bindInteractions();
     await refresh({ initial: true, force: true });
     window.setInterval(() => {

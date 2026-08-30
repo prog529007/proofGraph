@@ -11,6 +11,15 @@ child-campaign portfolio joins. See
 surface and its exact nonclaims. The earlier launcher has been exercised by two
 retained live model-backed Exact-Spider runs; their results are in
 [`SPIDER_EXACT41_DISTRIBUTED_POC.md`](SPIDER_EXACT41_DISTRIBUTED_POC.md).
+The 2026-08-30 theorem-launch integration adds durable SQLite control,
+multi-campaign scheduling, portfolio selection, a pinned eight-vCPU process
+foundation, a live model/auth/network gate, target onboarding, and a bounded
+archive/reopen surface. These are implementation surfaces, not new run
+authority. A focused working-tree checkpoint has exercised durable recovery,
+launcher restart, process portfolio, browser, live model/source, and archive
+regression paths, but no theorem-scale target campaign is claimed. Their
+go/no-go checklist is
+[`THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md`](THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md).
 This remains a locally integration-tested POC, not a physical multi-host or
 production-readiness claim.
 
@@ -70,6 +79,18 @@ components. Acknowledgement retains that material rather than deleting it.
 Acknowledgement is transport bookkeeping reported by the coordinator; the
 broker cannot independently prove that a journal terminal was appended, and
 the acknowledgement itself carries no mathematical authority.
+
+For a long-running single-VM composition,
+`ExperimentalDistributedControlPlane` persists membership, worker credential
+digests, campaign policy, accepted audits, idempotency receipts, and its global
+revision in the exact same SQLite database. `FencedBrokerService` rejects a
+durable control plane wired to another path. Controlled claim admission reads
+the lifecycle and priority rows and mutates the broker lease under one
+transaction, so a committed pause/drain wins over a later claim while an
+already committed lease may finish. Reopen requires the exact frozen operator,
+static-worker, coordinator, and campaign configuration plus independent broker
+and control integrity checks. The state remains operational and
+authority-inert.
 
 The private `ExperimentalDistributedResearchCoordinator` composes publication
 and import. `FencedDistributedResearchCoordinator` wraps both operations in a
@@ -146,6 +167,37 @@ The launcher reconciles an already-open decision and any completed broker
 result before advancing, so a new invocation can resume coordinator-side
 durable state without rewriting journal history.
 
+The theorem-run foundation generalizes the operator-owned machine composition
+without becoming a deployment platform. `PinnedSingleVMLaunchRequest` and
+`provision_pinned_single_vm_launch` freeze a secret-free topology/manifest,
+owner-only generated mTLS and bearer material, all routes and campaigns, fixed
+ports 8443/8787, paths below `/root/proofgraph-runs`, internet-enabled model
+policy, and an exact eight-CPU role plan: four one-CPU workers, two coordinator
+CPUs, one UI CPU, and one host reserve. Preflight rejects another visible CPU
+set, less than 16 GiB available memory, less than 40 GiB free run storage,
+missing binaries/auth, occupied ports, path overlap, route gaps, or a reused run
+root.
+
+`PinnedSingleVMProcessSupervisor` accepts only six exact secret-free argv
+vectors supplied by the target package. It starts the coordinator before four
+workers and the portfolio UI, applies CPU affinity before `exec`, requires both
+listeners, records owner-only per-generation command/lifecycle/log evidence,
+and stops whole process groups in a fixed order with bounded terminate/kill
+fallback. It supplies no target adapter, secret injection, daemonization, or
+automatic restart policy; those boundaries keep the launcher direct and
+auditable enough for this POC.
+
+Immediately before worker admission, the operator-invoked live readiness
+canary spends two concurrent Codex turns using the internet-enabled production
+boundary. Both must complete with measurable overlap, and one must record a
+hosted web-search event plus a public HTTPS source. Its create-once canonical
+report is authority-inert launch evidence, not a mathematical node. The Total
+Coloring onboarding lane similarly supplies exact target certificates, two
+independent semantic replayers, deterministic SAT proposals, and a downstream
+digest-consuming handoff. Its candidate/check/handoff domain adapter is
+present, but the target remains a pilot until its full distributed driver and
+formal checker-soundness gates are complete.
+
 Real experiment configuration must choose and retain a fixed nonzero loopback
 port before the topology is prepared. Port `0` is reserved for collision-free
 tests, where the operating system chooses an ephemeral endpoint. An ephemeral
@@ -168,12 +220,14 @@ The read-only fleet projection and web UI expose exact campaign-filtered counts,
 bounded deterministic delivery rows, observed consumer labels, retries,
 expired-but-not-yet-transitioned leases, and dead letters. An independent
 activity observer adds authenticated worker phase/tool/network progress and a
-collaboration map. The observers open their SQLite sources in `mode=ro`, never
-perform lifecycle changes, and omit credentials, hashes, payloads, paths, and
+collaboration map. A bounded campaign selector and `/api/v1/portfolio` summary
+let one UI follow independently journaled child, lemma, control, and parent
+campaigns. The observers open their SQLite sources in `mode=ro`, never perform
+lifecycle changes, and omit credentials, hashes, payloads, paths, and
 diagnostics. An explicitly co-located control plane adds scoped pause/resume,
 priority, and drain commands plus membership/audit state; the standalone UI CLI
-remains read-only. Journal, broker, activity, and control views are explicitly
-non-atomic and authority-inert.
+remains read-only. Journal, broker, activity, portfolio, and control views are
+explicitly non-atomic and authority-inert.
 
 SQLite transactions arbitrate broker state across threads and processes; the
 coordinator filesystem CAS supplies digest-verified ordinary and quarantine
@@ -193,19 +247,20 @@ current distributed runtime itself is intentionally Linux/POSIX scoped.
 | Concern | Implemented single-host POC | Later multi-host mapping |
 | --- | --- | --- |
 | campaign authority | one POSIX-locked coordinator with durable epoch | one operator-selected, fenced coordinator deployment |
-| broker/control state | SQLite lease broker; process-local experimental control registry | shared transactional broker/control store, likely PostgreSQL |
+| broker/control state | one SQLite lease/control database with restart-durable membership, policy, audits, receipts, and atomic controlled claims | shared transactional broker/control store, likely PostgreSQL |
 | ordinary and quarantine bytes | coordinator filesystem CAS; per-worker filesystem cache/spool | S3 or MinIO, with distinct ordinary and quarantine access paths |
 | worker transport | pinned loopback path plus canonical static HTTPS/mTLS worker-pull composition | deploy the same private API across physical hosts |
 | service identity | CA-verified and leaf-pinned mTLS, unique bearer, enrollment/bootstrap, and route authorization | managed issuance, rotation, revocation, and remote attestation if required |
-| concurrency | fixed spawn-based fleet; concurrent fixture campaigns, but failover/claim competition for the one open order in the Exact-Spider launcher | horizontally scaled pull workers across campaigns or a separately versioned action-wave protocol |
-| operations view | fleet and activity projections plus optional authenticated fenced control panel | durable authenticated metrics/event/control projection |
+| concurrency | pinned four-worker spawn fleet; fair advancement across independently journaled campaigns; failover/claim competition within one campaign | horizontally scaled pull workers across campaigns or a separately versioned action-wave protocol |
+| operations view | portfolio selector plus fleet/activity projections and optional authenticated fenced control panel | durable authenticated metrics/event/control projection across hosts |
 
-SQLite is the single-host control database, not a proposed shared multi-host
-database. The filesystem CAS is coordinator-local; workers obtain inputs over
-the service and do not share its path. A later multi-host control plane will
-need a network-transactional broker and shared object service. Large inputs and
-outputs should then travel through digest-addressed object storage while broker
-rows and HTTPS messages retain bounded canonical records and references.
+SQLite is the single-host broker/control arbitration database, not a proposed
+shared multi-host database. The filesystem CAS is coordinator-local; workers
+obtain inputs over the service and do not share its path. A later multi-host
+control plane will need a network-transactional broker and shared object
+service. Large inputs and outputs should then travel through digest-addressed
+object storage while broker rows and HTTPS messages retain bounded canonical
+records and references.
 
 Workers already pull work. This avoids inbound worker endpoints, lets workers
 advertise a supported identity pair, and makes an empty queue explicit. The POC
@@ -282,6 +337,14 @@ the coordinator selected; they do not execute several nodes or future actions
 from that campaign concurrently. Increasing `worker_count` therefore adds
 redundancy and route/dispatch competition under the present journal semantics,
 not within-campaign speedup.
+
+`ExperimentalDistributedCampaignFleet` is the bounded multi-campaign
+coordinator loop used for useful concurrency. One tick first imports all
+retained completions and then advances every campaign exactly once, publishing
+at most one order per campaign. A slow child therefore cannot serialize an
+unrelated campaign, while the single-writer and causal-frontier invariants stay
+unchanged. The child-portfolio process canary requires two overlapping leases
+before exact dossiers and coverage feed a checked parent join.
 
 Within-campaign action waves would change the identity model: each current
 action binds the mutable frontier established by its predecessor. Adding waves
@@ -361,23 +424,28 @@ checker output trusted.
    topology, backend/object protocols, leaf-pinned mTLS, distributed activity,
    dynamic join/drain, controlled claims, typed UI steering, and explicit
    child-campaign joins are implemented and tested over real loopback TLS.
-7. **Physical multi-host canary -- next.** Implement concrete shared broker and
-   object-service adapters plus a small operator launcher, then run no-model and
-   bounded model-backed disposable campaigns across a real host boundary.
-8. **Separate protocol work -- later.** Persist control state, and design
-   automatic coordinator failover, multi-writer semantics (if ever needed),
-   and within-campaign action waves as versioned successors rather than flags
-   on this prototype.
+7. **Theorem-scale single-VM integration -- current gate.** Durable control,
+   the fair campaign fleet, portfolio UI, pinned four-worker supervisor, live
+   readiness canary, target onboarding, and archive/reopen surfaces are
+   implemented or being integrated. Focused durable-control,
+   launcher-lifecycle/restart, process-portfolio, real-browser, live
+   model/source, and archive regressions are green. Target, capacity, and
+   actual-run restore gates must still pass on one retained launch commit.
+8. **Physical multi-host and later protocols -- later.** Implement a network
+   transactional broker/object service and credential lifecycle for another
+   host. Design automatic coordinator failover, multi-writer semantics (if ever
+   needed), and within-campaign action waves only as versioned successors.
 
 Each phase must preserve exact local-versus-transported terminal/frontier
 parity for deterministic fixtures. Passing a later phase does not broaden the
 mathematical authority of workers or transport components.
 
-The protocol order has now been exercised locally: static authority and mTLS
+The protocol order has been exercised locally: static authority and mTLS
 identity precede typed join/drain, and UI steering delegates to canonical
-coordinator-owned commands rather than writing broker rows. The next evidence
-gap is deployment across a real network and concrete shared services, not
-another control-protocol sketch.
+coordinator-owned commands rather than writing broker rows. The immediate
+evidence gap is a complete pinned target rehearsal and theorem-scale launch on
+this VM. A real network and concrete shared services are the following
+multi-host milestone, not a reason to delay this campaign.
 
 ## Local verification and UI attachment
 
@@ -399,6 +467,7 @@ PYTHONPATH=src python3 -m proofgraph_research.web_ui \
   --ledger CAMPAIGN_LEDGER.sqlite3 \
   --store CAMPAIGN_STORE \
   --campaign "$PROOFGRAPH_CAMPAIGN_DIGEST" \
+  --portfolio-campaign "$PROOFGRAPH_CHILD_CAMPAIGN_DIGEST" \
   --distributed-state BROKER.sqlite3 \
   --distributed-activity ACTIVITY.sqlite3
 ```
@@ -406,12 +475,14 @@ PYTHONPATH=src python3 -m proofgraph_research.web_ui \
 The UI opens broker/activity SQLite in `mode=ro`; attaching them cannot claim,
 expire, retry, import, or acknowledge work. The default CLI has no control
 plane. A live coordinator may instead construct the UI through the library API
-with its process-local control plane to expose authenticated pause/resume,
-priority, and drain commands. The runnable campaign surface is the pinned
-`prepare_exact_spider_distributed_launch` /
-`run_exact_spider_distributed_launch` library API, not a general-purpose
-service/worker CLI or deployment manifest. Real-run code must supply a fixed
-nonzero port; launcher tests alone use port `0`.
+with its durable control-plane object to expose authenticated pause/resume,
+priority, and drain commands. The historical runnable campaign surface is the
+pinned `prepare_exact_spider_distributed_launch` /
+`run_exact_spider_distributed_launch` library API. The theorem-run foundation
+is `PinnedSingleVMLaunchRequest`, `provision_pinned_single_vm_launch`, and
+`PinnedSingleVMProcessSupervisor`; a target-specific command driver must still
+supply the exact campaign adapters and process argv. Real-run code uses fixed
+ports 8443 and 8787; test-only launchers may use port `0`.
 
 An attached distributed activity store now aggregates bounded lease-bound
 worker sidecars into active/finishing/stale UI summaries. This is disposable
@@ -444,13 +515,34 @@ reaping. Action-level timeouts remain necessary. This limitation is not
 evidence of a leak in a completed fixture run, and the current tests do not
 claim to prove descendant cleanup under `SIGKILL`.
 
-The pinned Exact-Spider launcher still freezes membership and credentials when
-its invocation starts and does not attach the newer control plane. The general
-POC separately supports certificate-and-bearer-bound dynamic join/activation,
-lease-safe drain, pause/resume, priority, aggregated activity, and a
-collaboration/control view. That registry and its audits are process-local and
-restart-unsafe; there is no credential issuance/rotation/revocation,
+The historical pinned Exact-Spider launcher still freezes membership and
+credentials when its invocation starts and does not attach the newer control
+plane. The theorem-run foundation can attach the durable broker/control
+composition and separately supports certificate-and-bearer-bound dynamic
+join/activation, lease-safe drain, pause/resume, priority, aggregated activity,
+and a collaboration/control view. Its pinned supervisor still starts four
+pre-enrolled workers; elastic certificate issuance and secret delivery are not
+part of that launcher. There is no credential rotation/revocation,
 cancel/preemption, browser join form, or arbitrary per-node research steering.
+
+## Archive and reopen boundary
+
+`proofgraph_research.distributed_archive` defines a bounded secret-free archive
+for one pinned run. It captures the exact clean Git commit/tree, public launch
+manifest/topology, online SQLite backups, and a digest/path-checked ordinary
+and quarantine CAS inventory. It excludes secrets and worker scratch/outboxes,
+rejects symlinks and unmanifested paths, reopens every database read-only with
+SQLite integrity and foreign-key checks, and exercises the public restore path
+before atomically publishing the archive.
+
+The focused archive creation/verification/restore regressions are green. A
+retained operator drill over the actual provisioned run remains a launch gate;
+the module and synthetic fixture are not that evidence. Each SQLite backup is
+transactionally consistent, but there is no atomic snapshot spanning several
+database files. Pause campaign mutations before archiving. The surface does
+not provide retention, encryption, off-host upload, process resurrection, or
+disaster recovery automation. See
+[`DISTRIBUTED_CAMPAIGN_ARCHIVE.md`](DISTRIBUTED_CAMPAIGN_ARCHIVE.md).
 
 ## Crash and fault matrix
 
@@ -522,10 +614,11 @@ This experiment does not claim:
   toolchain-bound component identity;
 - a universal or root-conjunction proof merely because V2 completed its
   reachable model-backed workflow;
-- restart-durable membership/control/audit state, automated credential
-  lifecycle, cancellation/preemption, or a production operator service;
-- automatic child-campaign scheduling or authoritative closure from a
-  portfolio join receipt; or
+- automated credential lifecycle, cancellation/preemption, a network-durable
+  multi-host control registry, or a production operator service (single-VM
+  membership/control/audit recovery is durable);
+- automatic lemma decomposition or authoritative closure from a portfolio join
+  receipt (frozen child campaigns can be scheduled fairly); or
 - arbitrary per-node research steering or within-campaign action waves.
 
 The milestone is narrower: lock down a recoverable transport control plane

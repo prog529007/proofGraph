@@ -16,6 +16,14 @@ worker, three-worker-process smoke, and fleet UI seams are now present in that
 worktree. The follow-up pinned Exact-Spider same-host launcher,
 credential-bound restart outbox, and focused injected-restart fault matrix are
 also implemented, fixture-tested, and live-exercised.
+The 2026-08-30 theorem-launch working tree adds the missing single-VM
+composition pieces: restart-durable control state on the broker SQLite
+transaction boundary, a fair multi-campaign coordinator loop, a portfolio UI
+selector, a pinned eight-vCPU launch and process supervisor, a two-action live
+model/auth/network canary, Total Coloring target onboarding, and a
+secret-free archive/reopen surface. Those additions are not declared ready by
+their presence; the final launch commit must satisfy the gates in
+[`THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md`](THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md).
 Focused native-solver and remote source-handoff repairs prompted by the live
 evidence and pre-transport review passed the required post-change repository
 gate at `c4c94b6`: 1,776 tests in 4,394.719 seconds, `OK`, with two deliberate
@@ -227,25 +235,30 @@ only the just-finished fleet, not a durable registry. Journal, broker, topology,
 CAS, outbox, and retained delivery attribution are the durable evidence.
 
 The web UI can attach the broker database with `--distributed-state` and the
-new disposable activity database with `--distributed-activity`. Both observers
+disposable activity database with `--distributed-activity`. Both observers
 open SQLite in `mode=ro`, filter to the viewed campaign, and display lifecycle
 rows plus coordinator-time active/finishing/stale worker summaries and a
-collaboration map. They cannot expire leases or expose credentials, and the
-journal, broker, and activity views are explicitly non-atomic and
-authority-inert. A live coordinator may additionally inject its fenced control
+collaboration map. Repeated `--portfolio-campaign` arguments expose a bounded
+campaign selector and authority-inert aggregate without pretending the
+cross-store view is atomic. Observers cannot expire leases or expose
+credentials. A live coordinator may additionally inject its fenced control
 plane through the library API: the UI then displays membership and accepted
 audits and offers authenticated pause/resume, priority, and drain commands.
-The normal CLI and pinned Exact-Spider launcher remain read-only/fixed-fleet.
+The standalone CLI remains read-only.
 
 The control protocol itself supports typed dynamic join, certificate-and-bearer
 activation, active-to-draining transition, and lease-free drain
-acknowledgement. The worker agent follows that lifecycle. Control state and its
-audit/idempotency registry are currently process-local and restart-unsafe;
-there is no credential issuance/rotation/revocation, cancellation/preemption,
-browser join form, or arbitrary per-node research steering. The fleet
-projection still interprets lease timestamps together with lifecycle state: a
-past deadline on an `acknowledged` row is historical attribution, not an
-operationally expired order.
+acknowledgement. The worker agent follows that lifecycle. For long-run wiring,
+membership, campaign policy, audits, idempotency receipts, and worker
+credential digests persist in the broker's exact SQLite database; controlled
+claim admission reads that state under the same transaction boundary.
+Configuration drift and broker/control path mismatch fail closed on reopen.
+There is still no credential issuance/rotation/revocation,
+cancellation/preemption, browser join form, or arbitrary per-node research
+steering. The fleet projection interprets lease timestamps together with
+lifecycle state: a past deadline on an `acknowledged` row is historical
+attribution, not an operationally expired order. See
+[`DURABLE_DISTRIBUTED_CONTROL.md`](DURABLE_DISTRIBUTED_CONTROL.md).
 
 A physical multi-host mapping may use PostgreSQL for broker/control state and
 S3/MinIO for digest-addressed ordinary and quarantine bytes. Structural broker
@@ -448,9 +461,12 @@ no automatic failover, and no transport-created lemma authority. Within that
 scope, the fence, durable SQLite lifecycle, decision-first idempotent
 publication/import order, canonical work/completion bundles, separately
 rehashed inputs, pinned worker loop, three-worker-process no-model smoke,
-private mTLS composition, control protocol, activity/collaboration UI, and
-portfolio joins are implemented. The remote-capable path has real loopback TLS
-coverage but has not run between physical hosts.
+private mTLS composition, restart-durable control protocol,
+activity/collaboration UI, fair multi-campaign loop, and portfolio joins are
+implemented. The pinned four-worker launch/supervisor, live readiness canary,
+target onboarding, and archive/reopen surface are now integration candidates;
+their launch evidence is gated separately. The remote-capable path has real
+loopback TLS coverage but has not run between physical hosts.
 
 The static topology and runtime now require CA-verified mTLS, exact coordinator
 and worker leaf-certificate pins, a unique bearer, bootstrap identity, and exact
@@ -514,35 +530,50 @@ decisions within one campaign is a later explicit journal-semantics change,
 not something the queue may infer. See
 [`DISTRIBUTED_PORTFOLIO.md`](DISTRIBUTED_PORTFOLIO.md).
 
+`ExperimentalDistributedCampaignFleet` turns that portfolio design into one
+fair coordinator loop: it imports every retained completion first, then
+advances each independently journaled campaign once and publishes at most one
+order per campaign per tick. Four workers can therefore hold child, lemma, or
+control-campaign leases concurrently without adding a journal writer or
+speculating beyond any campaign's causal frontier. The UI's campaign selector
+exposes those journals through one explicitly non-atomic operational view.
+
 The Cubic adapter's current declared coordinator digest does not enumerate an
 imported semantic source closure as completely as the exact-spider adapter's
 inventory. The first model-backed transport experiments were therefore
 correctly scoped to Exact-Spider. Strengthen Cubic's declared closure before
 advertising Cubic work as distributed-capable.
 
-The seven pre-canary implementation steps are complete at the local POC
-boundary. The direct next steps are now integration evidence:
+The seven protocol steps are complete at the local POC boundary. Before a
+theorem-scale single-VM campaign, finish and retain this integration evidence:
 
-1. Implement one concrete shared transactional broker and one shared
-   digest-addressed object-service adapter behind the existing protocols.
-2. Add a small operator-owned coordinator/worker launcher that installs the
-   frozen topology, certificates, and secrets on the intended hosts; it need
-   not become a general deployment platform.
-3. Run a disposable no-model two-host canary covering parity, mTLS rejection,
-   dynamic activation, pause/priority, activity display, and lease-safe drain.
-4. Run a bounded model-authentication canary before spending a theorem-scale
-   budget, then exercise two child campaigns and one parent join while watching
-   the UI.
-5. Persist the control membership/audit/idempotency registry under the same
-   transactional arbitration boundary before a long unattended run; a short
-   canary may instead refreeze state after coordinator restart if this
-   limitation is explicit.
-6. Onboard and measure the top target candidates from
-   [`PROBLEM_TOURNAMENT_2026_08_29.md`](PROBLEM_TOURNAMENT_2026_08_29.md) before
-   choosing the first full discovery experiment.
-7. Add targeted VM/network interruption tests only where the canary exposes a
-   real risk; coordinator HA, action waves, and public contributors remain later
-   protocols.
+1. freeze one clean commit, theorem statement/status snapshot, target adapter,
+   route inventory, child/parent scopes, budgets, stop rules, and UI steering
+   policy;
+2. pass portable, distributed, Linux, Lean, browser, target, normal/`-O`,
+   restart/fault, process-supervisor, portfolio, and archive/reopen gates;
+3. provision the pinned eight-vCPU/four-worker manifest, mTLS material, shared
+   broker/control SQLite database, filesystem CAS, fixed ports, and owner-only
+   paths below `/root/proofgraph-runs`;
+4. run two overlapping live model actions, including hosted source retrieval,
+   followed by overlapping child campaigns and one checked parent join;
+5. run bounded no-model and model-backed target rehearsals at intended
+   concurrency, requiring useful checked causal handoffs and a stable resource
+   envelope; and
+6. pause mutations and prove the secret-free archive through an independent
+   restore/reopen drill before promoting to the theorem budget.
+
+The exact go/no-go conditions and commands are in
+[`THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md`](THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md).
+Total Coloring is the current default candidate. Its positive domain adapter,
+exact certificate replay, Lean checker-soundness layer, and bounded no-model
+rehearsals are implemented; the exact-commit live promotion rehearsal and
+archive/restore drill remain launch gates in
+[`TOTAL_COLORING_ONBOARDING.md`](TOTAL_COLORING_ONBOARDING.md). A
+proof-producing UNSAT route is still mandatory before a negative local claim
+can be accepted, but is not a prerequisite for this positive discovery
+campaign. A network database/object store and second physical host belong to
+the later multi-host milestone, not this launch's critical path.
 
 ## Later production hardening
 
@@ -635,3 +666,14 @@ combined Lean/Linux Cubic and Exact-Spider launcher lane passed 14 tests in
 have the optional Playwright package or Chromium profile. These working-tree
 lanes supplement, rather than rewrite, the last 1,776-test repository-wide gate
 recorded above.
+
+Those counts are historical checkpoints and do not cover every 2026-08-30
+theorem-launch addition named near the top of this document. A focused
+working-tree checkpoint has since passed durable-control, pinned-launcher
+lifecycle/restart, overlapping process-portfolio, real portfolio-browser,
+two-action live model/auth/network with hosted source retrieval, and archive
+creation/restore regression gates. No new aggregate count is assigned here,
+and the final launch record must rerun and retain the applicable commands on
+the clean launch commit. Target integration, bounded distributed target and
+capacity rehearsals, and the actual-run archive/restore drill remain separate
+NO-GO items.

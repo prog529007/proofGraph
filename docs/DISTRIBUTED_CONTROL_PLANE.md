@@ -1,16 +1,21 @@
 # Distributed control-plane POC checkpoint
 
-Status: implemented and locally integration-tested on 2026-08-29. This is the
-current handoff for the seven research-facing steps that follow the original
-single-host Exact-Spider distributed POC. It supersedes older statements that
-ProofGraph has no mTLS identity, activity aggregation, dynamic membership,
-operator steering, or child-campaign join protocol.
+Status: the seven research-facing protocol steps were implemented and locally
+integration-tested on 2026-08-29. The 2026-08-30 theorem-launch integration
+adds a restart-durable SQLite control registry, fair multi-campaign coordinator
+loop, portfolio UI selector, pinned eight-vCPU launch/supervisor foundation,
+live model/auth/network canary, target-onboarding lane, and archive/reopen
+surface. Focused evidence for those mechanics and the remaining target/final
+launch gates are separated below. See the
+[`theorem-scale operator runbook`](THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md).
 
 The checkpoint is deliberately short of a production platform. It defines and
 tests the topology, authority boundary, secure transport, control semantics,
-worker behavior, operator view, and parallel-lemma handoff needed before the
-first physical multi-host canary. It does not implement PostgreSQL, S3/MinIO,
-a deployment service, durable control-plane recovery, or coordinator failover.
+worker behavior, operator view, and parallel-lemma handoff needed for the first
+theorem-scale campaign on one managed VM. It does not implement PostgreSQL,
+S3/MinIO, a general deployment service, physical multi-host storage, or
+coordinator failover. Those are not prerequisites for this single-host
+campaign.
 
 ## Outcome of the seven steps
 
@@ -19,8 +24,8 @@ a deployment service, durable control-plane recovery, or coordinator failover.
 | 1. Static private topology | A canonical, secret-free topology pins one coordinator endpoint/build identity, broker and object-service configuration identities, exact campaign scope, and unique certificate-bound worker enrollments with bootstrap and route capabilities. Runtime constructors reconcile installed certificates, secrets, fence, campaigns, backends, and optional control state against that topology. | Real generated-CA mTLS tests; no physical second host or secret distributor. |
 | 2. Replaceable backends | Structural lease-broker, controlled-claim, drain-aware broker, coordinator broker, and immutable object-service protocols remove SQLite/filesystem types from the HTTP composition boundary. | SQLite and filesystem CAS remain the only concrete backends. PostgreSQL and object-store adapters are not implemented. |
 | 3. Workload identity | The private HTTPS path requires CA-verified mutual TLS, pins the coordinator leaf certificate at the client, pins each worker leaf certificate at the server, and separately requires its unique bearer and allowlisted worker/checker route. | Identity proves admission only. It does not attest the remote process, model, solver, or mathematical result. |
-| 4. Distributed activity and fleet UI | Workers relay bounded runtime sidecar records through the authenticated lease; a disposable coordinator SQLite store keeps one monotone report per worker/lease generation; a read-only observer classifies active, finishing, and stale work using coordinator time. The UI combines this with broker rows into a collaboration map. | Activity is replaceable telemetry, non-atomic with journal/broker state, and has no authority. |
-| 5. Dynamic lifecycle | Typed join, activation, drain request, and drain acknowledgement records are fenced, revision-checked, expiry-bounded, idempotent, authenticated, audited, and authority-inert. A controlled broker applies pause and priority only to new claims. The worker loop activates itself, keeps working while active, finishes an existing lease after a drain request, and acknowledges drained only when no lease remains. | Control state and audit history are currently process-local and restart-unsafe. Certificate issuance and secret delivery remain operator responsibilities. |
+| 4. Distributed activity and fleet UI | Workers relay bounded runtime sidecar records through the authenticated lease; a disposable coordinator SQLite store keeps one monotone report per worker/lease generation; a read-only observer classifies active, finishing, and stale work using coordinator time. The UI combines this with broker rows into a collaboration map and can select among a bounded portfolio of campaigns. | Activity is replaceable telemetry, non-atomic with journal/broker/control state, and has no authority. Portfolio aggregation is also a non-atomic observer projection. |
+| 5. Dynamic lifecycle | Typed join, activation, drain request, and drain acknowledgement records are fenced, revision-checked, expiry-bounded, idempotent, authenticated, audited, and authority-inert. The long-run composition persists membership, policy, audits, and idempotency receipts in the broker SQLite database; controlled claim admission and control mutation share one transaction boundary. The worker loop activates itself, finishes an existing lease after a drain request, and acknowledges drained only when no lease remains. | Durable recovery is implemented for one fenced coordinator on one managed VM. Certificate issuance, secret delivery/rotation/revocation, schema migration, network-database deployment, and HA remain operator or later responsibilities. |
 | 6. Typed steering | The UI shows campaign state/priority, worker membership, and recent accepted control audits. It can pause/resume new claims, reprioritize campaigns, and request a worker drain through strict canonical commands and scoped operator bearer authentication. A network-error retry reuses the byte-identical idempotency key and body. | The default CLI stays read-only. The interactive panel is campaign/fleet-level, not arbitrary per-node research steering, and it has no join form. |
 | 7. Child-campaign portfolios | Canonical shard plans, terminal child dossiers, exact coverage validation, coordinator join handoffs, parent checked-output consumption, and replayable join receipts provide an explicit way to parallelize related lemmas without changing the one-open-decision journal. | A join receipt records a checked operational handoff, not theorem closure. Core ProofGraph evidence and closure policy remain authoritative. |
 
@@ -53,8 +58,10 @@ installs them out of band and calls the constructors in
 
 When a control plane is attached, it must share the exact `CoordinatorFence`.
 Its coordinator ID, epoch, campaign set, and every frozen static enrollment
-must match the topology. Extra dynamically enrolled workers are allowed; they
-do not rewrite the static topology.
+must match the topology. For a restart-safe single-VM run it also receives the
+broker's exact SQLite path; `FencedBrokerService` rejects another path. Extra
+dynamically enrolled workers are allowed; they do not rewrite the static
+topology.
 
 The service authenticates three independent bindings for every ordinary lease
 request:
@@ -74,6 +81,17 @@ credentials carry explicit scopes for join, drain, pause, resume, and
 prioritize. Credentials are process-private; canonical requests, receipts,
 audits, and snapshots contain public identities and credential-free digests
 only.
+
+The theorem-run composition supplies `database_path` equal to the
+`ExperimentalSQLiteResearchBroker` path. Membership, worker credential
+digests, campaign policy, accepted audits, idempotency receipts, and the global
+revision then survive process restart. Startup reconciles the exact frozen
+operator/static-worker/campaign configuration and fails closed on drift. The
+broker's durable controlled claim reads worker lifecycle and campaign priority
+and mutates `pending -> leased` under the same `BEGIN IMMEDIATE` transaction;
+a pause or drain that commits first prevents the claim, while a lease that
+commits first remains valid and may finish. See
+[`DURABLE_DISTRIBUTED_CONTROL.md`](DURABLE_DISTRIBUTED_CONTROL.md).
 
 Each accepted mutation requires:
 
@@ -118,12 +136,17 @@ campaign, action, and node. Reports are monotone by sequence; exact repeats are
 idempotent and conflicting bytes at one sequence are rejected. The independent
 SQLite observer is query-only and derives staleness from coordinator time.
 
-The campaign UI can render three distinct views without conflating them:
+The portfolio UI can render three distinct views without conflating them:
 
 - the canonical journal graph;
 - the non-atomic broker/fleet lifecycle projection; and
 - disposable distributed activity, including worker-to-action edges and live
   phase/tool/network counters.
+
+The `?campaign=<digest>` selector and `/api/v1/portfolio` summary switch among
+the exact bounded campaign inventory while retaining one shared broker and
+activity view. Journal snapshots remain campaign-specific; the aggregate is
+explicitly non-atomic and authority-inert.
 
 If an in-process control plane is explicitly attached through the library API,
 the UI also exposes `POST /api/v1/control`. The browser keeps the operator
@@ -134,10 +157,12 @@ also support typed joins, but the browser intentionally does not collect or
 deliver new worker credentials.
 
 The standalone `python -m proofgraph_research.web_ui` command remains an
-observer. It can add `--distributed-activity` to display the activity database,
-but it cannot reconstruct the process-local control plane after the
-coordinator exits. A controlled UI is therefore composed by the live
-coordinator through `create_server(..., control_plane=...)`.
+observer. It accepts repeated `--portfolio-campaign` arguments and can add
+`--distributed-activity` to display the activity database. Durable control
+state can be reopened, but the standalone observer intentionally receives no
+operator credentials and cannot mutate it. A controlled UI is therefore
+composed by the live coordinator through
+`create_server(..., control_plane=...)`.
 
 ## Parallel research without multi-writer journals
 
@@ -153,6 +178,14 @@ join action. A receipt is issued only after the pinned parent checker accepts
 the exact join output and the parent adapter actually consumes it in a
 journaled delta. See [DISTRIBUTED_PORTFOLIO.md](DISTRIBUTED_PORTFOLIO.md) for
 the API and authority details.
+
+`ExperimentalDistributedCampaignFleet` is the coordinator loop for that
+shape. On each bounded tick it first imports all retained completions, then
+advances every configured campaign once and publishes at most one order per
+campaign. A slow child therefore does not serialize unrelated child/control
+campaigns, while every journal still has one writer and at most one open
+decision. The process-level portfolio regression requires two child leases to
+overlap before their dossiers feed one checked distributed parent join.
 
 This is deliberately unlike a blockchain consensus protocol. A common pool or
 shared CAS makes artifacts discoverable, but only the single fenced
@@ -174,6 +207,16 @@ worker-process coverage from the earlier POC. They are not evidence that a
 second machine booted the exact worker, that a network database/object store
 survived failure, or that a model-backed distributed theorem campaign has run.
 
+The 2026-08-30 focused working-tree checkpoint is green for durable control
+recovery and atomic controlled claims, pinned launcher lifecycle/restart,
+concurrent child-to-parent portfolio handoff, the real portfolio browser lane,
+the two-action live model/auth/network canary with hosted source retrieval, and
+archive creation/restore regressions. The tree also contains the
+three-campaign/four-process fleet and Total Coloring onboarding/campaign
+surfaces. These results do not replace a rerun on the final clean launch commit
+or the bounded distributed target rehearsal. Retain the exact evidence listed
+in the operator runbook.
+
 Run the focused gate with:
 
 ```sh
@@ -182,36 +225,45 @@ make check-distributed-poc
 
 The portfolio and target-tournament code also run in `make check-portable`.
 
-At this checkpoint, `make check-distributed-poc` passed all 112 tests in
+At the 2026-08-29 checkpoint, `make check-distributed-poc` passed all 112 tests in
 114.071 seconds. An independent overlap review then ran 55 lifecycle,
 transport, activity, portfolio, and UI tests both normally and under
 `python -O`; all 110 invocations passed, JavaScript syntax checking passed, and
 direct probes reproduced the four repaired edge cases before confirming their
 fixes. The broader `make check-portable` integration lane then passed all 390
-tests in 124.408 seconds.
+tests in 124.408 seconds. Those historical totals do not include every
+2026-08-30 theorem-launch addition; the focused green checkpoint above is
+reported separately without retroactively changing those counts.
 
 ## Direct next experiment
 
-The protocol work needed before distributed experimentation is complete. The
-next step is a bounded physical canary, not more abstract control-plane design:
+The next milestone is a theorem-scale campaign on the pinned eight-vCPU VM,
+not a physical multi-host deployment. The direct integration gates are:
 
-1. implement one concrete shared transactional broker adapter and one shared
-   digest-addressed object-service adapter behind the existing protocols;
-2. add a small operator-owned coordinator/worker launch configuration that
-   installs the already-frozen topology and secrets on the intended hosts;
-3. run a no-model cross-host fixture and verify local-versus-transported
-   terminal/frontier parity, mTLS rejection cases, dynamic join, and graceful
-   drain;
-4. run a bounded model-authentication canary, then a disposable two-campaign
-   portfolio while watching the distributed UI; and
-5. only then launch the measured target-onboarding bake-off described in
-   [PROBLEM_TOURNAMENT_2026_08_29.md](PROBLEM_TOURNAMENT_2026_08_29.md).
+1. freeze the target statement/status, adapter routes, child/parent scopes,
+   budgets, and stop/steering policy at one clean commit;
+2. pass the portable, distributed, Linux, Lean, browser, target, normal/`-O`,
+   restart/fault, process, and archive/reopen gates on that commit;
+3. provision the canonical secret-free manifest/topology and owner-only mTLS
+   and bearer material below `/root/proofgraph-runs`, using the pinned four
+   workers and fixed ports;
+4. run the two-action live model/auth/network canary, then the overlapping
+   two-child/checked-parent portfolio canary while watching the selector and
+   collaboration view;
+5. run a bounded no-model and model-backed target rehearsal at intended
+   concurrency and accept it only if it produces checked, causally consumed
+   handoffs within the measured resource envelope; and
+6. pause mutations, produce the secret-free SQLite/CAS archive, and complete an
+   independent restore/reopen drill before promoting to theorem scale.
 
-For the first canary, durable process-restart recovery of the dynamic control
-registry is not required if membership and campaign policy are refrozen after
-a coordinator restart. It must remain an explicit limitation. Before a longer
-or unattended run, persist control state and accepted audit/idempotency records
-under the same transactional arbitration boundary as claim admission.
+The exact commands and NO-GO conditions are in
+[`THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md`](THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md).
+The implemented Total Coloring positive semantic path and its remaining live
+promotion/archive gates are in
+[`TOTAL_COLORING_ONBOARDING.md`](TOTAL_COLORING_ONBOARDING.md). Its
+proof-producing UNSAT route remains required only before accepting negative
+local claims. PostgreSQL, S3/MinIO, and a second host move back onto the
+critical path only when the next milestone is a physical multi-host campaign.
 
 ## Explicit nonclaims
 
@@ -219,8 +271,8 @@ This checkpoint does not provide:
 
 - an implemented PostgreSQL, S3, or MinIO backend;
 - a one-command multi-host deployment or physical multi-host result;
-- durable dynamic membership/control recovery, credential rotation,
-  revocation, certificate issuance, or secret distribution;
+- credential rotation, revocation, certificate issuance, or secret
+  distribution (single-VM membership/control recovery is durable);
 - coordinator election, automatic failover, multi-writer journals, or
   Byzantine consensus;
 - public/untrusted contributor admission, tenant accounting, rate limits, or
@@ -231,6 +283,7 @@ This checkpoint does not provide:
   proof reuse across problem versions; or
 - any mathematical authority from operational state or transport success.
 
-Those boundaries keep the next work focused: prove the design across a real
-host boundary, learn from a bounded research run, and only then decide which
-durability and operator features the evidence justifies.
+Those boundaries keep the next work focused: run the bounded and then
+theorem-scale single-VM campaign, learn from its checked causal handoffs and
+failure evidence, and only then choose the multi-host and production features
+that evidence justifies.

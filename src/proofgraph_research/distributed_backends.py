@@ -125,6 +125,28 @@ class DistributedControlledClaimBrokerBackend(
 
 
 @runtime_checkable
+class DistributedDurableControlBrokerBackend(
+    DistributedLeaseBrokerBackend,
+    Protocol,
+):
+    """Broker sharing a SQLite arbitration boundary with control admission."""
+
+    durable_control_database_path: str
+
+    def claim_durable_controlled(
+        self,
+        principal_id: str,
+        consumer_id: str,
+        worker_identity_digest: str,
+        checker_identity_digest: str,
+        *,
+        coordinator_id: str,
+        coordinator_epoch: int,
+    ) -> Any | None:
+        ...
+
+
+@runtime_checkable
 class DistributedDrainAwareBrokerBackend(
     DistributedLeaseBrokerBackend,
     Protocol,
@@ -201,6 +223,7 @@ __all__ = [
     "ActiveCampaignPriority",
     "DistributedCoordinatorBrokerBackend",
     "DistributedControlledClaimBrokerBackend",
+    "DistributedDurableControlBrokerBackend",
     "DistributedDrainAwareBrokerBackend",
     "DistributedLeaseBrokerBackend",
     "DistributedObjectService",

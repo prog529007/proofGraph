@@ -166,14 +166,18 @@ def _reconcile_control_plane(
                 "control static enrollment differs from the frozen topology"
             )
         try:
-            authenticated = control_plane.resolve_active_worker(
+            # Membership lifecycle is durable: a coordinator restart must be
+            # able to reconcile a static worker that was already draining or
+            # drained, without silently reactivating it.  Status authenticates
+            # every retained state; claim admission remains active-only.
+            authenticated = control_plane.worker_control_status(
                 token_by_principal[enrollment.principal_id]
             )
         except DistributedControlError as exc:
             raise StaticDistributedRuntimeError(
                 "control worker credential or active state differs from the topology"
             ) from exc
-        if authenticated.principal_id != enrollment.principal_id:
+        if authenticated.worker.principal_id != enrollment.principal_id:
             raise StaticDistributedRuntimeError(
                 "control worker credential resolves to another principal"
             )

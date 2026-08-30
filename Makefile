@@ -16,6 +16,8 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_observer \
 	tests.test_research_web_ui \
 	tests.test_research_web_ui_backend \
+	tests.test_research_web_ui_portfolio \
+	tests.test_research_live_readiness_canary \
 	tests.test_development_doctor \
 	tests.test_future_round_replay \
 	tests.test_cubic3dc_domain \
@@ -24,7 +26,10 @@ PORTABLE_TEST_MODULES := \
 	tests.test_cubic3dc_problem_package \
 	tests.test_research_distributed_contract \
 	tests.test_research_distributed_control \
+	tests.test_research_distributed_control_durable \
 	tests.test_research_distributed_controlled_claim \
+	tests.test_research_distributed_campaign_fleet \
+	tests.test_research_distributed_archive \
 	tests.test_research_distributed_faults \
 	tests.test_research_distributed_http \
 	tests.test_research_distributed_http_control \
@@ -32,6 +37,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_distributed_portfolio \
 	tests.test_research_distributed_activity \
 	tests.test_research_distributed_process_smoke \
+	tests.test_research_distributed_portfolio_process \
 	tests.test_research_distributed_runtime \
 	tests.test_research_distributed_wire \
 	tests.test_research_distributed_worker \
@@ -41,6 +47,20 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_schema_cache \
 	tests.test_research_strategy \
 	tests.test_problem_tournament \
+	tests.test_target_pilot_certificates \
+	tests.test_total_coloring_onboarding \
+	tests.test_total_coloring_live_launch_permit \
+	tests.test_total_coloring_local_extensions \
+	tests.test_total_coloring_synthesis \
+	tests.test_total_coloring_theorem_scale_plan \
+	tests.test_total_coloring_theorem_scale_corpus \
+	tests.test_total_coloring_theorem_scale_runner \
+	tests.test_total_coloring_theorem_scale_distributed \
+	tests.test_total_coloring_theorem_scale_archive \
+	tests.test_total_coloring_theorem_scale_review \
+	tests.test_total_coloring_campaign \
+	tests.test_total_coloring_distributed_failure \
+	tests.test_total_coloring_distributed_archive \
 	tests.test_spider_exact_batch_adapter \
 	tests.test_spider_exact_batch_distributed_transport \
 	tests.test_spider_exact_batch_codex \
@@ -86,6 +106,7 @@ LEAN_TEST_MODULES := \
 	$(RAMSEY_PERFORMANCE_TESTS) \
 	tests.test_sat_lrat_lean \
 	tests.test_cubic3dc_lean \
+	tests.test_total_coloring_positive_lean \
 	tests.test_spider_exact_batch_component_execution \
 	tests.test_spider_exact_batch_lean \
 	tests.test_spider_end_to_end_lean \
@@ -111,7 +132,10 @@ DISTRIBUTED_POC_TEST_MODULES := \
 	tests.test_research_distributed_wire \
 	tests.test_research_distributed_runtime \
 	tests.test_research_distributed_control \
+	tests.test_research_distributed_control_durable \
 	tests.test_research_distributed_controlled_claim \
+	tests.test_research_distributed_campaign_fleet \
+	tests.test_research_distributed_archive \
 	tests.test_research_experimental_sqlite_broker \
 	tests.test_research_distributed_http \
 	tests.test_research_distributed_http_control \
@@ -120,11 +144,31 @@ DISTRIBUTED_POC_TEST_MODULES := \
 	tests.test_research_distributed_activity \
 	tests.test_research_distributed_worker \
 	tests.test_research_distributed_process_smoke \
+	tests.test_research_distributed_portfolio_process \
 	tests.test_research_distributed_faults \
 	tests.test_research_experimental_fleet_projection \
 	tests.test_spider_exact_batch_distributed_transport \
 	tests.test_spider_exact_batch_distributed_launch \
-	tests.test_research_web_ui
+	tests.test_research_web_ui \
+	tests.test_research_web_ui_portfolio \
+	tests.test_research_live_readiness_canary \
+	tests.test_research_single_vm_launch \
+	tests.test_research_single_vm_processes \
+	tests.test_target_pilot_certificates \
+	tests.test_total_coloring_onboarding \
+	tests.test_total_coloring_live_launch_permit \
+	tests.test_total_coloring_local_extensions \
+	tests.test_total_coloring_synthesis \
+	tests.test_total_coloring_theorem_scale_plan \
+	tests.test_total_coloring_theorem_scale_corpus \
+	tests.test_total_coloring_theorem_scale_runner \
+	tests.test_total_coloring_theorem_scale_distributed \
+	tests.test_total_coloring_theorem_scale_archive \
+	tests.test_total_coloring_theorem_scale_review \
+	tests.test_total_coloring_campaign \
+	tests.test_total_coloring_distributed_campaign \
+	tests.test_total_coloring_distributed_failure \
+	tests.test_total_coloring_distributed_archive
 
 test: bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -m unittest discover -s tests -v

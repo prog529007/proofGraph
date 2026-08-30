@@ -1,4 +1,4 @@
-"""Local web UI for observing one ProofGraph research campaign.
+"""Local web UI for observing one or a bounded portfolio of campaigns.
 
 The HTTP surface is deliberately small.  It serves a packaged single-page UI
 and delegates every campaign read to :class:`ResearchObserver`; it never
@@ -125,6 +125,8 @@ class ResearchWebUIApplication:
         self,
         observer: ResearchObserver,
         *,
+        portfolio_observers: tuple[ResearchObserver, ...] = (),
+        portfolio_campaign_labels: tuple[tuple[str, str], ...] = (),
         static_root: str | Path | None = None,
         runtime_activity_path: str | Path | None = None,
         runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
@@ -136,6 +138,18 @@ class ResearchWebUIApplication:
     ) -> None:
         if type(observer) is not ResearchObserver:
             raise TypeError("observer must be an exact ResearchObserver")
+        if (
+            type(portfolio_observers) is not tuple
+            or len(portfolio_observers) > 255
+            or any(type(item) is not ResearchObserver for item in portfolio_observers)
+        ):
+            raise TypeError("portfolio observers must be a bounded exact tuple")
+        observers: dict[str, ResearchObserver] = {observer.campaign_digest: observer}
+        for item in portfolio_observers:
+            previous = observers.get(item.campaign_digest)
+            if previous is not None and previous is not item:
+                raise ResearchWebUIError("portfolio campaign is duplicated")
+            observers[item.campaign_digest] = item
         configured_static = (
             Path(__file__).with_name("web_ui_static")
             if static_root is None
@@ -146,12 +160,67 @@ class ResearchWebUIApplication:
         if configured_static.exists() and not configured_static.is_dir():
             raise ResearchWebUIError("static asset root must be a directory")
         self.observer = observer
+        self.portfolio_observers = {
+            campaign_digest: observers[campaign_digest]
+            for campaign_digest in sorted(observers)
+        }
+        if (
+            type(portfolio_campaign_labels) is not tuple
+            or len(portfolio_campaign_labels) > 255
+            or any(
+                type(item) is not tuple
+                or len(item) != 2
+                or type(item[0]) is not str
+                or type(item[1]) is not str
+                for item in portfolio_campaign_labels
+            )
+        ):
+            raise ResearchWebUIError(
+                "portfolio campaign labels must be a bounded exact tuple"
+            )
+        labels: list[tuple[str, str]] = []
+        for digest, label in portfolio_campaign_labels:
+            try:
+                validated_digest = validate_digest(digest)
+            except (TypeError, ValueError) as exc:
+                raise ResearchWebUIError(
+                    "portfolio campaign label has an invalid digest"
+                ) from exc
+            if (
+                validated_digest not in self.portfolio_observers
+                or not label
+                or label.strip() != label
+                or "\x00" in label
+                or len(label.encode("utf-8")) > 160
+            ):
+                raise ResearchWebUIError(
+                    "portfolio campaign label is invalid or not configured"
+                )
+            labels.append((validated_digest, label))
+        label_digests = tuple(item[0] for item in labels)
+        if label_digests != tuple(sorted(set(label_digests))):
+            raise ResearchWebUIError(
+                "portfolio campaign labels must be digest-sorted and unique"
+            )
+        self.portfolio_campaign_labels = dict(labels)
         self.static_root = configured_static.resolve(strict=False)
         self.runtime_activity = ResearchRuntimeActivityReader(
             runtime_activity_path,
             campaign_digest=observer.campaign_digest,
             stale_after_ms=runtime_activity_stale_after_ms,
         )
+        self._runtime_activity_readers = {
+            campaign_digest: (
+                self.runtime_activity
+                if campaign_digest == observer.campaign_digest
+                else ResearchRuntimeActivityReader(
+                    None,
+                    campaign_digest=campaign_digest,
+                    stale_after_ms=runtime_activity_stale_after_ms,
+                )
+            )
+            for campaign_digest in self.portfolio_observers
+        }
         if fleet_observer is not None and type(
             fleet_observer
         ) is not ExperimentalSQLiteFleetObserver:
@@ -168,11 +237,29 @@ class ResearchWebUIApplication:
             raise TypeError("distributed control plane has wrong type")
         self.control_plane = control_plane
 
-    def health(self) -> dict[str, Any]:
+    def _observer_for(self, campaign_digest: str | None) -> ResearchObserver:
+        if campaign_digest is None:
+            return self.observer
+        try:
+            requested = validate_digest(campaign_digest)
+        except (TypeError, ValueError) as exc:
+            raise _HTTPError(400, "invalid_campaign", "campaign digest is invalid") from exc
+        selected = self.portfolio_observers.get(requested)
+        if selected is None:
+            raise _HTTPError(
+                404,
+                "campaign_not_configured",
+                "campaign is not configured in this portfolio view",
+            )
+        return selected
+
+    def health(self, campaign_digest: str | None = None) -> dict[str, Any]:
+        observer = self._observer_for(campaign_digest)
         return {
             "authority": RESEARCH_OBSERVATION_AUTHORITY,
             "authority_effect": "none",
-            "campaign_digest": self.observer.campaign_digest,
+            "campaign_digest": observer.campaign_digest,
+            "portfolio_campaign_count": len(self.portfolio_observers),
             "ok": True,
             "runtime_activity_configured": self.runtime_activity.path is not None,
             "distributed_fleet_configured": self.fleet_observer is not None,
@@ -185,28 +272,73 @@ class ResearchWebUIApplication:
             "version": WEB_UI_VERSION,
         }
 
-    def snapshot(self) -> dict[str, Any]:
-        return self.observer.snapshot().to_dict()
+    def snapshot(self, campaign_digest: str | None = None) -> dict[str, Any]:
+        return self._observer_for(campaign_digest).snapshot().to_dict()
 
-    def live_view(self) -> dict[str, Any]:
+    def portfolio(self) -> dict[str, Any]:
+        """Return a small cross-campaign projection for UI navigation.
+
+        This projection has no scheduling or mathematical authority.  Each row
+        is independently captured from the shared append-only ledger and is
+        therefore intentionally not an atomic portfolio snapshot.
+        """
+
+        rows: list[dict[str, Any]] = []
+        for campaign_digest, observer in self.portfolio_observers.items():
+            snapshot = observer.snapshot()
+            terminal = snapshot.terminal_dossier
+            rows.append(
+                {
+                    "adapter_id": snapshot.adapter_id,
+                    "campaign_digest": campaign_digest,
+                    "campaign_label": self.portfolio_campaign_labels.get(
+                        campaign_digest
+                    ),
+                    "completed_steps": snapshot.resources.completed_steps,
+                    "failed_steps": snapshot.resources.failed_steps,
+                    "frontier_digest": snapshot.frontier_digest,
+                    "lifecycle_status": snapshot.lifecycle_status,
+                    "open_decision": snapshot.open_decision_digest is not None,
+                    "root_question_digest": snapshot.root_question_digest,
+                    "stop_reason": (
+                        None if terminal is None else terminal.stop_reason
+                    ),
+                }
+            )
+        return {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "campaign_count": len(rows),
+            "campaigns": rows,
+            "closure_created": False,
+            "cross_campaign_atomic": False,
+            "schema_version": SCHEMA_VERSION,
+        }
+
+    def live_view(self, campaign_digest: str | None = None) -> dict[str, Any]:
         """Return one exact ledger projection plus its disposable activity view."""
 
         # Broker acknowledgement follows journal import. Reading fleet first
         # avoids pairing a newly acknowledged delivery with an older open
         # journal snapshot. The two stores remain explicitly non-atomic.
-        fleet = self.fleet()
-        snapshot = self.observer.snapshot()
+        observer = self._observer_for(campaign_digest)
+        fleet = self.fleet(observer.campaign_digest)
+        snapshot = observer.snapshot()
         return {
             "authority": RESEARCH_OBSERVATION_AUTHORITY,
             "authority_effect": "none",
             "authoritative_status_created": False,
-            "campaign_digest": self.observer.campaign_digest,
+            "campaign_digest": observer.campaign_digest,
             "closure_created": False,
             "schema_version": SCHEMA_VERSION,
             "snapshot": snapshot.to_dict(),
-            "activity": self.runtime_activity.view(snapshot).to_dict(),
+            "activity": self._runtime_activity_readers[
+                observer.campaign_digest
+            ].view(snapshot).to_dict(),
             "fleet": fleet,
             "control": self.control_snapshot(),
+            "portfolio": self.portfolio(),
         }
 
     def control_snapshot(self) -> dict[str, Any]:
@@ -297,16 +429,17 @@ class ResearchWebUIApplication:
         )
         return application, self.control_snapshot()
 
-    def fleet(self) -> dict[str, Any]:
+    def fleet(self, campaign_digest: str | None = None) -> dict[str, Any]:
         """Return bounded delivery state without changing broker lifecycle."""
 
-        activity = self.distributed_worker_activity()
+        observer = self._observer_for(campaign_digest)
+        activity = self.distributed_worker_activity(observer.campaign_digest)
         common: dict[str, Any] = {
             "activity": activity,
             "authority": RESEARCH_OBSERVATION_AUTHORITY,
             "authority_effect": "none",
             "authoritative_status_created": False,
-            "campaign_digest": self.observer.campaign_digest,
+            "campaign_digest": observer.campaign_digest,
             "closure_created": False,
             "configured": self.fleet_observer is not None,
             "cross_store_atomic": False,
@@ -321,7 +454,7 @@ class ResearchWebUIApplication:
             }
         try:
             snapshot = self.fleet_observer.observe(
-                campaign_digest=self.observer.campaign_digest
+                campaign_digest=observer.campaign_digest
             )
         except (ExperimentalFleetProjectionError, OSError):
             return {
@@ -338,7 +471,7 @@ class ResearchWebUIApplication:
         return {
             **common,
             **snapshot.to_dict(),
-            "campaign_digest": self.observer.campaign_digest,
+            "campaign_digest": observer.campaign_digest,
             "configured": True,
             "cross_store_atomic": False,
             "polling_complete": (
@@ -348,14 +481,18 @@ class ResearchWebUIApplication:
             "state": "available",
         }
 
-    def distributed_worker_activity(self) -> dict[str, Any]:
+    def distributed_worker_activity(
+        self,
+        campaign_digest: str | None = None,
+    ) -> dict[str, Any]:
         """Return authenticated remote progress with no campaign authority."""
 
+        observer = self._observer_for(campaign_digest)
         common: dict[str, Any] = {
             "authority": RESEARCH_OBSERVATION_AUTHORITY,
             "authority_effect": "none",
             "authoritative_status_created": False,
-            "campaign_digest": self.observer.campaign_digest,
+            "campaign_digest": observer.campaign_digest,
             "closure_created": False,
             "configured": self.distributed_activity_observer is not None,
             "schema_version": SCHEMA_VERSION,
@@ -370,7 +507,7 @@ class ResearchWebUIApplication:
             }
         try:
             snapshot = self.distributed_activity_observer.observe(
-                campaign_digest=self.observer.campaign_digest
+                campaign_digest=observer.campaign_digest
             )
         except (DistributedActivityError, OSError):
             return {
@@ -383,37 +520,50 @@ class ResearchWebUIApplication:
         return {
             **common,
             **snapshot.to_dict(),
-            "campaign_digest": self.observer.campaign_digest,
+            "campaign_digest": observer.campaign_digest,
             "configured": True,
             "reason_code": "",
             "state": "available",
         }
 
-    def events(self, query: str) -> dict[str, Any]:
-        after_cursor, limit = _event_query(query)
-        return self.observer.event_page(
+    def events(
+        self,
+        query: str,
+        campaign_digest: str | None = None,
+    ) -> dict[str, Any]:
+        after_cursor, limit, query_campaign = _event_query(query)
+        selected = campaign_digest if campaign_digest is not None else query_campaign
+        return self._observer_for(selected).event_page(
             after_cursor=after_cursor,
             limit=limit,
         ).to_dict()
 
-    def activity(self) -> dict[str, Any]:
+    def activity(self, campaign_digest: str | None = None) -> dict[str, Any]:
         """Return disposable progress correlated to the current open action."""
 
-        return self.runtime_activity.view(self.observer.snapshot()).to_dict()
+        observer = self._observer_for(campaign_digest)
+        return self._runtime_activity_readers[
+            observer.campaign_digest
+        ].view(observer.snapshot()).to_dict()
 
-    def preview(self, payload_digest: str) -> dict[str, Any]:
+    def preview(
+        self,
+        payload_digest: str,
+        campaign_digest: str | None = None,
+    ) -> dict[str, Any]:
         # Internet-enabled workers intentionally share the host network
         # namespace.  The loopback UI must therefore not become an out-of-band
         # CAS oracle while any selected worker may be running.  Graph structure,
         # events, and bounded runtime activity remain available throughout.
-        snapshot = self.observer.snapshot()
+        observer = self._observer_for(campaign_digest)
+        snapshot = observer.snapshot()
         if snapshot.open_decision_digest is not None:
             raise _HTTPError(
                 423,
                 "payload_preview_locked_during_execution",
                 "payload previews are locked while a research decision is open",
             )
-        return self.observer.preview_payload(
+        return observer.preview_payload(
             payload_digest,
             max_bytes=MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES,
         ).to_dict()
@@ -678,50 +828,70 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                 raise _HTTPError(400, "bad_request", "request target form is unsupported")
             path = target.path
             if path == "/api/v1/health":
-                _require_no_query(target.query)
-                self._send_json(200, self.server.application.health(), head_only=head_only)
+                campaign = _selection_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.health(campaign),
+                    head_only=head_only,
+                )
                 return
             if path == "/api/v1/snapshot":
-                _require_no_query(target.query)
-                self._send_json(200, self.server.application.snapshot(), head_only=head_only)
+                campaign = _selection_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.snapshot(campaign),
+                    head_only=head_only,
+                )
                 return
             if path == "/api/v1/live-view":
+                campaign = _selection_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.live_view(campaign),
+                    head_only=head_only,
+                )
+                return
+            if path == "/api/v1/portfolio":
                 _require_no_query(target.query)
                 self._send_json(
                     200,
-                    self.server.application.live_view(),
+                    self.server.application.portfolio(),
                     head_only=head_only,
                 )
                 return
             if path == "/api/v1/fleet":
-                _require_no_query(target.query)
+                campaign = _selection_query(target.query)
                 self._send_json(
                     200,
-                    self.server.application.fleet(),
+                    self.server.application.fleet(campaign),
                     head_only=head_only,
                 )
                 return
             if path == "/api/v1/events":
+                _after, _limit, campaign = _event_query(target.query)
                 self._send_json(
                     200,
-                    self.server.application.events(target.query),
+                    self.server.application.events(target.query, campaign),
                     head_only=head_only,
                 )
                 return
             if path == "/api/v1/activity":
-                _require_no_query(target.query)
+                campaign = _selection_query(target.query)
                 self._send_json(
                     200,
-                    self.server.application.activity(),
+                    self.server.application.activity(campaign),
                     head_only=head_only,
                 )
                 return
             preview_match = _PREVIEW_PATH_RE.fullmatch(path)
             if preview_match is not None:
-                _require_no_query(target.query)
+                campaign = _selection_query(target.query)
                 self._send_json(
                     200,
-                    self.server.application.preview(preview_match.group(1)),
+                    self.server.application.preview(
+                        preview_match.group(1),
+                        campaign,
+                    ),
                     head_only=head_only,
                 )
                 return
@@ -733,7 +903,10 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                 )
             if path.startswith("/api/"):
                 raise _HTTPError(404, "not_found", "API route not found")
-            _require_no_query(target.query)
+            if path in {"/", "/index.html"}:
+                _selection_query(target.query)
+            else:
+                _require_no_query(target.query)
             payload, media_type, etag = self.server.application.static_asset(path)
             self._send_bytes(
                 200,
@@ -855,6 +1028,35 @@ def _require_no_query(query: str) -> None:
         raise _HTTPError(400, "bad_request", "this route accepts no query parameters")
 
 
+def _selection_query(query: str) -> str | None:
+    """Parse the sole optional portfolio selector on a read route."""
+
+    if not query:
+        return None
+    if len(query.encode("utf-8")) > 128:
+        raise _HTTPError(400, "bad_request", "campaign query exceeds size cap")
+    try:
+        parsed = parse_qs(
+            query,
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=1,
+        )
+    except ValueError as exc:
+        raise _HTTPError(400, "bad_request", "campaign query is invalid") from exc
+    values = parsed.get("campaign")
+    if set(parsed) != {"campaign"} or values is None or len(values) != 1:
+        raise _HTTPError(
+            400,
+            "bad_request",
+            "campaign query must contain one campaign selector",
+        )
+    try:
+        return validate_digest(values[0])
+    except (TypeError, ValueError) as exc:
+        raise _HTTPError(400, "invalid_campaign", "campaign digest is invalid") from exc
+
+
 def _exact_control_mapping(
     value: object,
     fields: frozenset[str],
@@ -963,19 +1165,19 @@ def _parse_decimal(value: str, label: str, maximum: int) -> int:
     return parsed
 
 
-def _event_query(query: str) -> tuple[int, int]:
-    if len(query.encode("utf-8")) > 256:
+def _event_query(query: str) -> tuple[int, int, str | None]:
+    if len(query.encode("utf-8")) > 384:
         raise _HTTPError(400, "bad_request", "event query exceeds size cap")
     try:
         parsed = parse_qs(
             query,
             keep_blank_values=True,
             strict_parsing=True,
-            max_num_fields=2,
+            max_num_fields=3,
         )
     except ValueError as exc:
         raise _HTTPError(400, "bad_request", "event query is invalid") from exc
-    unknown = set(parsed) - {"after", "limit"}
+    unknown = set(parsed) - {"after", "campaign", "limit"}
     if unknown or any(len(values) != 1 for values in parsed.values()):
         raise _HTTPError(400, "bad_request", "event query keys must be unique and known")
     after = _parse_decimal(parsed.get("after", ["0"])[0], "after", MAX_EVENT_CURSOR)
@@ -986,7 +1188,18 @@ def _event_query(query: str) -> tuple[int, int]:
     )
     if limit == 0:
         raise _HTTPError(400, "bad_request", "limit must be positive")
-    return after, limit
+    campaign_values = parsed.get("campaign")
+    campaign: str | None = None
+    if campaign_values is not None:
+        try:
+            campaign = validate_digest(campaign_values[0])
+        except (TypeError, ValueError) as exc:
+            raise _HTTPError(
+                400,
+                "invalid_campaign",
+                "campaign digest is invalid",
+            ) from exc
+    return after, limit, campaign
 
 
 def _validate_loopback_host(host: str) -> str:
@@ -1028,6 +1241,8 @@ def create_server(
     ledger_path: str | Path,
     store_path: str | Path,
     campaign_digest: str,
+    portfolio_campaign_digests: tuple[str, ...] = (),
+    portfolio_campaign_labels: tuple[tuple[str, str], ...] = (),
     observation_index_path: str | Path | None = None,
     runtime_activity_path: str | Path | None = None,
     runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
@@ -1038,11 +1253,29 @@ def create_server(
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = 0,
 ) -> ResearchWebUIServer:
-    """Construct a localhost server for one exact persisted campaign."""
+    """Construct a localhost server for one campaign or a shared portfolio."""
 
     validated_host = _validate_loopback_host(host)
     validated_port = _validate_port(port)
     validated_campaign = validate_digest(campaign_digest)
+    if (
+        type(portfolio_campaign_digests) is not tuple
+        or len(portfolio_campaign_digests) > 255
+    ):
+        raise ResearchWebUIError("portfolio campaign inventory is malformed or unbounded")
+    try:
+        portfolio_campaigns = tuple(
+            validate_digest(item) for item in portfolio_campaign_digests
+        )
+    except (TypeError, ValueError) as exc:
+        raise ResearchWebUIError("portfolio campaign inventory is invalid") from exc
+    if portfolio_campaigns != tuple(sorted(set(portfolio_campaigns))):
+        raise ResearchWebUIError(
+            "portfolio campaigns must be digest-sorted and duplicate-free"
+        )
+    additional_campaigns = tuple(
+        item for item in portfolio_campaigns if item != validated_campaign
+    )
     ledger = SQLiteLedger(_existing_ledger_path(ledger_path))
     try:
         store = FilesystemContentAddressedStore(_existing_store_path(store_path))
@@ -1054,6 +1287,15 @@ def create_server(
         )
         application = ResearchWebUIApplication(
             observer,
+            portfolio_observers=tuple(
+                ResearchObserver(
+                    journal,
+                    campaign_digest=item,
+                    observation_index_path=observation_index_path,
+                )
+                for item in additional_campaigns
+            ),
+            portfolio_campaign_labels=portfolio_campaign_labels,
             static_root=static_root,
             runtime_activity_path=runtime_activity_path,
             runtime_activity_stale_after_ms=runtime_activity_stale_after_ms,
@@ -1086,6 +1328,8 @@ def serve(
     ledger_path: str | Path,
     store_path: str | Path,
     campaign_digest: str,
+    portfolio_campaign_digests: tuple[str, ...] = (),
+    portfolio_campaign_labels: tuple[tuple[str, str], ...] = (),
     observation_index_path: str | Path | None = None,
     runtime_activity_path: str | Path | None = None,
     runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
@@ -1100,6 +1344,8 @@ def serve(
         ledger_path=ledger_path,
         store_path=store_path,
         campaign_digest=campaign_digest,
+        portfolio_campaign_digests=portfolio_campaign_digests,
+        portfolio_campaign_labels=portfolio_campaign_labels,
         observation_index_path=observation_index_path,
         runtime_activity_path=runtime_activity_path,
         runtime_activity_stale_after_ms=runtime_activity_stale_after_ms,
@@ -1122,6 +1368,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--ledger", required=True, type=Path)
     parser.add_argument("--store", required=True, type=Path)
     parser.add_argument("--campaign", required=True)
+    parser.add_argument(
+        "--portfolio-campaign",
+        action="append",
+        default=[],
+        help="additional campaign digest exposed through the same UI",
+    )
     parser.add_argument("--observation-index", type=Path)
     parser.add_argument("--runtime-activity", type=Path)
     parser.add_argument("--distributed-state", type=Path)
@@ -1144,6 +1396,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ledger_path=args.ledger,
             store_path=args.store,
             campaign_digest=args.campaign,
+            portfolio_campaign_digests=tuple(sorted(args.portfolio_campaign)),
             observation_index_path=args.observation_index,
             runtime_activity_path=args.runtime_activity,
             runtime_activity_stale_after_ms=args.runtime_activity_stale_after_ms,

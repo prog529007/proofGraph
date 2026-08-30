@@ -1,0 +1,11 @@
+name = "ProofGraphTotalColoring"
+version = "0.1.0"
+defaultTargets = ["ProofGraphTotalColoring"]
+
+[[require]]
+name = "ProofGraphGraphs"
+path = "../graph_pack"
+
+[[lean_lib]]
+name = "ProofGraphTotalColoring"
+srcDir = "lean"

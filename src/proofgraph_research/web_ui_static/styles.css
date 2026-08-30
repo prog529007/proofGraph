@@ -193,6 +193,24 @@ select:focus-visible,
   margin-bottom: 2px;
 }
 
+.campaign-select {
+  width: min(36vw, 360px);
+  margin: 1px auto 3px;
+  padding: 4px 28px 4px 8px;
+  color: var(--ink-soft);
+  background: var(--panel-strong);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.campaign-select:focus-visible {
+  border-color: var(--mint);
+  outline: 2px solid rgba(114, 214, 184, 0.24);
+  outline-offset: 1px;
+}
+
 .digest-button,
 .status-link {
   max-width: 38vw;

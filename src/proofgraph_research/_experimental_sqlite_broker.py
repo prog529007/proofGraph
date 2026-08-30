@@ -43,6 +43,11 @@ from .distributed_backends import (
     require_active_campaign_priorities,
 )
 from .distributed_contract import ResearchWorkCompletion, ResearchWorkOrder
+from .distributed_control_sqlite_schema import (
+    DURABLE_CONTROL_REGISTRY_INTERFACE,
+    DURABLE_CONTROL_REGISTRY_SCHEMA_VERSION,
+    DURABLE_CONTROL_SCHEMA_OBJECT_NAMES,
+)
 from .distributed_static import DISTRIBUTED_PRINCIPAL_PATTERN
 from .models import (
     MAX_CAMPAIGN_STEPS,
@@ -83,6 +88,14 @@ class ExperimentalBrokerIntegrityError(ExperimentalBrokerError):
     """Durable broker state or referenced CAS bytes failed validation."""
 
 
+class ExperimentalBrokerAdmissionDenied(ExperimentalBrokerError):
+    """The durable control registry denied a new lease to this principal."""
+
+
+class ExperimentalBrokerControlMismatch(ExperimentalBrokerIntegrityError):
+    """Broker and durable control registry are not in one coordinator epoch."""
+
+
 def _canonical_digest(value: object, label: str) -> str:
     try:
         return validate_digest(value)  # type: ignore[arg-type]
@@ -93,6 +106,12 @@ def _canonical_digest(value: object, label: str) -> str:
 def _consumer_id(value: object) -> str:
     if type(value) is not str or _CONSUMER_ID.fullmatch(value) is None:
         raise ExperimentalBrokerError("consumer_id is not a bounded broker label")
+    return value
+
+
+def _principal_id(value: object) -> str:
+    if type(value) is not str or _PRINCIPAL_ID.fullmatch(value) is None:
+        raise ExperimentalBrokerError("principal_id is not a bounded identity")
     return value
 
 
@@ -402,8 +421,12 @@ class ExperimentalSQLiteResearchBroker:
         self._closed = False
         path = Path(database_path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.database_path = path.resolve()
+        # Structural marker used by the HTTP service to require that durable
+        # admission and lease arbitration really name the same SQLite file.
+        self.durable_control_database_path = str(self.database_path)
         self._connection = sqlite3.connect(
-            path,
+            self.database_path,
             timeout=busy_timeout_ms / 1000,
             isolation_level=None,
             check_same_thread=False,
@@ -441,10 +464,18 @@ class ExperimentalSQLiteResearchBroker:
                     "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
                 )
             }
-            if not names:
+            if "broker_metadata" not in names:
+                partial_broker = names & frozenset(_EXPECTED_SCHEMA_OBJECTS)
+                if partial_broker:
+                    raise ExperimentalBrokerIntegrityError(
+                        "experimental broker SQLite schema is partial"
+                    )
                 # ``Connection.executescript`` issues an implicit commit.  Run
                 # each fixed statement separately so first-open schema creation
-                # remains inside this immediate transaction.
+                # remains inside this immediate transaction.  A durable control
+                # registry may already occupy the same database; it is an
+                # explicitly recognized extension, not a reason to skip broker
+                # initialization.
                 for statement in _SCHEMA.split(";"):
                     if statement.strip():
                         connection.execute(statement)
@@ -490,7 +521,7 @@ class ExperimentalSQLiteResearchBroker:
                 raise ExperimentalBrokerIntegrityError(
                     f"experimental broker table {table} has another schema"
                 )
-        actual_objects = {
+        all_objects = {
             row["name"]: (row["type"], _normalized_schema_sql(row["sql"]))
             for row in connection.execute(
                 "SELECT type, name, sql FROM sqlite_master "
@@ -498,7 +529,15 @@ class ExperimentalSQLiteResearchBroker:
             )
             if type(row["sql"]) is str
         }
-        if actual_objects != _EXPECTED_SCHEMA_OBJECTS:
+        unexpected = set(all_objects) - set(_EXPECTED_SCHEMA_OBJECTS) - set(
+            DURABLE_CONTROL_SCHEMA_OBJECT_NAMES
+        )
+        actual_objects = {
+            name: value
+            for name, value in all_objects.items()
+            if name in _EXPECTED_SCHEMA_OBJECTS
+        }
+        if unexpected or actual_objects != _EXPECTED_SCHEMA_OBJECTS:
             raise ExperimentalBrokerIntegrityError(
                 "experimental broker table constraints or indexes differ"
             )
@@ -760,6 +799,35 @@ class ExperimentalSQLiteResearchBroker:
             active_campaign_priorities=priorities,
         )
 
+    def claim_durable_controlled(
+        self,
+        principal_id: str,
+        consumer_id: str,
+        worker_identity_digest: str,
+        checker_identity_digest: str,
+        *,
+        coordinator_id: str,
+        coordinator_epoch: int,
+    ) -> ExperimentalResearchLease | None:
+        """Atomically recheck durable worker/campaign admission and lease.
+
+        The control tables must live in this broker database.  Worker state,
+        campaign state/priority, lease expiry, and the pending-to-leased update
+        are all observed under the same ``BEGIN IMMEDIATE`` transaction, so a
+        completed pause or drain cannot race a later claim.
+        """
+
+        principal = _principal_id(principal_id)
+        coordinator = _principal_id(coordinator_id)
+        epoch = _bounded_positive(coordinator_epoch, "coordinator_epoch")
+        return self._claim_selected(
+            consumer_id,
+            worker_identity_digest,
+            checker_identity_digest,
+            active_campaign_priorities=None,
+            durable_control=(principal, coordinator, epoch),
+        )
+
     def _claim_selected(
         self,
         consumer_id: str,
@@ -767,8 +835,14 @@ class ExperimentalSQLiteResearchBroker:
         checker_identity_digest: str,
         *,
         active_campaign_priorities: ActiveCampaignPriorities | None,
+        durable_control: tuple[str, str, int] | None = None,
     ) -> ExperimentalResearchLease | None:
         """Shared atomic claim mutation; ``None`` preserves legacy ordering."""
+
+        if durable_control is not None and active_campaign_priorities is not None:
+            raise ExperimentalBrokerError(
+                "durable and snapshot control cannot be combined"
+            )
 
         consumer = _consumer_id(consumer_id)
         worker = _canonical_digest(worker_identity_digest, "worker identity")
@@ -776,10 +850,32 @@ class ExperimentalSQLiteResearchBroker:
         with self._transaction() as connection:
             now = self._now()
             self._expire_leases(connection, now)
+            if durable_control is not None:
+                principal, coordinator, epoch = durable_control
+                self._require_durable_control_admission(
+                    connection,
+                    principal_id=principal,
+                    coordinator_id=coordinator,
+                    coordinator_epoch=epoch,
+                )
             if active_campaign_priorities == ():
                 return None
             token, raw_token = self._next_token()
-            if active_campaign_priorities is None:
+            if durable_control is not None:
+                row = connection.execute(
+                    "SELECT broker_work.* FROM broker_work "
+                    "JOIN distributed_control_campaigns AS control_campaign "
+                    "ON control_campaign.campaign_digest = "
+                    "broker_work.campaign_digest "
+                    "WHERE broker_work.status = 'pending' "
+                    "AND broker_work.worker_identity_digest = ? "
+                    "AND broker_work.checker_identity_digest = ? "
+                    "AND control_campaign.state = 'active' "
+                    "ORDER BY control_campaign.priority DESC, "
+                    "broker_work.campaign_digest, broker_work.work_digest LIMIT 1",
+                    (worker, checker),
+                ).fetchone()
+            elif active_campaign_priorities is None:
                 row = connection.execute(
                     "SELECT * FROM broker_work WHERE status = 'pending' "
                     "AND worker_identity_digest = ? "
@@ -845,6 +941,45 @@ class ExperimentalSQLiteResearchBroker:
                 work,
                 action,
                 inputs,
+            )
+
+    @staticmethod
+    def _require_durable_control_admission(
+        connection: sqlite3.Connection,
+        *,
+        principal_id: str,
+        coordinator_id: str,
+        coordinator_epoch: int,
+    ) -> None:
+        try:
+            metadata = connection.execute(
+                "SELECT schema_version, interface_version, coordinator_id, "
+                "current_epoch FROM distributed_control_metadata "
+                "WHERE singleton = 1"
+            ).fetchone()
+        except sqlite3.DatabaseError as exc:
+            raise ExperimentalBrokerControlMismatch(
+                "durable control registry is unavailable in the broker database"
+            ) from exc
+        if (
+            metadata is None
+            or metadata["schema_version"]
+            != DURABLE_CONTROL_REGISTRY_SCHEMA_VERSION
+            or metadata["interface_version"]
+            != DURABLE_CONTROL_REGISTRY_INTERFACE
+            or metadata["coordinator_id"] != coordinator_id
+            or metadata["current_epoch"] != coordinator_epoch
+        ):
+            raise ExperimentalBrokerControlMismatch(
+                "durable control registry coordinator scope differs"
+            )
+        worker = connection.execute(
+            "SELECT state FROM distributed_control_workers WHERE principal_id = ?",
+            (principal_id,),
+        ).fetchone()
+        if worker is None or worker["state"] != "active":
+            raise ExperimentalBrokerAdmissionDenied(
+                "durable control registry denied a new worker lease"
             )
 
     def heartbeat(
@@ -1638,7 +1773,9 @@ __all__ = [
     "DEFAULT_MAX_DELIVERIES",
     "EXPERIMENTAL_SQLITE_BROKER_INTERFACE",
     "EXPERIMENTAL_SQLITE_BROKER_SCHEMA_VERSION",
+    "ExperimentalBrokerAdmissionDenied",
     "ExperimentalBrokerConflict",
+    "ExperimentalBrokerControlMismatch",
     "ExperimentalBrokerCounts",
     "ExperimentalBrokerError",
     "ExperimentalBrokerIntegrityError",

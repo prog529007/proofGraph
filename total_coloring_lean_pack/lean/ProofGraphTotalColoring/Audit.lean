@@ -1,0 +1,3 @@
+import ProofGraphTotalColoring.Soundness
+
+#print axioms ProofGraphTotalColoring.checkTotalColoring_sound

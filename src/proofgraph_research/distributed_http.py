@@ -34,6 +34,7 @@ from proofgraph.canonical import (
 )
 
 from ._experimental_sqlite_broker import (
+    ExperimentalBrokerAdmissionDenied,
     ExperimentalBrokerConflict,
     ExperimentalBrokerError,
     ExperimentalBrokerLeaseLost,
@@ -41,6 +42,7 @@ from ._experimental_sqlite_broker import (
 from .distributed_backends import (
     DistributedControlledClaimBrokerBackend,
     DistributedDrainAwareBrokerBackend,
+    DistributedDurableControlBrokerBackend,
     DistributedLeaseBrokerBackend,
     DistributedObjectService,
     require_distributed_object_service,
@@ -393,6 +395,21 @@ class FencedBrokerService:
             DistributedDrainAwareBrokerBackend,
         ):
             raise DistributedHTTPError(400, "drain_aware_backend_required")
+        if control_plane is not None and control_plane.is_durable:
+            if not isinstance(broker, DistributedDurableControlBrokerBackend):
+                raise DistributedHTTPError(
+                    400,
+                    "durable_control_broker_required",
+                )
+            control_path = control_plane.durable_database_path
+            if (
+                control_path is None
+                or broker.durable_control_database_path != str(control_path)
+            ):
+                raise DistributedHTTPError(
+                    400,
+                    "durable_control_database_mismatch",
+                )
         fence.require_current()
         self._broker = broker
         self._objects = objects
@@ -499,16 +516,40 @@ class FencedBrokerService:
                         503,
                         "controlled_claim_backend_required",
                     )
-                policy = control.active_campaign_priority_view()
-                lease = self._broker.claim_controlled(
-                    broker_consumer,
-                    worker,
-                    checker,
-                    tuple(
-                        (item.campaign_digest, item.priority)
-                        for item in policy.active_campaigns
-                    ),
-                )
+                if control.is_durable:
+                    if not isinstance(
+                        self._broker,
+                        DistributedDurableControlBrokerBackend,
+                    ):
+                        raise DistributedHTTPError(
+                            503,
+                            "durable_control_broker_required",
+                        )
+                    try:
+                        lease = self._broker.claim_durable_controlled(
+                            principal.principal_id,
+                            broker_consumer,
+                            worker,
+                            checker,
+                            coordinator_id=control.coordinator_id,
+                            coordinator_epoch=epoch.epoch,
+                        )
+                    except ExperimentalBrokerAdmissionDenied as exc:
+                        raise DistributedHTTPError(
+                            403,
+                            "worker_not_active",
+                        ) from exc
+                else:
+                    policy = control.active_campaign_priority_view()
+                    lease = self._broker.claim_controlled(
+                        broker_consumer,
+                        worker,
+                        checker,
+                        tuple(
+                            (item.campaign_digest, item.priority)
+                            for item in policy.active_campaigns
+                        ),
+                    )
             if lease is None:
                 return None
             bundle = WorkBundle.bind(

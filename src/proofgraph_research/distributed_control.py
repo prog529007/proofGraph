@@ -20,17 +20,20 @@ receipts, audit records, and UI snapshots contain public identities only.  All
 accepted mutations execute under :class:`CoordinatorFence.guard`, use an
 expected-revision comparison, and are idempotent by actor plus idempotency key.
 
-This is intentionally an in-process research implementation.  It establishes
-the protocol and application seam; a separate private-mTLS HTTP adapter wires
-it to workers and the operator UI.  It does not claim durable control-state
-recovery, failover, credential rotation/revocation, or broker-side preemption.
+This remains a single-coordinator research implementation.  The default is an
+in-memory seam; an optional SQLite registry durably recovers control state and
+shares claim arbitration with the private broker.  A separate private-mTLS
+HTTP adapter wires it to workers and the operator UI.  It does not claim
+failover, credential rotation/revocation, or broker-side preemption.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import hmac
+from pathlib import Path
 import re
+import sqlite3
 import threading
 import time
 from typing import Any, Callable, ClassVar, Mapping, TypeAlias
@@ -46,6 +49,14 @@ from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY
 
 from .distributed_runtime import CoordinatorFence
+from .distributed_control_sqlite_schema import (
+    DURABLE_CONTROL_REGISTRY_INTERFACE,
+    DURABLE_CONTROL_REGISTRY_SCHEMA_VERSION,
+    DURABLE_CONTROL_SCHEMA,
+    DURABLE_CONTROL_SCHEMA_OBJECT_NAMES,
+    DURABLE_CONTROL_SCHEMA_OBJECTS,
+    normalized_control_sql,
+)
 from .distributed_static import (
     DISTRIBUTED_PRINCIPAL_PATTERN,
     StaticWorkerEnrollment,
@@ -1203,8 +1214,626 @@ class _Transition:
     occurred_at_unix_ms: int
 
 
+@dataclass(frozen=True, slots=True)
+class _DurableControlState:
+    workers: dict[str, _WorkerState]
+    campaigns: dict[str, _CampaignState]
+    revision: int
+    audits: tuple[DistributedControlAudit, ...]
+    idempotency: dict[
+        tuple[str, str, str], tuple[str, DistributedControlReceipt]
+    ]
+
+
+def _operator_configuration_digest(
+    operators: Mapping[str, DistributedControlOperatorCredential],
+) -> str:
+    payload = {
+        "operators": [
+            {
+                "bearer_digest": operators[principal_id]._bearer_digest,
+                "principal": operators[principal_id].principal.to_dict(),
+            }
+            for principal_id in sorted(operators)
+        ]
+    }
+    return sha256_digest(canonical_json_bytes(payload))
+
+
+class _SQLiteDistributedControlRegistry:
+    """Small restart-safe registry sharing SQLite's writer arbitration.
+
+    This is a single-coordinator durability boundary, not a failover service.
+    Every accepted transition appends one audit and one idempotency receipt and
+    replaces the bounded worker/campaign projection in the same transaction.
+    """
+
+    def __init__(
+        self,
+        database_path: str | Path,
+        *,
+        busy_timeout_ms: int,
+    ) -> None:
+        if type(busy_timeout_ms) is not int or not 0 <= busy_timeout_ms <= 300_000:
+            raise DistributedControlError(
+                "durable control busy timeout is outside its bound"
+            )
+        path = Path(database_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.database_path = path.resolve()
+        self._lock = threading.RLock()
+        self._closed = False
+        try:
+            self._connection = sqlite3.connect(
+                self.database_path,
+                timeout=busy_timeout_ms / 1000,
+                isolation_level=None,
+                check_same_thread=False,
+            )
+            self._connection.row_factory = sqlite3.Row
+            self._connection.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
+            self._connection.execute("PRAGMA foreign_keys = ON")
+            self._connection.execute("PRAGMA synchronous = FULL")
+            self._connection.execute("PRAGMA journal_mode = WAL")
+            self._initialize_schema()
+        except BaseException:
+            connection = getattr(self, "_connection", None)
+            if connection is not None:
+                connection.close()
+            self._closed = True
+            raise
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._connection.close()
+                self._closed = True
+
+    def _begin(self) -> sqlite3.Connection:
+        if self._closed:
+            raise DistributedControlError("durable control registry is closed")
+        self._connection.execute("BEGIN IMMEDIATE")
+        return self._connection
+
+    def _finish(self, *, failed: bool) -> None:
+        if failed:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+        else:
+            self._connection.commit()
+
+    def _initialize_schema(self) -> None:
+        with self._lock:
+            connection = self._begin()
+            failed = True
+            try:
+                present = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' "
+                        "AND name NOT LIKE 'sqlite_%'"
+                    )
+                }
+                if "distributed_control_metadata" not in present:
+                    partial = present & DURABLE_CONTROL_SCHEMA_OBJECT_NAMES
+                    if partial:
+                        raise DistributedControlError(
+                            "durable control registry schema is partial"
+                        )
+                    for statement in DURABLE_CONTROL_SCHEMA.split(";"):
+                        if statement.strip():
+                            connection.execute(statement)
+                self._require_schema(connection)
+                failed = False
+            finally:
+                self._finish(failed=failed)
+
+    @staticmethod
+    def _require_schema(connection: sqlite3.Connection) -> None:
+        actual = {
+            row["name"]: (row["type"], normalized_control_sql(row["sql"]))
+            for row in connection.execute(
+                "SELECT type, name, sql FROM sqlite_master "
+                "WHERE name NOT LIKE 'sqlite_%'"
+            )
+            if row["name"] in DURABLE_CONTROL_SCHEMA_OBJECT_NAMES
+            and type(row["sql"]) is str
+        }
+        if actual != DURABLE_CONTROL_SCHEMA_OBJECTS:
+            raise DistributedControlError(
+                "durable control registry schema differs"
+            )
+
+    @staticmethod
+    def _worker_payload(worker: _WorkerState) -> bytes:
+        return canonical_json_bytes(worker.view().to_dict())
+
+    @staticmethod
+    def _campaign_payload(campaign: _CampaignState) -> bytes:
+        return canonical_json_bytes(campaign.view().to_dict())
+
+    @classmethod
+    def _write_projection(
+        cls,
+        connection: sqlite3.Connection,
+        workers: Mapping[str, _WorkerState],
+        campaigns: Mapping[str, _CampaignState],
+    ) -> None:
+        connection.execute("DELETE FROM distributed_control_workers")
+        connection.execute("DELETE FROM distributed_control_campaigns")
+        connection.executemany(
+            "INSERT INTO distributed_control_workers "
+            "(principal_id, state, state_payload, credential_digest) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                (
+                    principal_id,
+                    workers[principal_id].state,
+                    cls._worker_payload(workers[principal_id]),
+                    workers[principal_id].credential_digest,
+                )
+                for principal_id in sorted(workers)
+            ),
+        )
+        connection.executemany(
+            "INSERT INTO distributed_control_campaigns "
+            "(campaign_digest, state, priority, state_payload) VALUES (?, ?, ?, ?)",
+            (
+                (
+                    campaign_digest,
+                    campaigns[campaign_digest].state,
+                    campaigns[campaign_digest].priority,
+                    cls._campaign_payload(campaigns[campaign_digest]),
+                )
+                for campaign_digest in sorted(campaigns)
+            ),
+        )
+
+    def open(
+        self,
+        *,
+        coordinator_id: str,
+        coordinator_epoch: int,
+        operator_configuration_digest: str,
+        initial_workers: Mapping[str, _WorkerState],
+        initial_campaigns: Mapping[str, _CampaignState],
+    ) -> _DurableControlState:
+        """Create a new registry or strictly reconcile and restore one."""
+
+        validate_digest(operator_configuration_digest)
+        with self._lock:
+            connection = self._begin()
+            failed = True
+            try:
+                self._require_schema(connection)
+                metadata = connection.execute(
+                    "SELECT * FROM distributed_control_metadata WHERE singleton = 1"
+                ).fetchone()
+                if metadata is None:
+                    connection.execute(
+                        "INSERT INTO distributed_control_metadata "
+                        "(singleton, schema_version, interface_version, "
+                        "coordinator_id, current_epoch, revision, "
+                        "operator_configuration_digest) VALUES (1, ?, ?, ?, ?, 0, ?)",
+                        (
+                            DURABLE_CONTROL_REGISTRY_SCHEMA_VERSION,
+                            DURABLE_CONTROL_REGISTRY_INTERFACE,
+                            coordinator_id,
+                            coordinator_epoch,
+                            operator_configuration_digest,
+                        ),
+                    )
+                    self._write_projection(
+                        connection,
+                        initial_workers,
+                        initial_campaigns,
+                    )
+                else:
+                    if (
+                        metadata["schema_version"]
+                        != DURABLE_CONTROL_REGISTRY_SCHEMA_VERSION
+                        or metadata["interface_version"]
+                        != DURABLE_CONTROL_REGISTRY_INTERFACE
+                        or metadata["coordinator_id"] != coordinator_id
+                        or metadata["operator_configuration_digest"]
+                        != operator_configuration_digest
+                    ):
+                        raise DistributedControlError(
+                            "durable control registry configuration differs"
+                        )
+                    connection.execute(
+                        "UPDATE distributed_control_metadata SET current_epoch = ? "
+                        "WHERE singleton = 1",
+                        (coordinator_epoch,),
+                    )
+                state = self._load_locked(connection)
+                self._reconcile_initial_configuration(
+                    state,
+                    initial_workers=initial_workers,
+                    initial_campaigns=initial_campaigns,
+                )
+                failed = False
+                return state
+            finally:
+                self._finish(failed=failed)
+
+    @staticmethod
+    def _decode_worker(row: sqlite3.Row) -> _WorkerState:
+        payload = row["state_payload"]
+        if type(payload) is not bytes:
+            raise DistributedControlError("durable worker state is not exact bytes")
+        try:
+            view = DistributedControlWorkerView.from_dict(
+                _record_object(payload, "durable worker state")
+            )
+        except (TypeError, ValueError) as exc:
+            raise DistributedControlError("durable worker state is invalid") from exc
+        credential_digest = row["credential_digest"]
+        try:
+            validate_digest(credential_digest)
+        except (TypeError, ValueError) as exc:
+            raise DistributedControlError(
+                "durable worker credential digest is invalid"
+            ) from exc
+        if (
+            view.principal_id != row["principal_id"]
+            or view.state != row["state"]
+            or not view.credential_configured
+        ):
+            raise DistributedControlError("durable worker projection differs")
+        return _WorkerState(
+            principal_id=view.principal_id,
+            enrollment_digest=view.enrollment_digest,
+            enrollment_source=view.enrollment_source,
+            bootstrap_manifest_digest=view.bootstrap_manifest_digest,
+            client_certificate_digest=view.client_certificate_digest,
+            capabilities=view.capabilities,
+            state=view.state,
+            credential_digest=credential_digest,
+            joined_at_unix_ms=view.joined_at_unix_ms,
+            activated_at_unix_ms=view.activated_at_unix_ms,
+            drain_requested_at_unix_ms=view.drain_requested_at_unix_ms,
+            drained_at_unix_ms=view.drained_at_unix_ms,
+        )
+
+    @staticmethod
+    def _decode_campaign(row: sqlite3.Row) -> _CampaignState:
+        payload = row["state_payload"]
+        if type(payload) is not bytes:
+            raise DistributedControlError(
+                "durable campaign state is not exact bytes"
+            )
+        try:
+            view = DistributedControlCampaignView.from_dict(
+                _record_object(payload, "durable campaign state")
+            )
+        except (TypeError, ValueError) as exc:
+            raise DistributedControlError("durable campaign state is invalid") from exc
+        if (
+            view.campaign_digest != row["campaign_digest"]
+            or view.state != row["state"]
+            or view.priority != row["priority"]
+        ):
+            raise DistributedControlError("durable campaign projection differs")
+        return _CampaignState(
+            campaign_digest=view.campaign_digest,
+            state=view.state,
+            priority=view.priority,
+            updated_at_unix_ms=view.updated_at_unix_ms,
+        )
+
+    @classmethod
+    def _load_locked(
+        cls,
+        connection: sqlite3.Connection,
+    ) -> _DurableControlState:
+        metadata = connection.execute(
+            "SELECT * FROM distributed_control_metadata WHERE singleton = 1"
+        ).fetchone()
+        try:
+            if metadata is not None:
+                _identifier(metadata["coordinator_id"], "durable coordinator ID")
+                _revision(metadata["current_epoch"], "durable coordinator epoch")
+                if metadata["current_epoch"] == 0:
+                    raise SchemaValidationError(
+                        "durable coordinator epoch must be positive"
+                    )
+                validate_digest(metadata["operator_configuration_digest"])
+        except (TypeError, ValueError) as exc:
+            raise DistributedControlError("durable control metadata is invalid") from exc
+        if (
+            metadata is None
+            or metadata["schema_version"]
+            != DURABLE_CONTROL_REGISTRY_SCHEMA_VERSION
+            or metadata["interface_version"] != DURABLE_CONTROL_REGISTRY_INTERFACE
+            or type(metadata["revision"]) is not int
+            or not 0 <= metadata["revision"] <= _MAX_TIMESTAMP
+        ):
+            raise DistributedControlError("durable control metadata is invalid")
+        workers: dict[str, _WorkerState] = {}
+        for row in connection.execute(
+            "SELECT * FROM distributed_control_workers ORDER BY principal_id"
+        ):
+            worker = cls._decode_worker(row)
+            if worker.principal_id in workers:
+                raise DistributedControlError("durable worker identity is duplicated")
+            workers[worker.principal_id] = worker
+        campaigns: dict[str, _CampaignState] = {}
+        for row in connection.execute(
+            "SELECT * FROM distributed_control_campaigns ORDER BY campaign_digest"
+        ):
+            campaign = cls._decode_campaign(row)
+            if campaign.campaign_digest in campaigns:
+                raise DistributedControlError(
+                    "durable campaign identity is duplicated"
+                )
+            campaigns[campaign.campaign_digest] = campaign
+        if len(workers) > MAX_CONTROL_WORKERS or len(campaigns) > MAX_CONTROL_CAMPAIGNS:
+            raise DistributedControlError("durable control projection exceeds its bound")
+
+        audits: list[DistributedControlAudit] = []
+        for row in connection.execute(
+            "SELECT * FROM distributed_control_audits ORDER BY new_revision"
+        ):
+            payload = row["audit_payload"]
+            if type(payload) is not bytes:
+                raise DistributedControlError("durable control audit is not exact bytes")
+            try:
+                audit = DistributedControlAudit.from_bytes(payload)
+            except (TypeError, ValueError) as exc:
+                raise DistributedControlError(
+                    "durable control audit is invalid"
+                ) from exc
+            if (
+                audit.new_revision != row["new_revision"]
+                or audit.audit_digest != row["audit_digest"]
+                or audit.coordinator_id != metadata["coordinator_id"]
+            ):
+                raise DistributedControlError("durable control audit row differs")
+            audits.append(audit)
+        revision = metadata["revision"]
+        if (
+            len(audits) != revision
+            or len(audits) > MAX_CONTROL_AUDITS
+            or tuple(audit.new_revision for audit in audits)
+            != tuple(range(1, revision + 1))
+        ):
+            raise DistributedControlError(
+                "durable control audit sequence differs from revision"
+            )
+
+        idempotency: dict[
+            tuple[str, str, str], tuple[str, DistributedControlReceipt]
+        ] = {}
+        revision_keys: set[int] = set()
+        for row in connection.execute(
+            "SELECT * FROM distributed_control_idempotency "
+            "ORDER BY new_revision"
+        ):
+            payload = row["receipt_payload"]
+            if type(payload) is not bytes:
+                raise DistributedControlError(
+                    "durable control receipt is not exact bytes"
+                )
+            try:
+                receipt = DistributedControlReceipt.from_bytes(payload)
+            except (TypeError, ValueError) as exc:
+                raise DistributedControlError(
+                    "durable control receipt is invalid"
+                ) from exc
+            key = (
+                row["actor_kind"],
+                row["actor_principal_id"],
+                row["idempotency_key"],
+            )
+            try:
+                request_digest = validate_digest(row["request_digest"])
+            except (TypeError, ValueError) as exc:
+                raise DistributedControlError(
+                    "durable idempotency request digest is invalid"
+                ) from exc
+            new_revision = row["new_revision"]
+            if type(new_revision) is not int or not 1 <= new_revision <= revision:
+                raise DistributedControlError(
+                    "durable idempotency revision is invalid"
+                )
+            audit = audits[new_revision - 1]
+            if (
+                key in idempotency
+                or new_revision in revision_keys
+                or receipt.receipt_digest != row["receipt_digest"]
+                or receipt.new_revision != new_revision
+                or receipt.request_digest != request_digest
+                or receipt.idempotency_key != row["idempotency_key"]
+                or receipt.actor_principal_id != row["actor_principal_id"]
+                or receipt.audit_digest != audit.audit_digest
+                or receipt.coordinator_id != audit.coordinator_id
+                or receipt.coordinator_epoch != audit.coordinator_epoch
+                or receipt.command_kind != audit.command_kind
+                or receipt.target_kind != audit.target_kind
+                or receipt.target_id != audit.target_id
+                or receipt.prior_state != audit.prior_state
+                or receipt.new_state != audit.new_state
+                or receipt.prior_revision != audit.prior_revision
+                or receipt.accepted_at_unix_ms != audit.occurred_at_unix_ms
+                or audit.actor_kind != row["actor_kind"]
+                or audit.actor_principal_id != row["actor_principal_id"]
+                or audit.idempotency_key != row["idempotency_key"]
+                or audit.request_digest != request_digest
+            ):
+                raise DistributedControlError(
+                    "durable idempotency receipt differs from its audit"
+                )
+            idempotency[key] = (request_digest, receipt)
+            revision_keys.add(new_revision)
+        if len(idempotency) != revision:
+            raise DistributedControlError(
+                "durable idempotency sequence differs from revision"
+            )
+        return _DurableControlState(
+            workers=workers,
+            campaigns=campaigns,
+            revision=revision,
+            audits=tuple(audits),
+            idempotency=idempotency,
+        )
+
+    @staticmethod
+    def _reconcile_initial_configuration(
+        state: _DurableControlState,
+        *,
+        initial_workers: Mapping[str, _WorkerState],
+        initial_campaigns: Mapping[str, _CampaignState],
+    ) -> None:
+        expected_static = {
+            principal_id: worker
+            for principal_id, worker in initial_workers.items()
+            if worker.enrollment_source == "static"
+        }
+        observed_static = {
+            principal_id: worker
+            for principal_id, worker in state.workers.items()
+            if worker.enrollment_source == "static"
+        }
+        if set(expected_static) != set(observed_static):
+            raise DistributedControlError(
+                "durable static worker configuration differs"
+            )
+        for principal_id, expected in expected_static.items():
+            observed = observed_static[principal_id]
+            if (
+                observed.enrollment_digest != expected.enrollment_digest
+                or observed.bootstrap_manifest_digest
+                != expected.bootstrap_manifest_digest
+                or observed.client_certificate_digest
+                != expected.client_certificate_digest
+                or observed.capabilities != expected.capabilities
+                or observed.credential_digest != expected.credential_digest
+            ):
+                raise DistributedControlError(
+                    "durable static worker enrollment differs"
+                )
+        if set(state.campaigns) != set(initial_campaigns):
+            raise DistributedControlError(
+                "durable campaign configuration differs"
+            )
+
+    def persist_transition(
+        self,
+        *,
+        coordinator_id: str,
+        coordinator_epoch: int,
+        prior_revision: int,
+        workers: Mapping[str, _WorkerState],
+        campaigns: Mapping[str, _CampaignState],
+        audit: DistributedControlAudit,
+        receipt: DistributedControlReceipt,
+    ) -> None:
+        """Commit projection, audit, and replay receipt as one SQLite write."""
+
+        audit.require_valid_digest()
+        receipt.require_valid_digest()
+        if (
+            audit.new_revision != prior_revision + 1
+            or receipt.new_revision != audit.new_revision
+            or receipt.audit_digest != audit.audit_digest
+        ):
+            raise DistributedControlError("durable transition records disagree")
+        with self._lock:
+            connection = self._begin()
+            failed = True
+            try:
+                metadata = connection.execute(
+                    "SELECT coordinator_id, current_epoch, revision FROM "
+                    "distributed_control_metadata WHERE singleton = 1"
+                ).fetchone()
+                if metadata is None:
+                    raise DistributedControlError(
+                        "durable control metadata disappeared"
+                    )
+                if (
+                    metadata["coordinator_id"] != coordinator_id
+                    or metadata["current_epoch"] != coordinator_epoch
+                ):
+                    raise DistributedControlReplayRejected(
+                        "durable control registry belongs to another coordinator epoch"
+                    )
+                if metadata["revision"] != prior_revision:
+                    raise DistributedControlConflict(
+                        "durable control registry advanced concurrently"
+                    )
+                self._write_projection(connection, workers, campaigns)
+                connection.execute(
+                    "INSERT INTO distributed_control_audits "
+                    "(new_revision, audit_digest, audit_payload) VALUES (?, ?, ?)",
+                    (audit.new_revision, audit.audit_digest, audit.to_bytes()),
+                )
+                connection.execute(
+                    "INSERT INTO distributed_control_idempotency "
+                    "(actor_kind, actor_principal_id, idempotency_key, "
+                    "request_digest, receipt_digest, receipt_payload, new_revision) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        audit.actor_kind,
+                        audit.actor_principal_id,
+                        audit.idempotency_key,
+                        audit.request_digest,
+                        receipt.receipt_digest,
+                        receipt.to_bytes(),
+                        receipt.new_revision,
+                    ),
+                )
+                changed = connection.execute(
+                    "UPDATE distributed_control_metadata SET revision = ? "
+                    "WHERE singleton = 1 AND revision = ?",
+                    (audit.new_revision, prior_revision),
+                ).rowcount
+                if changed != 1:
+                    raise DistributedControlConflict(
+                        "durable control revision changed concurrently"
+                    )
+                failed = False
+            except sqlite3.IntegrityError as exc:
+                raise DistributedControlError(
+                    "durable control transition violated registry integrity"
+                ) from exc
+            finally:
+                self._finish(failed=failed)
+
+    def check_integrity(self) -> _DurableControlState:
+        with self._lock:
+            if self._closed:
+                raise DistributedControlError("durable control registry is closed")
+            self._connection.execute("BEGIN")
+            failed = True
+            try:
+                self._require_schema(self._connection)
+                detail = self._connection.execute(
+                    "PRAGMA integrity_check"
+                ).fetchone()[0]
+                if detail != "ok":
+                    raise DistributedControlError(
+                        f"durable control SQLite integrity failed: {detail}"
+                    )
+                if self._connection.execute(
+                    "PRAGMA foreign_key_check"
+                ).fetchone() is not None:
+                    raise DistributedControlError(
+                        "durable control SQLite foreign-key check failed"
+                    )
+                state = self._load_locked(self._connection)
+                failed = False
+                return state
+            finally:
+                self._finish(failed=failed)
+
+
 class ExperimentalDistributedControlPlane:
-    """One fenced in-process application seam for fleet and UI control."""
+    """One fenced application seam for fleet and UI control.
+
+    Passing ``database_path`` selects the restart-safe single-coordinator
+    registry.  Omitting it preserves the lightweight in-memory POC behavior.
+    """
 
     interface_version = EXPERIMENTAL_DISTRIBUTED_CONTROL_INTERFACE
 
@@ -1218,6 +1847,8 @@ class ExperimentalDistributedControlPlane:
         static_worker_credentials: Mapping[str, str] | None = None,
         campaign_digests: tuple[str, ...] = (),
         clock_ns: Callable[[], int] = time.time_ns,
+        database_path: str | Path | None = None,
+        busy_timeout_ms: int = 30_000,
     ) -> None:
         self.coordinator_id = _identifier(coordinator_id, "coordinator ID")
         if type(fence) is not CoordinatorFence:
@@ -1306,17 +1937,79 @@ class ExperimentalDistributedControlPlane:
                 raise DistributedControlError("campaign control target is duplicated")
             campaigns[digest] = _CampaignState(campaign_digest=digest)
 
+        registry: _SQLiteDistributedControlRegistry | None = None
+        restored: _DurableControlState | None = None
+        if database_path is not None:
+            registry = _SQLiteDistributedControlRegistry(
+                database_path,
+                busy_timeout_ms=busy_timeout_ms,
+            )
+            try:
+                restored = registry.open(
+                    coordinator_id=self.coordinator_id,
+                    coordinator_epoch=fence.epoch.epoch,
+                    operator_configuration_digest=_operator_configuration_digest(
+                        principals
+                    ),
+                    initial_workers=workers,
+                    initial_campaigns=campaigns,
+                )
+            except BaseException:
+                registry.close()
+                raise
+
         self.fence = fence
         self._clock_ns = clock_ns
         self._operators = principals
-        self._workers = workers
-        self._campaigns = campaigns
-        self._revision = 0
-        self._audits: list[DistributedControlAudit] = []
+        self._workers = workers if restored is None else restored.workers
+        self._campaigns = campaigns if restored is None else restored.campaigns
+        self._revision = 0 if restored is None else restored.revision
+        self._audits: list[DistributedControlAudit] = (
+            [] if restored is None else list(restored.audits)
+        )
         self._idempotency: dict[
             tuple[str, str, str], tuple[str, DistributedControlReceipt]
-        ] = {}
+        ] = {} if restored is None else restored.idempotency
+        self._registry = registry
         self._lock = threading.RLock()
+
+    @property
+    def durable_database_path(self) -> Path | None:
+        """Return the shared registry path, without implying HA durability."""
+
+        registry = self._registry
+        return None if registry is None else registry.database_path
+
+    @property
+    def is_durable(self) -> bool:
+        return self._registry is not None
+
+    def close(self) -> None:
+        """Close only this plane's optional registry connection."""
+
+        registry = self._registry
+        if registry is not None:
+            registry.close()
+
+    def check_durable_integrity(self) -> None:
+        """Deep-check the persisted control sequence and projections."""
+
+        registry = self._registry
+        if registry is None:
+            raise DistributedControlError("control plane is not durable")
+        self.fence.require_current()
+        with self._lock:
+            state = registry.check_integrity()
+            if (
+                state.workers != self._workers
+                or state.campaigns != self._campaigns
+                or state.revision != self._revision
+                or state.audits != tuple(self._audits)
+                or state.idempotency != self._idempotency
+            ):
+                raise DistributedControlError(
+                    "durable and in-process control projections differ"
+                )
 
     @property
     def revision(self) -> int:
@@ -1431,7 +2124,23 @@ class ExperimentalDistributedControlPlane:
             audit_digest=audit.audit_digest,
             accepted_at_unix_ms=transition.occurred_at_unix_ms,
         ).with_digest()
-        # Publish the new state only after every canonical record validated.
+        # The durable variant commits the complete operational transition
+        # before publishing it to readers in this process.  A crash before the
+        # SQLite commit leaves the old revision; a crash after it is recovered
+        # from the registry with the exact audit and replay receipt.
+        registry = self._registry
+        if registry is not None:
+            registry.persist_transition(
+                coordinator_id=self.coordinator_id,
+                coordinator_epoch=epoch,
+                prior_revision=prior_revision,
+                workers=workers,
+                campaigns=campaigns,
+                audit=audit,
+                receipt=receipt,
+            )
+        # Publish the new state only after every canonical record validated
+        # and, when configured, the durable transaction committed.
         self._workers = workers
         self._campaigns = campaigns
         self._revision = new_revision
@@ -1986,6 +2695,8 @@ __all__ = [
     "DistributedWorkerControlStatus",
     "DistributedWorkerDrainAcknowledgement",
     "DrainWorkerCommand",
+    "DURABLE_CONTROL_REGISTRY_INTERFACE",
+    "DURABLE_CONTROL_REGISTRY_SCHEMA_VERSION",
     "EXPERIMENTAL_DISTRIBUTED_CONTROL_INTERFACE",
     "ExperimentalDistributedControlPlane",
     "JoinWorkerCommand",
