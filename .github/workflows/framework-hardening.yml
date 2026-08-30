@@ -60,9 +60,36 @@ jobs:
         run: |
           selected="$(python3 -c 'from pathlib import Path; print(Path("/Applications/Xcode.app/Contents/Developer").resolve(strict=True))')"
           printf 'DARWIN_V2_DEVELOPER_DIR=%s\n' "$selected" >> "$GITHUB_ENV"
-          xcodebuild -version
-      - name: Exercise the experimental native Darwin V2 baseline path
-        run: make check-darwin-v2-experimental
+          DEVELOPER_DIR="$selected" xcodebuild -version
+      - name: Exercise the native Darwin V2 manifest-last baseline path
+        env:
+          PROOFGRAPH_DARWIN_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY: ${{ runner.temp }}/proofgraph-darwin-v2-live-qualification
+        run: |
+          install -d -m 0700 "$PROOFGRAPH_DARWIN_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY"
+          make check-darwin-v2-experimental
+      - name: Package the native Darwin V2 publication with custody modes intact
+        shell: bash
+        run: |
+          publication="${{ runner.temp }}/proofgraph-darwin-v2-live-qualification/publication"
+          transport="${{ runner.temp }}/native-darwin-v2-${{ matrix.architecture }}-qualification-publication.tar"
+          replay_root="$(mktemp -d "${{ runner.temp }}/proofgraph-darwin-v2-transport-replay.XXXXXX")"
+          trap 'rm -rf "$replay_root"' EXIT HUP INT TERM
+          test -d "$publication"
+          test ! -e "$transport"
+          tar -C "$(dirname "$publication")" -cf "$transport" "$(basename "$publication")"
+          chmod 0400 "$transport"
+          chmod 0700 "$replay_root"
+          tar -xf "$transport" -C "$replay_root"
+          PYTHONPATH=src python3 -m \
+            proofgraph.verification_native_darwin_operator_cli_v2 \
+            verify-output "$replay_root/publication" >/dev/null
+      - name: Retain the native Darwin V2 publication transport
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-darwin-v2-${{ matrix.architecture }}-qualification-publication-transport
+          path: ${{ runner.temp }}/native-darwin-v2-${{ matrix.architecture }}-qualification-publication.tar
+          if-no-files-found: error
+          retention-days: 14
       - run: make check-macos-verifier-vm-runner
 
   browser:

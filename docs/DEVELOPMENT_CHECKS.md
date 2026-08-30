@@ -15,8 +15,10 @@ rather than trusting the package's open-ended lower-bound declaration.
 - `make check-package-entry-points` builds a wheel in a disposable directory,
   from a staged copy of the tracked and intended untracked source, installs it
   into a fresh virtual environment, runs `--help` through the core command and
-  all seven installed verifier/operator aliases, and confirms that the retired
-  V2 deployment-review aliases were not installed. The dedicated CI job catches
+  all seven installed verifier/operator aliases, exercises all four installed
+  native-Darwin operator subcommands and its deployment-review subcommand help
+  surfaces, and confirms that retired deployment-review aliases were not
+  installed. The dedicated CI job catches
   packaging and `pyproject.toml` drift that `PYTHONPATH=src` tests cannot see
   without leaving wheel-build products in the checkout. This is a packaging
   smoke test; generated console wrappers do not provide the isolated `python
@@ -45,6 +47,15 @@ rather than trusting the package's open-ended lower-bound declaration.
   version-2 report to remain authority-ineligible, non-production-equivalent,
   and without an exact memory ceiling. The CPU/descriptor probe fields establish
   that limits can be installed; they are not yet over-limit qualification tests.
+- `make check-darwin-v2-experimental` requires native Darwin, the selected exact
+  Xcode runtime fixture, and the architecture-specific V2 boundary. It runs the
+  live capability/qualification integration plus typed runtime-closure,
+  request/preflight, exact six-member manifest-last publication, strict replay,
+  manifest-bound deployment-review, authority, bootstrap, and runtime tests.
+  Each Darwin architecture job packages the exact live publication in a
+  mode-preserving, replay-checked tar transport and retains it for 14 days;
+  success and retention cannot supply external reviewer facts or create
+  authority.
 - `tools/proofgraph_doctor.py --require linux-x86-64-verifier-runtime` is a strict
   **runtime-prerequisite** profile: it requires Linux x86-64 execution, rejects
   known qemu-user indicators, and requires the sandbox probes plus production
@@ -173,10 +184,11 @@ required lane to skipped tests.
 
 The Darwin lanes establish native portable capability, exercise the unchanged
 authority-ineligible shadow executor, run the separate native Darwin V2
-baseline qualification and authority-integration regressions, and compile/test
-the Mac-hosted Linux VM control plane plus its producer/reviewer evidence
-boundaries. They do not change or wrap the locked core executor, create a live
-native Darwin deployment review or approval, boot the locked guest artifact,
+baseline manifest-last qualification, review, and authority-integration
+regressions, and compile/test the Mac-hosted Linux VM control plane plus its
+producer/reviewer evidence boundaries. They do not change or wrap the locked
+core executor, supply a live externally supported native Darwin deployment
+review or approval, boot the locked guest artifact,
 exercise a physical
 laptop's lifecycle, or certify any deployment. “Appliance” is not a ProofGraph
 role or authority term; neither an ordinary Docker/Colima container nor these

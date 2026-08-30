@@ -50,11 +50,11 @@ from .verification_authority_state_v2 import (
 if TYPE_CHECKING:
     from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
     from .verification_native_darwin_deployment_v2 import (
-        ReviewedNativeDarwinVerifierDeploymentV1,
+        ReviewedNativeDarwinVerifierDeploymentV2,
     )
 
     ReviewedVerifierDeploymentV2 = (
-        ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV1
+        ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV2
     )
 
 
@@ -829,7 +829,7 @@ class VerifierAuthorityResolverV2:
         # authority enums defined here.
         from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
         from .verification_native_darwin_deployment_v2 import (
-            ReviewedNativeDarwinVerifierDeploymentV1,
+            ReviewedNativeDarwinVerifierDeploymentV2,
         )
 
         self._profiles = _index_records(
@@ -839,7 +839,7 @@ class VerifierAuthorityResolverV2:
             deployment_reviews,
             (
                 ReviewedVerifierDeploymentV4,
-                ReviewedNativeDarwinVerifierDeploymentV1,
+                ReviewedNativeDarwinVerifierDeploymentV2,
             ),
             "deployment_review_digest",
         )

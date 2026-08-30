@@ -20,6 +20,7 @@ from proofgraph.executor_v2 import (
     LocalExecutorV2CapabilityReport,
     LocalExecutorV2Policy,
 )
+from proofgraph.executor_darwin_v2 import NativeDarwinExecutorV2Arm64
 from proofgraph.interfaces import ExecutionRequest, ExecutionResult
 from proofgraph.models import (
     AcceptancePolicy,
@@ -547,6 +548,34 @@ class OperationalQualificationV2Fixture(unittest.TestCase):
 
 
 class OperationalQualificationV2Tests(OperationalQualificationV2Fixture):
+    def test_linux_root_does_not_invoke_darwin_acl_boundary(self) -> None:
+        with patch.object(
+            operational_module,
+            "require_no_extended_darwin_acl_v2",
+            side_effect=AssertionError("Linux touched the Darwin ACL boundary"),
+        ) as acl_check:
+            self.assertEqual(
+                operational_module._require_root(self.root, self.executor),
+                self.root,
+            )
+        acl_check.assert_not_called()
+
+    def test_native_darwin_root_rejects_unprovable_extended_acl_custody(self) -> None:
+        executor = object.__new__(NativeDarwinExecutorV2Arm64)
+        executor._execution_roots = (self.root,)
+        with (
+            patch.object(
+                operational_module,
+                "require_no_extended_darwin_acl_v2",
+                side_effect=OSError("unsafe ACL"),
+            ),
+            self.assertRaisesRegex(
+                OperationalQualificationV2Error,
+                "extended-ACL custody",
+            ),
+        ):
+            operational_module._require_root(self.root, executor)
+
     @staticmethod
     def _rewrap_archive(
         source: OperationalQualificationArchiveV2,

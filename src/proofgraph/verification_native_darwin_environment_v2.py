@@ -15,10 +15,14 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from typing import ClassVar, Final
 
+from ._verification_filesystem_safety_v2 import (
+    require_no_extended_darwin_acl_v2,
+)
 from .canonical import (
     SCHEMA_VERSION,
     SchemaValidationError,
@@ -66,6 +70,91 @@ def _require_digest(value: object, *, field: str, draft: bool = False) -> None:
         validate_digest(value)  # type: ignore[arg-type]
     except (TypeError, ValueError) as exc:
         raise _schema_error(field, "must be a canonical SHA-256 digest") from exc
+
+
+def _critical_file_metadata_identity(metadata: os.stat_result) -> tuple[int, ...]:
+    return (
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_nlink,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _capture_native_darwin_critical_file_v2(
+    role: str,
+    path: Path,
+) -> CriticalToolchainFileV2:
+    """Capture one critical file while holding its ACL-checked descriptor."""
+
+    if sys.platform != "darwin":
+        return _capture_critical_file(role, path)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise NativeDarwinVerificationEnvironmentV2Error(
+            "native Darwin critical file cannot be opened for ACL custody"
+        ) from exc
+    try:
+        try:
+            require_no_extended_darwin_acl_v2(
+                descriptor,
+                label="native Darwin critical file",
+            )
+            before = os.fstat(descriptor)
+            captured = _capture_critical_file(role, path)
+            require_no_extended_darwin_acl_v2(
+                descriptor,
+                label="native Darwin critical file",
+            )
+            after = os.fstat(descriptor)
+        except OSError as exc:
+            raise NativeDarwinVerificationEnvironmentV2Error(
+                "native Darwin critical file has unsafe or unprovable "
+                "extended-ACL custody"
+            ) from exc
+        if _critical_file_metadata_identity(before) != (
+            _critical_file_metadata_identity(after)
+        ):
+            raise NativeDarwinVerificationEnvironmentV2Error(
+                "native Darwin critical file changed during ACL-checked capture"
+            )
+        retained_identity = (
+            captured.mode,
+            captured.owner_uid,
+            captured.owner_gid,
+            captured.device,
+            captured.inode,
+            captured.link_count,
+            captured.size_bytes,
+            captured.mtime_ns,
+            captured.ctime_ns,
+        )
+        observed_identity = (
+            stat.S_IMODE(after.st_mode),
+            after.st_uid,
+            after.st_gid,
+            after.st_dev,
+            after.st_ino,
+            after.st_nlink,
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        )
+        if retained_identity != observed_identity:
+            raise NativeDarwinVerificationEnvironmentV2Error(
+                "native Darwin critical-file manifest and ACL descriptor differ"
+            )
+        return captured
+    finally:
+        os.close(descriptor)
 
 
 def _require_identity(value: object, *, field: str) -> str:
@@ -372,7 +461,7 @@ def capture_native_darwin_verification_environment_v2(
             )
         role, path = source
         try:
-            captured.append(_capture_critical_file(role, path))
+            captured.append(_capture_native_darwin_critical_file_v2(role, path))
         except VerificationEnvironmentV2Error as exc:
             raise NativeDarwinVerificationEnvironmentV2Error(str(exc)) from exc
     captured.sort(key=lambda item: (item.role, item.absolute_path))
@@ -448,7 +537,7 @@ def require_current_native_darwin_verification_environment_v2(
             "current coordinator Python differs from the retained manifest"
         )
     try:
-        current_coordinator = _capture_critical_file(
+        current_coordinator = _capture_native_darwin_critical_file_v2(
             NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2,
             current_executable,
         )
@@ -460,7 +549,10 @@ def require_current_native_darwin_verification_environment_v2(
         )
     try:
         observed = tuple(
-            _capture_critical_file(item.role, Path(item.absolute_path))
+            _capture_native_darwin_critical_file_v2(
+                item.role,
+                Path(item.absolute_path),
+            )
             for item in manifest.critical_files
         )
     except VerificationEnvironmentV2Error as exc:

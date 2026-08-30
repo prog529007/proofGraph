@@ -41,7 +41,7 @@ The concrete implementation is called a Mac-hosted Linux verifier VM.
 | Linux ARM64 V2 candidate | distinct `LocalExecutorV2Arm64` implementation/configuration/backend identities and native AArch64 ELF/seccomp behavior under the same runtime, qualification, evidence, and closure contract | same not-enabled status as x86-64; native ARM64 CI is regression and prospective qualification evidence, not approval |
 | Darwin ARM64/x86-64 portable lane | imports, assets, research contracts, and native/non-Rosetta process checks | development capability only |
 | Legacy native Darwin shadow executor | research-only filesystem/network/process/signal probes and differential records in `proofgraph_research` | permanently authority-ineligible; unchanged by the native Darwin V2 work |
-| Native Darwin V2 candidate | architecture-specific ARM64/x86-64 executors; exact launcher, worker, executable, runtime, Seatbelt-policy, environment, and capability identities; coordinator-owned staging; fresh pre/post capability probes; monitored/final peak-RSS acceptance; operational qualification archive; external review; and the same approval/state/runtime/evidence closure integration | structurally eligible for the portable baseline authority chain only; no exact Mac deployment has received a live review, owner approval, or authenticated state enablement, and this is not a high-assurance profile |
+| Native Darwin V2 candidate | architecture-specific ARM64/x86-64 executors; exact launcher, worker, executable, runtime, Seatbelt-policy, environment, stable unprivileged/untainted process, and capability identities; coordinator-owned staging; typed external runtime-closure review; fresh pre/post recapture; monitored/final peak-RSS acceptance; exact manifest-last qualification publication; manifest-bound external review; and the same approval/state/runtime/evidence closure integration | structurally eligible for the portable baseline authority chain only; no exact Mac deployment has received a live review, owner approval, or authenticated state enablement, and this is not a high-assurance profile |
 | Mac-hosted Linux verifier VM | canonical image/request/receipt contracts; digest-bound Virtualization.framework launcher with an explicit discarded virtio console; read-only root plus newly formatted disposable scratch; no network/share devices; bounded one-shot virtio-socket transport; explicit private temporary-parent and ACL-free launch-artifact parent-chain custody; same-UID process exclusion plus child no-fork enforcement; deterministic image-build contract; authority-inert qualification harness; manifest-last evidence publication; and V4 deployment review with typed containment/signing plus categorized operational evidence | structurally eligible for the same V2 baseline authority chain as native Linux, but no actual guest artifact/host has yet completed a live reviewed-deployment, owner-approval, and authenticated-state selection |
 
 The Darwin CI matrix exercises the native Darwin V2 implementation and the
@@ -230,10 +230,11 @@ owner-issued `VerifierApprovalV3`, and authenticated state enablement.
 mathematical evidence gates, not identical kernel mechanisms or a shared
 approval. The native Darwin V2 path now has its own architecture-specific
 executor/profile identity, exact deployment/environment records, fresh
-capability evidence, semantic/adversarial qualification, archive/review support,
-authority resolution, production-runtime preparation, and durable execution
-evidence routing. It never reuses a Linux approval. The concrete qualification
-handoff is documented in
+capability evidence, semantic/adversarial qualification, a typed closure review,
+manifest-last publication and manifest-bound review support, authority
+resolution, production-runtime preparation, and durable execution-evidence
+routing. It never reuses a Linux approval. The concrete qualification handoff
+is documented in
 [`NATIVE_DARWIN_V2_QUALIFICATION.md`](NATIVE_DARWIN_V2_QUALIFICATION.md).
 
 The boundary deliberately records its different enforcement semantics:
@@ -247,8 +248,12 @@ The boundary deliberately records its different enforcement semantics:
    path-and-content identities; their declared runtime files, worker,
    `sandbox-exec`, Seatbelt policy, OS build, and executor configuration are
    content- and environment-bound, and a runtime recheck requires the retained
-   coordinator executable to equal the interpreter currently in use; and
-4. qualification remains authority-inert until an external reviewer accepts
+   coordinator executable to equal the interpreter currently in use;
+4. construction and every capability/runtime recheck require one stable
+   unprivileged process identity with equal nonzero real/effective UID and GID,
+   plus an untainted Darwin `issetugid()` result; those facts are bound into
+   configuration and evidence; and
+5. qualification remains authority-inert until an external reviewer accepts
    the exact baseline candidate and evidence, the owner issues a fresh
    approval, and authenticated state enables it.
 
@@ -331,9 +336,12 @@ Native Darwin CI continuously exercises the legacy research shadow lane and
 the separate native Darwin V2 baseline candidate on ARM64 and x86-64 runners.
 The legacy lane continues to assert its non-authority flags. The V2 lane runs
 the real containment/resource probes plus portable candidate, environment,
-qualification, review, and authority-lifecycle regressions. A green job is
-ephemeral evidence for that runner only; it is not an external deployment
-review, an owner approval, authenticated activation, or high-assurance host
+qualification, typed runtime-closure, manifest-last operator, manifest-bound
+review, and authority-lifecycle regressions. Each architecture job retains the
+exact six-member live publication inside a mode-preserving, replay-checked tar
+transport for 14 days. A green job and its retained authority-inert bytes are
+evidence for that ephemeral runner only; they are not an external deployment
+review, owner approval, authenticated activation, or high-assurance host
 attestation.
 
 The separate `check-linux-v2-experimental` lane requires a Linux x86-64
@@ -361,8 +369,9 @@ exists, satisfy the separate declarative closure review, issue a reviewed
 deployment or approval, or mutate authority state.
 
 Darwin jobs also run the live native Darwin V2 capability and operational
-qualification paths, then compile the exact Swift VM launcher and exercise the
-portable VM contracts, host adapter, image-build
+qualification paths plus the six-member manifest-last producer and strict
+replay, then compile the exact Swift VM launcher and exercise the portable VM
+contracts, host adapter, image-build
 preflight, lifecycle-tier schema, authority bridge, and qualification-report
 logic. They also exercise manifest-last qualification publication and the
 manifest-bound deployment-review handoff with the VM execution seam mocked.

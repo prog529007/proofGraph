@@ -154,11 +154,25 @@ or reinterpreted by the new work.
 The additive native Darwin V2 successor is a separate ARM64/x86-64 baseline
 profile. It binds the exact launcher, worker, declared checker/runtime closure,
 `sandbox-exec` bytes, Seatbelt policy, OS build, executor configuration, and
-fresh pre/post capability observations. It denies undeclared filesystem access,
-external bind/connect, fork/spawn, unapproved exec, and external signals while
-retaining threads. The production runtime gives it coordinator-owned staging
-and the same one-shot approval resolution, evidence issuance, archive/journal,
-and closure lifecycle used by the other V2 paths.
+fresh pre/post capability observations. Construction and every sealed-runtime
+recheck require matching nonzero real/effective UID and GID, which are retained
+in configuration and capability identities together with an untainted
+`issetugid()` result. It denies undeclared filesystem
+access, external bind/connect, fork/spawn, unapproved exec, and external signals
+while retaining threads. The production runtime gives it coordinator-owned
+staging and the same one-shot approval resolution, evidence issuance,
+archive/journal, and closure lifecycle used by the other V2 paths.
+
+Its authority-inert live operator requires one committed candidate, one typed
+external runtime-closure review, and one committed corpus input. It recaptures
+the exact live candidate around qualification and emits a six-member private
+publication whose content-addressed manifest is the sole completion record and
+is committed last. Reviewer acquisition pins and strictly replays that complete
+directory. `ReviewedNativeDarwinVerifierDeploymentV2` embeds the exact
+completion manifest together with distinct environment, toolchain,
+containment/custody, signing, Seatbelt-policy, operator, durable-storage,
+lifecycle/recovery, and monitoring evidence, so later authority records cannot
+drop the producer request or publication binding.
 
 Its limitations are part of the profile rather than hidden: Seatbelt/SBPL is a
 deprecated private interface, residual unbound socket and `socketpair`
@@ -167,9 +181,9 @@ rather than a kernel-atomic job quota. This is sufficient only for the declared
 portable baseline on an exactly reviewed trusted host. It is not high assurance
 and no live native Mac deployment is approved or enabled in this checkout.
 
-Qualification through `run_native_darwin_qualification_v2` is authority-inert.
-It must be retained and independently replayed, then bound into one exact
-`ReviewedNativeDarwinVerifierDeploymentV1`. A separate owner approval and
+Qualification and publication are authority-inert. The exact completed
+publication must be retained, independently replayed, and bound into one exact
+`ReviewedNativeDarwinVerifierDeploymentV2`. A separate owner approval and
 authenticated state enablement are still mandatory. CI does not substitute for
 those decisions.
 

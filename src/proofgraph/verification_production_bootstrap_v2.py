@@ -46,7 +46,7 @@ from .verification_authority_state_v2 import (
 from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 from .verification_native_darwin_deployment_v2 import (
     NativeDarwinVerifierCandidateV2,
-    ReviewedNativeDarwinVerifierDeploymentV1,
+    ReviewedNativeDarwinVerifierDeploymentV2,
     reconstruct_native_darwin_executor_v2,
 )
 from .verification_deployment_v2 import (
@@ -72,7 +72,7 @@ class VerificationProductionBootstrapV2Error(IntegrityError):
 
 
 ReviewedVerifierDeploymentV2: TypeAlias = (
-    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV1
+    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV2
 )
 
 
@@ -153,7 +153,7 @@ def _exact_reviews(
         review_type = type(value)
         if review_type not in (
             ReviewedVerifierDeploymentV4,
-            ReviewedNativeDarwinVerifierDeploymentV1,
+            ReviewedNativeDarwinVerifierDeploymentV2,
         ):
             raise VerificationProductionBootstrapV2Error(
                 "deployment reviews contain an inexact generation"

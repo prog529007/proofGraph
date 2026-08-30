@@ -25,15 +25,27 @@ The implementation provides:
   interpreter actually running the coordinator;
 - real fresh capability probes for filesystem, external network, process,
   unapproved-exec, external-signal, descriptor, CPU, file-size, and resource
-  behavior;
+  behavior, with equal nonzero real/effective UID and GID plus an untainted
+  `issetugid()` result retained as part of the executor configuration and
+  capability identity;
 - `capture_native_darwin_verifier_candidate_v2` and exact executor
   reconstruction from the retained deployment configuration;
+- a typed `NativeDarwinRuntimeClosureReviewV2` that binds the exact candidate,
+  environment and configured-runtime inventories, nonempty declarative closure
+  bases, distinct corroborating evidence, and an external baseline-completeness
+  conclusion without accepting trace-only evidence;
 - `run_native_darwin_qualification_v2`, which runs the fixed semantic and
   operational corpus and returns a `NativeDarwinQualificationBundleV2`;
 - shared `darwin-native-v2` qualification archive export/import and strict
   replay;
-- an external, baseline-only
-  `ReviewedNativeDarwinVerifierDeploymentV1`; and
+- an installed request/preflight/run/replay operator that retains an exact
+  six-member private publication and commits its content-addressed completion
+  manifest last, with its implementation identity closed over the fixed,
+  scanner-validated qualification source set including the installed CLI
+  entrypoint;
+- an external, baseline-only `ReviewedNativeDarwinVerifierDeploymentV2` that
+  embeds that exact completion manifest and the required categorized evidence;
+  and
 - the same owner-approval, authenticated-state, production-runtime,
   execution-evidence, journal, and closure gates used by V2 verification.
 
@@ -45,8 +57,10 @@ the coordinator-owned runtime.
 
 ## Qualification sequence
 
-1. Provision a dedicated trusted Mac account and private mode-`0700` execution
-   and qualification roots. Retain the exact OS build and toolchain provenance.
+1. Provision a dedicated trusted non-root Mac account whose real/effective UID
+   and GID match and are nonzero and whose process has an untainted
+   `issetugid()` history, plus private mode-`0700` execution and qualification
+   roots. Retain the exact OS build and toolchain provenance.
 2. Build exact native executable bindings, including the complete declared
    runtime read/execute closure. Do not use `PATH` lookup or request-controlled
    startup imports.
@@ -59,71 +73,124 @@ the coordinator-owned runtime.
    completeness. Pass the reviewed declaration as `coordinator_runtime_files`
    when capturing the candidate with the intended `ValidatorRegistry`,
    `AcceptancePolicy`, and operational corpus.
-4. Run `run_native_darwin_qualification_v2` against that exact candidate and a
-   fresh empty qualification root. Export the result with
-   `export_qualification_bundle_archive_v2`, then independently reopen it with
-   `import_native_darwin_qualification_bundle_archive_v2`.
-5. Retain the review record's distinct categorized external evidence for the
-   environment, toolchain closure, containment/custody, runner signing,
-   Seatbelt-policy review, and runtime closure. Archive replay checks internal
-   consistency but cannot prove where the bytes ran.
-6. Have an external reviewer bind the exact candidate, qualification report
-   and archive, environment/toolchain/closure identities, and categorized
-   evidence into a baseline review. The review does not issue approval.
-7. If the owner accepts that exact deployment, issue a fresh
+4. Before requesting a live run, have a reviewer create and separately persist
+   one exact `NativeDarwinRuntimeClosureReviewV2`. It must bind a nonempty
+   declarative exact-file, package-dependency, or reviewed-Apple-build closure
+   basis plus distinct corroborating evidence to this candidate. The operator
+   validates and copies the typed record; it does not make the reviewer's
+   completeness judgment.
+5. Persist the exact operational-corpus input archive. Use the installed
+   operator to create a canonical request, preflight its live candidate and
+   inputs, run qualification into a previously absent publication directory,
+   and independently replay a reviewer-controlled copy of the completed
+   six-member publication. The manifest is the sole completion record and is
+   committed last.
+6. Retain distinct external evidence for the exact environment, toolchain
+   closure, containment/custody, runner signing, Seatbelt-policy review,
+   operator installation/execution, evidence-store durability/custody,
+   lifecycle cleanup/recovery, and operational monitoring plan. Publication
+   replay checks internal consistency but cannot prove where the bytes ran or
+   authenticate those external facts.
+7. Have an external reviewer consume the complete reviewer-controlled
+   publication and the categorized evidence. The resulting baseline review
+   embeds the exact completion manifest; it does not issue approval.
+8. If the owner accepts that exact deployment, issue a fresh
    `VerifierApprovalV3` for one exact run configuration and enable it through
    authenticated V3 authority state. Bootstrap and prepare the native Darwin
    runtime only from that selected chain.
-8. Treat the resulting `darwin-native` execution origin as distinct from
+9. Treat the resulting `darwin-native` execution origin as distinct from
    `linux-native` and `darwin-hosted-linux-vm`. Persist and journal issued
    execution evidence before allowing V2 closure.
 
-There is intentionally no command that self-reviews, self-approves, or edits
-authority state. The low-level qualification API is suitable for development,
-CI, and an operator-controlled evidence producer; deployments must add durable
-private custody and independent review around the resulting canonical bytes.
-
-The package installs a narrow evidence command for that lower-level boundary:
+There is intentionally no command that self-approves, edits authority state,
+or upgrades a claim. The low-level qualification API remains useful for unit
+integration. The installed command is the authority-inert producer boundary:
+use the exact reviewed package interpreter with isolated startup for production
+operation. The generated console aliases shown by package checks are convenient
+for development, but do not themselves add Python `-I`.
 
 ```sh
-proofgraph-native-darwin-qualification-v2 run \
+/secure/proofgraph-runtime/bin/python3.14 -I \
+  -m proofgraph.verification_native_darwin_operator_cli_v2 create-request \
   --candidate /secure/native-darwin/candidate.json \
+  --runtime-closure-review /secure/native-darwin/runtime-closure-review.json \
   --corpus-input-archive /secure/native-darwin/corpus-input.json \
   --qualification-root /secure/native-darwin/qualification-root \
-  --archive-output /secure/native-darwin/qualification.tar
+  --publication-directory /secure/native-darwin/run-0001 \
+  --request-output /secure/native-darwin/request-0001.json
 
-proofgraph-native-darwin-qualification-v2 verify-output \
-  /reviewer/native-darwin/qualification.tar
+/secure/proofgraph-runtime/bin/python3.14 -I \
+  -m proofgraph.verification_native_darwin_operator_cli_v2 preflight \
+  /secure/native-darwin/request-0001.json
+
+/secure/proofgraph-runtime/bin/python3.14 -I \
+  -m proofgraph.verification_native_darwin_operator_cli_v2 run \
+  /secure/native-darwin/request-0001.json
+
+/secure/proofgraph-runtime/bin/python3.14 -I \
+  -m proofgraph.verification_native_darwin_operator_cli_v2 verify-output \
+  /reviewer/native-darwin/run-0001
 ```
 
-The candidate and corpus must already be immutable, exact inputs under private
-custody; the qualification root must be a fresh empty execution root; and the
-archive target must not exist. `run` reconstructs the exact executor, executes
-the live suite, publishes the shared mode-`0400` archive without overwriting,
-and reopens it before returning its digests. `verify-output` performs bounded
-archive import and full semantic/structural replay. The result explicitly says
-that no review, approval, activation, or production authority was created.
+The three source records must already be trusted-owner, single-link,
+mode-`0400` regular files under pinned, ACL-free custody. The qualification
+root must be an existing empty private directory beneath an exact executor
+root; the publication path must be absent and outside every executor root and
+source path. `create-request` cross-pairs the candidate, typed closure review,
+and corpus and exclusively publishes a mode-`0400` request. `preflight`
+reconstructs the executor, recaptures the live candidate, rereads every input,
+and executes no qualification.
 
-Unlike the native-Linux and VM manifest-last wrappers, this narrow CLI does not
-claim to package every external custody artifact. The external reviewer must
-retain and bind those artifacts separately in the native Darwin deployment
-review. Do not treat the CLI's success record as a production-host manifest.
+`run` repeats preflight, creates a private mode-`0700` publication directory,
+retains mode-`0400` copies of the request, candidate, typed closure review, and
+corpus, executes the live suite, exports and fully replays the qualification
+archive, including a mandatory control that touches 128 MiB under a 64 MiB
+request and must terminate as `resource_limit`, and recaptures/rereads the live
+boundary after execution. It then
+commits `manifest.json` last and durably rechecks the completed snapshot. A
+completed directory contains exactly:
+
+```text
+candidate.json
+manifest.json
+operational-corpus-input-v2.json
+qualification.tar
+request.json
+runtime-closure-review.json
+```
+
+A failure can leave private diagnostic residue, but without a committed
+manifest it is not a completed publication. Never resume or overwrite that
+path. Transfer the exact six-member directory through the reviewed evidence
+store into independent custody; `verify-output` then pins that copy, requires
+the exact inventory, rehashes and reparses every member, imports the corpus,
+replays the qualification archive, and checks every manifest binding. This
+still creates no review, approval, activation, or production authority.
+Replay also recomputes the operator identity from the exact fixed producer
+source closure, including the installed CLI, and requires the retained request
+to name that identity. Replaying an older publication therefore requires its
+exact retained source checkout; a caller cannot substitute an arbitrary or
+merely self-consistent operator digest.
 
 The package also installs the separate authority-inert review boundary. It
-accepts the completed archive and the actual bytes of every categorized
-external-evidence artifact; callers cannot substitute asserted evidence
-digests:
+reacquires and replays the complete publication and accepts the actual bytes of
+every categorized external-evidence artifact; callers cannot substitute
+detached candidate/archive identities or asserted evidence digests:
 
 ```sh
-proofgraph-native-darwin-deployment-review-v1 review-output \
-  /reviewer/native-darwin/qualification.tar \
-  --candidate /reviewer/native-darwin/candidate.json \
+/secure/proofgraph-runtime/bin/python3.14 -I \
+  -m proofgraph.verification_native_darwin_deployment_review_cli_v2 \
+  review-output \
+  /reviewer/native-darwin/run-0001 \
   --environment-evidence /reviewer/native-darwin/environment.evidence \
   --toolchain-closure-evidence /reviewer/native-darwin/toolchain.evidence \
   --containment-evidence /reviewer/native-darwin/containment.evidence \
   --runner-signing-evidence /reviewer/native-darwin/runner-signing.evidence \
   --seatbelt-policy-review-evidence /reviewer/native-darwin/seatbelt.evidence \
-  --runtime-closure-evidence /reviewer/native-darwin/runtime-closure-01.evidence \
+  --operator-installation-execution-evidence /reviewer/native-darwin/operator.evidence \
+  --evidence-storage-durability-custody /reviewer/native-darwin/storage.evidence \
+  --lifecycle-cleanup-recovery-evidence /reviewer/native-darwin/lifecycle.evidence \
+  --operational-monitoring-plan /reviewer/native-darwin/monitoring.evidence \
   --reviewer-conclusion complete-for-baseline \
   --reviewed-by independent-native-darwin-reviewer \
   --reviewed-at 2026-08-29T12:00:00Z \
@@ -131,17 +198,19 @@ proofgraph-native-darwin-deployment-review-v1 review-output \
   --review-output /reviewer/native-darwin/reviewed-deployment.json
 ```
 
-Every input file must be a current-user-owned, single-link, mode-`0400`
-regular file under a current-user-owned mode-`0700` directory. All candidate,
-archive, categorized-evidence, and output paths must be pairwise disjoint; the
-output must not already exist. The CLI pins and revalidates all input and
-parent descriptors, bounds each artifact and the aggregate evidence set,
-derives evidence digests from the retained bytes inside the review factory,
-and exclusively commits a mode-`0400` reviewed record. Repeat
-`--runtime-closure-evidence` for each distinct runtime-closure artifact. The
-command reopens the committed record before reporting its bounded summary and
-still creates no approval, activation, allowlist entry, or authority-state
-mutation.
+Every evidence input must be a current-user-owned, single-link, mode-`0400`
+regular file under a current-user-owned mode-`0700` directory. The publication,
+categorized-evidence, and output paths must be pairwise disjoint; the output
+must not already exist. The CLI pins and revalidates the external-evidence and
+output-parent descriptors, strictly acquires and replays the publication, and
+reacquires and replays it again immediately before commit. It bounds each
+artifact and aggregate evidence set, derives evidence digests from the retained
+bytes, independently rechecks the manifest's current operator identity, embeds
+the exact completion manifest, and exclusively commits a
+mode-`0400` reviewed record. The typed runtime-closure review is obtained only
+from the replayed publication. The command reopens the committed record before
+reporting its bounded summary and still creates no approval, activation,
+allowlist entry, or authority-state mutation.
 
 ## Baseline semantics and limitations
 
@@ -153,11 +222,15 @@ The native Darwin profile is baseline-only:
   a positively control-tested live loopback listener and accepts only a
   policy-denial errno;
 - memory is enforced by parent monitoring plus mandatory final peak-RSS
-  acceptance, not a kernel-atomic aggregate job quota;
+  acceptance, not a kernel-atomic aggregate job quota; qualification retains
+  and replays the over-memory control, but does not change those runtime
+  semantics;
 - exact declared files are content-bound, but closure completeness and
-  same-user mutable-path custody remain external review obligations; and
-- immutable-host/measured-boot attestation and exhaustive lifecycle/recovery
-  qualification are not supplied by the framework.
+  same-user mutable-path custody remain external review obligations;
+- the baseline review requires categorized lifecycle cleanup/recovery evidence
+  and an operational monitoring plan, but the framework cannot manufacture
+  those deployment-specific facts; and
+- immutable-host/measured-boot attestation is not supplied by the framework.
 
 These limitations are explicit profile semantics. They prevent a
 high-assurance claim, but they do not allow a run to bypass the baseline
@@ -183,7 +256,14 @@ Darwin toolchain.
 
 The Darwin GitHub Actions matrix runs this lane on native Apple Silicon and
 Intel hosts in addition to the legacy shadow probe and the unchanged
-Mac-hosted Linux VM runner checks. A green CI job shows that the observed
-controls and record integrations passed on that ephemeral runner. It does not
-create a deployment review, owner approval, authenticated activation, host
-attestation, or production authorization.
+Mac-hosted Linux VM runner checks. The suite exercises request creation,
+preflight, manifest-last publication, strict independent replay, and the
+manifest-bound review handoff. Each architecture job packages the exact
+six-member completed live publication in a mode-preserving tar transport,
+extracts and replay-verifies that transport, and retains it for 14 days. The
+artifact service may normalize the outer tar file's mode; the publication's
+required directory and member modes are retained inside it. A green job shows
+that the observed controls and record integrations passed on that ephemeral
+runner; the transport remains authority-inert evidence, not an external
+deployment review, owner approval, authenticated activation, host attestation,
+or production authorization.

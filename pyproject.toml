@@ -21,7 +21,7 @@ proofgraph-native-linux-qualification-v2 = "proofgraph.verification_native_linux
 proofgraph-native-linux-deployment-review-v4 = "proofgraph.verification_native_linux_deployment_review_cli_v2:main"
 proofgraph-native-linux-runtime-closure-trace-v2 = "proofgraph.verification_native_linux_runtime_closure_cli_v2:main"
 proofgraph-native-darwin-qualification-v2 = "proofgraph.verification_native_darwin_operator_cli_v2:main"
-proofgraph-native-darwin-deployment-review-v1 = "proofgraph.verification_native_darwin_deployment_review_cli_v2:main"
+proofgraph-native-darwin-deployment-review-v2 = "proofgraph.verification_native_darwin_deployment_review_cli_v2:main"
 proofgraph-macos-vm-qualification-v2 = "proofgraph.verification_macos_vm_operator_cli_v2:main"
 proofgraph-macos-vm-deployment-review-v4 = "proofgraph.verification_macos_vm_deployment_review_cli_v2:main"
 

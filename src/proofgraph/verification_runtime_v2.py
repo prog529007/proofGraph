@@ -28,6 +28,9 @@ from collections.abc import Mapping
 from typing import Any, Final
 import weakref
 
+from ._verification_filesystem_safety_v2 import (
+    require_no_extended_darwin_acl_v2,
+)
 from .canonical import canonical_json_bytes, sha256_digest, validate_digest
 from .errors import IntegrityError, IsolationError
 from .executor_v2 import (
@@ -137,6 +140,43 @@ def local_executor_v2_interface_digest() -> str:
     )
 
 
+_VERIFICATION_RUNTIME_V2_IMPLEMENTATION_SOURCES: Final = (
+    "verification_runtime_v2.py",
+    "_verification_filesystem_safety_v2.py",
+    "verification_environment_v2.py",
+    "verification_native_darwin_environment_v2.py",
+    "verification_native_darwin_deployment_v2.py",
+    "executor_v2.py",
+    "_executor_v2_worker.py",
+    "executor_darwin_v2.py",
+    "_executor_darwin_v2_worker.py",
+    "verification_authority.py",
+    "verification_authority_state_v2.py",
+    "verification_deployment_review_v2.py",
+    "canonical.py",
+    "errors.py",
+    "interfaces.py",
+    "models.py",
+)
+
+
+def _verification_runtime_v2_implementation_source_names() -> tuple[str, ...]:
+    """Close the runtime identity over native authority-record validation."""
+
+    from .verification_native_darwin_qualification_v2 import (
+        native_darwin_qualification_source_closure_v2,
+    )
+
+    return tuple(
+        sorted(
+            {
+                *_VERIFICATION_RUNTIME_V2_IMPLEMENTATION_SOURCES,
+                *native_darwin_qualification_source_closure_v2(),
+            }
+        )
+    )
+
+
 def verification_runtime_v2_implementation_digest() -> str:
     """Identify the exact coordinator-runtime source closure.
 
@@ -147,21 +187,7 @@ def verification_runtime_v2_implementation_digest() -> str:
     module_root = Path(__file__).resolve().parent
     source_digests = {
         name: sha256_digest((module_root / name).read_bytes())
-        for name in (
-            "verification_runtime_v2.py",
-            "verification_environment_v2.py",
-            "verification_native_darwin_environment_v2.py",
-            "verification_native_darwin_deployment_v2.py",
-            "executor_darwin_v2.py",
-            "_executor_darwin_v2_worker.py",
-            "verification_authority.py",
-            "verification_authority_state_v2.py",
-            "verification_deployment_review_v2.py",
-            "canonical.py",
-            "errors.py",
-            "interfaces.py",
-            "models.py",
-        )
+        for name in _verification_runtime_v2_implementation_source_names()
     }
     return sha256_digest(
         canonical_json_bytes(
@@ -202,6 +228,53 @@ def _is_native_darwin_executor(executor: object) -> bool:
         NativeDarwinExecutorV2Arm64,
         NativeDarwinExecutorV2X86_64,
     )
+
+
+def _native_darwin_acl_free_directory_identity(
+    path: Path,
+    *,
+    label: str,
+) -> tuple[int, ...]:
+    """Return one descriptor-bound ACL-free Darwin directory identity."""
+
+    try:
+        named = path.stat(follow_symlinks=False)
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise VerifierRuntimeV2Error(
+            f"{label} cannot be opened for native Darwin ACL custody"
+        ) from exc
+    try:
+        try:
+            require_no_extended_darwin_acl_v2(descriptor, label=label)
+            observed = os.fstat(descriptor)
+        except OSError as exc:
+            raise VerifierRuntimeV2Error(
+                f"{label} has unsafe or unprovable extended-ACL custody"
+            ) from exc
+        identity = (
+            observed.st_dev,
+            observed.st_ino,
+            observed.st_mode,
+            observed.st_uid,
+            observed.st_gid,
+        )
+        named_identity = (
+            named.st_dev,
+            named.st_ino,
+            named.st_mode,
+            named.st_uid,
+            named.st_gid,
+        )
+        if not stat.S_ISDIR(observed.st_mode) or identity != named_identity:
+            raise VerifierRuntimeV2Error(
+                f"{label} changed while checking native Darwin ACL custody"
+            )
+        return identity
+    finally:
+        os.close(descriptor)
 
 
 def _require_exact_linux_executor(
@@ -619,10 +692,14 @@ _NATIVE_DARWIN_REQUIRED_OBSERVATIONS: Final = (
     "open_file_limit_exact",
     "process_limit_zero",
     "probe_completed",
+    "stable_unprivileged_identity",
+    "credential_taint_absent",
     "exact_descriptor_table",
 )
 _NATIVE_DARWIN_STABLE_OBSERVATION_CONTRACT: Final = (
     "probe_exit_code_zero",
+    "stable_unprivileged_identity",
+    "credential_taint_absent",
     "allowed_output_write",
     "denied_undeclared_read",
     "denied_undeclared_write",
@@ -670,6 +747,11 @@ class NativeDarwinExecutorCapabilitySnapshotV2:
     kernel_release: str
     macos_version: str
     translated_process: bool
+    real_uid: int
+    effective_uid: int
+    real_gid: int
+    effective_gid: int
+    credential_taint_absent: bool
     sandbox_exec_path: str
     sandbox_exec_digest: str
     launcher_executable_path: str
@@ -714,6 +796,11 @@ class NativeDarwinExecutorCapabilitySnapshotV2:
             kernel_release=before.kernel_release,
             macos_version=before.macos_version,
             translated_process=before.translated_process,
+            real_uid=before.real_uid,
+            effective_uid=before.effective_uid,
+            real_gid=before.real_gid,
+            effective_gid=before.effective_gid,
+            credential_taint_absent=before.credential_taint_absent,
             sandbox_exec_path=before.sandbox_exec_path,
             sandbox_exec_digest=before.sandbox_exec_digest,
             launcher_executable_path=before.launcher_executable_path,
@@ -757,6 +844,26 @@ class NativeDarwinExecutorCapabilitySnapshotV2:
         if type(self.translated_process) is not bool or self.translated_process:
             raise VerifierRuntimeV2Error(
                 "native Darwin capability must describe a native process"
+            )
+        for name in ("real_uid", "effective_uid", "real_gid", "effective_gid"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise VerifierRuntimeV2Error(
+                    f"native Darwin capability {name} is invalid"
+                )
+        if (
+            self.real_uid == 0
+            or self.real_gid == 0
+            or self.real_uid != self.effective_uid
+            or self.real_gid != self.effective_gid
+        ):
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability requires equal nonzero real/effective "
+                "UID and GID"
+            )
+        if self.credential_taint_absent is not True:
+            raise VerifierRuntimeV2Error(
+                "native Darwin capability requires an untainted credential history"
             )
         for name in (
             "sandbox_exec_digest",
@@ -837,6 +944,11 @@ class NativeDarwinExecutorCapabilitySnapshotV2:
             "kernel_release": self.kernel_release,
             "macos_version": self.macos_version,
             "translated_process": self.translated_process,
+            "real_uid": self.real_uid,
+            "effective_uid": self.effective_uid,
+            "real_gid": self.real_gid,
+            "effective_gid": self.effective_gid,
+            "credential_taint_absent": self.credential_taint_absent,
             "sandbox_exec_path": self.sandbox_exec_path,
             "sandbox_exec_digest": self.sandbox_exec_digest,
             "launcher_executable_path": self.launcher_executable_path,
@@ -2100,6 +2212,11 @@ def _review_archived_raw_execution_v2(
             "kernel_release",
             "macos_version",
             "translated_process",
+            "real_uid",
+            "effective_uid",
+            "real_gid",
+            "effective_gid",
+            "credential_taint_absent",
             "sandbox_exec_path",
             "sandbox_exec_digest",
             "launcher_executable_path",
@@ -2132,6 +2249,11 @@ def _review_archived_raw_execution_v2(
             kernel_release=stable["kernel_release"],
             macos_version=stable["macos_version"],
             translated_process=stable["translated_process"],
+            real_uid=stable["real_uid"],
+            effective_uid=stable["effective_uid"],
+            real_gid=stable["real_gid"],
+            effective_gid=stable["effective_gid"],
+            credential_taint_absent=stable["credential_taint_absent"],
             sandbox_exec_path=stable["sandbox_exec_path"],
             sandbox_exec_digest=stable["sandbox_exec_digest"],
             launcher_executable_path=stable["launcher_executable_path"],
@@ -2311,7 +2433,12 @@ def _issue_mac_hosted_linux_vm_raw_execution_v2(
 class ProductionVerifierRuntimeV2:
     """One coordinator-owned staging root bound to one exact local executor."""
 
-    __slots__ = ("_authority_root", "_environment_manifest", "_executor")
+    __slots__ = (
+        "_authority_root",
+        "_authority_root_identity",
+        "_environment_manifest",
+        "_executor",
+    )
 
     def __init__(
         self,
@@ -2322,6 +2449,14 @@ class ProductionVerifierRuntimeV2:
     ) -> None:
         self._executor = _require_exact_executor(executor)
         self._authority_root = self._require_authority_root(authority_root)
+        self._authority_root_identity = (
+            _native_darwin_acl_free_directory_identity(
+                self._authority_root,
+                label="native Darwin production authority root",
+            )
+            if _is_native_darwin_executor(self._executor)
+            else None
+        )
         self._require_root_for_executor()
         self._environment_manifest = self._require_environment_manifest(
             environment_manifest
@@ -2431,6 +2566,19 @@ class ProductionVerifierRuntimeV2:
         ):
             raise VerifierRuntimeV2Error(
                 "authority_root is outside the executor's configured execution roots"
+            )
+
+    def _recheck_native_darwin_authority_root(self) -> None:
+        expected = self._authority_root_identity
+        if expected is None:
+            return
+        observed = _native_darwin_acl_free_directory_identity(
+            self._authority_root,
+            label="native Darwin production authority root",
+        )
+        if observed != expected:
+            raise VerifierRuntimeV2Error(
+                "native Darwin production authority-root identity drifted"
             )
 
     def _require_active_binding(
@@ -2658,6 +2806,7 @@ class ProductionVerifierRuntimeV2:
         # Correctness is preferred over caching here: the complete declared
         # environment is hashed once at construction and again around every
         # execution that could otherwise produce accepted evidence.
+        self._recheck_native_darwin_authority_root()
         self._recheck_environment_manifest()
 
         report_before = _fresh_capability_report(self._executor)
@@ -2957,6 +3106,7 @@ class ProductionVerifierRuntimeV2:
         # The post-execution authority observation occurs only after complete
         # cleanup, immediately before raw evidence construction.  Its timestamp
         # is therefore not caller-controlled or reusable across attempts.
+        self._recheck_native_darwin_authority_root()
         active = finalize_claimed_live_active_verifier(active)
         snapshot_values["authority_timestamp"] = active.authority_timestamp
         provisional = _snapshot_identity_from_values(snapshot_values)

@@ -24,7 +24,7 @@ from .verification_authority import VerifierApprovalV3, VerifierRevocationV3
 from .verification_authority_state_v2 import author_verifier_authority_state_v3
 from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 from .verification_native_darwin_deployment_v2 import (
-    ReviewedNativeDarwinVerifierDeploymentV1,
+    ReviewedNativeDarwinVerifierDeploymentV2,
 )
 from .verification_runtime_v2 import VerifierRunConfigurationV2
 
@@ -35,7 +35,7 @@ class VerificationAuthorityControllerV2Error(IntegrityError):
 
 _RecordT = TypeVar("_RecordT", bound=StrictModel)
 ReviewedVerifierDeploymentV2: TypeAlias = (
-    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV1
+    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV2
 )
 
 
@@ -67,7 +67,7 @@ def _exact_review(value: object) -> ReviewedVerifierDeploymentV2:
     expected = type(value)
     if expected not in (
         ReviewedVerifierDeploymentV4,
-        ReviewedNativeDarwinVerifierDeploymentV1,
+        ReviewedNativeDarwinVerifierDeploymentV2,
     ):
         raise VerificationAuthorityControllerV2Error(
             "reviewed deployment has an unsupported exact generation"

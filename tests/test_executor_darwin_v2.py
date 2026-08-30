@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import errno
 import hashlib
 import json
 import os
@@ -9,7 +10,9 @@ import socket
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import proofgraph.executor_darwin_v2 as executor_darwin_v2
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.errors import IsolationError, SchemaError
 from proofgraph.executor_darwin_v2 import (
@@ -20,7 +23,12 @@ from proofgraph.executor_darwin_v2 import (
     NativeDarwinExecutorV2Arm64,
     NativeDarwinExecutorV2Policy,
     NativeDarwinExecutorV2X86_64,
+    _PROBE_DENIAL_HELPER_SOURCE,
+    _PROBE_PROGRAM,
+    _anonymous_verified_payload_file,
+    _file_identity,
     _open_live_loopback_probe_listener,
+    _require_acl_free_directory,
     native_darwin_v2_cpu_limit_seconds,
 )
 from proofgraph.interfaces import ExecutionRequest
@@ -52,6 +60,11 @@ def _capability_report(**overrides: object) -> NativeDarwinCapabilityReportV2:
         "kernel_release": "22.6.0",
         "macos_version": "13.5",
         "translated_process": False,
+        "real_uid": 501,
+        "effective_uid": 501,
+        "real_gid": 20,
+        "effective_gid": 20,
+        "credential_taint_absent": True,
         "probe_run_nonce": "a" * 64,
         "sandbox_exec_path": "/usr/bin/sandbox-exec",
         "sandbox_exec_digest": _DIGEST,
@@ -82,12 +95,128 @@ def _capability_report(**overrides: object) -> NativeDarwinCapabilityReportV2:
         "process_limit_zero": True,
         "memory_monitor_available": True,
         "final_peak_rss_available": True,
+        "stable_unprivileged_identity": True,
     }
     values.update(overrides)
     return NativeDarwinCapabilityReportV2(**values)  # type: ignore[arg-type]
 
 
 class NativeDarwinV2PortableSchemaTests(unittest.TestCase):
+    def test_implementation_digest_changes_for_every_declared_source(self) -> None:
+        expected = {
+            "_verification_filesystem_safety_v2.py",
+            "canonical.py",
+            "errors.py",
+            "interfaces.py",
+            "executor_darwin_v2.py",
+            "_executor_darwin_v2_worker.py",
+        }
+        original_file_identity = executor_darwin_v2._file_identity
+        observed: set[str] = set()
+
+        def observe(path: Path, *, label: str):
+            observed.add(path.name)
+            return original_file_identity(path, label=label)
+
+        with mock.patch.object(
+            executor_darwin_v2,
+            "_file_identity",
+            side_effect=observe,
+        ):
+            baseline = NativeDarwinExecutorV2Arm64.implementation_digest()
+        self.assertEqual(observed, expected)
+
+        for target in expected:
+            def altered(path: Path, *, label: str, selected: str = target):
+                identity = original_file_identity(path, label=label)
+                if path.name == selected:
+                    return replace(
+                        identity,
+                        digest=sha256_digest(
+                            identity.digest.encode("ascii") + b"identity mutation"
+                        ),
+                    )
+                return identity
+
+            with self.subTest(source=target), mock.patch.object(
+                executor_darwin_v2,
+                "_file_identity",
+                side_effect=altered,
+            ):
+                self.assertNotEqual(
+                    NativeDarwinExecutorV2Arm64.implementation_digest(),
+                    baseline,
+                )
+
+    def test_worker_payload_is_copied_to_a_digest_bound_linkless_descriptor(
+        self,
+    ) -> None:
+        payload = b"print('trusted worker')\n"
+        expected_digest = sha256_digest(payload)
+        handle = _anonymous_verified_payload_file(
+            payload,
+            expected_digest=expected_digest,
+            label="test worker",
+        )
+        try:
+            metadata = os.fstat(handle.fileno())
+            self.assertEqual(metadata.st_nlink, 0)
+            self.assertEqual(handle.read(), payload)
+        finally:
+            handle.close()
+
+        with self.assertRaisesRegex(IsolationError, "retained payload digest"):
+            _anonymous_verified_payload_file(
+                payload + b"malicious",
+                expected_digest=expected_digest,
+                label="test worker",
+            )
+
+    def test_probe_denials_reject_unrelated_operating_system_errors(self) -> None:
+        namespace: dict[str, object] = {}
+        exec(_PROBE_DENIAL_HELPER_SOURCE, namespace)
+        expected_denial = namespace["expected_denial"]
+        self.assertTrue(callable(expected_denial))
+        for error_number in (errno.ENOENT, errno.ENOMEM, errno.EMFILE, errno.ESRCH):
+            error = OSError(error_number, "unrelated failure")
+            with self.subTest(error_number=error_number, kind="policy"):
+                self.assertFalse(expected_denial(error))  # type: ignore[operator]
+            with self.subTest(error_number=error_number, kind="process"):
+                self.assertFalse(  # type: ignore[operator]
+                    expected_denial(error, process_creation=True)
+                )
+        for error_number in (errno.EACCES, errno.EPERM):
+            error = OSError(error_number, "policy denial")
+            self.assertTrue(expected_denial(error))  # type: ignore[operator]
+        self.assertFalse(expected_denial(OSError(errno.EAGAIN, "limit")))  # type: ignore[operator]
+        self.assertTrue(  # type: ignore[operator]
+            expected_denial(
+                OSError(errno.EAGAIN, "process limit"),
+                process_creation=True,
+            )
+        )
+        self.assertIn("os.posix_spawn(\n        allowed_spawn", _PROBE_PROGRAM)
+        self.assertNotIn("/usr/bin/true", _PROBE_PROGRAM)
+
+    def test_file_and_directory_custody_reject_unprovable_extended_acls(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pg-darwin-acl-unit-") as raw:
+            root = Path(raw).resolve(strict=True)
+            critical = root / "critical.bin"
+            critical.write_bytes(b"critical")
+            with mock.patch(
+                "proofgraph.executor_darwin_v2."
+                "require_no_extended_darwin_acl_v2",
+                side_effect=OSError("unsafe ACL"),
+            ):
+                with self.assertRaisesRegex(IsolationError, "extended-ACL custody"):
+                    _file_identity(critical, label="critical file")
+                with self.assertRaisesRegex(IsolationError, "extended-ACL custody"):
+                    _require_acl_free_directory(
+                        root,
+                        root.stat(follow_symlinks=False),
+                        label="execution root",
+                    )
+
     def test_cpu_limit_never_preempts_a_valid_wall_budget(self) -> None:
         self.assertEqual(darwin_worker._CPU_WALL_MARGIN_SECONDS, 2)
         self.assertEqual(
@@ -150,6 +279,98 @@ class NativeDarwinV2PortableSchemaTests(unittest.TestCase):
         self.assertFalse(_capability_report(denied_undeclared_read=False).enforceable)
         self.assertTrue(_capability_report(denied_undeclared_write=True).enforceable)
         self.assertFalse(_capability_report(denied_undeclared_write=False).enforceable)
+        self.assertFalse(
+            _capability_report(
+                real_uid=0,
+                effective_uid=0,
+                stable_unprivileged_identity=False,
+            ).enforceable
+        )
+        self.assertFalse(
+            _capability_report(credential_taint_absent=False).enforceable
+        )
+        with self.assertRaisesRegex(SchemaError, "retained UID/GID facts"):
+            _capability_report(real_uid=0, effective_uid=0)
+
+    def test_process_identity_requires_stable_nonroot_credentials(self) -> None:
+        valid = (501, 501, 20, 20, True)
+        with mock.patch.object(os, "getuid", return_value=valid[0]), mock.patch.object(
+            os, "geteuid", return_value=valid[1]
+        ), mock.patch.object(os, "getgid", return_value=valid[2]), mock.patch.object(
+            os, "getegid", return_value=valid[3]
+        ), mock.patch.object(
+            executor_darwin_v2,
+            "_native_darwin_credential_taint_absent",
+            return_value=True,
+        ):
+            self.assertEqual(
+                executor_darwin_v2._native_darwin_process_identity(), valid
+            )
+
+        for identity in (
+            (0, 0, 20, 20),
+            (501, 0, 20, 20),
+            (501, 501, 0, 0),
+            (501, 501, 20, 0),
+        ):
+            with self.subTest(identity=identity), mock.patch.object(
+                os, "getuid", return_value=identity[0]
+            ), mock.patch.object(
+                os, "geteuid", return_value=identity[1]
+            ), mock.patch.object(
+                os, "getgid", return_value=identity[2]
+            ), mock.patch.object(
+                os, "getegid", return_value=identity[3]
+            ), mock.patch.object(
+                executor_darwin_v2,
+                "_native_darwin_credential_taint_absent",
+                return_value=True,
+            ), self.assertRaisesRegex(IsolationError, "equal nonzero"):
+                executor_darwin_v2._native_darwin_process_identity()
+
+        with mock.patch.object(os, "getuid", return_value=501), mock.patch.object(
+            os, "geteuid", return_value=501
+        ), mock.patch.object(os, "getgid", return_value=20), mock.patch.object(
+            os, "getegid", return_value=20
+        ), mock.patch.object(
+            executor_darwin_v2,
+            "_native_darwin_credential_taint_absent",
+            return_value=False,
+        ), self.assertRaisesRegex(IsolationError, "credential taint"):
+            executor_darwin_v2._native_darwin_process_identity()
+
+    def test_credential_taint_probe_is_exact_and_fails_closed(self) -> None:
+        class FakeFunction:
+            def __init__(self, result: object) -> None:
+                self.result = result
+
+            def __call__(self) -> object:
+                return self.result
+
+        class FakeLibrary:
+            def __init__(self, result: object) -> None:
+                self.issetugid = FakeFunction(result)
+
+        for observed, expected in ((0, True), (1, False)):
+            with self.subTest(observed=observed), mock.patch.object(
+                executor_darwin_v2.ctypes,
+                "CDLL",
+                return_value=FakeLibrary(observed),
+            ):
+                self.assertIs(
+                    executor_darwin_v2._native_darwin_credential_taint_absent(),
+                    expected,
+                )
+        with mock.patch.object(
+            executor_darwin_v2.ctypes, "CDLL", return_value=object()
+        ), self.assertRaisesRegex(IsolationError, "cannot establish"):
+            executor_darwin_v2._native_darwin_credential_taint_absent()
+        with mock.patch.object(
+            executor_darwin_v2.ctypes,
+            "CDLL",
+            return_value=FakeLibrary(2),
+        ), self.assertRaisesRegex(IsolationError, "invalid credential-taint"):
+            executor_darwin_v2._native_darwin_credential_taint_absent()
 
     def test_stable_identity_binds_contract_but_excludes_fresh_nonce(self) -> None:
         first = _capability_report(probe_run_nonce="a" * 64)
@@ -236,6 +457,19 @@ class NativeDarwinV2IntegrationTests(unittest.TestCase):
         self.assertNotEqual(first.probe_run_nonce, second.probe_run_nonce)
         self.assertNotEqual(first.digest, second.digest)
         self.assertEqual(first.stable_digest, second.stable_digest)
+
+    def test_retained_worker_bytes_are_digest_bound_at_every_launch(self) -> None:
+        original = self.executor._worker_source
+        self.assertEqual(
+            sha256_digest(original),
+            self.executor._worker_identity.digest,
+        )
+        try:
+            self.executor._worker_source = original + b"\n# substituted worker\n"
+            with self.assertRaisesRegex(IsolationError, "retained payload digest"):
+                self.executor.capability_report()
+        finally:
+            self.executor._worker_source = original
 
     def test_configuration_binds_execution_root_identity_across_restart(self) -> None:
         configuration = json.loads(self.executor.configuration_bytes)

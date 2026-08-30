@@ -69,7 +69,9 @@ DARWIN_V2_FRAMEWORK_TEST_MODULES := \
 	tests.test_verification_native_darwin_deployment_v2 \
 	tests.test_verification_native_darwin_review_workflow_v2 \
 	tests.test_verification_native_darwin_qualification_v2 \
+	tests.test_verification_native_darwin_qualification_hardening_v2 \
 	tests.test_verification_native_darwin_authority_v2 \
+	tests.test_verification_native_darwin_operator_v2 \
 	tests.test_verification_native_darwin_operator_cli_v2 \
 	tests.test_verification_native_darwin_deployment_review_cli_v2
 
@@ -211,15 +213,22 @@ check-package-entry-points: check-python-version
 			proofgraph-native-linux-deployment-review-v4 \
 			proofgraph-native-linux-runtime-closure-trace-v2 \
 			proofgraph-native-darwin-qualification-v2 \
-			proofgraph-native-darwin-deployment-review-v1 \
+			proofgraph-native-darwin-deployment-review-v2 \
 			proofgraph-macos-vm-qualification-v2 \
 			proofgraph-macos-vm-deployment-review-v4; do \
 			test -x "$$temporary/venv/bin/$$command"; \
 			"$$temporary/venv/bin/$$command" --help >/dev/null; \
 		done; \
+		for command in create-request preflight run verify-output; do \
+			"$$temporary/venv/bin/proofgraph-native-darwin-qualification-v2" \
+				"$$command" --help >/dev/null; \
+		done; \
+		"$$temporary/venv/bin/proofgraph-native-darwin-deployment-review-v2" \
+			review-output --help >/dev/null; \
 		for retired in \
 			proofgraph-native-linux-deployment-review-v2 \
 			proofgraph-native-linux-deployment-review-v3 \
+			proofgraph-native-darwin-deployment-review-v1 \
 			proofgraph-macos-vm-deployment-review-v2 \
 			proofgraph-macos-vm-deployment-review-v3; do \
 			test ! -e "$$temporary/venv/bin/$$retired"; \

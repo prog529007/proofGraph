@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -13,6 +15,7 @@ from proofgraph.verification_environment_v2 import (
 from proofgraph.verification_native_darwin_environment_v2 import (
     NativeDarwinVerificationEnvironmentManifestV2,
     NativeDarwinVerificationEnvironmentV2Error,
+    _capture_native_darwin_critical_file_v2,
     capture_native_darwin_verification_environment_v2,
     parse_native_darwin_verification_environment_v2,
     require_current_native_darwin_verification_environment_v2,
@@ -109,7 +112,7 @@ class NativeDarwinVerificationEnvironmentV2Tests(unittest.TestCase):
             ),
             mock.patch(
                 "proofgraph.verification_native_darwin_environment_v2."
-                "_capture_critical_file",
+                "_capture_native_darwin_critical_file_v2",
                 side_effect=lambda role, _path: records[role],
             ) as capture,
         ):
@@ -152,7 +155,7 @@ class NativeDarwinVerificationEnvironmentV2Tests(unittest.TestCase):
             ),
             mock.patch(
                 "proofgraph.verification_native_darwin_environment_v2."
-                "_capture_critical_file",
+                "_capture_native_darwin_critical_file_v2",
                 side_effect=lambda role, _path: (
                     drifted
                     if role == self.file.role
@@ -195,7 +198,7 @@ class NativeDarwinVerificationEnvironmentV2Tests(unittest.TestCase):
             ),
             mock.patch(
                 "proofgraph.verification_native_darwin_environment_v2."
-                "_capture_critical_file",
+                "_capture_native_darwin_critical_file_v2",
                 side_effect=lambda role, _path: records[role],
             ),
         ):
@@ -204,6 +207,32 @@ class NativeDarwinVerificationEnvironmentV2Tests(unittest.TestCase):
                 "current coordinator Python differs",
             ):
                 require_current_native_darwin_verification_environment_v2(self.manifest)
+
+    def test_native_capture_rejects_unprovable_extended_acl_custody(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pg-darwin-environment-acl-") as raw:
+            path = Path(raw).resolve(strict=True) / "critical.bin"
+            path.write_bytes(b"critical")
+            os.chmod(path, 0o400)
+            with (
+                mock.patch(
+                    "proofgraph.verification_native_darwin_environment_v2."
+                    "sys.platform",
+                    "darwin",
+                ),
+                mock.patch(
+                    "proofgraph.verification_native_darwin_environment_v2."
+                    "require_no_extended_darwin_acl_v2",
+                    side_effect=OSError("unsafe ACL"),
+                ),
+                self.assertRaisesRegex(
+                    NativeDarwinVerificationEnvironmentV2Error,
+                    "extended-ACL custody",
+                ),
+            ):
+                _capture_native_darwin_critical_file_v2(
+                    "checker.primary",
+                    path,
+                )
 
 
 if __name__ == "__main__":

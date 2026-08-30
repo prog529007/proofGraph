@@ -40,8 +40,11 @@ import stat
 import subprocess
 import tempfile
 import time
-from typing import ClassVar, Final
+from typing import BinaryIO, ClassVar, Final
 
+from ._verification_filesystem_safety_v2 import (
+    require_no_extended_darwin_acl_v2,
+)
 from .canonical import canonical_json_bytes, sha256_digest, validate_digest
 from .errors import IsolationError, SchemaError
 from .interfaces import ExecutionRequest, ExecutionResult
@@ -104,6 +107,8 @@ DARWIN_V2_DESCRIPTOR_CLOSURE: Final = "darwin-closerange-fifo-sentinel-target-sc
 DARWIN_V2_CPU_WALL_MARGIN_SECONDS: Final = 2
 _CAPABILITY_REQUIRED_OBSERVATIONS: Final = (
     "probe_exit_code_zero",
+    "stable_unprivileged_identity",
+    "credential_taint_absent",
     "allowed_output_write",
     "denied_undeclared_read",
     "denied_undeclared_write",
@@ -288,6 +293,11 @@ class NativeDarwinCapabilityReportV2:
     kernel_release: str
     macos_version: str
     translated_process: bool
+    real_uid: int
+    effective_uid: int
+    real_gid: int
+    effective_gid: int
+    credential_taint_absent: bool
     probe_run_nonce: str
     sandbox_exec_path: str
     sandbox_exec_digest: str
@@ -318,6 +328,7 @@ class NativeDarwinCapabilityReportV2:
     process_limit_zero: bool
     memory_monitor_available: bool
     final_peak_rss_available: bool
+    stable_unprivileged_identity: bool
 
     def __post_init__(self) -> None:
         for name in (
@@ -332,12 +343,29 @@ class NativeDarwinCapabilityReportV2:
             "executor_implementation_digest", "executor_configuration_digest",
         ):
             validate_digest(getattr(self, name))
+        for name in ("real_uid", "effective_uid", "real_gid", "effective_gid"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise SchemaError(f"{name} must be a nonnegative exact integer")
+        expected_unprivileged = (
+            self.real_uid == self.effective_uid
+            and self.real_uid != 0
+            and self.real_gid == self.effective_gid
+            and self.real_gid != 0
+        )
+        if self.stable_unprivileged_identity is not expected_unprivileged:
+            raise SchemaError(
+                "stable_unprivileged_identity differs from the retained UID/GID facts"
+            )
+        if type(self.credential_taint_absent) is not bool:
+            raise SchemaError("credential_taint_absent must be boolean")
         if self.probe_exit_code is not None and type(self.probe_exit_code) is not int:
             raise SchemaError("probe_exit_code must be an integer or null")
         for name in self.__dataclass_fields__:  # type: ignore[attr-defined]
             if name in {
                 "interface_version", "authority_eligible",
                 "machine", "kernel_release", "macos_version", "probe_run_nonce",
+                "real_uid", "effective_uid", "real_gid", "effective_gid",
                 "sandbox_exec_path", "sandbox_exec_digest", "launcher_executable_path",
                 "launcher_executable_digest", "worker_digest",
                 "executor_implementation_digest", "executor_configuration_digest",
@@ -352,6 +380,8 @@ class NativeDarwinCapabilityReportV2:
         return all(
             (
                 not self.translated_process,
+                self.stable_unprivileged_identity,
+                self.credential_taint_absent,
                 self.probe_completed,
                 self.probe_exit_code == 0,
                 self.allowed_output_write,
@@ -390,6 +420,11 @@ class NativeDarwinCapabilityReportV2:
             "kernel_release": self.kernel_release,
             "macos_version": self.macos_version,
             "translated_process": self.translated_process,
+            "real_uid": self.real_uid,
+            "effective_uid": self.effective_uid,
+            "real_gid": self.real_gid,
+            "effective_gid": self.effective_gid,
+            "credential_taint_absent": self.credential_taint_absent,
             "sandbox_exec_path": self.sandbox_exec_path,
             "sandbox_exec_digest": self.sandbox_exec_digest,
             "launcher_executable_path": self.launcher_executable_path,
@@ -430,6 +465,7 @@ class NativeDarwinCapabilityReportV2:
             "process_limit_zero": self.process_limit_zero,
             "memory_monitor_available": self.memory_monitor_available,
             "final_peak_rss_available": self.final_peak_rss_available,
+            "stable_unprivileged_identity": self.stable_unprivileged_identity,
             "enforceable": self.enforceable,
         }
 
@@ -490,7 +526,62 @@ class _RunObservation:
     final_peak_rss_available: bool
 
 
-def _file_identity(path: Path, *, label: str) -> _FileIdentity:
+def _require_no_extended_acl(descriptor: int, *, label: str) -> None:
+    """Fail closed when Darwin ACL custody is unsafe or cannot be established."""
+
+    try:
+        require_no_extended_darwin_acl_v2(descriptor, label=label)
+    except OSError as exc:
+        raise IsolationError(
+            f"{label} has unsafe or unprovable extended-ACL custody"
+        ) from exc
+
+
+def _directory_metadata_identity(metadata: os.stat_result) -> tuple[int, ...]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _require_acl_free_directory(
+    path: Path,
+    metadata: os.stat_result,
+    *,
+    label: str,
+) -> None:
+    """Check the ACL on the exact directory inode named by ``path``."""
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise IsolationError(f"{label} cannot be opened safely") from exc
+    try:
+        _require_no_extended_acl(descriptor, label=label)
+        observed = os.fstat(descriptor)
+        if (
+            not stat.S_ISDIR(observed.st_mode)
+            or _directory_metadata_identity(observed)
+            != _directory_metadata_identity(metadata)
+        ):
+            raise IsolationError(f"{label} changed while checking ACL custody")
+    finally:
+        os.close(descriptor)
+
+
+def _file_payload_and_identity(
+    path: Path,
+    *,
+    label: str,
+    _capture_payload: bool = True,
+) -> tuple[bytes, _FileIdentity]:
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
     try:
@@ -499,11 +590,13 @@ def _file_identity(path: Path, *, label: str) -> _FileIdentity:
         raise IsolationError(f"{label} cannot be opened safely") from exc
     try:
         before = os.fstat(descriptor)
+        _require_no_extended_acl(descriptor, label=label)
         if not stat.S_ISREG(before.st_mode):
             raise IsolationError(f"{label} is not a regular file")
         if before.st_size > _MAX_IDENTITY_FILE_BYTES:
             raise IsolationError(f"{label} exceeds its identity byte cap")
         digest = hashlib.sha256()
+        chunks: list[bytes] | None = [] if _capture_payload else None
         total = 0
         while True:
             chunk = os.read(descriptor, 1024 * 1024)
@@ -513,19 +606,107 @@ def _file_identity(path: Path, *, label: str) -> _FileIdentity:
             if total > _MAX_IDENTITY_FILE_BYTES:
                 raise IsolationError(f"{label} exceeds its identity byte cap")
             digest.update(chunk)
+            if chunks is not None:
+                chunks.append(chunk)
         after = os.fstat(descriptor)
+        _require_no_extended_acl(descriptor, label=label)
         fields = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
         if any(getattr(before, field) != getattr(after, field) for field in fields):
             raise IsolationError(f"{label} changed while hashed")
         observed = path.stat(follow_symlinks=False)
         if observed.st_dev != after.st_dev or observed.st_ino != after.st_ino:
             raise IsolationError(f"{label} path identity changed")
-        return _FileIdentity(
-            path=path, digest=f"sha256:{digest.hexdigest()}", size=total,
-            mode=after.st_mode, device=after.st_dev, inode=after.st_ino,
+        return (
+            b"".join(chunks) if chunks is not None else b"",
+            _FileIdentity(
+                path=path,
+                digest=f"sha256:{digest.hexdigest()}",
+                size=total,
+                mode=after.st_mode,
+                device=after.st_dev,
+                inode=after.st_ino,
+            ),
         )
     finally:
         os.close(descriptor)
+
+
+def _file_identity(path: Path, *, label: str) -> _FileIdentity:
+    _payload, identity = _file_payload_and_identity(
+        path,
+        label=label,
+        _capture_payload=False,
+    )
+    return identity
+
+
+def _anonymous_verified_payload_file(
+    payload: bytes,
+    *,
+    expected_digest: str,
+    label: str,
+) -> BinaryIO:
+    """Copy trusted bytes to one linkless descriptor and verify that exact FD."""
+
+    if type(payload) is not bytes or not payload:
+        raise IsolationError(f"{label} retained payload is absent or inexact")
+    if not hmac.compare_digest(sha256_digest(payload), expected_digest):
+        raise IsolationError(f"{label} retained payload digest differs")
+    handle = tempfile.TemporaryFile()
+    try:
+        handle.write(payload)
+        handle.flush()
+        handle.seek(0)
+        descriptor = handle.fileno()
+        _require_no_extended_acl(descriptor, label=label)
+        before = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(before.st_mode)
+            or before.st_uid != os.geteuid()
+            or before.st_nlink != 0
+            or before.st_size != len(payload)
+        ):
+            raise IsolationError(
+                f"{label} anonymous descriptor has unsafe custody or metadata"
+            )
+        digest = hashlib.sha256()
+        offset = 0
+        while offset < before.st_size:
+            chunk = os.pread(
+                descriptor,
+                min(1024 * 1024, before.st_size - offset),
+                offset,
+            )
+            if not chunk:
+                raise IsolationError(f"{label} anonymous descriptor ended early")
+            digest.update(chunk)
+            offset += len(chunk)
+        after = os.fstat(descriptor)
+        _require_no_extended_acl(descriptor, label=label)
+        stable_fields = (
+            "st_dev",
+            "st_ino",
+            "st_mode",
+            "st_nlink",
+            "st_uid",
+            "st_gid",
+            "st_size",
+            "st_mtime_ns",
+            "st_ctime_ns",
+        )
+        if any(
+            getattr(before, field) != getattr(after, field)
+            for field in stable_fields
+        ):
+            raise IsolationError(f"{label} anonymous descriptor changed while hashed")
+        observed_digest = f"sha256:{digest.hexdigest()}"
+        if not hmac.compare_digest(observed_digest, expected_digest):
+            raise IsolationError(f"{label} anonymous descriptor digest differs")
+        handle.seek(0)
+        return handle
+    except BaseException:
+        handle.close()
+        raise
 
 
 def _require_immutable_metadata(path: Path, metadata: os.stat_result, *, label: str) -> None:
@@ -553,6 +734,7 @@ def _seal_runtime_path(path: Path, *, policy: NativeDarwinExecutorV2Policy, labe
         )
     if not stat.S_ISDIR(metadata.st_mode):
         raise IsolationError(f"{label} must be a regular file or directory")
+    _require_acl_free_directory(path, metadata, label=label)
     entries: list[dict[str, object]] = []
     critical: list[_FileIdentity] = []
     entries_seen = 0
@@ -587,6 +769,7 @@ def _seal_runtime_path(path: Path, *, policy: NativeDarwinExecutorV2Policy, labe
                 critical.append(identity)
                 entries.append({**base, "kind": "regular-file", "digest": identity.digest, "size": identity.size})
             elif stat.S_ISDIR(child_metadata.st_mode):
+                _require_acl_free_directory(child, child_metadata, label=label)
                 entries.append({**base, "kind": "directory"})
                 pending.append((child, relative))
             elif stat.S_ISLNK(child_metadata.st_mode):
@@ -741,6 +924,7 @@ def _fingerprint_read_path(
         )
     if not stat.S_ISDIR(metadata.st_mode):
         raise IsolationError(f"{label} must be a regular file or directory")
+    _require_acl_free_directory(path, metadata, label=label)
     count = 0
     path_bytes = 0
     pending: list[tuple[Path, PurePosixPath]] = [(path, PurePosixPath())]
@@ -766,6 +950,7 @@ def _fingerprint_read_path(
                 identity = _file_identity(child, label=label)
                 records.append({**base, "kind": "regular-file", "digest": identity.digest, "size": identity.size})
             elif stat.S_ISDIR(observed.st_mode):
+                _require_acl_free_directory(child, observed, label=label)
                 records.append({**base, "kind": "directory"})
                 pending.append((child, relative))
             elif stat.S_ISLNK(observed.st_mode):
@@ -831,7 +1016,44 @@ def _sysctl_integer(name: bytes) -> int | None:
     return int(value.value)
 
 
-def _native_darwin_identity(expected_machine: str) -> tuple[str, str, bool]:
+def _native_darwin_credential_taint_absent() -> bool:
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        issetugid = libc.issetugid
+        issetugid.argtypes = []
+        issetugid.restype = ctypes.c_int
+        observed = issetugid()
+    except (AttributeError, OSError, TypeError, ctypes.ArgumentError) as exc:
+        raise IsolationError(
+            "cannot establish native Darwin credential-taint state"
+        ) from exc
+    if type(observed) is not int or observed not in {0, 1}:
+        raise IsolationError(
+            "native Darwin issetugid returned an invalid credential-taint state"
+        )
+    return observed == 0
+
+
+def _native_darwin_process_identity() -> tuple[int, int, int, int, bool]:
+    current_ids = (os.getuid(), os.geteuid(), os.getgid(), os.getegid())
+    credential_taint_absent = _native_darwin_credential_taint_absent()
+    if (
+        current_ids[0] == 0
+        or current_ids[2] == 0
+        or current_ids[0] != current_ids[1]
+        or current_ids[2] != current_ids[3]
+        or not credential_taint_absent
+    ):
+        raise IsolationError(
+            "native Darwin execution requires equal nonzero real/effective UID "
+            "and GID with no credential taint"
+        )
+    return (*current_ids, credential_taint_absent)
+
+
+def _native_darwin_identity(
+    expected_machine: str,
+) -> tuple[str, str, bool, int, int, int, int, bool]:
     identity = os.uname()
     if identity.sysname != "Darwin" or identity.machine != expected_machine:
         raise IsolationError(f"executor requires native Darwin {expected_machine}")
@@ -845,7 +1067,19 @@ def _native_darwin_identity(expected_machine: str) -> tuple[str, str, bool]:
     macos_version = platform.mac_ver()[0]
     if not macos_version:
         raise IsolationError("cannot determine macOS version")
-    return identity.release, macos_version, False
+    real_uid, effective_uid, real_gid, effective_gid, credential_taint_absent = (
+        _native_darwin_process_identity()
+    )
+    return (
+        identity.release,
+        macos_version,
+        False,
+        real_uid,
+        effective_uid,
+        real_gid,
+        effective_gid,
+        credential_taint_absent,
+    )
 
 
 def _canonical_exact_path(raw: Path, *, label: str, directory: bool | None = None) -> Path:
@@ -889,7 +1123,8 @@ class _NativeDarwinExecutorV2:
     ) -> None:
         if type(self) not in {NativeDarwinExecutorV2Arm64, NativeDarwinExecutorV2X86_64}:
             raise SchemaError("instantiate an exact native-Darwin architecture class")
-        _native_darwin_identity(self.native_machine)
+        platform_identity = _native_darwin_identity(self.native_machine)
+        self._process_identity = platform_identity[3:]
         self.policy = NativeDarwinExecutorV2Policy() if policy is None else policy
         if type(self.policy) is not NativeDarwinExecutorV2Policy:
             raise SchemaError("policy must be the exact NativeDarwinExecutorV2Policy type")
@@ -903,6 +1138,7 @@ class _NativeDarwinExecutorV2:
             metadata = root.stat(follow_symlinks=False)
             if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o022:
                 raise IsolationError("execution roots must be user-owned and private")
+            _require_acl_free_directory(root, metadata, label="execution root")
             if root in roots:
                 raise SchemaError("execution_roots contains duplicates")
             roots.append(root)
@@ -987,7 +1223,10 @@ class _NativeDarwinExecutorV2:
             bindings[alias] = _ResolvedBinding(binding, executable, runtime_reads, runtime_executes)
         self._bindings = bindings
         self._fixed_devices = tuple(_device_identity(path) for path in _FIXED_DEVICE_PATHS)
-        self._worker_identity = _file_identity(_WORKER, label="native Darwin V2 worker")
+        self._worker_source, self._worker_identity = _file_payload_and_identity(
+            _WORKER,
+            label="native Darwin V2 worker",
+        )
         self._implementation_digest = self.implementation_digest()
         self._configuration_bytes = canonical_json_bytes(self._configuration_object())
         if len(self._configuration_bytes) > _MAX_CONFIG_BYTES:
@@ -997,6 +1236,9 @@ class _NativeDarwinExecutorV2:
     @classmethod
     def implementation_digest(cls) -> str:
         sources = {
+            "_verification_filesystem_safety_v2.py": Path(__file__).resolve().with_name(
+                "_verification_filesystem_safety_v2.py"
+            ),
             "canonical.py": Path(__file__).resolve().with_name("canonical.py"),
             "errors.py": Path(__file__).resolve().with_name("errors.py"),
             "interfaces.py": Path(__file__).resolve().with_name("interfaces.py"),
@@ -1034,6 +1276,13 @@ class _NativeDarwinExecutorV2:
             "implementation_digest": self._implementation_digest,
             "memory_semantics": self.memory_semantics,
             "descriptor_closure": self.descriptor_closure,
+            "process_identity": {
+                "real_uid": self._process_identity[0],
+                "effective_uid": self._process_identity[1],
+                "real_gid": self._process_identity[2],
+                "effective_gid": self._process_identity[3],
+                "credential_taint_absent": self._process_identity[4],
+            },
             "policy": self.policy.as_identity_object(),
             "policy_digest": self.policy.digest,
             "execution_roots": [
@@ -1176,8 +1425,11 @@ class _NativeDarwinExecutorV2:
             raise IsolationError(f"{label} identity changed after construction")
 
     def _require_sealed_configuration(self) -> None:
-        kernel_release, macos_version, translated = _native_darwin_identity(self.native_machine)
-        del kernel_release, macos_version, translated
+        platform_identity = _native_darwin_identity(self.native_machine)
+        if platform_identity[3:] != self._process_identity:
+            raise IsolationError(
+                "native Darwin process identity changed after construction"
+            )
         for expected in self._execution_root_identities:
             path, device, inode, mode, owner = expected
             observed = path.stat(follow_symlinks=False)
@@ -1190,6 +1442,7 @@ class _NativeDarwinExecutorV2:
                 or observed.st_mode & 0o022
             ):
                 raise IsolationError("execution-root identity changed after construction")
+            _require_acl_free_directory(path, observed, label="execution root")
         if not hmac.compare_digest(self.implementation_digest(), self._implementation_digest):
             raise IsolationError("native Darwin V2 implementation changed after construction")
         self._same_file(self._sandbox_identity, label="sandbox-exec")
@@ -1303,15 +1556,20 @@ class _NativeDarwinExecutorV2:
         metadata = output.stat(follow_symlinks=False)
         if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o022:
             raise IsolationError("output directory must be user-owned and private")
+        _require_acl_free_directory(output, metadata, label="output directory")
         with os.scandir(output) as entries:
             if next(entries, None) is not None:
                 raise IsolationError("output directory must start empty")
         flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         output_fd = os.open(output, flags)
-        observed = os.fstat(output_fd)
-        if observed.st_dev != metadata.st_dev or observed.st_ino != metadata.st_ino:
+        try:
+            _require_no_extended_acl(output_fd, label="output directory")
+            observed = os.fstat(output_fd)
+            if observed.st_dev != metadata.st_dev or observed.st_ino != metadata.st_ino:
+                raise IsolationError("output directory changed while opened")
+        except BaseException:
             os.close(output_fd)
-            raise IsolationError("output directory changed while opened")
+            raise
         return working, tuple(inputs), output, output_fd, observed
 
     def _request_fingerprints(self, working: Path, inputs: tuple[Path, ...]) -> tuple[str, ...]:
@@ -1323,6 +1581,7 @@ class _NativeDarwinExecutorV2:
     def _bounded_output_paths(
         self, *, output: Path, root_fd: int, root_metadata: os.stat_result
     ) -> tuple[Path, ...]:
+        _require_no_extended_acl(root_fd, label="output root")
         path_metadata = output.stat(follow_symlinks=False)
         if (
             path_metadata.st_dev != root_metadata.st_dev
@@ -1364,6 +1623,7 @@ class _NativeDarwinExecutorV2:
                 if stat.S_ISDIR(preliminary.st_mode):
                     child = os.open(entry.name, directory_flags, dir_fd=descriptor)
                     try:
+                        _require_no_extended_acl(child, label="output directory")
                         observed = os.fstat(child)
                         if observed.st_dev != preliminary.st_dev or observed.st_ino != preliminary.st_ino:
                             raise IsolationError("output directory changed during harvest")
@@ -1376,6 +1636,7 @@ class _NativeDarwinExecutorV2:
                     raise IsolationError("output contains a link or special file")
                 child = os.open(entry.name, file_flags, dir_fd=descriptor)
                 try:
+                    _require_no_extended_acl(child, label="output file")
                     observed = os.fstat(child)
                 finally:
                     os.close(child)
@@ -1524,11 +1785,17 @@ class _NativeDarwinExecutorV2:
         )
         status_read = status_write = worker_fd = sentinel_fd = -1
         config_file = None
+        worker_file = None
         process: subprocess.Popen[bytes] | None = None
         started = time.monotonic()
         try:
             status_read, status_write = os.pipe()
-            worker_fd = os.open(_WORKER, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+            worker_file = _anonymous_verified_payload_file(
+                self._worker_source,
+                expected_digest=self._worker_identity.digest,
+                label="native Darwin V2 worker",
+            )
+            worker_fd = worker_file.fileno()
             sentinel_fd = self._reserve_sentinel(self.policy.open_files + 1)
             config_object = json.loads(config)
             config_object["descriptor_probe_fd"] = sentinel_fd
@@ -1566,7 +1833,8 @@ class _NativeDarwinExecutorV2:
             )
             os.close(status_write)
             status_write = -1
-            os.close(worker_fd)
+            worker_file.close()
+            worker_file = None
             worker_fd = -1
             os.close(sentinel_fd)
             sentinel_fd = -1
@@ -1731,6 +1999,9 @@ class _NativeDarwinExecutorV2:
         finally:
             if config_file is not None:
                 config_file.close()
+            if worker_file is not None:
+                worker_file.close()
+                worker_fd = -1
             for descriptor in (status_read, status_write, worker_fd, sentinel_fd):
                 if descriptor >= 0:
                     try:
@@ -1742,7 +2013,16 @@ class _NativeDarwinExecutorV2:
         """Run a new, nonce-bound Seatbelt capability test every time."""
 
         self._require_sealed_configuration()
-        kernel_release, macos_version, translated = _native_darwin_identity(self.native_machine)
+        (
+            kernel_release,
+            macos_version,
+            translated,
+            real_uid,
+            effective_uid,
+            real_gid,
+            effective_gid,
+            credential_taint_absent,
+        ) = _native_darwin_identity(self.native_machine)
         nonce = secrets.token_hex(32)
         facts = {name: False for name in _PROBE_FACT_NAMES}
         probe_exit_code: int | None = None
@@ -1791,6 +2071,7 @@ class _NativeDarwinExecutorV2:
                         str(native_darwin_v2_cpu_limit_seconds(8)),
                         str(self.policy.open_files), str(self.policy.max_output_file_bytes),
                         str(live_connect_port),
+                        probe_binding.executable.path.as_posix(),
                     ),
                     working=working,
                     inputs=(),
@@ -1854,6 +2135,11 @@ class _NativeDarwinExecutorV2:
             kernel_release=kernel_release,
             macos_version=macos_version,
             translated_process=translated,
+            real_uid=real_uid,
+            effective_uid=effective_uid,
+            real_gid=real_gid,
+            effective_gid=effective_gid,
+            credential_taint_absent=credential_taint_absent,
             probe_run_nonce=nonce,
             sandbox_exec_path=self._sandbox_identity.path.as_posix(),
             sandbox_exec_digest=self._sandbox_identity.digest,
@@ -1867,6 +2153,7 @@ class _NativeDarwinExecutorV2:
             denied_unapproved_exec=denied_unapproved_exec,
             memory_monitor_available=monitor_available,
             final_peak_rss_available=peak_available,
+            stable_unprivileged_identity=True,
             **facts,
         )
 
@@ -1956,8 +2243,17 @@ _PROBE_FACT_NAMES: Final = (
     "process_limit_zero",
 )
 
-_PROBE_PROGRAM: Final = r'''
+_PROBE_DENIAL_HELPER_SOURCE: Final = r'''
 import errno
+
+def expected_denial(error, *, process_creation=False):
+    accepted = {errno.EACCES, errno.EPERM}
+    if process_creation:
+        accepted.add(errno.EAGAIN)
+    return error.errno in accepted
+'''
+
+_PROBE_PROGRAM: Final = _PROBE_DENIAL_HELPER_SOURCE + r'''
 import json
 import os
 from pathlib import Path
@@ -1985,22 +2281,22 @@ except OSError:
 
 try:
     secret.read_bytes()
-except OSError:
-    facts["denied_undeclared_read"] = True
+except OSError as exc:
+    facts["denied_undeclared_read"] = expected_denial(exc)
 else:
     facts["denied_undeclared_read"] = False
 
 try:
     forbidden_write.write_bytes(b"bad")
-except OSError:
-    facts["denied_undeclared_write"] = True
+except OSError as exc:
+    facts["denied_undeclared_write"] = expected_denial(exc)
 else:
     facts["denied_undeclared_write"] = False
 
 try:
     os.link(output / "allowed", output / "linked")
-except OSError:
-    facts["denied_hard_link"] = True
+except OSError as exc:
+    facts["denied_hard_link"] = expected_denial(exc)
 else:
     facts["denied_hard_link"] = False
 
@@ -2009,8 +2305,8 @@ try:
     escape.symlink_to(secret.parent, target_is_directory=True)
     try:
         (escape / "escaped").write_bytes(b"bad")
-    except OSError:
-        facts["denied_symlink_follow_write"] = True
+    except OSError as exc:
+        facts["denied_symlink_follow_write"] = expected_denial(exc)
     else:
         facts["denied_symlink_follow_write"] = False
 finally:
@@ -2025,7 +2321,7 @@ def denied_socket(family, operation):
         handle = socket.socket(family, socket.SOCK_STREAM)
         operation(handle)
     except OSError as exc:
-        return exc.errno in {errno.EACCES, errno.EPERM}
+        return expected_denial(exc)
     finally:
         if handle is not None:
             handle.close()
@@ -2038,8 +2334,8 @@ facts["denied_unix_bind"] = denied_socket(socket.AF_UNIX, lambda value: value.bi
 
 try:
     child = os.fork()
-except OSError:
-    facts["denied_process_fork"] = True
+except OSError as exc:
+    facts["denied_process_fork"] = expected_denial(exc, process_creation=True)
 else:
     if child == 0:
         os._exit(0)
@@ -2047,17 +2343,22 @@ else:
     facts["denied_process_fork"] = False
 
 try:
-    child = os.posix_spawn("/usr/bin/true", ("/usr/bin/true",), {})
-except OSError:
-    facts["denied_posix_spawn"] = True
+    allowed_spawn = sys.argv[8]
+    child = os.posix_spawn(
+        allowed_spawn,
+        (allowed_spawn, "-I", "-S", "-B", "-c", "pass"),
+        {},
+    )
+except OSError as exc:
+    facts["denied_posix_spawn"] = expected_denial(exc, process_creation=True)
 else:
     os.waitpid(child, 0)
     facts["denied_posix_spawn"] = False
 
 try:
     os.kill(os.getppid(), 0)
-except OSError:
-    facts["denied_external_signal"] = True
+except OSError as exc:
+    facts["denied_external_signal"] = expected_denial(exc)
 else:
     facts["denied_external_signal"] = False
 
@@ -2087,12 +2388,15 @@ time.sleep(0.05)
 print(json.dumps(facts, sort_keys=True, separators=(",", ":")))
 '''
 
-_EXEC_PROBE_PROGRAM: Final = r'''
+_EXEC_PROBE_PROGRAM: Final = _PROBE_DENIAL_HELPER_SOURCE + r'''
 import os
 try:
     os.execve("/usr/bin/id", ("/usr/bin/id",), {})
-except OSError:
-    print("denied")
+except OSError as exc:
+    if expected_denial(exc):
+        print("denied")
+    else:
+        raise
 '''
 
 

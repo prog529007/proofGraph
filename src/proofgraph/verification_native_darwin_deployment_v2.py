@@ -18,7 +18,7 @@ high-assurance Darwin deployment.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -83,8 +83,11 @@ NATIVE_DARWIN_EXECUTOR_DEPLOYMENT_CONFIGURATION_V2_RECORD_TYPE: Final = (
 NATIVE_DARWIN_VERIFIER_CANDIDATE_V2_RECORD_TYPE: Final = (
     "proofgraph.native-darwin-verifier-candidate/2"
 )
-REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V1_RECORD_TYPE: Final = (
-    "proofgraph.reviewed-native-darwin-verifier-deployment/1"
+NATIVE_DARWIN_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE: Final = (
+    "proofgraph.native-darwin-runtime-closure-review/2"
+)
+REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE: Final = (
+    "proofgraph.reviewed-native-darwin-verifier-deployment/2"
 )
 NATIVE_DARWIN_EXECUTOR_INTERFACE_V2: Final = "core.darwin-executor/2"
 NATIVE_DARWIN_SEATBELT_INTERFACE_V2: Final = "sandbox-exec/private-sbpl"
@@ -116,9 +119,9 @@ NATIVE_DARWIN_FIXED_ENVIRONMENT_KEYS_V2: Final = (
 NATIVE_DARWIN_QUALIFICATION_ARCHIVE_KIND_V2: Final = "darwin-native-v2"
 NATIVE_DARWIN_DEPLOYMENT_AUTHORITY_EFFECT: Final = "none"
 MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES: Final = 8 * 1024 * 1024
-MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V1_BYTES: Final = 64 * 1024 * 1024
-MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V1_BYTES: Final = 256 * 1024 * 1024
-MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V1: Final = 64
+MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V2_BYTES: Final = 64 * 1024 * 1024
+MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V2_BYTES: Final = 256 * 1024 * 1024
+MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V2: Final = 64
 NATIVE_DARWIN_RUNTIME_CLOSURE_V2_PROFILE: Final = (
     "proofgraph.native-darwin-runtime-closure/2"
 )
@@ -169,10 +172,18 @@ class NativeDarwinDeploymentV2Error(IntegrityError):
     """A native Darwin deployment record is malformed, excessive, or misbound."""
 
 
-class NativeDarwinDeploymentReviewConclusionV1(str, Enum):
+class NativeDarwinDeploymentReviewConclusionV2(str, Enum):
     """Closed conclusion available to the baseline-only Darwin review record."""
 
     COMPLETE_FOR_BASELINE = "complete-for-baseline"
+
+
+class NativeDarwinRuntimeClosureBasisV2(str, Enum):
+    """Closed declarative bases accepted for native Darwin closure review."""
+
+    EXACT_RUNTIME_FILE_INVENTORY = "exact-runtime-file-inventory"
+    PACKAGE_DEPENDENCY_CLOSURE = "package-dependency-closure"
+    REVIEWED_APPLE_OS_BUILD_CLOSURE = "reviewed-apple-os-build-closure"
 
 
 def _schema_error(field: str, message: str) -> SchemaValidationError:
@@ -279,7 +290,7 @@ def _external_evidence_digest(payload: object, *, field: str) -> str:
     if (
         type(payload) is not bytes
         or not payload
-        or len(payload) > MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V1_BYTES
+        or len(payload) > MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V2_BYTES
     ):
         raise NativeDarwinDeploymentV2Error(
             f"{field} must be nonempty exact bytes within its evidence boundary"
@@ -447,6 +458,7 @@ def _require_executor_configuration(
             "implementation_digest",
             "memory_semantics",
             "descriptor_closure",
+            "process_identity",
             "policy",
             "policy_digest",
             "execution_roots",
@@ -470,6 +482,37 @@ def _require_executor_configuration(
         raise _schema_error(
             f"{field}.descriptor_closure",
             "differs from the exact descriptor-closure contract",
+        )
+    process_identity = _require_exact_mapping(
+        configuration["process_identity"],
+        field=f"{field}.process_identity",
+        fields={
+            "real_uid",
+            "effective_uid",
+            "real_gid",
+            "effective_gid",
+            "credential_taint_absent",
+        },
+    )
+    for name in ("real_uid", "effective_uid", "real_gid", "effective_gid"):
+        _require_nonnegative_int(
+            process_identity[name],
+            field=f"{field}.process_identity.{name}",
+        )
+    if (
+        process_identity["real_uid"] == 0
+        or process_identity["real_gid"] == 0
+        or process_identity["real_uid"] != process_identity["effective_uid"]
+        or process_identity["real_gid"] != process_identity["effective_gid"]
+    ):
+        raise _schema_error(
+            f"{field}.process_identity",
+            "must retain equal nonzero real/effective UID and GID",
+        )
+    if process_identity["credential_taint_absent"] is not True:
+        raise _schema_error(
+            f"{field}.process_identity.credential_taint_absent",
+            "must establish an untainted credential history",
         )
     policy = _require_executor_policy(
         configuration["policy"], field=f"{field}.policy"
@@ -534,6 +577,11 @@ def _require_executor_configuration(
             _require_nonnegative_int(root[name], field=f"{root_field}.{name}")
         if not stat.S_ISDIR(root["mode"]):
             raise _schema_error(f"{root_field}.mode", "must identify a directory")
+        if root["uid"] != process_identity["effective_uid"]:
+            raise _schema_error(
+                f"{root_field}.uid",
+                "must equal the retained unprivileged process UID",
+            )
     if len(checked_roots) != len(set(checked_roots)):
         raise _schema_error(
             f"{field}.execution_roots", "must not contain duplicate paths"
@@ -1100,7 +1148,211 @@ class NativeDarwinVerifierCandidateV2(StrictModel):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
+class NativeDarwinRuntimeClosureBasisEvidenceV2(StrictModel):
+    """One retained declarative native-Darwin runtime closure basis."""
+
+    basis: NativeDarwinRuntimeClosureBasisV2
+    closure_manifest_digest: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        _require_digest(
+            self.closure_manifest_digest,
+            field=f"{type(self).__name__}.closure_manifest_digest",
+        )
+
+
+def _native_darwin_environment_inventory_digest_v2(
+    candidate: NativeDarwinVerifierCandidateV2,
+) -> str:
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "profile": "proofgraph.native-darwin-environment-inventory/2",
+                "environment_manifest_digest": candidate.environment_manifest_digest,
+                "critical_files": [
+                    item.to_dict()
+                    for item in candidate.environment_manifest.critical_files
+                ],
+            }
+        )
+    )
+
+
+def _native_darwin_configured_runtime_inventory_digest_v2(
+    candidate: NativeDarwinVerifierCandidateV2,
+) -> str:
+    configuration = candidate.deployment_configuration
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "profile": "proofgraph.native-darwin-configured-runtime-inventory/2",
+                "deployment_configuration_record_digest": (
+                    configuration.configuration_record_digest
+                ),
+                "launcher_python": configuration.executor_configuration[
+                    "launcher_python"
+                ],
+                "launcher_runtime_read_paths": configuration.executor_configuration[
+                    "launcher_runtime_read_paths"
+                ],
+                "launcher_runtime_execute_paths": configuration.executor_configuration[
+                    "launcher_runtime_execute_paths"
+                ],
+                "executable_bindings": configuration.executor_configuration[
+                    "executable_bindings"
+                ],
+                "sandbox_exec": configuration.executor_configuration["sandbox_exec"],
+                "worker": configuration.executor_configuration["worker"],
+            }
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NativeDarwinRuntimeClosureReviewV2(StrictModel):
+    """External completeness review of one exact Darwin runtime closure."""
+
+    IDENTITY_FIELD: ClassVar[str] = "runtime_closure_review_digest"
+
+    schema_version: int = SCHEMA_VERSION
+    runtime_closure_review_digest: str = ""
+    record_type: str = NATIVE_DARWIN_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE
+    candidate: NativeDarwinVerifierCandidateV2
+    candidate_digest: str
+    profile_digest: str
+    deployment_configuration_record_digest: str
+    deployment_configuration_digest: str
+    environment_manifest_digest: str
+    runtime_closure_digest: str
+    environment_inventory_digest: str
+    configured_runtime_inventory_digest: str
+    closure_basis_evidence: tuple[NativeDarwinRuntimeClosureBasisEvidenceV2, ...]
+    external_closure_evidence_digests: tuple[str, ...]
+    reviewer_conclusion: NativeDarwinDeploymentReviewConclusionV2
+    reviewed_by: str
+    reviewed_at: str
+    reviewer_statement: str
+    completeness_is_external_reviewer_judgment: bool = True
+    trace_only_evidence_accepted: bool = False
+    authority_effect: str = NATIVE_DARWIN_DEPLOYMENT_AUTHORITY_EFFECT
+    qualification_created: bool = False
+    approval_created: bool = False
+    activation_created: bool = False
+    trust_allowlist_modified: bool = False
+    claim_status_modified: bool = False
+    research_journal_modified: bool = False
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        name = type(self).__name__
+        if self.record_type != NATIVE_DARWIN_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE:
+            raise _schema_error(f"{name}.record_type", "is not the exact V2 type")
+        for field in (
+            "runtime_closure_review_digest",
+            "candidate_digest",
+            "profile_digest",
+            "deployment_configuration_record_digest",
+            "deployment_configuration_digest",
+            "environment_manifest_digest",
+            "runtime_closure_digest",
+            "environment_inventory_digest",
+            "configured_runtime_inventory_digest",
+        ):
+            _require_digest(
+                getattr(self, field),
+                field=f"{name}.{field}",
+                draft=field == "runtime_closure_review_digest",
+            )
+        if type(self.candidate) is not NativeDarwinVerifierCandidateV2:
+            raise _schema_error(f"{name}.candidate", "must have an exact V2 type")
+        self.candidate.require_valid_digest()
+        expected = {
+            "candidate_digest": self.candidate.candidate_digest,
+            "profile_digest": self.candidate.profile.profile_digest,
+            "deployment_configuration_record_digest": (
+                self.candidate.deployment_configuration_record_digest
+            ),
+            "deployment_configuration_digest": (
+                self.candidate.deployment_configuration_digest
+            ),
+            "environment_manifest_digest": self.candidate.environment_manifest_digest,
+            "runtime_closure_digest": self.candidate.runtime_closure_digest,
+            "environment_inventory_digest": (
+                _native_darwin_environment_inventory_digest_v2(self.candidate)
+            ),
+            "configured_runtime_inventory_digest": (
+                _native_darwin_configured_runtime_inventory_digest_v2(
+                    self.candidate
+                )
+            ),
+        }
+        for field, wanted in expected.items():
+            if getattr(self, field) != wanted:
+                raise _schema_error(f"{name}.{field}", "differs from the candidate")
+        if (
+            type(self.closure_basis_evidence) is not tuple
+            or not self.closure_basis_evidence
+            or any(
+                type(item) is not NativeDarwinRuntimeClosureBasisEvidenceV2
+                for item in self.closure_basis_evidence
+            )
+        ):
+            raise _schema_error(
+                f"{name}.closure_basis_evidence",
+                "must contain exact declarative closure basis records",
+            )
+        bases = tuple(item.basis.value for item in self.closure_basis_evidence)
+        if bases != tuple(sorted(set(bases))):
+            raise _schema_error(
+                f"{name}.closure_basis_evidence",
+                "must be basis-sorted without duplicates",
+            )
+        external = _require_digest_tuple(
+            self.external_closure_evidence_digests,
+            field=f"{name}.external_closure_evidence_digests",
+        )
+        basis_digests = tuple(
+            item.closure_manifest_digest for item in self.closure_basis_evidence
+        )
+        if (
+            len(set(basis_digests)) != len(basis_digests)
+            or set(basis_digests).intersection(external)
+        ):
+            raise _schema_error(
+                name, "closure basis and external evidence must be distinct artifacts"
+            )
+        if (
+            self.reviewer_conclusion
+            is not NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
+        ):
+            raise _schema_error(
+                f"{name}.reviewer_conclusion",
+                "must be an explicit complete baseline conclusion",
+            )
+        _require_text(self.reviewed_by, field=f"{name}.reviewed_by")
+        _require_timestamp(self.reviewed_at, field=f"{name}.reviewed_at")
+        _require_text(self.reviewer_statement, field=f"{name}.reviewer_statement")
+        if (
+            self.completeness_is_external_reviewer_judgment is not True
+            or self.trace_only_evidence_accepted is not False
+        ):
+            raise _schema_error(
+                name,
+                "must retain external completeness judgment and reject trace-only evidence",
+            )
+        deployment_bound = _canonical_digest_leaves(self.candidate.to_dict())
+        if set((*basis_digests, *external)).intersection(deployment_bound):
+            raise _schema_error(
+                name, "external closure evidence cannot reuse a candidate identity"
+            )
+        _require_inert_fields(self, field=name)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReviewedNativeDarwinVerifierDeploymentV2(StrictModel):
     """Exact external baseline review of one native Darwin candidate.
 
     This record is review evidence only.  It cannot create an approval or an
@@ -1112,7 +1364,7 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
 
     schema_version: int = SCHEMA_VERSION
     deployment_review_digest: str = ""
-    record_type: str = REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V1_RECORD_TYPE
+    record_type: str = REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE
     candidate: NativeDarwinVerifierCandidateV2
     candidate_digest: str
     profile_digest: str
@@ -1125,6 +1377,10 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
     environment_manifest_digest: str
     toolchain_manifest_digest: str
     runtime_closure_digest: str
+    runtime_closure_review: NativeDarwinRuntimeClosureReviewV2
+    runtime_closure_review_digest: str
+    qualification_output_manifest: Mapping[str, Any]
+    qualification_output_manifest_digest: str
     operational_corpus_digest: str
     operational_validator_checker_identity_digests: tuple[str, ...]
     reproduction_only_checker_identity_digests: tuple[str, ...]
@@ -1145,9 +1401,13 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
     containment_evidence_digest: str
     runner_signing_evidence_digest: str
     seatbelt_policy_review_evidence_digest: str
+    operator_installation_execution_evidence_digest: str
+    evidence_storage_durability_custody_digest: str
+    lifecycle_cleanup_recovery_evidence_digest: str
+    operational_monitoring_plan_digest: str
     runtime_closure_evidence_digests: tuple[str, ...]
     retained_external_evidence_digests: tuple[str, ...]
-    reviewer_conclusion: NativeDarwinDeploymentReviewConclusionV1
+    reviewer_conclusion: NativeDarwinDeploymentReviewConclusionV2
     reviewed_by: str
     reviewed_at: str
     reviewer_statement: str
@@ -1165,9 +1425,9 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
         name = type(self).__name__
         if (
             self.record_type
-            != REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V1_RECORD_TYPE
+            != REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE
         ):
-            raise _schema_error(f"{name}.record_type", "is not the exact V1 type")
+            raise _schema_error(f"{name}.record_type", "is not the exact V2 type")
         _require_digest(
             self.deployment_review_digest,
             field=f"{name}.deployment_review_digest",
@@ -1181,6 +1441,8 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
             "environment_manifest_digest",
             "toolchain_manifest_digest",
             "runtime_closure_digest",
+            "runtime_closure_review_digest",
+            "qualification_output_manifest_digest",
             "operational_corpus_digest",
             "qualification_archive_digest",
             "qualification_archive_manifest_digest",
@@ -1194,6 +1456,10 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
             "containment_evidence_digest",
             "runner_signing_evidence_digest",
             "seatbelt_policy_review_evidence_digest",
+            "operator_installation_execution_evidence_digest",
+            "evidence_storage_durability_custody_digest",
+            "lifecycle_cleanup_recovery_evidence_digest",
+            "operational_monitoring_plan_digest",
         ):
             _require_digest(getattr(self, field), field=f"{name}.{field}")
         _require_digest_tuple(
@@ -1251,6 +1517,56 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
             )
         candidate = self.candidate
         profile = candidate.profile
+        if type(self.runtime_closure_review) is not NativeDarwinRuntimeClosureReviewV2:
+            raise _schema_error(
+                f"{name}.runtime_closure_review", "must have an exact V2 type"
+            )
+        self.runtime_closure_review.require_valid_digest()
+        if (
+            self.runtime_closure_review.candidate != candidate
+            or self.runtime_closure_review_digest
+            != self.runtime_closure_review.runtime_closure_review_digest
+        ):
+            raise _schema_error(
+                f"{name}.runtime_closure_review",
+                "differs from the exact reviewed candidate or digest",
+            )
+        raw_output_manifest = self.qualification_output_manifest
+        if not isinstance(raw_output_manifest, Mapping):
+            raise _schema_error(
+                f"{name}.qualification_output_manifest",
+                "must retain the exact completed native Darwin publication",
+            )
+        try:
+            # The live operator imports this deployment module. Keep this
+            # dependency local so both modules finish loading before review.
+            from .verification_native_darwin_operator_v2 import (
+                parse_native_darwin_qualification_output_manifest_v2,
+            )
+
+            output_manifest_payload = canonical_json_bytes(raw_output_manifest)
+            output_manifest = (
+                parse_native_darwin_qualification_output_manifest_v2(
+                    output_manifest_payload
+                )
+            )
+            if output_manifest.to_bytes() != output_manifest_payload:
+                raise ValueError(
+                    "native Darwin qualification manifest is noncanonical"
+                )
+        except Exception as exc:
+            raise _schema_error(
+                f"{name}.qualification_output_manifest",
+                "is not an exact canonical completed-output manifest",
+            ) from exc
+        if (
+            self.qualification_output_manifest_digest
+            != output_manifest.output_manifest_digest
+        ):
+            raise _schema_error(
+                f"{name}.qualification_output_manifest_digest",
+                "differs from the retained completion manifest",
+            )
         expected_candidate = {
             "candidate_digest": candidate.candidate_digest,
             "profile_digest": profile.profile_digest,
@@ -1316,6 +1632,100 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
                     f"{name}.{field}",
                     "differs from the exact native Darwin qualification report",
                 )
+        manifest_expected = {
+            "candidate_digest": candidate.candidate_digest,
+            "deployment_configuration_record_digest": (
+                candidate.deployment_configuration_record_digest
+            ),
+            "environment_manifest_digest": candidate.environment_manifest_digest,
+            "runtime_closure_digest": candidate.runtime_closure_digest,
+            "runtime_closure_review_digest": (
+                self.runtime_closure_review.runtime_closure_review_digest
+            ),
+            "operational_corpus_digest": self.operational_corpus_digest,
+            "qualification_archive_digest": self.qualification_archive_digest,
+            "qualification_archive_manifest_digest": (
+                self.qualification_archive_manifest_digest
+            ),
+            "qualification_report_digest": self.qualification_report_digest,
+        }
+        for field, wanted in manifest_expected.items():
+            if getattr(output_manifest, field) != wanted:
+                raise _schema_error(
+                    f"{name}.qualification_output_manifest.{field}",
+                    "differs from the exact reviewed deployment",
+                )
+        configured_roots = tuple(
+            sorted(
+                item["path"]
+                for item in candidate.deployment_configuration.executor_configuration[
+                    "execution_roots"
+                ]
+            )
+        )
+        if output_manifest.execution_roots != configured_roots:
+            raise _schema_error(
+                f"{name}.qualification_output_manifest.execution_roots",
+                "differs from the exact candidate configuration",
+            )
+        qualification_root = PurePosixPath(output_manifest.qualification_root)
+        if not any(
+            PurePosixPath(root) in qualification_root.parents
+            for root in configured_roots
+        ):
+            raise _schema_error(
+                f"{name}.qualification_output_manifest.qualification_root",
+                "is not a strict descendant of a configured execution root",
+            )
+        artifacts_by_role = {
+            item.role: item for item in output_manifest.artifacts
+        }
+        expected_role_paths = {
+            "candidate": "candidate.json",
+            "operational-corpus-input": "operational-corpus-input-v2.json",
+            "qualification-archive": "qualification.tar",
+            "request": "request.json",
+            "runtime-closure-review": "runtime-closure-review.json",
+        }
+        if (
+            set(artifacts_by_role) != set(expected_role_paths)
+            or any(
+                artifacts_by_role[role].relative_path != path
+                for role, path in expected_role_paths.items()
+            )
+        ):
+            raise _schema_error(
+                f"{name}.qualification_output_manifest.artifacts",
+                "has a role-to-path substitution",
+            )
+        artifact_expected = {
+            "candidate": native_darwin_verifier_candidate_v2_bytes(candidate),
+            "runtime-closure-review": (
+                native_darwin_runtime_closure_review_v2_bytes(
+                    self.runtime_closure_review
+                )
+            ),
+        }
+        for role, payload in artifact_expected.items():
+            artifact = artifacts_by_role[role]
+            if (
+                artifact.payload_digest != sha256_digest(payload)
+                or artifact.size_bytes != len(payload)
+            ):
+                raise _schema_error(
+                    f"{name}.qualification_output_manifest.artifacts",
+                    f"{role!r} payload differs from the exact reviewed evidence",
+                )
+        if (
+            artifacts_by_role["qualification-archive"].payload_digest
+            != self.qualification_archive_digest
+            or artifacts_by_role["operational-corpus-input"].payload_digest
+            != output_manifest.operational_corpus_input_archive_digest
+        ):
+            raise _schema_error(
+                f"{name}.qualification_output_manifest.artifacts",
+                "archive payload differs from its exact retained identity",
+            )
         if set(operational).intersection(reproduction):
             raise _schema_error(name, "checker partitions must remain disjoint")
         if (
@@ -1333,7 +1743,7 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
             )
         if (
             self.reviewer_conclusion
-            is not NativeDarwinDeploymentReviewConclusionV1.COMPLETE_FOR_BASELINE
+            is not NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
         ):
             raise _schema_error(
                 f"{name}.reviewer_conclusion",
@@ -1353,8 +1763,28 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
             self.containment_evidence_digest,
             self.runner_signing_evidence_digest,
             self.seatbelt_policy_review_evidence_digest,
+            self.operator_installation_execution_evidence_digest,
+            self.evidence_storage_durability_custody_digest,
+            self.lifecycle_cleanup_recovery_evidence_digest,
+            self.operational_monitoring_plan_digest,
             *closure_evidence,
         )
+        expected_closure_evidence = tuple(
+            sorted(
+                {
+                    *(
+                        item.closure_manifest_digest
+                        for item in self.runtime_closure_review.closure_basis_evidence
+                    ),
+                    *self.runtime_closure_review.external_closure_evidence_digests,
+                }
+            )
+        )
+        if closure_evidence != expected_closure_evidence:
+            raise _schema_error(
+                f"{name}.runtime_closure_evidence_digests",
+                "differs from the exact typed runtime-closure review",
+            )
         if len(set(categorized)) != len(categorized):
             raise _schema_error(
                 name, "must bind distinct categorized external evidence artifacts"
@@ -1362,9 +1792,11 @@ class ReviewedNativeDarwinVerifierDeploymentV1(StrictModel):
         deployment_bound_digests = _canonical_digest_leaves(
             candidate.to_dict(),
             report.to_dict(),
+            output_manifest.to_dict(),
         ) | {
             self.qualification_archive_digest,
             self.qualification_archive_manifest_digest,
+            self.qualification_output_manifest_digest,
         }
         if set(categorized).intersection(deployment_bound_digests):
             raise _schema_error(
@@ -1805,21 +2237,150 @@ def capture_native_darwin_verifier_candidate_v2(
     ).with_digest()
 
 
-def review_native_darwin_verifier_deployment_v1(
+def review_native_darwin_runtime_closure_v2(
+    *,
+    candidate: NativeDarwinVerifierCandidateV2,
+    closure_basis_artifacts: tuple[
+        tuple[NativeDarwinRuntimeClosureBasisV2, bytes], ...
+    ],
+    external_closure_evidence: tuple[bytes, ...],
+    reviewer_conclusion: NativeDarwinDeploymentReviewConclusionV2,
+    reviewed_by: str,
+    reviewed_at: str,
+    reviewer_statement: str,
+) -> NativeDarwinRuntimeClosureReviewV2:
+    """Bind declarative and corroborating closure bytes to one candidate."""
+
+    if type(candidate) is not NativeDarwinVerifierCandidateV2:
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin closure review requires an exact V2 candidate"
+        )
+    if (
+        type(closure_basis_artifacts) is not tuple
+        or not closure_basis_artifacts
+        or any(
+            type(item) is not tuple
+            or len(item) != 2
+            or type(item[0]) is not NativeDarwinRuntimeClosureBasisV2
+            or type(item[1]) is not bytes
+            for item in closure_basis_artifacts
+        )
+    ):
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin closure bases must be nonempty exact (basis, bytes) tuples"
+        )
+    bases = tuple(item[0].value for item in closure_basis_artifacts)
+    if bases != tuple(sorted(set(bases))):
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin closure bases must be basis-sorted without duplicates"
+        )
+    if (
+        type(external_closure_evidence) is not tuple
+        or not external_closure_evidence
+        or any(type(payload) is not bytes for payload in external_closure_evidence)
+    ):
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin external closure evidence must be a nonempty bytes tuple"
+        )
+    payloads = tuple(item[1] for item in closure_basis_artifacts) + (
+        external_closure_evidence
+    )
+    if (
+        len(payloads)
+        > MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V2
+        or sum(len(payload) for payload in payloads)
+        > MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V2_BYTES
+    ):
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin runtime closure evidence exceeds its bounded contract"
+        )
+    digests = tuple(
+        _external_evidence_digest(payload, field=f"runtime closure artifact {index}")
+        for index, payload in enumerate(payloads, start=1)
+    )
+    if len(set(digests)) != len(digests):
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin runtime closure evidence must use distinct artifacts"
+        )
+    try:
+        candidate.require_valid_digest()
+        exact_candidate = NativeDarwinVerifierCandidateV2.from_dict(
+            candidate.to_dict()
+        )
+        basis_count = len(closure_basis_artifacts)
+        review = NativeDarwinRuntimeClosureReviewV2(
+            candidate=exact_candidate,
+            candidate_digest=exact_candidate.candidate_digest,
+            profile_digest=exact_candidate.profile.profile_digest,
+            deployment_configuration_record_digest=(
+                exact_candidate.deployment_configuration_record_digest
+            ),
+            deployment_configuration_digest=(
+                exact_candidate.deployment_configuration_digest
+            ),
+            environment_manifest_digest=exact_candidate.environment_manifest_digest,
+            runtime_closure_digest=exact_candidate.runtime_closure_digest,
+            environment_inventory_digest=(
+                _native_darwin_environment_inventory_digest_v2(exact_candidate)
+            ),
+            configured_runtime_inventory_digest=(
+                _native_darwin_configured_runtime_inventory_digest_v2(
+                    exact_candidate
+                )
+            ),
+            closure_basis_evidence=tuple(
+                NativeDarwinRuntimeClosureBasisEvidenceV2(
+                    basis=basis,
+                    closure_manifest_digest=digest,
+                )
+                for (basis, _payload), digest in zip(
+                    closure_basis_artifacts,
+                    digests[:basis_count],
+                    strict=True,
+                )
+            ),
+            external_closure_evidence_digests=tuple(
+                sorted(digests[basis_count:])
+            ),
+            reviewer_conclusion=reviewer_conclusion,
+            reviewed_by=reviewed_by,
+            reviewed_at=reviewed_at,
+            reviewer_statement=reviewer_statement,
+        ).with_digest()
+        review.require_valid_digest()
+        if NativeDarwinRuntimeClosureReviewV2.from_dict(review.to_dict()) != review:
+            raise NativeDarwinDeploymentV2Error(
+                "native Darwin runtime closure review is not canonical"
+            )
+        return review
+    except NativeDarwinDeploymentV2Error:
+        raise
+    except Exception as exc:
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin runtime closure review is incomplete or misbound"
+        ) from exc
+
+
+def review_native_darwin_verifier_deployment_v2(
     *,
     candidate: NativeDarwinVerifierCandidateV2,
     qualification_archive: QualificationBundleArchiveV2,
+    qualification_output_manifest: object,
     environment_evidence: bytes,
     toolchain_closure_evidence: bytes,
     containment_evidence: bytes,
     runner_signing_evidence: bytes,
     seatbelt_policy_review_evidence: bytes,
-    runtime_closure_evidence: tuple[bytes, ...],
-    reviewer_conclusion: NativeDarwinDeploymentReviewConclusionV1,
+    operator_installation_execution_evidence: bytes,
+    evidence_storage_durability_custody: bytes,
+    lifecycle_cleanup_recovery_evidence: bytes,
+    operational_monitoring_plan: bytes,
+    runtime_closure_review: NativeDarwinRuntimeClosureReviewV2,
+    reviewer_conclusion: NativeDarwinDeploymentReviewConclusionV2,
     reviewed_by: str,
     reviewed_at: str,
     reviewer_statement: str,
-) -> ReviewedNativeDarwinVerifierDeploymentV1:
+) -> ReviewedNativeDarwinVerifierDeploymentV2:
     """Strictly review one exact qualified native-Darwin baseline candidate.
 
     All categorized external evidence enters this boundary as actual bytes; the
@@ -1836,14 +2397,21 @@ def review_native_darwin_verifier_deployment_v1(
         raise NativeDarwinDeploymentV2Error(
             "native Darwin review requires an exact qualification archive wrapper"
         )
+    if type(runtime_closure_review) is not NativeDarwinRuntimeClosureReviewV2:
+        raise NativeDarwinDeploymentV2Error(
+            "runtime_closure_review must be an exact typed V2 review"
+        )
+    from .verification_native_darwin_operator_v2 import (
+        NativeDarwinQualificationOutputManifestV2,
+        native_darwin_qualification_operator_v2_implementation_digest,
+    )
+
     if (
-        type(runtime_closure_evidence) is not tuple
-        or not runtime_closure_evidence
-        or len(runtime_closure_evidence)
-        > MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V1
+        type(qualification_output_manifest)
+        is not NativeDarwinQualificationOutputManifestV2
     ):
         raise NativeDarwinDeploymentV2Error(
-            "runtime_closure_evidence must be a nonempty bounded exact tuple"
+            "native Darwin review requires one exact completed-output manifest"
         )
     evidence_payloads = (
         environment_evidence,
@@ -1851,14 +2419,17 @@ def review_native_darwin_verifier_deployment_v1(
         containment_evidence,
         runner_signing_evidence,
         seatbelt_policy_review_evidence,
-        *runtime_closure_evidence,
+        operator_installation_execution_evidence,
+        evidence_storage_durability_custody,
+        lifecycle_cleanup_recovery_evidence,
+        operational_monitoring_plan,
     )
     if any(type(payload) is not bytes for payload in evidence_payloads):
         raise NativeDarwinDeploymentV2Error(
             "native Darwin external evidence artifacts must be exact bytes"
         )
     if sum(len(payload) for payload in evidence_payloads) > (
-        MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V1_BYTES
+        MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V2_BYTES
     ):
         raise NativeDarwinDeploymentV2Error(
             "native Darwin external evidence exceeds its aggregate byte boundary"
@@ -1876,7 +2447,7 @@ def review_native_darwin_verifier_deployment_v1(
         )
     if (
         reviewer_conclusion
-        is not NativeDarwinDeploymentReviewConclusionV1.COMPLETE_FOR_BASELINE
+        is not NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
     ):
         raise NativeDarwinDeploymentV2Error(
             "native Darwin review can issue only a complete baseline conclusion"
@@ -1887,6 +2458,35 @@ def review_native_darwin_verifier_deployment_v1(
         exact_candidate = NativeDarwinVerifierCandidateV2.from_dict(
             candidate.to_dict()
         )
+        runtime_closure_review.require_valid_digest()
+        exact_closure_review = NativeDarwinRuntimeClosureReviewV2.from_dict(
+            runtime_closure_review.to_dict()
+        )
+        qualification_output_manifest.require_valid_digest()
+        exact_output_manifest = (
+            NativeDarwinQualificationOutputManifestV2.from_dict(
+                qualification_output_manifest.to_dict()
+            )
+        )
+        if (
+            exact_closure_review != runtime_closure_review
+            or exact_closure_review.candidate != exact_candidate
+        ):
+            raise NativeDarwinDeploymentV2Error(
+                "native Darwin runtime closure review names another candidate"
+            )
+        if exact_output_manifest != qualification_output_manifest:
+            raise NativeDarwinDeploymentV2Error(
+                "native Darwin completion manifest is not one canonical exact record"
+            )
+        if (
+            exact_output_manifest.operator_implementation_digest
+            != native_darwin_qualification_operator_v2_implementation_digest()
+        ):
+            raise NativeDarwinDeploymentV2Error(
+                "native Darwin completion manifest names a different operator "
+                "implementation"
+            )
         exact_candidate.require_valid_digest()
         if exact_candidate != candidate:
             raise NativeDarwinDeploymentV2Error(
@@ -1905,7 +2505,7 @@ def review_native_darwin_verifier_deployment_v1(
             )
         bundle = import_native_darwin_qualification_bundle_archive_v2(archive)
         report = bundle.report
-        review = ReviewedNativeDarwinVerifierDeploymentV1(
+        review = ReviewedNativeDarwinVerifierDeploymentV2(
             candidate=exact_candidate,
             candidate_digest=exact_candidate.candidate_digest,
             profile_digest=exact_candidate.profile.profile_digest,
@@ -1924,6 +2524,14 @@ def review_native_darwin_verifier_deployment_v1(
             ),
             toolchain_manifest_digest=exact_candidate.toolchain_manifest_digest,
             runtime_closure_digest=exact_candidate.runtime_closure_digest,
+            runtime_closure_review=exact_closure_review,
+            runtime_closure_review_digest=(
+                exact_closure_review.runtime_closure_review_digest
+            ),
+            qualification_output_manifest=exact_output_manifest.to_dict(),
+            qualification_output_manifest_digest=(
+                exact_output_manifest.output_manifest_digest
+            ),
             operational_corpus_digest=exact_candidate.operational_corpus_digest,
             operational_validator_checker_identity_digests=(
                 exact_candidate.operational_validator_checker_identity_digests
@@ -1952,10 +2560,33 @@ def review_native_darwin_verifier_deployment_v1(
             containment_evidence_digest=evidence_digests[2],
             runner_signing_evidence_digest=evidence_digests[3],
             seatbelt_policy_review_evidence_digest=evidence_digests[4],
+            operator_installation_execution_evidence_digest=evidence_digests[5],
+            evidence_storage_durability_custody_digest=evidence_digests[6],
+            lifecycle_cleanup_recovery_evidence_digest=evidence_digests[7],
+            operational_monitoring_plan_digest=evidence_digests[8],
             runtime_closure_evidence_digests=tuple(
-                sorted(evidence_digests[5:])
+                sorted(
+                    {
+                        *(
+                            item.closure_manifest_digest
+                            for item in exact_closure_review.closure_basis_evidence
+                        ),
+                        *exact_closure_review.external_closure_evidence_digests,
+                    }
+                )
             ),
-            retained_external_evidence_digests=tuple(sorted(evidence_digests)),
+            retained_external_evidence_digests=tuple(
+                sorted(
+                    {
+                        *evidence_digests,
+                        *(
+                            item.closure_manifest_digest
+                            for item in exact_closure_review.closure_basis_evidence
+                        ),
+                        *exact_closure_review.external_closure_evidence_digests,
+                    }
+                )
+            ),
             reviewer_conclusion=reviewer_conclusion,
             reviewed_by=reviewed_by,
             reviewed_at=reviewed_at,
@@ -1975,7 +2606,8 @@ def review_native_darwin_verifier_deployment_v1(
 NativeDarwinDeploymentRecord = (
     NativeDarwinExecutorDeploymentConfigurationV2
     | NativeDarwinVerifierCandidateV2
-    | ReviewedNativeDarwinVerifierDeploymentV1
+    | NativeDarwinRuntimeClosureReviewV2
+    | ReviewedNativeDarwinVerifierDeploymentV2
 )
 
 _RecordT = TypeVar("_RecordT", bound=StrictModel)
@@ -2018,12 +2650,20 @@ def native_darwin_verifier_candidate_v2_bytes(
     return _record_bytes(candidate, NativeDarwinVerifierCandidateV2)
 
 
-def reviewed_native_darwin_verifier_deployment_v1_bytes(
-    deployment: ReviewedNativeDarwinVerifierDeploymentV1,
+def native_darwin_runtime_closure_review_v2_bytes(
+    review: NativeDarwinRuntimeClosureReviewV2,
+) -> bytes:
+    """Return exact canonical bytes for one typed closure review."""
+
+    return _record_bytes(review, NativeDarwinRuntimeClosureReviewV2)
+
+
+def reviewed_native_darwin_verifier_deployment_v2_bytes(
+    deployment: ReviewedNativeDarwinVerifierDeploymentV2,
 ) -> bytes:
     """Return exact canonical bytes for one authority-inert external review."""
 
-    return _record_bytes(deployment, ReviewedNativeDarwinVerifierDeploymentV1)
+    return _record_bytes(deployment, ReviewedNativeDarwinVerifierDeploymentV2)
 
 
 def native_darwin_deployment_record_bytes(
@@ -2034,7 +2674,8 @@ def native_darwin_deployment_record_bytes(
     for expected in (
         NativeDarwinExecutorDeploymentConfigurationV2,
         NativeDarwinVerifierCandidateV2,
-        ReviewedNativeDarwinVerifierDeploymentV1,
+        NativeDarwinRuntimeClosureReviewV2,
+        ReviewedNativeDarwinVerifierDeploymentV2,
     ):
         if type(record) is expected:
             return _record_bytes(record, expected)
@@ -2133,8 +2774,11 @@ _RECORD_CLASSES: Mapping[str, type[StrictModel]] = {
     NATIVE_DARWIN_VERIFIER_CANDIDATE_V2_RECORD_TYPE: (
         NativeDarwinVerifierCandidateV2
     ),
-    REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V1_RECORD_TYPE: (
-        ReviewedNativeDarwinVerifierDeploymentV1
+    NATIVE_DARWIN_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE: (
+        NativeDarwinRuntimeClosureReviewV2
+    ),
+    REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE: (
+        ReviewedNativeDarwinVerifierDeploymentV2
     ),
 }
 
@@ -2222,12 +2866,20 @@ def parse_native_darwin_verifier_candidate_v2(
     return _parse_exact(payload, NativeDarwinVerifierCandidateV2)
 
 
-def parse_reviewed_native_darwin_verifier_deployment_v1(
+def parse_native_darwin_runtime_closure_review_v2(
     payload: bytes,
-) -> ReviewedNativeDarwinVerifierDeploymentV1:
+) -> NativeDarwinRuntimeClosureReviewV2:
+    """Strictly parse one exact typed native Darwin closure review."""
+
+    return _parse_exact(payload, NativeDarwinRuntimeClosureReviewV2)
+
+
+def parse_reviewed_native_darwin_verifier_deployment_v2(
+    payload: bytes,
+) -> ReviewedNativeDarwinVerifierDeploymentV2:
     """Strictly parse one exact native Darwin external review."""
 
-    return _parse_exact(payload, ReviewedNativeDarwinVerifierDeploymentV1)
+    return _parse_exact(payload, ReviewedNativeDarwinVerifierDeploymentV2)
 
 
 def _darwin_review_parent_identity(metadata: os.stat_result) -> tuple[int, ...]:
@@ -2366,7 +3018,7 @@ def _darwin_review_file_identity(metadata: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def _require_committed_darwin_review_file(metadata: os.stat_result) -> None:
+def _require_committed_darwin_deployment_file(metadata: os.stat_result) -> None:
     if (
         not stat.S_ISREG(metadata.st_mode)
         or metadata.st_uid != os.geteuid()
@@ -2375,28 +3027,28 @@ def _require_committed_darwin_review_file(metadata: os.stat_result) -> None:
         or not 0 < metadata.st_size <= MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES
     ):
         raise NativeDarwinDeploymentV2Error(
-            "native Darwin review file must be one current-user-owned mode-0400 "
+            "native Darwin deployment file must be one current-user-owned mode-0400 "
             "single-link regular inode within bounds"
         )
 
 
-def write_reviewed_native_darwin_verifier_deployment_v1(
+def _write_native_darwin_deployment_file(
     path: Path,
-    review: ReviewedNativeDarwinVerifierDeploymentV1,
+    payload: bytes,
+    *,
+    label: str,
 ) -> Path:
-    """Exclusively publish one canonical review with mode 0400 as commit gate."""
+    """Exclusively publish one canonical deployment record with mode 0400."""
 
-    payload = reviewed_native_darwin_verifier_deployment_v1_bytes(review)
     parent, name, parent_descriptor, parent_identity = (
         _open_darwin_review_parent(path, require_current_owner=True)
     )
     try:
-        publish_mode_gated_file_v2(
+        _write_native_darwin_deployment_file_at_v2(
             parent_descriptor=parent_descriptor,
             name=name,
             payload=payload,
-            maximum_bytes=MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES,
-            label="native Darwin reviewed deployment",
+            label=label,
             require_parent_stable=lambda: _require_darwin_review_parent_stable(
                 parent,
                 parent_descriptor,
@@ -2404,28 +3056,6 @@ def write_reviewed_native_darwin_verifier_deployment_v1(
                 require_current_owner=True,
             ),
         )
-    except ModeGatedPublicationV2Error as exc:
-        if isinstance(exc.__cause__, FileExistsError):
-            raise NativeDarwinDeploymentV2Error(
-                "native Darwin review target already exists"
-            ) from exc
-        if exc.commit_may_be_visible:
-            raise NativeDarwinDeploymentV2Error(
-                "native Darwin review commit outcome is ambiguous; the final "
-                "target was preserved and requires independent verification"
-            ) from exc
-        if exc.target_created:
-            raise NativeDarwinDeploymentV2Error(
-                "native Darwin review publication failed before commit; its "
-                "mode-0600 incomplete target was preserved"
-            ) from exc
-        raise NativeDarwinDeploymentV2Error(
-            "native Darwin review target could not be published safely"
-        ) from exc
-    except (TypeError, ValueError) as exc:
-        raise NativeDarwinDeploymentV2Error(
-            "native Darwin review publication arguments are invalid"
-        ) from exc
     finally:
         try:
             os.close(parent_descriptor)
@@ -2434,10 +3064,154 @@ def write_reviewed_native_darwin_verifier_deployment_v1(
     return parent / name
 
 
-def read_reviewed_native_darwin_verifier_deployment_v1(
+def _write_native_darwin_deployment_file_at_v2(
+    *,
+    parent_descriptor: int,
+    name: str,
+    payload: bytes,
+    label: str,
+    require_parent_stable: Callable[[], None],
+) -> None:
+    """Publish through one caller-held parent descriptor and stability gate."""
+
+    try:
+        publish_mode_gated_file_v2(
+            parent_descriptor=parent_descriptor,
+            name=name,
+            payload=payload,
+            maximum_bytes=MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES,
+            label=f"native Darwin {label}",
+            require_parent_stable=require_parent_stable,
+        )
+    except ModeGatedPublicationV2Error as exc:
+        if isinstance(exc.__cause__, FileExistsError):
+            raise NativeDarwinDeploymentV2Error(
+                f"native Darwin {label} target already exists"
+            ) from exc
+        if exc.commit_may_be_visible:
+            raise NativeDarwinDeploymentV2Error(
+                f"native Darwin {label} commit outcome is ambiguous; the final "
+                "target was preserved and requires independent verification"
+            ) from exc
+        if exc.target_created:
+            raise NativeDarwinDeploymentV2Error(
+                f"native Darwin {label} publication failed before commit; its "
+                "mode-0600 incomplete target was preserved"
+            ) from exc
+        raise NativeDarwinDeploymentV2Error(
+            f"native Darwin {label} target could not be published safely"
+        ) from exc
+    except (TypeError, ValueError) as exc:
+        raise NativeDarwinDeploymentV2Error(
+            f"native Darwin {label} publication arguments are invalid"
+        ) from exc
+
+
+def write_native_darwin_verifier_candidate_v2(
     path: Path,
-) -> ReviewedNativeDarwinVerifierDeploymentV1:
-    """Boundedly read and stability-check one committed native Darwin review."""
+    candidate: NativeDarwinVerifierCandidateV2,
+) -> Path:
+    """Exclusively publish one canonical authority-inert Darwin candidate."""
+
+    return _write_native_darwin_deployment_file(
+        path,
+        native_darwin_verifier_candidate_v2_bytes(candidate),
+        label="verifier candidate",
+    )
+
+
+def write_native_darwin_runtime_closure_review_v2(
+    path: Path,
+    review: NativeDarwinRuntimeClosureReviewV2,
+) -> Path:
+    """Exclusively publish one typed authority-inert closure review."""
+
+    return _write_native_darwin_deployment_file(
+        path,
+        native_darwin_runtime_closure_review_v2_bytes(review),
+        label="runtime closure review",
+    )
+
+
+def write_reviewed_native_darwin_verifier_deployment_v2(
+    path: Path,
+    review: ReviewedNativeDarwinVerifierDeploymentV2,
+) -> Path:
+    """Exclusively publish one canonical review with mode 0400 as commit gate."""
+
+    return _write_native_darwin_deployment_file(
+        path,
+        reviewed_native_darwin_verifier_deployment_v2_bytes(review),
+        label="reviewed deployment",
+    )
+
+
+def write_reviewed_native_darwin_verifier_deployment_to_pinned_parent_v2(
+    *,
+    parent: Path,
+    parent_descriptor: int,
+    name: str,
+    review: ReviewedNativeDarwinVerifierDeploymentV2,
+) -> Path:
+    """Publish one review through a caller-held, path-bound private parent FD."""
+
+    if (
+        type(parent) is not type(Path())
+        or not parent.is_absolute()
+        or parent.as_posix().startswith("//")
+        or any(part in {"", ".", ".."} for part in parent.parts[1:])
+        or type(parent_descriptor) is not int
+        or parent_descriptor < 0
+        or type(name) is not str
+        or not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\x00" in name
+    ):
+        raise NativeDarwinDeploymentV2Error(
+            "pinned native Darwin reviewed-deployment boundary is inexact"
+        )
+    payload = reviewed_native_darwin_verifier_deployment_v2_bytes(review)
+    try:
+        opened = os.fstat(parent_descriptor)
+        require_no_extended_darwin_acl_v2(
+            parent_descriptor,
+            label="native Darwin reviewed-deployment output parent",
+        )
+        _require_safe_darwin_review_parent(
+            opened,
+            require_current_owner=True,
+        )
+        expected_identity = _darwin_review_parent_identity(opened)
+    except NativeDarwinDeploymentV2Error:
+        raise
+    except (OSError, ValueError) as exc:
+        raise NativeDarwinDeploymentV2Error(
+            "pinned native Darwin reviewed-deployment parent is unavailable"
+        ) from exc
+
+    _write_native_darwin_deployment_file_at_v2(
+        parent_descriptor=parent_descriptor,
+        name=name,
+        payload=payload,
+        label="reviewed deployment",
+        require_parent_stable=lambda: _require_darwin_review_parent_stable(
+            parent,
+            parent_descriptor,
+            expected_identity,
+            require_current_owner=True,
+        ),
+    )
+    return parent / name
+
+
+def _read_native_darwin_deployment_file(
+    path: Path,
+    *,
+    parser: Callable[[bytes], _RecordT],
+    label: str,
+) -> _RecordT:
+    """Boundedly read and stability-check one committed deployment record."""
 
     parent, name, parent_descriptor, parent_identity = (
         _open_darwin_review_parent(path, require_current_owner=False)
@@ -2445,19 +3219,19 @@ def read_reviewed_native_darwin_verifier_deployment_v1(
     descriptor: int | None = None
     try:
         named = os.stat(name, dir_fd=parent_descriptor, follow_symlinks=False)
-        _require_committed_darwin_review_file(named)
+        _require_committed_darwin_deployment_file(named)
         flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(name, flags, dir_fd=parent_descriptor)
         require_no_extended_darwin_acl_v2(
             descriptor,
-            label="native Darwin reviewed deployment",
+            label=f"native Darwin {label}",
         )
         before = os.fstat(descriptor)
-        _require_committed_darwin_review_file(before)
+        _require_committed_darwin_deployment_file(before)
         if (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino):
             raise NativeDarwinDeploymentV2Error(
-                "native Darwin review file was substituted while opening"
+                f"native Darwin {label} file was substituted while opening"
             )
         chunks: list[bytes] = []
         remaining = before.st_size
@@ -2468,39 +3242,37 @@ def read_reviewed_native_darwin_verifier_deployment_v1(
             )
             if not chunk:
                 raise NativeDarwinDeploymentV2Error(
-                    "native Darwin review file ended early"
+                    f"native Darwin {label} file ended early"
                 )
             chunks.append(chunk)
             remaining -= len(chunk)
         if os.read(descriptor, 1):
             raise NativeDarwinDeploymentV2Error(
-                "native Darwin review file grew while being read"
+                f"native Darwin {label} file grew while being read"
             )
         after = os.fstat(descriptor)
         require_no_extended_darwin_acl_v2(
             descriptor,
-            label="native Darwin reviewed deployment",
+            label=f"native Darwin {label}",
         )
         if _darwin_review_file_identity(before) != _darwin_review_file_identity(
             after
         ):
             raise NativeDarwinDeploymentV2Error(
-                "native Darwin review file changed while being read"
+                f"native Darwin {label} file changed while being read"
             )
-        review = parse_reviewed_native_darwin_verifier_deployment_v1(
-            b"".join(chunks)
-        )
+        record = parser(b"".join(chunks))
         final_named = os.stat(
             name,
             dir_fd=parent_descriptor,
             follow_symlinks=False,
         )
-        _require_committed_darwin_review_file(final_named)
+        _require_committed_darwin_deployment_file(final_named)
         if _darwin_review_file_identity(final_named) != (
             _darwin_review_file_identity(after)
         ):
             raise NativeDarwinDeploymentV2Error(
-                "native Darwin review path changed while being parsed"
+                f"native Darwin {label} path changed while being parsed"
             )
         _require_darwin_review_parent_stable(
             parent,
@@ -2508,12 +3280,12 @@ def read_reviewed_native_darwin_verifier_deployment_v1(
             parent_identity,
             require_current_owner=False,
         )
-        return review
+        return record
     except NativeDarwinDeploymentV2Error:
         raise
     except (OSError, ValueError) as exc:
         raise NativeDarwinDeploymentV2Error(
-            "native Darwin review file cannot be read safely"
+            f"native Darwin {label} file cannot be read safely"
         ) from exc
     finally:
         if descriptor is not None:
@@ -2527,11 +3299,47 @@ def read_reviewed_native_darwin_verifier_deployment_v1(
             pass
 
 
+def read_native_darwin_verifier_candidate_v2(
+    path: Path,
+) -> NativeDarwinVerifierCandidateV2:
+    """Read one committed canonical native Darwin candidate under custody."""
+
+    return _read_native_darwin_deployment_file(
+        path,
+        parser=parse_native_darwin_verifier_candidate_v2,
+        label="verifier candidate",
+    )
+
+
+def read_native_darwin_runtime_closure_review_v2(
+    path: Path,
+) -> NativeDarwinRuntimeClosureReviewV2:
+    """Read one committed typed native Darwin runtime-closure review."""
+
+    return _read_native_darwin_deployment_file(
+        path,
+        parser=parse_native_darwin_runtime_closure_review_v2,
+        label="runtime closure review",
+    )
+
+
+def read_reviewed_native_darwin_verifier_deployment_v2(
+    path: Path,
+) -> ReviewedNativeDarwinVerifierDeploymentV2:
+    """Boundedly read and stability-check one committed native Darwin review."""
+
+    return _read_native_darwin_deployment_file(
+        path,
+        parser=parse_reviewed_native_darwin_verifier_deployment_v2,
+        label="reviewed deployment",
+    )
+
+
 __all__ = [
-    "MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V1_BYTES",
-    "MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V1_BYTES",
+    "MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V2_BYTES",
+    "MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V2_BYTES",
     "MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES",
-    "MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V1",
+    "MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V2",
     "NATIVE_DARWIN_DEPLOYMENT_AUTHORITY_EFFECT",
     "NATIVE_DARWIN_DESCRIPTOR_CLOSURE_V2",
     "NATIVE_DARWIN_EXECUTOR_DEPLOYMENT_CONFIGURATION_V2_RECORD_TYPE",
@@ -2542,27 +3350,39 @@ __all__ = [
     "NATIVE_DARWIN_MEMORY_SEMANTICS_V2",
     "NATIVE_DARWIN_QUALIFICATION_ARCHIVE_KIND_V2",
     "NATIVE_DARWIN_RUNTIME_CLOSURE_V2_PROFILE",
+    "NATIVE_DARWIN_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE",
     "NATIVE_DARWIN_SEATBELT_INTERFACE_V2",
     "NATIVE_DARWIN_VERIFIER_CANDIDATE_V2_RECORD_TYPE",
-    "REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V1_RECORD_TYPE",
+    "REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE",
     "NativeDarwinDeploymentRecord",
-    "NativeDarwinDeploymentReviewConclusionV1",
+    "NativeDarwinDeploymentReviewConclusionV2",
     "NativeDarwinDeploymentV2Error",
     "NativeDarwinExecutorDeploymentConfigurationV2",
+    "NativeDarwinRuntimeClosureBasisEvidenceV2",
+    "NativeDarwinRuntimeClosureBasisV2",
+    "NativeDarwinRuntimeClosureReviewV2",
     "NativeDarwinVerifierCandidateV2",
-    "ReviewedNativeDarwinVerifierDeploymentV1",
+    "ReviewedNativeDarwinVerifierDeploymentV2",
     "capture_native_darwin_verifier_candidate_v2",
     "native_darwin_deployment_record_bytes",
     "native_darwin_executor_deployment_configuration_v2_bytes",
     "native_darwin_executor_deployment_configuration_v2",
+    "native_darwin_runtime_closure_review_v2_bytes",
     "native_darwin_verifier_candidate_v2_bytes",
     "parse_native_darwin_deployment_record",
     "parse_native_darwin_executor_deployment_configuration_v2",
+    "parse_native_darwin_runtime_closure_review_v2",
     "parse_native_darwin_verifier_candidate_v2",
-    "parse_reviewed_native_darwin_verifier_deployment_v1",
-    "read_reviewed_native_darwin_verifier_deployment_v1",
+    "parse_reviewed_native_darwin_verifier_deployment_v2",
+    "read_native_darwin_verifier_candidate_v2",
+    "read_native_darwin_runtime_closure_review_v2",
+    "read_reviewed_native_darwin_verifier_deployment_v2",
     "reconstruct_native_darwin_executor_v2",
-    "review_native_darwin_verifier_deployment_v1",
-    "reviewed_native_darwin_verifier_deployment_v1_bytes",
-    "write_reviewed_native_darwin_verifier_deployment_v1",
+    "review_native_darwin_runtime_closure_v2",
+    "review_native_darwin_verifier_deployment_v2",
+    "reviewed_native_darwin_verifier_deployment_v2_bytes",
+    "write_native_darwin_verifier_candidate_v2",
+    "write_native_darwin_runtime_closure_review_v2",
+    "write_reviewed_native_darwin_verifier_deployment_v2",
+    "write_reviewed_native_darwin_verifier_deployment_to_pinned_parent_v2",
 ]

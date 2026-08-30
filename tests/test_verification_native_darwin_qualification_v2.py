@@ -35,10 +35,13 @@ from proofgraph.verification_execution_v2 import (
     VERIFICATION_EXECUTION_GENERATION_V2,
 )
 from proofgraph.verification_native_darwin_deployment_v2 import (
-    NativeDarwinDeploymentReviewConclusionV1,
+    NativeDarwinDeploymentReviewConclusionV2,
+    NativeDarwinRuntimeClosureBasisV2,
     capture_native_darwin_verifier_candidate_v2,
-    native_darwin_verifier_candidate_v2_bytes,
-    review_native_darwin_verifier_deployment_v1,
+    review_native_darwin_runtime_closure_v2,
+    review_native_darwin_verifier_deployment_v2,
+    write_native_darwin_runtime_closure_review_v2,
+    write_native_darwin_verifier_candidate_v2,
 )
 from proofgraph.verification_native_darwin_environment_v2 import (
     observed_native_darwin_coordinator_runtime_files_v2,
@@ -87,6 +90,39 @@ from proofgraph.verification_runtime_v2 import (
 from tests.verification_authority_state_v2_fixtures import (
     ExternalAuthorityStateWriterV3,
 )
+from tests import test_verification_native_darwin_deployment_v2 as deployment_fixtures
+
+
+_LIVE_PUBLICATION_OUTPUT_DIRECTORY = (
+    "PROOFGRAPH_DARWIN_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY"
+)
+
+
+def _retained_live_publication_parent() -> Path | None:
+    raw = os.environ.get(_LIVE_PUBLICATION_OUTPUT_DIRECTORY)
+    if raw is None:
+        return None
+    selected = Path(raw)
+    if not selected.is_absolute():
+        raise AssertionError(
+            f"{_LIVE_PUBLICATION_OUTPUT_DIRECTORY} must be absolute"
+        )
+    selected = selected.resolve(strict=True)
+    metadata = selected.stat(follow_symlinks=False)
+    if (
+        not selected.is_dir()
+        or metadata.st_uid != os.geteuid()
+        or metadata.st_mode & 0o077
+    ):
+        raise AssertionError(
+            f"{_LIVE_PUBLICATION_OUTPUT_DIRECTORY} must be current-user-owned "
+            "and mode-private"
+        )
+    if any(selected.iterdir()):
+        raise AssertionError(
+            f"{_LIVE_PUBLICATION_OUTPUT_DIRECTORY} must start empty"
+        )
+    return selected
 
 
 _XCODE_RUNTIME = Path(
@@ -315,6 +351,26 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
                 observed_native_darwin_coordinator_runtime_files_v2()
             ),
         )
+        cls.runtime_closure_review = review_native_darwin_runtime_closure_v2(
+            candidate=cls.candidate,
+            closure_basis_artifacts=(
+                (
+                    NativeDarwinRuntimeClosureBasisV2.EXACT_RUNTIME_FILE_INVENTORY,
+                    b"live-operator-runtime-closure-basis-v2",
+                ),
+            ),
+            external_closure_evidence=(
+                b"live-operator-runtime-closure-corroboration-v2",
+            ),
+            reviewer_conclusion=(
+                NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
+            ),
+            reviewed_by="independent-native-darwin-live-operator-reviewer",
+            reviewed_at="2026-08-30T12:00:00Z",
+            reviewer_statement=(
+                "Reviewed the exact declarative live operator runtime closure."
+            ),
+        )
         cls.bundle = run_native_darwin_qualification_v2(
             candidate=cls.candidate,
             corpus_bundle=cls.corpus_bundle,
@@ -354,7 +410,12 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
         )
         self.assertEqual(
             tuple(item.probe_name for item in self.bundle.probe_evidence),
-            ("capability.before", "operational.corpus", "capability.after"),
+            (
+                "capability.before",
+                "operational.corpus",
+                "resource.memory-excess",
+                "capability.after",
+            ),
         )
         self.assertTrue(all(item.passed for item in self.bundle.probe_evidence))
         self.assertEqual(report.authority_effect, "none")
@@ -373,15 +434,30 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
         self.assertEqual(imported.structural_evidence, self.bundle.structural_evidence)
 
     def test_cli_run_and_verify_output_execute_the_live_orchestration(self) -> None:
-        with tempfile.TemporaryDirectory(
-            prefix="pg-darwin-cli-live-", dir=self.root
-        ) as temporary:
-            work = Path(temporary).resolve(strict=True)
+        retained_publication_parent = _retained_live_publication_parent()
+        with (
+            tempfile.TemporaryDirectory(
+                prefix="pg-darwin-cli-live-inputs-"
+            ) as external_temporary,
+            tempfile.TemporaryDirectory(
+                prefix="pg-darwin-cli-live-scratch-",
+                dir=self.root,
+            ) as qualification_temporary,
+        ):
+            work = Path(external_temporary).resolve(strict=True)
+            os.chmod(work, 0o700)
+            qualification_root = Path(qualification_temporary).resolve(strict=True)
+            os.chmod(qualification_root, 0o700)
             candidate_path = work / "candidate.json"
-            candidate_path.write_bytes(
-                native_darwin_verifier_candidate_v2_bytes(self.candidate)
+            write_native_darwin_verifier_candidate_v2(
+                candidate_path,
+                self.candidate,
             )
-            os.chmod(candidate_path, 0o400)
+            closure_review_path = work / "runtime-closure-review.json"
+            write_native_darwin_runtime_closure_review_v2(
+                closure_review_path,
+                self.runtime_closure_review,
+            )
             corpus_path = work / "corpus-input.json"
             write_operational_qualification_corpus_input_archive_v2(
                 corpus_path,
@@ -389,27 +465,72 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
                     self.corpus_bundle
                 ),
             )
-            qualification_root = work / "qualification"
-            qualification_root.mkdir(mode=0o700)
-            archive_path = work / "qualification.tar"
+            request_path = work / "request.json"
+            publication_path = (
+                retained_publication_parent / "publication"
+                if retained_publication_parent is not None
+                else work / "publication"
+            )
             environment = dict(os.environ)
             environment["PYTHONPATH"] = str(
                 Path(__file__).resolve().parents[1] / "src"
             )
+            create = subprocess.run(
+                (
+                    sys.executable,
+                    "-m",
+                    "proofgraph.verification_native_darwin_operator_cli_v2",
+                    "create-request",
+                    "--candidate",
+                    str(candidate_path),
+                    "--runtime-closure-review",
+                    str(closure_review_path),
+                    "--corpus-input-archive",
+                    str(corpus_path),
+                    "--qualification-root",
+                    str(qualification_root),
+                    "--publication-directory",
+                    str(publication_path),
+                    "--request-output",
+                    str(request_path),
+                ),
+                cwd=Path(__file__).resolve().parents[1],
+                env=environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+                check=False,
+            )
+            self.assertEqual(create.returncode, 0, create.stderr.decode("utf-8"))
+            self.assertEqual(request_path.stat().st_mode & 0o777, 0o400)
+            preflight = subprocess.run(
+                (
+                    sys.executable,
+                    "-m",
+                    "proofgraph.verification_native_darwin_operator_cli_v2",
+                    "preflight",
+                    str(request_path),
+                ),
+                cwd=Path(__file__).resolve().parents[1],
+                env=environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+                check=False,
+            )
+            self.assertEqual(
+                preflight.returncode,
+                0,
+                preflight.stderr.decode("utf-8"),
+            )
+            self.assertFalse(publication_path.exists())
             run = subprocess.run(
                 (
                     sys.executable,
                     "-m",
                     "proofgraph.verification_native_darwin_operator_cli_v2",
                     "run",
-                    "--candidate",
-                    str(candidate_path),
-                    "--corpus-input-archive",
-                    str(corpus_path),
-                    "--qualification-root",
-                    str(qualification_root),
-                    "--archive-output",
-                    str(archive_path),
+                    str(request_path),
                 ),
                 cwd=Path(__file__).resolve().parents[1],
                 env=environment,
@@ -419,14 +540,14 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8"))
-            self.assertEqual(archive_path.stat().st_mode & 0o777, 0o400)
+            self.assertTrue((publication_path / "manifest.json").is_file())
             replay = subprocess.run(
                 (
                     sys.executable,
                     "-m",
                     "proofgraph.verification_native_darwin_operator_cli_v2",
                     "verify-output",
-                    str(archive_path),
+                    str(publication_path),
                 ),
                 cwd=Path(__file__).resolve().parents[1],
                 env=environment,
@@ -440,7 +561,8 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
             replay_summary = json.loads(replay.stdout)
             self.assertEqual(run_summary, replay_summary)
             self.assertEqual(run_summary["authority_effect"], "none")
-            self.assertFalse(run_summary["production_authority_created"])
+            self.assertFalse(run_summary["approval_created"])
+            self.assertFalse(run_summary["activation_created"])
 
     def test_review_rejects_substituted_probe_evidence(self) -> None:
         first = self.bundle.probe_evidence[0]
@@ -474,10 +596,9 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
         with self.assertRaises(NativeDarwinQualificationV2Error):
             review_native_darwin_qualification_bundle_v2(bundle)
 
-    def _bundle_with_self_consistent_capability_field(
+    def _bundle_with_self_consistent_capability_fields(
         self,
-        field: str,
-        value: object,
+        changes: dict[str, object],
     ) -> NativeDarwinQualificationBundleV2:
         original_probes = self.bundle.probe_evidence
         original_blobs = {
@@ -487,11 +608,11 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
             original_blobs[original_probes[0].result_blob_digest].payload
         )
         after = _capability_report_from_bytes(
-            original_blobs[original_probes[2].result_blob_digest].payload
+            original_blobs[original_probes[3].result_blob_digest].payload
         )
         self.assertIs(type(before), NativeDarwinCapabilityReportV2)
-        forged_before = replace(before, **{field: value})
-        forged_after = replace(after, **{field: value})
+        forged_before = replace(before, **changes)
+        forged_after = replace(after, **changes)
         stable_blob = QualificationEvidenceBlobV2.capture(
             canonical_json_bytes(forged_before.stable_identity_object())
         )
@@ -517,8 +638,9 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
                 ),
             ).with_digest(),
             original_probes[1],
+            original_probes[2],
             replace(
-                original_probes[2],
+                original_probes[3],
                 evidence_digest="",
                 request_blob_digest=stable_blob.payload_digest,
                 result_blob_digest=after_blob.payload_digest,
@@ -581,7 +703,7 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
         discarded = {
             old_stable_digest,
             original_probes[0].result_blob_digest,
-            original_probes[2].result_blob_digest,
+            original_probes[3].result_blob_digest,
             index_digest,
         }
         blobs = {
@@ -599,22 +721,62 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
         )
 
     def test_review_rejects_self_consistent_foreign_stable_capability(self) -> None:
-        cases = {
-            "machine": "x86_64" if self.candidate.profile.architecture != "x86_64" else "arm64",
-            "kernel_release": "99.99.99",
-            "macos_version": "99.99",
-            "sandbox_exec_path": "/opt/foreign/sandbox-exec",
-            "sandbox_exec_digest": _digest("foreign-sandbox"),
-            "launcher_executable_path": "/opt/foreign/python",
-            "launcher_executable_digest": _digest("foreign-launcher"),
-            "worker_digest": _digest("foreign-worker"),
-            "executor_implementation_digest": _digest("foreign-executor"),
-        }
-        for field, value in cases.items():
+        process_identity = self.candidate.deployment_configuration.executor_configuration[
+            "process_identity"
+        ]
+        cases = (
+            (
+                "machine",
+                {
+                    "machine": (
+                        "x86_64"
+                        if self.candidate.profile.architecture != "x86_64"
+                        else "arm64"
+                    )
+                },
+            ),
+            ("kernel_release", {"kernel_release": "99.99.99"}),
+            ("macos_version", {"macos_version": "99.99"}),
+            (
+                "uid",
+                {
+                    "real_uid": process_identity["real_uid"] + 1,
+                    "effective_uid": process_identity["effective_uid"] + 1,
+                },
+            ),
+            (
+                "gid",
+                {
+                    "real_gid": process_identity["real_gid"] + 1,
+                    "effective_gid": process_identity["effective_gid"] + 1,
+                },
+            ),
+            (
+                "sandbox_exec_path",
+                {"sandbox_exec_path": "/opt/foreign/sandbox-exec"},
+            ),
+            (
+                "sandbox_exec_digest",
+                {"sandbox_exec_digest": _digest("foreign-sandbox")},
+            ),
+            (
+                "launcher_executable_path",
+                {"launcher_executable_path": "/opt/foreign/python"},
+            ),
+            (
+                "launcher_executable_digest",
+                {"launcher_executable_digest": _digest("foreign-launcher")},
+            ),
+            ("worker_digest", {"worker_digest": _digest("foreign-worker")}),
+            (
+                "executor_implementation_digest",
+                {"executor_implementation_digest": _digest("foreign-executor")},
+            ),
+        )
+        for field, changes in cases:
             with self.subTest(field=field):
-                bundle = self._bundle_with_self_consistent_capability_field(
-                    field,
-                    value,
+                bundle = self._bundle_with_self_consistent_capability_fields(
+                    changes
                 )
                 with self.assertRaisesRegex(
                     NativeDarwinQualificationV2Error,
@@ -639,24 +801,58 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
                 "containment",
                 "signing",
                 "seatbelt",
+                "operator",
+                "storage",
+                "lifecycle",
+                "monitoring",
                 "closure-a",
                 "closure-b",
             )
         }
-        review = review_native_darwin_verifier_deployment_v1(
+        closure_review = review_native_darwin_runtime_closure_v2(
+            candidate=self.candidate,
+            closure_basis_artifacts=(
+                (
+                    NativeDarwinRuntimeClosureBasisV2.EXACT_RUNTIME_FILE_INVENTORY,
+                    external["closure-a"],
+                ),
+            ),
+            external_closure_evidence=(external["closure-b"],),
+            reviewer_conclusion=(
+                NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
+            ),
+            reviewed_by="independent-native-darwin-live-closure-reviewer",
+            reviewed_at="2026-01-01T00:00:00Z",
+            reviewer_statement=(
+                "Reviewed the exact declarative native Darwin runtime closure."
+            ),
+        )
+        qualification_output_manifest = (
+            deployment_fixtures.native_darwin_qualification_output_manifest_fixture(
+                candidate=self.candidate,
+                runtime_closure_review=closure_review,
+                qualification_report=self.bundle.report,
+                qualification_archive_digest=archive.archive_digest,
+                qualification_archive_manifest_digest=archive.manifest_digest,
+                qualification_archive_size=archive.size_bytes,
+            )
+        )
+        review = review_native_darwin_verifier_deployment_v2(
             candidate=self.candidate,
             qualification_archive=archive,
+            qualification_output_manifest=qualification_output_manifest,
             environment_evidence=external["environment"],
             toolchain_closure_evidence=external["toolchain"],
             containment_evidence=external["containment"],
             runner_signing_evidence=external["signing"],
             seatbelt_policy_review_evidence=external["seatbelt"],
-            runtime_closure_evidence=(
-                external["closure-a"],
-                external["closure-b"],
-            ),
+            operator_installation_execution_evidence=external["operator"],
+            evidence_storage_durability_custody=external["storage"],
+            lifecycle_cleanup_recovery_evidence=external["lifecycle"],
+            operational_monitoring_plan=external["monitoring"],
+            runtime_closure_review=closure_review,
             reviewer_conclusion=(
-                NativeDarwinDeploymentReviewConclusionV1.COMPLETE_FOR_BASELINE
+                NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
             ),
             reviewed_by="independent-native-darwin-live-test-reviewer",
             reviewed_at="2026-01-01T00:00:00Z",

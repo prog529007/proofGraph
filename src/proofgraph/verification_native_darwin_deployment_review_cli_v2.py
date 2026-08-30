@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import os
 from pathlib import Path, PurePosixPath
 import stat
@@ -15,22 +15,17 @@ from ._verification_filesystem_safety_v2 import (
 from .canonical import canonical_json_bytes
 from .errors import ProofGraphError
 from .verification_native_darwin_deployment_v2 import (
-    MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES,
-    MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V1_BYTES,
-    MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V1_BYTES,
-    MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V1,
-    NativeDarwinDeploymentReviewConclusionV1,
-    NativeDarwinVerifierCandidateV2,
-    ReviewedNativeDarwinVerifierDeploymentV1,
-    parse_native_darwin_verifier_candidate_v2,
-    read_reviewed_native_darwin_verifier_deployment_v1,
-    review_native_darwin_verifier_deployment_v1,
-    write_reviewed_native_darwin_verifier_deployment_v1,
+    MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V2_BYTES,
+    MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V2_BYTES,
+    NativeDarwinDeploymentReviewConclusionV2,
+    ReviewedNativeDarwinVerifierDeploymentV2,
+    read_reviewed_native_darwin_verifier_deployment_v2,
+    review_native_darwin_verifier_deployment_v2,
+    write_reviewed_native_darwin_verifier_deployment_to_pinned_parent_v2,
 )
-from .verification_qualification_archive_v2 import (
-    MAX_QUALIFICATION_BUNDLE_ARCHIVE_V2_BYTES,
-    QualificationBundleArchiveV2,
-    read_qualification_bundle_archive_v2,
+from .verification_native_darwin_operator_v2 import (
+    NativeDarwinQualificationPublicationV2,
+    acquire_native_darwin_qualification_publication_v2,
 )
 
 
@@ -185,11 +180,9 @@ class _PinnedInputV2:
 
 @dataclass(frozen=True, slots=True)
 class _ReviewBoundaryV2:
-    candidate_input: _PinnedInputV2
-    qualification_archive_input: _PinnedInputV2
+    publication_directory: Path
+    publication: NativeDarwinQualificationPublicationV2
     evidence_inputs: tuple[_PinnedInputV2, ...]
-    candidate: NativeDarwinVerifierCandidateV2
-    qualification_archive: QualificationBundleArchiveV2
     review_output: Path
     output_parent: Path
     output_name: str
@@ -374,39 +367,39 @@ def _require_pinned_input_stable_v2(pinned: _PinnedInputV2) -> None:
 
 def _prepare_review_boundary_v2(
     *,
-    candidate_path: Path,
-    qualification_archive_path: Path,
+    publication_directory: Path,
     environment_evidence_path: Path,
     toolchain_closure_evidence_path: Path,
     containment_evidence_path: Path,
     runner_signing_evidence_path: Path,
     seatbelt_policy_review_evidence_path: Path,
-    runtime_closure_evidence_paths: tuple[Path, ...],
+    operator_installation_execution_evidence_path: Path,
+    evidence_storage_durability_custody_path: Path,
+    lifecycle_cleanup_recovery_evidence_path: Path,
+    operational_monitoring_plan_path: Path,
     review_output: Path,
 ) -> _ReviewBoundaryV2:
-    if (
-        not runtime_closure_evidence_paths
-        or len(runtime_closure_evidence_paths)
-        > MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V1
-    ):
-        raise ValueError(
-            "runtime closure evidence must contain between 1 and "
-            f"{MAX_NATIVE_DARWIN_RUNTIME_CLOSURE_EVIDENCE_ARTIFACTS_V1} files"
-        )
     evidence_specs = (
         ("environment evidence", environment_evidence_path),
         ("toolchain closure evidence", toolchain_closure_evidence_path),
         ("containment evidence", containment_evidence_path),
         ("runner signing evidence", runner_signing_evidence_path),
         ("Seatbelt policy review evidence", seatbelt_policy_review_evidence_path),
-        *tuple(
-            (f"runtime closure evidence {index}", path)
-            for index, path in enumerate(runtime_closure_evidence_paths, start=1)
+        (
+            "operator installation and execution evidence",
+            operator_installation_execution_evidence_path,
         ),
+        (
+            "evidence storage durability and custody evidence",
+            evidence_storage_durability_custody_path,
+        ),
+        (
+            "lifecycle cleanup and recovery evidence",
+            lifecycle_cleanup_recovery_evidence_path,
+        ),
+        ("operational monitoring plan", operational_monitoring_plan_path),
     )
     named_paths = (
-        ("candidate", candidate_path),
-        ("qualification archive", qualification_archive_path),
         *evidence_specs,
         ("review output", review_output),
     )
@@ -420,39 +413,35 @@ def _prepare_review_boundary_v2(
                     "native Darwin review paths must be pairwise disjoint "
                     f"({left_label}, {right_label})"
                 )
+    try:
+        canonical_publication = publication_directory.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(
+            "native Darwin qualification publication cannot be resolved"
+        ) from exc
+    if (
+        canonical_publication != publication_directory
+        or not canonical_publication.is_dir()
+    ):
+        raise ValueError(
+            "native Darwin qualification publication must be one canonical directory"
+        )
+    for label, path in canonical_paths:
+        if _paths_overlap(canonical_publication, path):
+            raise ValueError(
+                "native Darwin review paths must be pairwise disjoint "
+                f"(qualification publication, {label})"
+            )
 
     pinned: list[_PinnedInputV2] = []
     output_parent_descriptor: int | None = None
     try:
-        candidate_input = _pin_input(
-            candidate_path,
-            label="candidate",
-            maximum_bytes=MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES,
+        publication = acquire_native_darwin_qualification_publication_v2(
+            canonical_publication
         )
-        pinned.append(candidate_input)
-        candidate = parse_native_darwin_verifier_candidate_v2(
-            candidate_input.payload
-        )
-
-        qualification_input = _pin_input(
-            qualification_archive_path,
-            label="qualification archive",
-            maximum_bytes=MAX_QUALIFICATION_BUNDLE_ARCHIVE_V2_BYTES,
-            capture_payload=False,
-        )
-        pinned.append(qualification_input)
-        qualification_archive = read_qualification_bundle_archive_v2(
-            qualification_input.path
-        )
-        qualification_input = replace(
-            qualification_input,
-            payload=qualification_archive.archive_bytes,
-        )
-        pinned[-1] = qualification_input
-        _require_pinned_input_stable_v2(qualification_input)
 
         remaining_evidence_bytes = (
-            MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V1_BYTES
+            MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_TOTAL_V2_BYTES
         )
         evidence_inputs: list[_PinnedInputV2] = []
         for label, path in evidence_specs:
@@ -460,7 +449,7 @@ def _prepare_review_boundary_v2(
                 path,
                 label=label,
                 maximum_bytes=(
-                    MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V1_BYTES
+                    MAX_NATIVE_DARWIN_EXTERNAL_EVIDENCE_ARTIFACT_V2_BYTES
                 ),
                 aggregate_remaining_bytes=remaining_evidence_bytes,
             )
@@ -483,11 +472,9 @@ def _prepare_review_boundary_v2(
         else:
             raise ValueError("native Darwin review output target already exists")
         return _ReviewBoundaryV2(
-            candidate_input=candidate_input,
-            qualification_archive_input=qualification_input,
+            publication_directory=canonical_publication,
+            publication=publication,
             evidence_inputs=tuple(evidence_inputs),
-            candidate=candidate,
-            qualification_archive=qualification_archive,
             review_output=output,
             output_parent=output_parent,
             output_name=output_name,
@@ -511,11 +498,7 @@ def _prepare_review_boundary_v2(
 
 def _require_review_boundary_stable_v2(boundary: _ReviewBoundaryV2) -> None:
     try:
-        for item in (
-            boundary.candidate_input,
-            boundary.qualification_archive_input,
-            *boundary.evidence_inputs,
-        ):
+        for item in boundary.evidence_inputs:
             _require_pinned_input_stable_v2(item)
         require_no_extended_darwin_acl_v2(
             boundary.output_parent_descriptor,
@@ -542,16 +525,21 @@ def _require_review_boundary_stable_v2(boundary: _ReviewBoundaryV2) -> None:
             pass
         else:
             raise ValueError("native Darwin review output target changed during review")
+        if (
+            acquire_native_darwin_qualification_publication_v2(
+                boundary.publication_directory
+            )
+            != boundary.publication
+        ):
+            raise ValueError(
+                "native Darwin qualification publication changed during review"
+            )
     except OSError as exc:
         raise ValueError("native Darwin review boundary became unavailable") from exc
 
 
 def _close_review_boundary_v2(boundary: _ReviewBoundaryV2) -> None:
-    for item in (
-        boundary.candidate_input,
-        boundary.qualification_archive_input,
-        *boundary.evidence_inputs,
-    ):
+    for item in boundary.evidence_inputs:
         for descriptor in (item.descriptor, item.parent_descriptor):
             try:
                 os.close(descriptor)
@@ -568,13 +556,12 @@ def _parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
         description=(
             "Record an explicit, authority-inert external review of one exact "
-            "native Darwin V2 baseline qualification archive."
+            "native Darwin V2 baseline qualification publication."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
     review = commands.add_parser("review-output", allow_abbrev=False)
-    review.add_argument("qualification_archive", type=_absolute_path)
-    review.add_argument("--candidate", required=True, type=_absolute_path)
+    review.add_argument("publication_directory", type=_absolute_path)
     review.add_argument(
         "--environment-evidence", required=True, type=_absolute_path
     )
@@ -591,14 +578,28 @@ def _parser() -> argparse.ArgumentParser:
         "--seatbelt-policy-review-evidence", required=True, type=_absolute_path
     )
     review.add_argument(
-        "--runtime-closure-evidence",
-        action="append",
+        "--operator-installation-execution-evidence",
+        required=True,
+        type=_absolute_path,
+    )
+    review.add_argument(
+        "--evidence-storage-durability-custody",
+        required=True,
+        type=_absolute_path,
+    )
+    review.add_argument(
+        "--lifecycle-cleanup-recovery-evidence",
+        required=True,
+        type=_absolute_path,
+    )
+    review.add_argument(
+        "--operational-monitoring-plan",
         required=True,
         type=_absolute_path,
     )
     review.add_argument(
         "--reviewer-conclusion",
-        choices=tuple(item.value for item in NativeDarwinDeploymentReviewConclusionV1),
+        choices=tuple(item.value for item in NativeDarwinDeploymentReviewConclusionV2),
         required=True,
     )
     review.add_argument("--reviewed-by", required=True)
@@ -608,7 +609,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _summary(record: ReviewedNativeDarwinVerifierDeploymentV1) -> bytes:
+def _summary(record: ReviewedNativeDarwinVerifierDeploymentV2) -> bytes:
     payload = canonical_json_bytes(
         {
             "activation_created": record.activation_created,
@@ -623,6 +624,9 @@ def _summary(record: ReviewedNativeDarwinVerifierDeploymentV1) -> bytes:
             "qualification_archive_manifest_digest": (
                 record.qualification_archive_manifest_digest
             ),
+            "qualification_output_manifest_digest": (
+                record.qualification_output_manifest_digest
+            ),
             "qualification_created": record.qualification_created,
             "trust_allowlist_modified": record.trust_allowlist_modified,
         }
@@ -635,14 +639,13 @@ def _summary(record: ReviewedNativeDarwinVerifierDeploymentV1) -> bytes:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     boundary: _ReviewBoundaryV2 | None = None
-    record: ReviewedNativeDarwinVerifierDeploymentV1 | None = None
+    record: ReviewedNativeDarwinVerifierDeploymentV2 | None = None
     failure: BaseException | None = None
     try:
         _require_review_text(args.reviewed_by, field="reviewed_by")
         _require_review_text(args.reviewer_statement, field="reviewer_statement")
         boundary = _prepare_review_boundary_v2(
-            candidate_path=args.candidate,
-            qualification_archive_path=args.qualification_archive,
+            publication_directory=args.publication_directory,
             environment_evidence_path=args.environment_evidence,
             toolchain_closure_evidence_path=args.toolchain_closure_evidence,
             containment_evidence_path=args.containment_evidence,
@@ -650,20 +653,34 @@ def main(argv: list[str] | None = None) -> int:
             seatbelt_policy_review_evidence_path=(
                 args.seatbelt_policy_review_evidence
             ),
-            runtime_closure_evidence_paths=tuple(args.runtime_closure_evidence),
+            operator_installation_execution_evidence_path=(
+                args.operator_installation_execution_evidence
+            ),
+            evidence_storage_durability_custody_path=(
+                args.evidence_storage_durability_custody
+            ),
+            lifecycle_cleanup_recovery_evidence_path=(
+                args.lifecycle_cleanup_recovery_evidence
+            ),
+            operational_monitoring_plan_path=args.operational_monitoring_plan,
             review_output=args.review_output,
         )
         evidence_payloads = tuple(item.payload for item in boundary.evidence_inputs)
-        record = review_native_darwin_verifier_deployment_v1(
-            candidate=boundary.candidate,
-            qualification_archive=boundary.qualification_archive,
+        record = review_native_darwin_verifier_deployment_v2(
+            candidate=boundary.publication.candidate,
+            qualification_archive=boundary.publication.qualification_archive,
+            qualification_output_manifest=boundary.publication.manifest,
             environment_evidence=evidence_payloads[0],
             toolchain_closure_evidence=evidence_payloads[1],
             containment_evidence=evidence_payloads[2],
             runner_signing_evidence=evidence_payloads[3],
             seatbelt_policy_review_evidence=evidence_payloads[4],
-            runtime_closure_evidence=evidence_payloads[5:],
-            reviewer_conclusion=NativeDarwinDeploymentReviewConclusionV1(
+            operator_installation_execution_evidence=evidence_payloads[5],
+            evidence_storage_durability_custody=evidence_payloads[6],
+            lifecycle_cleanup_recovery_evidence=evidence_payloads[7],
+            operational_monitoring_plan=evidence_payloads[8],
+            runtime_closure_review=boundary.publication.runtime_closure_review,
+            reviewer_conclusion=NativeDarwinDeploymentReviewConclusionV2(
                 args.reviewer_conclusion
             ),
             reviewed_by=args.reviewed_by,
@@ -671,11 +688,13 @@ def main(argv: list[str] | None = None) -> int:
             reviewer_statement=args.reviewer_statement,
         )
         _require_review_boundary_stable_v2(boundary)
-        write_reviewed_native_darwin_verifier_deployment_v1(
-            boundary.review_output,
-            record,
+        write_reviewed_native_darwin_verifier_deployment_to_pinned_parent_v2(
+            parent=boundary.output_parent,
+            parent_descriptor=boundary.output_parent_descriptor,
+            name=boundary.output_name,
+            review=record,
         )
-        reopened = read_reviewed_native_darwin_verifier_deployment_v1(
+        reopened = read_reviewed_native_darwin_verifier_deployment_v2(
             boundary.review_output
         )
         if reopened != record:

@@ -2052,6 +2052,11 @@ def _require_root(
         raise OperationalQualificationV2Error(
             "qualification root must be private and current-user-owned"
         )
+    if type(executor) in (
+        NativeDarwinExecutorV2Arm64,
+        NativeDarwinExecutorV2X86_64,
+    ):
+        _native_darwin_qualification_root_identity(selected, metadata)
     raw_roots = executor._execution_roots  # noqa: SLF001
     if type(executor) in (
         NativeDarwinExecutorV2Arm64,
@@ -2069,6 +2074,56 @@ def _require_root(
             "qualification root is outside the executor execution roots"
         )
     return selected
+
+
+def _native_darwin_qualification_root_identity(
+    root: Path,
+    metadata: os.stat_result | None = None,
+) -> tuple[int, ...]:
+    """Require descriptor-bound, ACL-free custody for a Darwin run root."""
+
+    try:
+        named = root.stat(follow_symlinks=False) if metadata is None else metadata
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(root, flags)
+    except OSError as exc:
+        raise OperationalQualificationV2Error(
+            "native Darwin qualification root cannot be opened for ACL custody"
+        ) from exc
+    try:
+        try:
+            require_no_extended_darwin_acl_v2(
+                descriptor,
+                label="native Darwin qualification root",
+            )
+            observed = os.fstat(descriptor)
+        except OSError as exc:
+            raise OperationalQualificationV2Error(
+                "native Darwin qualification root has unsafe or unprovable "
+                "extended-ACL custody"
+            ) from exc
+        identity = (
+            observed.st_dev,
+            observed.st_ino,
+            observed.st_mode,
+            observed.st_uid,
+            observed.st_gid,
+        )
+        named_identity = (
+            named.st_dev,
+            named.st_ino,
+            named.st_mode,
+            named.st_uid,
+            named.st_gid,
+        )
+        if not stat.S_ISDIR(observed.st_mode) or identity != named_identity:
+            raise OperationalQualificationV2Error(
+                "native Darwin qualification root changed during ACL custody check"
+            )
+        return identity
+    finally:
+        os.close(descriptor)
 
 
 def run_operational_qualification_v2(
@@ -2293,6 +2348,7 @@ def run_native_darwin_operational_qualification_v2(
         )
     selected_executor = executor
     root = _require_root(qualification_root, selected_executor)  # type: ignore[arg-type]
+    root_identity = _native_darwin_qualification_root_identity(root)
     if (
         selected_profile.validator_registry_digest != corpus.validator_registry.digest
         or selected_profile.verification_policy_digest != corpus.acceptance_policy.digest
@@ -2446,6 +2502,10 @@ def run_native_darwin_operational_qualification_v2(
         blobs=tuple(evidence_blobs[digest] for digest in sorted(required)),
     )
     review_operational_qualification_bundle_v2(bundle)
+    if _native_darwin_qualification_root_identity(root) != root_identity:
+        raise OperationalQualificationV2Error(
+            "native Darwin qualification-root identity changed across the corpus"
+        )
     return _register_operational_bundle_v2(bundle)
 
 

@@ -22,6 +22,11 @@ from proofgraph.verification_runtime_v2 import VerifierRunConfigurationV2
 from proofgraph.verification_deployment_review_v2 import (
     write_reviewed_verifier_deployment_v4,
 )
+from proofgraph.verification_native_darwin_deployment_v2 import (
+    write_native_darwin_verifier_candidate_v2,
+    write_reviewed_native_darwin_verifier_deployment_v2,
+)
+from tests import test_verification_native_darwin_deployment_v2 as darwin_fixtures
 from tests.verification_deployment_review_v2_fixtures import (
     fixture_digest,
     make_fixture_native_candidate_v2,
@@ -30,6 +35,13 @@ from tests.verification_deployment_review_v2_fixtures import (
 
 
 class VerificationOperatorV2Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        fixture = darwin_fixtures.NativeDarwinDeploymentV2Tests
+        fixture.setUpClass()
+        cls.native_darwin_candidate = fixture.candidate
+        cls.native_darwin_review = fixture.review
+
     @staticmethod
     def _inspector_module():
         repository = Path(__file__).resolve().parents[1]
@@ -42,6 +54,170 @@ class VerificationOperatorV2Tests(unittest.TestCase):
         module = importlib.util.module_from_spec(specification)
         specification.loader.exec_module(module)
         return module
+
+    def test_inspector_reparses_persisted_native_darwin_candidate(self) -> None:
+        candidate = self.native_darwin_candidate
+        repository = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            target = (Path(temporary) / "native-darwin-candidate.json").absolute()
+            write_native_darwin_verifier_candidate_v2(target, candidate)
+            completed = subprocess.run(
+                (
+                    sys.executable,
+                    (repository / "tools/inspect_proofgraph_verifier_v2.py").as_posix(),
+                    "candidate",
+                    target.as_posix(),
+                ),
+                cwd=repository,
+                env={"PYTHONPATH": (repository / "src").as_posix()},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=10,
+            )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        summary = json.loads(completed.stdout.decode("utf-8"))
+        self.assertEqual(
+            summary["artifact"], "proofgraph.verifier-candidate-inspection/1"
+        )
+        self.assertEqual(summary["kind"], "native-darwin")
+        self.assertEqual(summary["candidate_digest"], candidate.candidate_digest)
+        self.assertEqual(summary["profile_digest"], candidate.profile.profile_digest)
+        self.assertEqual(summary["operating_system"], "darwin")
+        self.assertEqual(
+            summary["deployment_configuration_record_digest"],
+            candidate.deployment_configuration_record_digest,
+        )
+        self.assertEqual(
+            summary["deployment_configuration_digest"],
+            candidate.deployment_configuration_digest,
+        )
+        self.assertEqual(
+            summary["environment_manifest_digest"],
+            candidate.environment_manifest_digest,
+        )
+        self.assertEqual(
+            summary["runtime_closure_digest"], candidate.runtime_closure_digest
+        )
+        self.assertEqual(
+            summary["critical_files"],
+            [item.to_dict() for item in candidate.environment_manifest.critical_files],
+        )
+        self.assertEqual(summary["authority_effect"], "none")
+        self.assertFalse(summary["qualification_created"])
+        self.assertFalse(summary["approval_created"])
+        self.assertFalse(summary["activation_created"])
+
+    def test_inspector_reparses_persisted_native_darwin_review(self) -> None:
+        review = self.native_darwin_review
+        repository = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            target = (Path(temporary) / "native-darwin-review.json").absolute()
+            write_reviewed_native_darwin_verifier_deployment_v2(target, review)
+            completed = subprocess.run(
+                (
+                    sys.executable,
+                    (repository / "tools/inspect_proofgraph_verifier_v2.py").as_posix(),
+                    "reviewed-deployment",
+                    target.as_posix(),
+                ),
+                cwd=repository,
+                env={"PYTHONPATH": (repository / "src").as_posix()},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=10,
+            )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        summary = json.loads(completed.stdout.decode("utf-8"))
+        self.assertEqual(
+            summary["artifact"],
+            "proofgraph.reviewed-native-darwin-verifier-deployment-inspection/1",
+        )
+        self.assertEqual(summary["source_record_type"], review.record_type)
+        self.assertEqual(
+            summary["deployment_review_digest"], review.deployment_review_digest
+        )
+        self.assertEqual(summary["candidate_digest"], review.candidate_digest)
+        self.assertEqual(summary["candidate_kind"], "native-darwin")
+        self.assertEqual(summary["operating_system"], "darwin")
+        self.assertEqual(
+            summary["runtime_closure_digest"], review.runtime_closure_digest
+        )
+        self.assertEqual(
+            summary["qualification_report_digest"],
+            review.qualification_report_digest,
+        )
+        self.assertEqual(
+            summary["qualification_output_manifest_digest"],
+            review.qualification_output_manifest_digest,
+        )
+        self.assertEqual(
+            summary["retained_external_evidence_digests"],
+            list(review.retained_external_evidence_digests),
+        )
+        self.assertEqual(summary["reviewer_conclusion"], "complete-for-baseline")
+        self.assertEqual(summary["authority_effect"], "none")
+        self.assertFalse(summary["qualification_created"])
+        self.assertFalse(summary["approval_created"])
+        self.assertFalse(summary["activation_created"])
+        self.assertFalse(summary["trust_allowlist_modified"])
+
+    def test_native_darwin_review_set_checks_identity_and_closure_digests(
+        self,
+    ) -> None:
+        candidate = self.native_darwin_candidate
+        report = self.native_darwin_review.qualification_report
+        inspector = self._inspector_module()
+        archive = SimpleNamespace(archive_digest=fixture_digest("darwin-archive"))
+        with tempfile.TemporaryDirectory() as temporary:
+            candidate_path = (
+                Path(temporary) / "native-darwin-candidate.json"
+            ).absolute()
+            write_native_darwin_verifier_candidate_v2(candidate_path, candidate)
+            with mock.patch.object(
+                inspector,
+                "_qualification",
+                return_value=(archive, SimpleNamespace(report=report)),
+            ):
+                summary = inspector._review_set_summary(
+                    candidate_path,
+                    Path("/qualification.json"),
+                    None,
+                )
+
+            self.assertTrue(summary["all_bindings_match"])
+            self.assertEqual(summary["candidate_kind"], "native-darwin")
+            self.assertEqual(summary["candidate_digest"], candidate.candidate_digest)
+
+            for field in ("candidate_digest", "runtime_closure_digest"):
+                with self.subTest(field=field):
+                    substituted_report = copy.copy(report)
+                    object.__setattr__(
+                        substituted_report,
+                        field,
+                        fixture_digest(f"substituted-darwin-{field}"),
+                    )
+                    with (
+                        mock.patch.object(
+                            inspector,
+                            "_qualification",
+                            return_value=(
+                                archive,
+                                SimpleNamespace(report=substituted_report),
+                            ),
+                        ),
+                        self.assertRaisesRegex(ValueError, field),
+                    ):
+                        inspector._review_set_summary(
+                            candidate_path,
+                            Path("/qualification.json"),
+                            None,
+                        )
 
     def test_inspector_reparses_reviewed_deployment_without_creating_authority(
         self,

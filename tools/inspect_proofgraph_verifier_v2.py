@@ -27,6 +27,12 @@ from proofgraph.verification_deployment_v2 import (
     NativeLinuxVerifierCandidateV2,
     read_verifier_candidate_v2,
 )
+from proofgraph.verification_native_darwin_deployment_v2 import (
+    NativeDarwinVerifierCandidateV2,
+    ReviewedNativeDarwinVerifierDeploymentV2,
+    read_native_darwin_verifier_candidate_v2,
+    read_reviewed_native_darwin_verifier_deployment_v2,
+)
 from proofgraph.verification_qualification_archive_v2 import (
     import_qualification_bundle_archive_v2,
     read_qualification_bundle_archive_v2,
@@ -56,12 +62,25 @@ def _absolute_path(value: str) -> Path:
     return Path(value)
 
 
+def _read_candidate(path: Path):
+    try:
+        return read_native_darwin_verifier_candidate_v2(path)
+    except ProofGraphError as native_error:
+        try:
+            return read_verifier_candidate_v2(path)
+        except ProofGraphError as generic_error:
+            raise ValueError(
+                "candidate is neither a native Darwin nor Linux/VM record"
+            ) from generic_error
+
+
 def _candidate_summary(path: Path) -> dict[str, object]:
-    candidate = read_verifier_candidate_v2(path)
+    candidate = _read_candidate(path)
     if type(candidate) is NativeLinuxVerifierCandidateV2:
         kind = "native-linux"
         deployment_digest = candidate.deployment_configuration_digest
         environment_digest = candidate.environment_manifest.environment_manifest_digest
+        closure_inventory_source = candidate.critical_closure_inventory_source
         deployment_evidence = {
             "deployment_configuration_record_digest": (
                 candidate.deployment_configuration.configuration_record_digest
@@ -73,10 +92,29 @@ def _candidate_summary(path: Path) -> dict[str, object]:
                 item.to_dict() for item in candidate.environment_manifest.critical_files
             ],
         }
+    elif type(candidate) is NativeDarwinVerifierCandidateV2:
+        kind = "native-darwin"
+        deployment_digest = candidate.deployment_configuration_digest
+        environment_digest = candidate.environment_manifest_digest
+        closure_inventory_source = "candidate.environment_manifest.critical_files"
+        deployment_evidence = {
+            "deployment_configuration_record_digest": (
+                candidate.deployment_configuration_record_digest
+            ),
+            "deployment_configuration": (
+                candidate.deployment_configuration.to_dict()
+            ),
+            "runtime_closure_digest": candidate.runtime_closure_digest,
+            "critical_files": [
+                item.to_dict()
+                for item in candidate.environment_manifest.critical_files
+            ],
+        }
     elif type(candidate) is MacHostedLinuxVMVerifierCandidateV2:
         kind = "mac-hosted-linux-vm"
         deployment_digest = candidate.host_configuration_digest
         environment_digest = candidate.image_manifest.environment_manifest_digest
+        closure_inventory_source = candidate.critical_closure_inventory_source
         deployment_evidence = {
             "build_review_bundle_digest": candidate.build_review_bundle_digest,
             "image_manifest_digest": candidate.image_manifest.manifest_digest,
@@ -128,9 +166,7 @@ def _candidate_summary(path: Path) -> dict[str, object]:
         "core_component_digests": list(candidate.core_component_digests),
         "domain_component_digests": list(candidate.domain_component_digests),
         "required_capabilities": list(candidate.profile.required_capabilities),
-        "critical_closure_inventory_source": (
-            candidate.critical_closure_inventory_source
-        ),
+        "critical_closure_inventory_source": closure_inventory_source,
         "critical_closure_completeness_proven": False,
         "critical_closure_review_required": True,
         "qualification_created": False,
@@ -266,7 +302,7 @@ def _review_set_summary(
     qualification_path: Path,
     build_review_path: Path | None,
 ) -> dict[str, object]:
-    candidate = read_verifier_candidate_v2(candidate_path)
+    candidate = _read_candidate(candidate_path)
     archive, qualification = _qualification(qualification_path)
     report = qualification.report
     expected = {
@@ -274,12 +310,19 @@ def _review_set_summary(
         "environment_manifest_digest": (
             candidate.environment_manifest.environment_manifest_digest
             if type(candidate) is NativeLinuxVerifierCandidateV2
-            else candidate.image_manifest.environment_manifest_digest
+            else (
+                candidate.environment_manifest_digest
+                if type(candidate) is NativeDarwinVerifierCandidateV2
+                else candidate.image_manifest.environment_manifest_digest
+            )
         ),
         "toolchain_manifest_digest": candidate.profile.toolchain_manifest_digest,
         "deployment_configuration_digest": (
             candidate.deployment_configuration_digest
-            if type(candidate) is NativeLinuxVerifierCandidateV2
+            if type(candidate) in (
+                NativeLinuxVerifierCandidateV2,
+                NativeDarwinVerifierCandidateV2,
+            )
             else candidate.host_configuration_digest
         ),
         "operational_corpus_digest": candidate.operational_corpus_digest,
@@ -290,6 +333,13 @@ def _review_set_summary(
             candidate.reproduction_only_checker_identity_digests
         ),
     }
+    if type(candidate) is NativeDarwinVerifierCandidateV2:
+        expected.update(
+            {
+                "candidate_digest": candidate.candidate_digest,
+                "runtime_closure_digest": candidate.runtime_closure_digest,
+            }
+        )
     for field, wanted in expected.items():
         if getattr(report, field) != wanted:
             raise ValueError(f"qualification {field} differs from the candidate")
@@ -317,13 +367,22 @@ def _review_set_summary(
             raise ValueError("Mac/VM build or qualification evidence differs from candidate")
         build_digest = review.bundle_digest
     elif build_review_path is not None:
-        raise ValueError("native Linux review-set must not include a VM build review")
+        raise ValueError("direct-host review-set must not include a VM build review")
     return {
         "schema_version": 1,
         "artifact": "proofgraph.verifier-deployment-review-set/1",
         "authority_effect": "none",
         "all_bindings_match": True,
         "candidate_digest": candidate.candidate_digest,
+        "candidate_kind": (
+            "native-darwin"
+            if type(candidate) is NativeDarwinVerifierCandidateV2
+            else (
+                "native-linux"
+                if type(candidate) is NativeLinuxVerifierCandidateV2
+                else "mac-hosted-linux-vm"
+            )
+        ),
         "qualification_archive_digest": archive.archive_digest,
         "qualification_report_digest": report.report_digest,
         "operational_corpus_digest": report.operational_corpus_digest,
@@ -346,7 +405,108 @@ def _review_set_summary(
     }
 
 
+def _native_darwin_reviewed_deployment_summary(
+    review: ReviewedNativeDarwinVerifierDeploymentV2,
+) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "artifact": (
+            "proofgraph.reviewed-native-darwin-verifier-deployment-inspection/1"
+        ),
+        "source_record_type": review.record_type,
+        "authority_effect": review.authority_effect,
+        "deployment_review_digest": review.deployment_review_digest,
+        "candidate_digest": review.candidate_digest,
+        "candidate_kind": "native-darwin",
+        "profile_digest": review.profile_digest,
+        "assurance_tier": review.assurance_tier.value,
+        "operating_system": review.operating_system.value,
+        "architecture": review.architecture,
+        "isolation_backend": review.isolation_backend,
+        "deployment_configuration_digest": review.deployment_configuration_digest,
+        "environment_manifest_digest": review.environment_manifest_digest,
+        "toolchain_manifest_digest": review.toolchain_manifest_digest,
+        "runtime_closure_digest": review.runtime_closure_digest,
+        "runtime_closure_review_digest": review.runtime_closure_review_digest,
+        "qualification_archive_kind": review.qualification_archive_kind,
+        "qualification_archive_digest": review.qualification_archive_digest,
+        "qualification_archive_manifest_digest": (
+            review.qualification_archive_manifest_digest
+        ),
+        "qualification_output_manifest_digest": (
+            review.qualification_output_manifest_digest
+        ),
+        "qualification_report_digest": review.qualification_report_digest,
+        "operational_corpus_digest": review.operational_corpus_digest,
+        "operational_qualification_report_digest": (
+            review.operational_qualification_report_digest
+        ),
+        "operational_qualification_archive_digest": (
+            review.operational_qualification_archive_digest
+        ),
+        "capability_report_digest": review.capability_report_digest,
+        "qualification_suite_digest": review.qualification_suite_digest,
+        "operational_validator_checker_identity_digests": list(
+            review.operational_validator_checker_identity_digests
+        ),
+        "reproduction_only_checker_identity_digests": list(
+            review.reproduction_only_checker_identity_digests
+        ),
+        "qualification_evidence_digests": list(
+            review.qualification_evidence_digests
+        ),
+        "qualification_identity_blob_digests": list(
+            review.qualification_identity_blob_digests
+        ),
+        "verified_capabilities": list(review.verified_capabilities),
+        "environment_evidence_digest": review.environment_evidence_digest,
+        "toolchain_closure_evidence_digest": (
+            review.toolchain_closure_evidence_digest
+        ),
+        "containment_evidence_digest": review.containment_evidence_digest,
+        "runner_signing_evidence_digest": review.runner_signing_evidence_digest,
+        "seatbelt_policy_review_evidence_digest": (
+            review.seatbelt_policy_review_evidence_digest
+        ),
+        "operator_installation_execution_evidence_digest": (
+            review.operator_installation_execution_evidence_digest
+        ),
+        "evidence_storage_durability_custody_digest": (
+            review.evidence_storage_durability_custody_digest
+        ),
+        "lifecycle_cleanup_recovery_evidence_digest": (
+            review.lifecycle_cleanup_recovery_evidence_digest
+        ),
+        "operational_monitoring_plan_digest": (
+            review.operational_monitoring_plan_digest
+        ),
+        "runtime_closure_evidence_digests": list(
+            review.runtime_closure_evidence_digests
+        ),
+        "retained_external_evidence_digests": list(
+            review.retained_external_evidence_digests
+        ),
+        "reviewer_conclusion": review.reviewer_conclusion.value,
+        "reviewed_by": review.reviewed_by,
+        "reviewed_at": review.reviewed_at,
+        "reviewer_statement": review.reviewer_statement,
+        "completeness_is_external_reviewer_judgment": (
+            review.completeness_is_external_reviewer_judgment
+        ),
+        "qualification_created": review.qualification_created,
+        "approval_created": review.approval_created,
+        "activation_created": review.activation_created,
+        "trust_allowlist_modified": review.trust_allowlist_modified,
+    }
+
+
 def _reviewed_deployment_summary(path: Path) -> dict[str, object]:
+    try:
+        native_darwin = read_reviewed_native_darwin_verifier_deployment_v2(path)
+    except ProofGraphError:
+        native_darwin = None
+    if native_darwin is not None:
+        return _native_darwin_reviewed_deployment_summary(native_darwin)
     review = read_reviewed_verifier_deployment_v4(path)
     native_output_manifest_digest = (
         None

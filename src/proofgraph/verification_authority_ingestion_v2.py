@@ -37,7 +37,7 @@ from .verification_authority import (
 )
 from .verification_deployment_review_v2 import ReviewedVerifierDeploymentV4
 from .verification_native_darwin_deployment_v2 import (
-    ReviewedNativeDarwinVerifierDeploymentV1,
+    ReviewedNativeDarwinVerifierDeploymentV2,
 )
 from .verification_authority_state_v2 import (
     TrustedVerifierAuthorityStateStoreV3,
@@ -65,7 +65,7 @@ VerifierAuthorityRecordClassV2: TypeAlias = (
     | type[VerifierRevocationV3]
 )
 ReviewedVerifierDeploymentV2: TypeAlias = (
-    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV1
+    ReviewedVerifierDeploymentV4 | ReviewedNativeDarwinVerifierDeploymentV2
 )
 
 
@@ -702,7 +702,7 @@ def assemble_verifier_authority_resolver_v2(
         review_type = type(review)
         if review_type not in (
             ReviewedVerifierDeploymentV4,
-            ReviewedNativeDarwinVerifierDeploymentV1,
+            ReviewedNativeDarwinVerifierDeploymentV2,
         ):
             raise VerificationAuthorityIngestionV2Error(
                 "deployment_reviews must contain exact reviewed deployments"

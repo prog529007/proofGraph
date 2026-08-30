@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -44,6 +45,9 @@ from proofgraph.verification_environment_v2 import (
 )
 from proofgraph.verification_execution_v2 import (
     verification_execution_v2_implementation_digest,
+)
+from proofgraph.verification_native_darwin_qualification_v2 import (
+    native_darwin_qualification_source_closure_v2,
 )
 from proofgraph.verification_runtime_v2 import (
     ExecutorCapabilitySnapshotV2,
@@ -95,12 +99,37 @@ def capability_report(
 
 
 class VerificationRuntimeV2ImplementationIdentityTests(unittest.TestCase):
+    def test_native_darwin_authority_root_rejects_unprovable_acl_custody(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="pg-runtime-darwin-acl-") as raw:
+            root = Path(raw).resolve(strict=True)
+            os.chmod(root, 0o700)
+            with (
+                patch.object(
+                    verification_runtime_v2,
+                    "require_no_extended_darwin_acl_v2",
+                    side_effect=OSError("unsafe ACL"),
+                ),
+                self.assertRaisesRegex(
+                    VerifierRuntimeV2Error,
+                    "extended-ACL custody",
+                ),
+            ):
+                verification_runtime_v2._native_darwin_acl_free_directory_identity(
+                    root,
+                    label="native Darwin production authority root",
+                )
+
     def test_digest_changes_for_every_declared_source(self) -> None:
         expected = {
             "verification_runtime_v2.py",
+            "_verification_filesystem_safety_v2.py",
             "verification_environment_v2.py",
             "verification_native_darwin_environment_v2.py",
             "verification_native_darwin_deployment_v2.py",
+            "executor_v2.py",
+            "_executor_v2_worker.py",
             "executor_darwin_v2.py",
             "_executor_darwin_v2_worker.py",
             "verification_authority.py",
@@ -111,6 +140,7 @@ class VerificationRuntimeV2ImplementationIdentityTests(unittest.TestCase):
             "interfaces.py",
             "models.py",
         }
+        expected.update(native_darwin_qualification_source_closure_v2())
         original_read_bytes = Path.read_bytes
         observed: set[str] = set()
 
@@ -135,6 +165,35 @@ class VerificationRuntimeV2ImplementationIdentityTests(unittest.TestCase):
                     verification_runtime_v2_implementation_digest(),
                     baseline,
                 )
+
+    def test_source_closure_covers_linux_executor_import_dependencies(self) -> None:
+        module_root = Path(verification_runtime_v2.__file__).resolve().parent
+
+        def direct_local_dependencies(name: str) -> set[str]:
+            tree = ast.parse((module_root / name).read_bytes())
+            return {
+                f"{node.module}.py"
+                for node in ast.walk(tree)
+                if isinstance(node, ast.ImportFrom)
+                and node.level == 1
+                and node.module is not None
+                and (module_root / f"{node.module}.py").is_file()
+            }
+
+        declared = set(
+            verification_runtime_v2._VERIFICATION_RUNTIME_V2_IMPLEMENTATION_SOURCES
+        )
+        self.assertIn(
+            "executor_v2.py",
+            direct_local_dependencies("verification_runtime_v2.py"),
+        )
+        self.assertIn(
+            "_executor_v2_worker.py",
+            direct_local_dependencies("executor_v2.py"),
+        )
+        self.assertTrue(
+            {"executor_v2.py", "_executor_v2_worker.py"}.issubset(declared)
+        )
 
     def test_linux_policy_helpers_reject_native_darwin_executors(self) -> None:
         executor = object.__new__(NativeDarwinExecutorV2Arm64)
@@ -176,6 +235,14 @@ class VerificationRuntimeV2ImplementationIdentityTests(unittest.TestCase):
                     (name, 1) for name, _value in snapshot.observations
                 ),
             )
+        with self.assertRaisesRegex(
+            VerifierRuntimeV2Error, "equal nonzero"
+        ):
+            replace(snapshot, real_uid=0, effective_uid=0)
+        with self.assertRaisesRegex(
+            VerifierRuntimeV2Error, "untainted credential history"
+        ):
+            replace(snapshot, credential_taint_absent=False)
 
 
 class PortableRuntimeFixture:
@@ -522,6 +589,15 @@ class ProductionVerifierRuntimeV2Tests(unittest.TestCase):
     def tearDown(self) -> None:
         self.platform_patch.stop()
         self.temporary.cleanup()
+
+    def test_linux_runtime_does_not_invoke_darwin_acl_boundary(self) -> None:
+        with patch.object(
+            verification_runtime_v2,
+            "require_no_extended_darwin_acl_v2",
+            side_effect=AssertionError("Linux touched the Darwin ACL boundary"),
+        ) as acl_check:
+            self.fixture.runtime()
+        acl_check.assert_not_called()
 
     def test_success_stages_private_bytes_and_returns_sealed_exact_snapshot(self) -> None:
         raw = self.fixture.execute(

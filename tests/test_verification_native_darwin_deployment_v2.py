@@ -38,20 +38,24 @@ from proofgraph.verification_native_darwin_deployment_v2 import (
     NATIVE_DARWIN_MEMORY_SEMANTICS_V2,
     NATIVE_DARWIN_QUALIFICATION_ARCHIVE_KIND_V2,
     NATIVE_DARWIN_SEATBELT_INTERFACE_V2,
-    NativeDarwinDeploymentReviewConclusionV1,
+    NativeDarwinDeploymentReviewConclusionV2,
     NativeDarwinDeploymentV2Error,
     NativeDarwinExecutorDeploymentConfigurationV2,
+    NativeDarwinRuntimeClosureBasisV2,
     NativeDarwinVerifierCandidateV2,
-    ReviewedNativeDarwinVerifierDeploymentV1,
+    ReviewedNativeDarwinVerifierDeploymentV2,
     _native_darwin_runtime_closure_digest_v2,
     native_darwin_deployment_record_bytes,
     native_darwin_executor_deployment_configuration_v2_bytes,
+    native_darwin_runtime_closure_review_v2_bytes,
     native_darwin_verifier_candidate_v2_bytes,
     parse_native_darwin_deployment_record,
     parse_native_darwin_executor_deployment_configuration_v2,
+    parse_native_darwin_runtime_closure_review_v2,
     parse_native_darwin_verifier_candidate_v2,
-    parse_reviewed_native_darwin_verifier_deployment_v1,
-    reviewed_native_darwin_verifier_deployment_v1_bytes,
+    parse_reviewed_native_darwin_verifier_deployment_v2,
+    review_native_darwin_runtime_closure_v2,
+    reviewed_native_darwin_verifier_deployment_v2_bytes,
 )
 from proofgraph.verification_native_darwin_environment_v2 import (
     NativeDarwinVerificationEnvironmentManifestV2,
@@ -59,10 +63,99 @@ from proofgraph.verification_native_darwin_environment_v2 import (
 from proofgraph.verification_native_darwin_qualification_v2 import (
     NativeDarwinQualificationReportV2,
 )
+from proofgraph.verification_native_darwin_operator_v2 import (
+    NativeDarwinQualificationOutputArtifactV2,
+    NativeDarwinQualificationOutputManifestV2,
+    native_darwin_qualification_operator_v2_implementation_digest,
+)
 
 
 def _digest(label: str) -> str:
     return sha256_digest(label.encode("utf-8"))
+
+
+def native_darwin_qualification_output_manifest_fixture(
+    *,
+    candidate: NativeDarwinVerifierCandidateV2,
+    runtime_closure_review: object,
+    qualification_report: NativeDarwinQualificationReportV2,
+    qualification_archive_digest: str,
+    qualification_archive_manifest_digest: str,
+    qualification_archive_size: int,
+) -> NativeDarwinQualificationOutputManifestV2:
+    candidate_payload = native_darwin_verifier_candidate_v2_bytes(candidate)
+    closure_review_payload = native_darwin_runtime_closure_review_v2_bytes(
+        runtime_closure_review
+    )
+    corpus_input_payload = b"darwin-operational-corpus-input"
+    request_payload = b"darwin-qualification-request"
+    artifacts = (
+        NativeDarwinQualificationOutputArtifactV2(
+            relative_path="candidate.json",
+            role="candidate",
+            payload_digest=sha256_digest(candidate_payload),
+            size_bytes=len(candidate_payload),
+        ),
+        NativeDarwinQualificationOutputArtifactV2(
+            relative_path="operational-corpus-input-v2.json",
+            role="operational-corpus-input",
+            payload_digest=sha256_digest(corpus_input_payload),
+            size_bytes=len(corpus_input_payload),
+        ),
+        NativeDarwinQualificationOutputArtifactV2(
+            relative_path="qualification.tar",
+            role="qualification-archive",
+            payload_digest=qualification_archive_digest,
+            size_bytes=qualification_archive_size,
+        ),
+        NativeDarwinQualificationOutputArtifactV2(
+            relative_path="request.json",
+            role="request",
+            payload_digest=sha256_digest(request_payload),
+            size_bytes=len(request_payload),
+        ),
+        NativeDarwinQualificationOutputArtifactV2(
+            relative_path="runtime-closure-review.json",
+            role="runtime-closure-review",
+            payload_digest=sha256_digest(closure_review_payload),
+            size_bytes=len(closure_review_payload),
+        ),
+    )
+    execution_roots = tuple(
+        sorted(
+            item["path"]
+            for item in candidate.deployment_configuration.executor_configuration[
+                "execution_roots"
+            ]
+        )
+    )
+    return NativeDarwinQualificationOutputManifestV2(
+        request_digest=_digest("darwin-qualification-request-record"),
+        candidate_digest=candidate.candidate_digest,
+        operator_implementation_digest=(
+            native_darwin_qualification_operator_v2_implementation_digest()
+        ),
+        deployment_configuration_record_digest=(
+            candidate.deployment_configuration_record_digest
+        ),
+        environment_manifest_digest=candidate.environment_manifest_digest,
+        runtime_closure_digest=candidate.runtime_closure_digest,
+        runtime_closure_review_digest=(
+            runtime_closure_review.runtime_closure_review_digest
+        ),
+        operational_corpus_input_archive_digest=sha256_digest(
+            corpus_input_payload
+        ),
+        operational_corpus_digest=candidate.operational_corpus_digest,
+        qualification_archive_digest=qualification_archive_digest,
+        qualification_archive_manifest_digest=(
+            qualification_archive_manifest_digest
+        ),
+        qualification_report_digest=qualification_report.report_digest,
+        execution_roots=execution_roots,
+        qualification_root=f"{execution_roots[0]}/qualification",
+        artifacts=tuple(sorted(artifacts, key=lambda item: item.relative_path)),
+    ).with_digest()
 
 
 def _file_identity(path: str, label: str, inode: int) -> dict[str, object]:
@@ -154,6 +247,13 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
             "implementation_digest": cls.executor_implementation_digest,
             "memory_semantics": NATIVE_DARWIN_MEMORY_SEMANTICS_V2,
             "descriptor_closure": NATIVE_DARWIN_DESCRIPTOR_CLOSURE_V2,
+            "process_identity": {
+                "real_uid": 501,
+                "effective_uid": 501,
+                "real_gid": 20,
+                "effective_gid": 20,
+                "credential_taint_absent": True,
+            },
             "policy": policy,
             "policy_digest": policy_digest,
             "execution_roots": (
@@ -430,6 +530,10 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
             "containment": _digest("darwin-containment-evidence"),
             "signing": _digest("darwin-runner-signing-evidence"),
             "seatbelt": _digest("darwin-seatbelt-review-evidence"),
+            "operator": _digest("darwin-operator-installation-execution-evidence"),
+            "storage": _digest("darwin-evidence-storage-durability-custody"),
+            "lifecycle": _digest("darwin-lifecycle-cleanup-recovery-evidence"),
+            "monitoring": _digest("darwin-operational-monitoring-plan"),
             "closure_a": _digest("darwin-runtime-closure-evidence-a"),
             "closure_b": _digest("darwin-runtime-closure-evidence-b"),
         }
@@ -459,7 +563,41 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
             verified_capabilities=BASELINE_VERIFIER_CAPABILITIES,
         ).with_digest()
         cls.qualification_report = qualification_report
-        cls.review = ReviewedNativeDarwinVerifierDeploymentV1(
+        cls.runtime_closure_review = review_native_darwin_runtime_closure_v2(
+            candidate=cls.candidate,
+            closure_basis_artifacts=(
+                (
+                    NativeDarwinRuntimeClosureBasisV2.EXACT_RUNTIME_FILE_INVENTORY,
+                    b"darwin-runtime-closure-evidence-a",
+                ),
+            ),
+            external_closure_evidence=(
+                b"darwin-runtime-closure-evidence-b",
+            ),
+            reviewer_conclusion=(
+                NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
+            ),
+            reviewed_by="independent-native-darwin-closure-reviewer",
+            reviewed_at="2026-08-29T11:00:00Z",
+            reviewer_statement=(
+                "Reviewed the exact declarative native Darwin runtime closure."
+            ),
+        )
+        cls.qualification_output_manifest = (
+            native_darwin_qualification_output_manifest_fixture(
+                candidate=cls.candidate,
+                runtime_closure_review=cls.runtime_closure_review,
+                qualification_report=qualification_report,
+                qualification_archive_digest=_digest(
+                    "darwin-qualification-archive"
+                ),
+                qualification_archive_manifest_digest=_digest(
+                    "darwin-qualification-archive-manifest"
+                ),
+                qualification_archive_size=len(b"darwin-qualification-archive"),
+            )
+        )
+        cls.review = ReviewedNativeDarwinVerifierDeploymentV2(
             candidate=cls.candidate,
             candidate_digest=cls.candidate.candidate_digest,
             profile_digest=profile.profile_digest,
@@ -474,6 +612,16 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
             environment_manifest_digest=cls.environment.environment_manifest_digest,
             toolchain_manifest_digest=toolchain_manifest_digest,
             runtime_closure_digest=cls.candidate.runtime_closure_digest,
+            runtime_closure_review=cls.runtime_closure_review,
+            runtime_closure_review_digest=(
+                cls.runtime_closure_review.runtime_closure_review_digest
+            ),
+            qualification_output_manifest=(
+                cls.qualification_output_manifest.to_dict()
+            ),
+            qualification_output_manifest_digest=(
+                cls.qualification_output_manifest.output_manifest_digest
+            ),
             operational_corpus_digest=cls.candidate.operational_corpus_digest,
             operational_validator_checker_identity_digests=(cls.checker_digest,),
             reproduction_only_checker_identity_digests=(
@@ -504,12 +652,16 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
             containment_evidence_digest=external["containment"],
             runner_signing_evidence_digest=external["signing"],
             seatbelt_policy_review_evidence_digest=external["seatbelt"],
+            operator_installation_execution_evidence_digest=external["operator"],
+            evidence_storage_durability_custody_digest=external["storage"],
+            lifecycle_cleanup_recovery_evidence_digest=external["lifecycle"],
+            operational_monitoring_plan_digest=external["monitoring"],
             runtime_closure_evidence_digests=tuple(
                 sorted({external["closure_a"], external["closure_b"]})
             ),
             retained_external_evidence_digests=tuple(sorted(external.values())),
             reviewer_conclusion=(
-                NativeDarwinDeploymentReviewConclusionV1.COMPLETE_FOR_BASELINE
+                NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
             ),
             reviewed_by="independent-native-darwin-reviewer",
             reviewed_at="2026-08-29T12:00:00Z",
@@ -540,6 +692,83 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
                 self.assertFalse(record.claim_status_modified)
                 self.assertFalse(record.research_journal_modified)
 
+    def test_typed_runtime_closure_review_is_candidate_bound_and_nontrace(self) -> None:
+        closure = self.runtime_closure_review
+        self.assertEqual(closure.candidate, self.candidate)
+        self.assertEqual(
+            closure.runtime_closure_digest, self.candidate.runtime_closure_digest
+        )
+        self.assertFalse(closure.trace_only_evidence_accepted)
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "reject trace-only evidence",
+        ):
+            replace(
+                closure,
+                runtime_closure_review_digest="",
+                trace_only_evidence_accepted=True,
+            )
+        with self.assertRaisesRegex(
+            NativeDarwinDeploymentV2Error,
+            "distinct artifacts",
+        ):
+            review_native_darwin_runtime_closure_v2(
+                candidate=self.candidate,
+                closure_basis_artifacts=(
+                    (
+                        NativeDarwinRuntimeClosureBasisV2.EXACT_RUNTIME_FILE_INVENTORY,
+                        b"same-closure-evidence",
+                    ),
+                ),
+                external_closure_evidence=(b"same-closure-evidence",),
+                reviewer_conclusion=(
+                    NativeDarwinDeploymentReviewConclusionV2.COMPLETE_FOR_BASELINE
+                ),
+                reviewed_by="independent-native-darwin-closure-reviewer",
+                reviewed_at="2026-08-29T11:00:00Z",
+                reviewer_statement="Reviewed the declarative closure evidence.",
+            )
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "differs from the exact reviewed candidate or digest",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                runtime_closure_review_digest=_digest("substituted-closure-review"),
+            )
+
+    def test_review_requires_the_exact_completed_qualification_manifest(self) -> None:
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "differs from the retained completion manifest",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                qualification_output_manifest_digest=_digest(
+                    "substituted-output-manifest"
+                ),
+            )
+
+        foreign = replace(
+            self.qualification_output_manifest,
+            output_manifest_digest="",
+            qualification_archive_digest=_digest("foreign-archive"),
+        ).with_digest()
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "qualification_archive_digest.*differs",
+        ):
+            replace(
+                self.review,
+                deployment_review_digest="",
+                qualification_output_manifest=foreign.to_dict(),
+                qualification_output_manifest_digest=(
+                    foreign.output_manifest_digest
+                ),
+            )
+
     def test_specific_and_union_canonical_round_trips(self) -> None:
         cases = (
             (
@@ -553,9 +782,14 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
                 parse_native_darwin_verifier_candidate_v2,
             ),
             (
+                self.runtime_closure_review,
+                native_darwin_runtime_closure_review_v2_bytes,
+                parse_native_darwin_runtime_closure_review_v2,
+            ),
+            (
                 self.review,
-                reviewed_native_darwin_verifier_deployment_v1_bytes,
-                parse_reviewed_native_darwin_verifier_deployment_v1,
+                reviewed_native_darwin_verifier_deployment_v2_bytes,
+                parse_reviewed_native_darwin_verifier_deployment_v2,
             ),
         )
         for record, encoder, parser in cases:
@@ -638,6 +872,50 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
         changed = dict(raw)
         changed["policy"] = changed_policy
         with self.assertRaisesRegex(SchemaValidationError, "inexact object"):
+            replace(
+                self.configuration,
+                configuration_record_digest="",
+                executor_configuration=changed,
+                executor_configuration_digest=sha256_digest(
+                    canonical_json_bytes(changed)
+                ),
+            )
+        changed_identity = dict(raw["process_identity"])
+        changed_identity["real_uid"] = 0
+        changed_identity["effective_uid"] = 0
+        changed = dict(raw)
+        changed["process_identity"] = changed_identity
+        with self.assertRaisesRegex(SchemaValidationError, "equal nonzero"):
+            replace(
+                self.configuration,
+                configuration_record_digest="",
+                executor_configuration=changed,
+                executor_configuration_digest=sha256_digest(
+                    canonical_json_bytes(changed)
+                ),
+            )
+        changed_identity = dict(raw["process_identity"])
+        changed_identity["credential_taint_absent"] = False
+        changed = dict(raw)
+        changed["process_identity"] = changed_identity
+        with self.assertRaisesRegex(
+            SchemaValidationError, "untainted credential history"
+        ):
+            replace(
+                self.configuration,
+                configuration_record_digest="",
+                executor_configuration=changed,
+                executor_configuration_digest=sha256_digest(
+                    canonical_json_bytes(changed)
+                ),
+            )
+        mismatched_root = dict(raw["execution_roots"][0])
+        mismatched_root["uid"] = 502
+        changed = dict(raw)
+        changed["execution_roots"] = (mismatched_root,)
+        with self.assertRaisesRegex(
+            SchemaValidationError, "retained unprivileged process UID"
+        ):
             replace(
                 self.configuration,
                 configuration_record_digest="",
