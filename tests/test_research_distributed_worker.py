@@ -490,6 +490,14 @@ class DistributedWorkerTests(unittest.TestCase):
         with mock.patch.object(
             self.agent.client,
             "worker_control_status",
+            side_effect=DistributedHTTPError(409, "lease_lost"),
+        ):
+            self.assertEqual(self.agent.run_once().status, "idle")
+        self.assertEqual(self.executor.calls, 0)
+
+        with mock.patch.object(
+            self.agent.client,
+            "worker_control_status",
             side_effect=DistributedHTTPError(401, "authentication_failed"),
         ):
             with self.assertRaises(DistributedHTTPError):
@@ -499,6 +507,14 @@ class DistributedWorkerTests(unittest.TestCase):
     def test_claim_read_failure_yields_and_later_poll_completes(self) -> None:
         original_claim = self.agent.client.claim
         attempts = 0
+
+        with mock.patch.object(
+            self.agent.client,
+            "claim",
+            side_effect=DistributedHTTPError(409, "lease_lost"),
+        ):
+            self.assertEqual(self.agent.run_once().status, "idle")
+        self.assertEqual(self.executor.calls, 0)
 
         def flaky_claim(*args, **kwargs):  # type: ignore[no-untyped-def]
             nonlocal attempts

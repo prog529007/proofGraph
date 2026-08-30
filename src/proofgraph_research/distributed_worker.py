@@ -457,6 +457,12 @@ class DistributedWorkerAgent:
                     checker_identity,
                 )
             except DistributedHTTPError as exc:
+                if self._is_definitive_lease_loss(exc):
+                    # Claim carries no lease credential. This response can
+                    # only mean the serving coordinator lifetime was fenced
+                    # while the request was in flight; yield until the
+                    # supervisor stops us or a current coordinator responds.
+                    return DistributedWorkerRun(status="idle")
                 if self._claim_rejected_by_control_transition(exc):
                     return DistributedWorkerRun(status="idle")
                 self._raise_if_retryable_transport(exc, stage="claim")
@@ -602,6 +608,10 @@ class DistributedWorkerAgent:
                     enrollment_digest=enrollment_digest,
                 )
             except DistributedHTTPError as exc:
+                if self._is_definitive_lease_loss(exc):
+                    # The HTTP boundary also uses lease_lost for a coordinator
+                    # fence that closes during a lease-free control read.
+                    return False
                 self._raise_if_retryable_transport(exc, stage="control status")
                 raise
             except OSError as exc:
@@ -632,6 +642,8 @@ class DistributedWorkerAgent:
                         "worker_control_conflict",
                     }:
                         continue
+                    if self._is_definitive_lease_loss(exc):
+                        return False
                     self._raise_if_retryable_transport(
                         exc,
                         stage="control activation",
@@ -667,6 +679,8 @@ class DistributedWorkerAgent:
                         "worker_control_conflict",
                     }:
                         continue
+                    if self._is_definitive_lease_loss(exc):
+                        return False
                     self._raise_if_retryable_transport(
                         exc,
                         stage="control drain acknowledgement",
