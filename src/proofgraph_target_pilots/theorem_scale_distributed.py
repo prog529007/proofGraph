@@ -65,7 +65,10 @@ from proofgraph_research.distributed_runtime import (
     CoordinatorFence,
     FencedDistributedResearchCoordinator,
 )
-from proofgraph_research.distributed_worker import DistributedWorkerAgent
+from proofgraph_research.distributed_worker import (
+    DistributedWorkerAgent,
+    DistributedWorkerRetryableError,
+)
 from proofgraph_research.journal import ResearchJournal, ResearchStopReason
 from proofgraph_research.live_readiness_canary import (
     LIVE_READINESS_MAX_REPORT_BYTES,
@@ -1867,6 +1870,12 @@ def run_total_coloring_theorem_scale_worker(
     while True:
         try:
             result = agent.run_once()
+        except DistributedWorkerRetryableError:
+            time.sleep(
+                deployment.launch.manifest.budgets.worker_poll_interval_ms
+                / 1000
+            )
+            continue
         except OSError:
             time.sleep(
                 deployment.launch.manifest.budgets.worker_poll_interval_ms

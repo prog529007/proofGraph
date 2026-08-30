@@ -63,6 +63,10 @@ class DistributedWorkerError(RuntimeError):
     """A remote worker cannot safely finish its authority-inert attempt."""
 
 
+class DistributedWorkerRetryableError(DistributedWorkerError):
+    """A durable completion is pending after a retryable transport failure."""
+
+
 def _decode_outbox_payload(value: object, *, maximum: int, label: str) -> bytes:
     if type(value) is not str or len(value) > 4 * ((maximum + 2) // 3):
         raise DistributedWorkerError(f"worker outbox {label} is invalid")
@@ -904,6 +908,14 @@ class DistributedWorkerAgent:
         if rejection is not None:
             self._quarantine_entry(path, rejection)
             return None
+        if last_error.status >= 500:
+            # The exact completion remains fsynced in the pending outbox.  A
+            # persistent worker must survive response loss (including the
+            # coordinator's final quiesce race) and replay these same bytes on
+            # its next turn instead of exiting and re-executing the attempt.
+            raise DistributedWorkerRetryableError(
+                "worker completion is durably pending after a retryable response"
+            ) from last_error
         raise DistributedWorkerError(
             "worker completion did not receive a durable receipt"
         ) from last_error
@@ -954,5 +966,6 @@ class DistributedWorkerAgent:
 __all__ = [
     "DistributedWorkerAgent",
     "DistributedWorkerError",
+    "DistributedWorkerRetryableError",
     "DistributedWorkerRun",
 ]

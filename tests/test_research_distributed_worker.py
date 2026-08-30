@@ -22,6 +22,7 @@ from proofgraph_research.distributed_runtime import CoordinatorFence
 from proofgraph_research.distributed_worker import (
     DistributedWorkerAgent,
     DistributedWorkerError,
+    DistributedWorkerRetryableError,
 )
 from proofgraph_research.runtime_activity import ResearchRuntimeActivitySink
 
@@ -209,7 +210,7 @@ class DistributedWorkerTests(unittest.TestCase):
             "complete",
             side_effect=DistributedHTTPError(503, "transport_unavailable"),
         ):
-            with self.assertRaises(DistributedWorkerError):
+            with self.assertRaises(DistributedWorkerRetryableError):
                 self.agent.run_once()
         first_spool = tuple(
             (self.spool / "pending").glob("*.completion-outbox.json")
@@ -248,7 +249,7 @@ class DistributedWorkerTests(unittest.TestCase):
             "complete",
             side_effect=DistributedHTTPError(503, "transport_unavailable"),
         ):
-            with self.assertRaises(DistributedWorkerError):
+            with self.assertRaises(DistributedWorkerRetryableError):
                 self.agent.run_once()
         pending = tuple(
             (self.spool / "pending").glob("*.completion-outbox.json")
@@ -271,6 +272,24 @@ class DistributedWorkerTests(unittest.TestCase):
         self.assertEqual(acknowledged[0].read_bytes(), exact_outbox)
         self.assertEqual(tuple((self.spool / "pending").iterdir()), ())
 
+    def test_unknown_completion_conflict_is_not_retryable(self) -> None:
+        self.agent.completion_attempts = 1
+        with mock.patch.object(
+            self.agent.client,
+            "complete",
+            side_effect=DistributedHTTPError(409, "unexpected_conflict"),
+        ):
+            with self.assertRaises(DistributedWorkerError) as caught:
+                self.agent.run_once()
+        self.assertNotIsInstance(
+            caught.exception,
+            DistributedWorkerRetryableError,
+        )
+        self.assertEqual(
+            len(tuple((self.spool / "pending").glob("*.completion-outbox.json"))),
+            1,
+        )
+
     def test_restart_accepts_idempotent_receipt_after_response_loss(self) -> None:
         self.agent.completion_attempts = 1
         complete = self.agent.client.complete
@@ -284,7 +303,7 @@ class DistributedWorkerTests(unittest.TestCase):
             "complete",
             side_effect=complete_then_drop_response,
         ):
-            with self.assertRaises(DistributedWorkerError):
+            with self.assertRaises(DistributedWorkerRetryableError):
                 self.agent.run_once()
         pending = tuple(
             (self.spool / "pending").glob("*.completion-outbox.json")
@@ -328,7 +347,7 @@ class DistributedWorkerTests(unittest.TestCase):
             "complete",
             side_effect=DistributedHTTPError(503, "transport_unavailable"),
         ):
-            with self.assertRaises(DistributedWorkerError):
+            with self.assertRaises(DistributedWorkerRetryableError):
                 self.agent.run_once()
         pending = tuple(
             (self.spool / "pending").glob("*.completion-outbox.json")
@@ -373,7 +392,7 @@ class DistributedWorkerTests(unittest.TestCase):
             "complete",
             side_effect=DistributedHTTPError(503, "transport_unavailable"),
         ):
-            with self.assertRaises(DistributedWorkerError):
+            with self.assertRaises(DistributedWorkerRetryableError):
                 self.agent.run_once()
         pending = tuple(
             (self.spool / "pending").glob("*.completion-outbox.json")

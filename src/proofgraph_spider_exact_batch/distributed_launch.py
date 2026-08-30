@@ -56,7 +56,10 @@ from proofgraph_research.distributed_runtime import (
     CoordinatorFence,
     FencedDistributedResearchCoordinator,
 )
-from proofgraph_research.distributed_worker import DistributedWorkerAgent
+from proofgraph_research.distributed_worker import (
+    DistributedWorkerAgent,
+    DistributedWorkerRetryableError,
+)
 from proofgraph_spider_research.end_to_end_lean import (
     deterministic_lean_checker_identity,
     deterministic_lean_worker_identity,
@@ -1000,7 +1003,11 @@ def _exact_spider_worker_process(
         )
         completion_bound = bootstrap.max_steps
         while not stop_event.is_set():
-            run = agent.run_once()
+            try:
+                run = agent.run_once()
+            except DistributedWorkerRetryableError:
+                stop_event.wait(envelope.worker_poll_interval_seconds)
+                continue
             if run.status == "completed":
                 completed += 1
                 if completed > completion_bound:
