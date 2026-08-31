@@ -26,7 +26,9 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import shutil
+import stat
 import threading
+import time
 from typing import Any, ClassVar
 
 from proofgraph.canonical import validate_digest
@@ -51,12 +53,14 @@ from .codex_worker import (
     CodexWorkerConfigurationError,
     CodexWorkerResult,
     CodexWorkerTelemetry,
+    _ProcessCapture,
 )
 
 
 ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE = (
-    "proofgraph.research.adaptive-codex-worker-boundary/1"
+    "proofgraph.research.adaptive-codex-worker-boundary/2"
 )
+ADAPTIVE_MODEL_CAPACITY_RETRY_DELAYS_MS = (5_000, 20_000)
 
 # These bounds fit inside the hard ResearchSubmission byte channels while
 # leaving room for the packet and useful auxiliary reports.  The exact node
@@ -109,6 +113,9 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         checkpoint_limits: AdaptiveCheckpointLimits = (
             ADAPTIVE_RUNNER_CHECKPOINT_LIMITS
         ),
+        capacity_retry_delays_ms: tuple[int, ...] = (
+            ADAPTIVE_MODEL_CAPACITY_RETRY_DELAYS_MS
+        ),
     ) -> None:
         if type(worker) is not CodexCliResearchWorker:
             raise AdaptiveCodexWorkerBoundaryError(
@@ -125,6 +132,17 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                 "checkpoint limits have the wrong type"
             )
         checkpoint_limits.__post_init__()
+        if (
+            type(capacity_retry_delays_ms) is not tuple
+            or len(capacity_retry_delays_ms) > 4
+            or any(
+                type(delay_ms) is not int or not 0 <= delay_ms <= 5 * 60 * 1000
+                for delay_ms in capacity_retry_delays_ms
+            )
+        ):
+            raise AdaptiveCodexWorkerBoundaryError(
+                "capacity retry delays must be a bounded millisecond tuple"
+            )
 
         # CodexCliResearchWorker already copied and validated these values at
         # construction.  Reusing the exact inherited subset avoids consulting
@@ -137,6 +155,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         )
         self._input_checkpoint = input_checkpoint
         self._checkpoint_limits = checkpoint_limits
+        self._capacity_retry_delays_ms = capacity_retry_delays_ms
         self._adaptive_local = threading.local()
 
     def _materialize(
@@ -153,6 +172,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             envelope,
             resolved_inputs,
         )
+        self._adaptive_local.protected = protected
         binding = self._execution_binding(envelope, resolved_inputs)
         self._adaptive_local.source_node_digest = binding.node_digest
         checkpoint = self._checkpoint_from_inputs(envelope, resolved_inputs)
@@ -178,6 +198,155 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             self._require_checkpoint_within_local_limits(checkpoint)
             checkpoint.restore_into(work)
         return layout, retained, protected
+
+    def _execute_process(
+        self,
+        argv: tuple[str, ...],
+        *,
+        scratch: Path,
+        prompt: bytes,
+        timeout_ms: int,
+        progress: Any,
+    ) -> _ProcessCapture:
+        """Retry only an exact provider-capacity failure in this workspace."""
+
+        prior_attempts: list[_ProcessCapture] = []
+        started = time.monotonic()
+        reported_spent_ms = 0
+        retry_backoff_ms = 0
+
+        def charged_ms() -> int:
+            measured_ms = max(
+                0,
+                int((time.monotonic() - started) * 1000 + 0.999999),
+            )
+            return min(timeout_ms, max(reported_spent_ms, measured_ms))
+
+        while True:
+            remaining_ms = timeout_ms - charged_ms()
+            if remaining_ms <= 0:
+                # A process capture always precedes this state: reaching the
+                # wall ceiling merely suppresses another attempt.
+                if not prior_attempts:
+                    raise AdaptiveCodexWorkerBoundaryError(
+                        "capacity retry reached an impossible empty deadline"
+                    )
+                final = prior_attempts.pop()
+                return replace(
+                    final,
+                    wall_time_ms=timeout_ms,
+                    prior_attempts=tuple(prior_attempts),
+                    retry_backoff_ms=retry_backoff_ms,
+                )
+            process = self._execute_codex_attempt(
+                argv,
+                scratch=scratch,
+                prompt=prompt,
+                timeout_ms=remaining_ms,
+                progress=progress,
+            )
+            reported_spent_ms = min(
+                timeout_ms,
+                reported_spent_ms + process.wall_time_ms,
+            )
+            retry_index = len(prior_attempts)
+            if (
+                not self._is_transient_model_capacity_failure(process)
+                or retry_index >= len(self._capacity_retry_delays_ms)
+            ):
+                return replace(
+                    process,
+                    wall_time_ms=charged_ms(),
+                    prior_attempts=tuple(prior_attempts),
+                    retry_backoff_ms=retry_backoff_ms,
+                )
+
+            delay_ms = self._capacity_retry_delays_ms[retry_index]
+            if delay_ms >= timeout_ms - charged_ms():
+                return replace(
+                    process,
+                    wall_time_ms=charged_ms(),
+                    prior_attempts=tuple(prior_attempts),
+                    retry_backoff_ms=retry_backoff_ms,
+                )
+            protected = getattr(self._adaptive_local, "protected", None)
+            try:
+                if not isinstance(protected, Mapping):
+                    raise ValueError("protected input map is absent")
+                self._verify_protected_files(protected)
+            except (OSError, ValueError):
+                return replace(
+                    process,
+                    wall_time_ms=charged_ms(),
+                    prior_attempts=tuple(prior_attempts),
+                    retry_backoff_ms=retry_backoff_ms,
+                )
+            if not self._clear_retry_last_message(scratch):
+                return replace(
+                    process,
+                    wall_time_ms=charged_ms(),
+                    prior_attempts=tuple(prior_attempts),
+                    retry_backoff_ms=retry_backoff_ms,
+                )
+
+            prior_attempts.append(process)
+            progress.emit(
+                "launching",
+                elapsed_ms=charged_ms(),
+                event_count=sum(
+                    self._parse_observed_events(item.stdout).count
+                    for item in prior_attempts
+                ),
+                stdout_bytes=sum(len(item.stdout) for item in prior_attempts),
+                stderr_bytes=sum(len(item.stderr) for item in prior_attempts),
+                active_tool_types=(),
+                last_event_type="turn.failed",
+            )
+            if delay_ms:
+                time.sleep(delay_ms / 1000)
+            reported_spent_ms = min(
+                timeout_ms,
+                reported_spent_ms + delay_ms,
+            )
+            retry_backoff_ms += delay_ms
+
+    def _execute_codex_attempt(
+        self,
+        argv: tuple[str, ...],
+        *,
+        scratch: Path,
+        prompt: bytes,
+        timeout_ms: int,
+        progress: Any,
+    ) -> _ProcessCapture:
+        """Single-attempt seam kept explicit for deterministic failure tests."""
+
+        return super()._execute_process(
+            argv,
+            scratch=scratch,
+            prompt=prompt,
+            timeout_ms=timeout_ms,
+            progress=progress,
+        )
+
+    @staticmethod
+    def _clear_retry_last_message(scratch: Path) -> bool:
+        """Remove only the runner-owned final-message leaf before relaunch."""
+
+        raw = scratch / "raw"
+        try:
+            metadata = raw.stat(follow_symlinks=False)
+            if not stat.S_ISDIR(metadata.st_mode):
+                return False
+            last_message = raw / "last-message.json"
+            try:
+                last_message.lstat()
+            except FileNotFoundError:
+                return True
+            last_message.unlink()
+            return True
+        except OSError:
+            return False
 
     def run(
         self,
@@ -598,7 +767,12 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         return value if type(value) is type(Path()) else None
 
     def _clear_run_state(self) -> None:
-        for name in ("input_checkpoint", "scratch", "source_node_digest"):
+        for name in (
+            "input_checkpoint",
+            "protected",
+            "scratch",
+            "source_node_digest",
+        ):
             if hasattr(self._adaptive_local, name):
                 delattr(self._adaptive_local, name)
 
@@ -629,6 +803,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
 
 __all__ = [
     "ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE",
+    "ADAPTIVE_MODEL_CAPACITY_RETRY_DELAYS_MS",
     "ADAPTIVE_RUNNER_CHECKPOINT_LIMITS",
     "AdaptiveCodexWorkerBoundary",
     "AdaptiveCodexWorkerBoundaryError",

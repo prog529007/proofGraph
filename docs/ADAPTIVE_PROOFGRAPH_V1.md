@@ -165,6 +165,15 @@ journals, and ledger remain live; shutdown does not orphan its Codex process.
 The UI URL is printed at launch and exposes both exploration-DAG and evidence
 views.
 
+The adaptive boundary treats only the exact structured Codex
+`Selected model is at capacity` terminal event as transient. It retries the
+same pinned model twice, after 5 and 20 seconds, inside the same isolated node
+workspace and original wall deadline. Every retry receives the exact original
+digest-bound prompt; partial `work/`, `tmp/`, and `outputs/` state remains, a
+stale final-message leaf is cleared, and protected inputs are reverified first.
+Prior attempt streams and cumulative event/tool/network telemetry are retained.
+No other process failure is retried and there is no automatic model downgrade.
+
 ## Deliberately deferred
 
 Multi-host deployment, workers joining during a live run, interactive UI

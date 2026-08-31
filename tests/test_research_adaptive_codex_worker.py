@@ -38,6 +38,7 @@ from proofgraph_research.adaptive_packet import (
 )
 from proofgraph_research.codex_worker import (
     CODEX_MANIFEST_SCHEMA_VERSION,
+    CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
     CodexCliResearchWorker,
     CodexOutputRoleSpec,
     CodexWorkerConfig,
@@ -139,6 +140,141 @@ class _FakeAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
             (
                 canonical_json_bytes(
                     {"thread_id": "synthetic-thread", "type": "thread.started"}
+                ),
+                canonical_json_bytes({"type": "turn.started"}),
+                canonical_json_bytes(
+                    {
+                        "type": "turn.completed",
+                        "usage": {
+                            "cached_input_tokens": 2,
+                            "input_tokens": 11,
+                            "output_tokens": 7,
+                            "reasoning_output_tokens": 3,
+                        },
+                    }
+                ),
+            )
+        ) + b"\n"
+        return _ProcessCapture(0, events, b"", 9, False, (), "")
+
+
+class _RetryingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
+    """Exercise the production retry loop around deterministic attempts."""
+
+    def __init__(
+        self,
+        worker: CodexCliResearchWorker,
+        *,
+        capacity_failures: int = 1,
+        tamper_target: bool = False,
+    ) -> None:
+        super().__init__(worker, capacity_retry_delays_ms=(0, 0))
+        self.capacity_failures = capacity_failures
+        self.tamper_target = tamper_target
+        self.emitted_outputs: tuple[tuple[str, bytes], ...] = ()
+        self.launch_count = 0
+        self.observed_scratch: list[Path] = []
+        self.observed_prompts: list[bytes] = []
+        self.observed_timeouts: list[int] = []
+
+    def _execute_codex_attempt(
+        self,
+        argv: tuple[str, ...],
+        *,
+        scratch: Path,
+        prompt: bytes,
+        timeout_ms: int,
+        progress: object,
+    ) -> _ProcessCapture:
+        del argv, progress
+        self.launch_count += 1
+        self.observed_scratch.append(scratch)
+        self.observed_prompts.append(prompt)
+        self.observed_timeouts.append(timeout_ms)
+        if self.launch_count <= self.capacity_failures:
+            (scratch / "work" / "partial.txt").write_bytes(
+                f"progress from attempt {self.launch_count}".encode("ascii")
+            )
+            (scratch / "raw" / "last-message.json").write_bytes(
+                b'{"stale":true}'
+            )
+            if self.tamper_target:
+                target = scratch / "inputs" / "target.bin"
+                target.chmod(0o600)
+                target.write_bytes(b"tampered target")
+            events = b"\n".join(
+                (
+                    canonical_json_bytes(
+                        {
+                            "thread_id": f"capacity-thread-{self.launch_count}",
+                            "type": "thread.started",
+                        }
+                    ),
+                    canonical_json_bytes({"type": "turn.started"}),
+                    canonical_json_bytes(
+                        {
+                            "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                            "type": "error",
+                        }
+                    ),
+                    canonical_json_bytes(
+                        {
+                            "item": {
+                                "id": "capacity-todo",
+                                "type": "todo_list",
+                            },
+                            "type": "item.completed",
+                        }
+                    ),
+                    canonical_json_bytes(
+                        {
+                            "error": {
+                                "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                            },
+                            "type": "turn.failed",
+                        }
+                    ),
+                )
+            ) + b"\n"
+            return _ProcessCapture(1, events, b"", 7, False, (), "")
+
+        if not (scratch / "work" / "partial.txt").is_file():
+            raise AssertionError("retry did not retain the node workspace")
+        if (scratch / "raw" / "last-message.json").exists():
+            raise AssertionError("retry retained a stale last message")
+        entries: list[dict[str, object]] = []
+        for index, (media_type, payload) in enumerate(self.emitted_outputs):
+            relative = f"result-{index:03d}.bin"
+            (scratch / "outputs" / relative).write_bytes(payload)
+            entries.append(
+                {
+                    "media_type": media_type,
+                    "path": relative,
+                    "role": "research_report",
+                    "sha256": sha256_digest(payload),
+                    "size_bytes": len(payload),
+                }
+            )
+        request = json.loads(
+            (scratch / "control" / "request.json").read_text(encoding="utf-8")
+        )
+        (scratch / "raw" / "last-message.json").write_bytes(
+            canonical_json_bytes(
+                {
+                    "execution_metadata_digest": request[
+                        "execution_metadata_digest"
+                    ],
+                    "outputs": entries,
+                    "schema_version": CODEX_MANIFEST_SCHEMA_VERSION,
+                    "status": "completed",
+                    "summary": "synthetic capacity retry result",
+                }
+            )
+        )
+        events = b"\n".join(
+            (
+                canonical_json_bytes(
+                    {"thread_id": "retry-thread", "type": "thread.started"}
                 ),
                 canonical_json_bytes({"type": "turn.started"}),
                 canonical_json_bytes(
@@ -659,6 +795,181 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         self.assertEqual(result.outputs, ())
         self.assertIn("postprocess-failed", result.telemetry.diagnostic)
         self.assert_scratch_removed()
+
+    def test_exact_capacity_failure_retries_in_same_workspace(self) -> None:
+        boundary = _RetryingAdaptiveCodexBoundary(self.base_worker)
+        result = self.run_boundary(boundary)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(boundary.launch_count, 2)
+        self.assertEqual(len(set(boundary.observed_scratch)), 1)
+        self.assertGreater(boundary.observed_timeouts[0], 0)
+        self.assertLessEqual(boundary.observed_timeouts[0], 10_000)
+        self.assertLess(
+            boundary.observed_timeouts[1],
+            boundary.observed_timeouts[0],
+        )
+        self.assertEqual(
+            boundary.observed_prompts[0],
+            boundary.observed_prompts[1],
+        )
+        self.assertGreaterEqual(result.telemetry.wall_time_ms, 16)
+        self.assertLess(result.telemetry.wall_time_ms, 10_000)
+        self.assertEqual(result.telemetry.event_count, 8)
+        self.assertEqual(result.telemetry.tool_calls, 0)
+        self.assertEqual(result.telemetry.network_requests, 0)
+        self.assertIsNone(result.telemetry.input_tokens)
+        self.assertIn(
+            "provider-model-capacity-retries:1",
+            result.telemetry.diagnostic,
+        )
+        retained = {artifact.path: artifact for artifact in result.retained_artifacts}
+        self.assertIn("raw/attempts/001/events.jsonl", retained)
+        self.assertIn("raw/attempts/001/stderr.bin", retained)
+        retry_summary = json.loads(retained["raw/retry-summary.json"].payload)
+        self.assertEqual(retry_summary["attempts"], 2)
+        self.assertEqual(retry_summary["cause"], "provider_model_capacity")
+        self.assertEqual(retry_summary["model"], "synthetic-codex")
+        self.assertEqual(retry_summary["retry_backoff_ms"], 0)
+
+        manifest_payload = next(
+            payload
+            for media_type, payload in result.outputs
+            if media_type == ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE
+        )
+        blob_payloads = {
+            sha256_digest(payload): payload
+            for media_type, payload in result.outputs
+            if media_type
+            == ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE
+        }
+        checkpoint = AdaptiveWorkspaceCheckpoint.from_manifest_bytes(
+            manifest_payload,
+            blob_payloads,
+        )
+        restored = self.root / "capacity-retry-restored"
+        checkpoint.restore_into(restored)
+        self.assertEqual(
+            (restored / "partial.txt").read_bytes(),
+            b"progress from attempt 1",
+        )
+        self.assert_scratch_removed()
+
+    def test_capacity_retries_are_bounded_and_failure_is_retained(self) -> None:
+        boundary = _RetryingAdaptiveCodexBoundary(
+            self.base_worker,
+            capacity_failures=5,
+        )
+        result = self.run_boundary(boundary)
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(boundary.launch_count, 3)
+        self.assertEqual(len(set(boundary.observed_scratch)), 1)
+        self.assertEqual(result.telemetry.status, "process_failed")
+        self.assertGreaterEqual(result.telemetry.wall_time_ms, 21)
+        self.assertLess(result.telemetry.wall_time_ms, 10_000)
+        self.assertEqual(result.telemetry.event_count, 15)
+        self.assertIn(
+            "provider-model-capacity-retries-exhausted:2",
+            result.telemetry.diagnostic,
+        )
+        retained_paths = {
+            artifact.path for artifact in result.retained_artifacts
+        }
+        self.assertIn("raw/attempts/001/events.jsonl", retained_paths)
+        self.assertIn("raw/attempts/002/events.jsonl", retained_paths)
+        self.assertIn("raw/events.jsonl", retained_paths)
+        self.assert_scratch_removed()
+
+    def test_capacity_retry_stops_if_protected_input_was_changed(self) -> None:
+        boundary = _RetryingAdaptiveCodexBoundary(
+            self.base_worker,
+            tamper_target=True,
+        )
+        result = self.run_boundary(boundary)
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(boundary.launch_count, 1)
+        self.assertEqual(result.telemetry.status, "process_failed")
+        self.assertNotIn(
+            "provider-model-capacity-retries",
+            result.telemetry.diagnostic,
+        )
+        self.assert_scratch_removed()
+
+    def test_capacity_classifier_fails_closed_on_lookalikes(self) -> None:
+        capacity_events = b"\n".join(
+            (
+                canonical_json_bytes(
+                    {"thread_id": "capacity-thread", "type": "thread.started"}
+                ),
+                canonical_json_bytes({"type": "turn.started"}),
+                canonical_json_bytes(
+                    {
+                        "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                        "type": "error",
+                    }
+                ),
+                canonical_json_bytes(
+                    {
+                        "item": {
+                            "id": "capacity-todo",
+                            "type": "todo_list",
+                        },
+                        "type": "item.completed",
+                    }
+                ),
+                canonical_json_bytes(
+                    {
+                        "error": {
+                            "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                        },
+                        "type": "turn.failed",
+                    }
+                ),
+            )
+        ) + b"\n"
+        exact = _ProcessCapture(1, capacity_events, b"", 1, False, (), "")
+        self.assertTrue(
+            self.base_worker._is_transient_model_capacity_failure(exact)
+        )
+
+        stderr_only = _ProcessCapture(
+            1,
+            b"",
+            CODEX_MODEL_CAPACITY_ERROR_MESSAGE.encode("utf-8"),
+            1,
+            False,
+            (),
+            "",
+        )
+        wrong_exit = replace(exact, exit_code=0)
+        completed_after_failure = replace(
+            exact,
+            stdout=capacity_events
+            + canonical_json_bytes({"type": "turn.completed"})
+            + b"\n",
+        )
+        unrelated_error = replace(
+            exact,
+            stdout=canonical_json_bytes(
+                {"message": "another provider failure", "type": "error"}
+            )
+            + b"\n"
+            + capacity_events,
+        )
+        for label, process in (
+            ("stderr-only", stderr_only),
+            ("successful-exit", wrong_exit),
+            ("nonterminal-failure", completed_after_failure),
+            ("additional-failure", unrelated_error),
+        ):
+            with self.subTest(label=label):
+                self.assertFalse(
+                    self.base_worker._is_transient_model_capacity_failure(
+                        process
+                    )
+                )
 
     def test_over_limit_restore_fails_before_launch_and_cleans_scratch(self) -> None:
         parent = self.parent_checkpoint()

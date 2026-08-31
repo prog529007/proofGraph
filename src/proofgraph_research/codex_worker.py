@@ -53,6 +53,9 @@ from proofgraph.research import RawWorkerOutputs, ResearchNodeEnvelope
 CODEX_WORKER_PROFILE = "proofgraph.research.codex-cli-worker/4"
 CODEX_RUN_TELEMETRY_PROFILE = "proofgraph.research.codex-cli-telemetry/1"
 CODEX_MANIFEST_SCHEMA_VERSION = 2
+CODEX_MODEL_CAPACITY_ERROR_MESSAGE = (
+    "Selected model is at capacity. Please try a different model."
+)
 
 CODEX_COMMAND_TOOL = "codex.command_execution"
 CODEX_FILE_CHANGE_TOOL = "codex.file_change"
@@ -1170,6 +1173,8 @@ class _ProcessCapture:
     timed_out: bool
     limits: tuple[str, ...]
     launch_diagnostic: str
+    prior_attempts: tuple["_ProcessCapture", ...] = ()
+    retry_backoff_ms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1181,6 +1186,20 @@ class _EventFacts:
     cached_input_tokens: int | None = None
     output_tokens: int | None = None
     reasoning_output_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _EventStreamFold:
+    count: int
+    tool_ids: tuple[str, ...]
+    network_requests: int
+    completed: dict[str, Any] | None
+    failed: bool
+    final_event: dict[str, Any]
+    exact_capacity_error_count: int
+    exact_capacity_turn_failed_count: int
+    other_failure_seen: bool
+    item_error: str | None
 
 
 class _JsonlStreamCap:
@@ -1688,15 +1707,40 @@ class CodexCliResearchWorker:
             timeout_ms=timeout_ms,
             progress=progress,
         )
+        process_attempts = (*process.prior_attempts, process)
+        stdout_bytes = sum(len(item.stdout) for item in process_attempts)
+        stderr_bytes = sum(len(item.stderr) for item in process_attempts)
+        attempt_facts: list[_EventFacts] = []
+        for attempt in process_attempts:
+            try:
+                attempt_facts.append(self._parse_observed_events(attempt.stdout))
+            except (ValueError, UnicodeError, RecursionError):
+                attempt_facts.append(_EventFacts())
+        events = self._aggregate_event_facts(tuple(attempt_facts))
+        observed_limits = {
+            limit
+            for attempt in process_attempts
+            for limit in attempt.limits
+        }
+        if len(process_attempts) > 1:
+            if stdout_bytes > self.config.max_stdout_bytes:
+                observed_limits.add("stdout")
+            if stderr_bytes > self.config.max_stderr_bytes:
+                observed_limits.add("stderr")
+            if events.count > self.config.max_event_count:
+                observed_limits.add("event_count")
         progress.emit(
             "validating_outputs",
             elapsed_ms=process.wall_time_ms,
-            stdout_bytes=len(process.stdout),
-            stderr_bytes=len(process.stderr),
+            stdout_bytes=stdout_bytes,
+            stderr_bytes=stderr_bytes,
         )
-        events = _EventFacts()
         status = "succeeded"
-        diagnostic = ""
+        diagnostic = (
+            f"provider-model-capacity-retries:{len(process.prior_attempts)}"
+            if process.prior_attempts
+            else ""
+        )
         outputs: RawWorkerOutputs = ()
         output_payloads: dict[str, tuple[str, str, bytes]] = {}
         last_message = b""
@@ -1707,15 +1751,24 @@ class CodexCliResearchWorker:
         elif process.timed_out:
             status = "timed_out"
             diagnostic = "hard-wall-timeout"
-        elif process.limits:
+        elif observed_limits:
             status = "channel_limit_exceeded"
-            diagnostic = "channel-limit-exceeded:" + ",".join(process.limits)
+            diagnostic = "channel-limit-exceeded:" + ",".join(
+                sorted(observed_limits)
+            )
         elif process.exit_code != 0:
             status = "process_failed"
             diagnostic = f"codex-exit:{process.exit_code}"
+            if process.prior_attempts:
+                diagnostic += (
+                    ";provider-model-capacity-retries-exhausted:"
+                    f"{len(process.prior_attempts)}"
+                )
         else:
             try:
-                events = self._parse_events(process.stdout)
+                final_events = self._parse_events(process.stdout)
+                attempt_facts[-1] = final_events
+                events = self._aggregate_event_facts(tuple(attempt_facts))
             except (ValueError, UnicodeError, RecursionError) as exc:
                 status = "invalid_events"
                 diagnostic = f"invalid-jsonl-events:{type(exc).__name__}"
@@ -1809,9 +1862,13 @@ class CodexCliResearchWorker:
             exit_code=process.exit_code,
             wall_time_ms=process.wall_time_ms,
             timed_out=status == "timed_out",
-            limit_exceeded=(",".join(process.limits) if status == "channel_limit_exceeded" else None),
-            stdout_bytes=len(process.stdout),
-            stderr_bytes=len(process.stderr),
+            limit_exceeded=(
+                ",".join(sorted(observed_limits))
+                if status == "channel_limit_exceeded"
+                else None
+            ),
+            stdout_bytes=stdout_bytes,
+            stderr_bytes=stderr_bytes,
             event_count=events.count,
             tool_calls=len(events.tool_ids),
             network_requests=events.network_requests,
@@ -1832,6 +1889,32 @@ class CodexCliResearchWorker:
             "application/octet-stream",
             process.stderr,
         )
+        for index, attempt in enumerate(process.prior_attempts, start=1):
+            prefix = f"raw/attempts/{index:03d}"
+            retained_seed[f"{prefix}/events.jsonl"] = (
+                "codex_events",
+                "application/x-ndjson",
+                attempt.stdout,
+            )
+            retained_seed[f"{prefix}/stderr.bin"] = (
+                "codex_stderr",
+                "application/octet-stream",
+                attempt.stderr,
+            )
+        if process.prior_attempts:
+            retained_seed["raw/retry-summary.json"] = (
+                "run_telemetry",
+                "application/vnd.proofgraph.codex-retry-summary+json",
+                canonical_json_bytes(
+                    {
+                        "attempts": len(process_attempts),
+                        "cause": "provider_model_capacity",
+                        "model": self.config.model,
+                        "retry_backoff_ms": process.retry_backoff_ms,
+                        "schema_version": 1,
+                    }
+                ),
+            )
         if last_message:
             retained_seed["raw/last-message.json"] = (
                 "output_manifest",
@@ -2522,12 +2605,16 @@ object required by the schema.
             except ProcessLookupError:
                 pass
 
-    def _parse_events(self, payload: bytes) -> _EventFacts:
+    def _fold_events(self, payload: bytes) -> _EventStreamFold:
         if not payload:
             raise ValueError("event stream is empty")
         event_count = 0
         failed = False
         completed: dict[str, Any] | None = None
+        final_event: dict[str, Any] | None = None
+        exact_capacity_error_count = 0
+        exact_capacity_turn_failed_count = 0
+        other_failure_seen = False
         tools: dict[str, str] = {}
         anonymous = 0
         item_error: str | None = None
@@ -2544,10 +2631,28 @@ object required by the schema.
             if type(event_type) is not str:
                 raise ValueError("event type is missing")
             event_count += 1
+            final_event = event
             if event_count > self.config.max_event_count:
                 raise ValueError("event count exceeds its cap")
             if event_type in {"error", "turn.failed"}:
                 failed = True
+                if event_type == "error":
+                    if event == {
+                        "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                        "type": "error",
+                    }:
+                        exact_capacity_error_count += 1
+                    else:
+                        other_failure_seen = True
+                elif event == {
+                    "error": {
+                        "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                    },
+                    "type": "turn.failed",
+                }:
+                    exact_capacity_turn_failed_count += 1
+                else:
+                    other_failure_seen = True
             if event_type == "turn.completed":
                 completed = event
             if event_type not in {"item.started", "item.completed"}:
@@ -2576,13 +2681,29 @@ object required by the schema.
             tools[identity] = tool_id
         if event_count == 0:
             raise ValueError("event stream contains no objects")
-        if failed:
-            raise ValueError("Codex event stream reports failure")
-        if completed is None:
-            raise ValueError("Codex event stream has no completed turn")
-        if item_error is not None:
-            raise ValueError(item_error)
-        usage = completed.get("usage")
+        if final_event is None:
+            raise ValueError("event stream contains no terminal object")
+        tool_ids = tuple(tools[key] for key in sorted(tools))
+        return _EventStreamFold(
+            count=event_count,
+            tool_ids=tool_ids,
+            network_requests=sum(
+                item == CODEX_WEB_SEARCH_TOOL for item in tool_ids
+            ),
+            completed=completed,
+            failed=failed,
+            final_event=final_event,
+            exact_capacity_error_count=exact_capacity_error_count,
+            exact_capacity_turn_failed_count=exact_capacity_turn_failed_count,
+            other_failure_seen=other_failure_seen,
+            item_error=item_error,
+        )
+
+    @staticmethod
+    def _facts_from_fold(fold: _EventStreamFold) -> _EventFacts:
+        if fold.item_error is not None:
+            raise ValueError(fold.item_error)
+        usage = None if fold.completed is None else fold.completed.get("usage")
         token_fields: dict[str, int | None] = {
             "input_tokens": None,
             "cached_input_tokens": None,
@@ -2597,15 +2718,91 @@ object required by the schema.
                 if value is not None and (type(value) is not int or value < 0):
                     raise ValueError("turn usage counter is malformed")
                 token_fields[key] = value
-        tool_ids = tuple(tools[key] for key in sorted(tools))
         return _EventFacts(
-            count=event_count,
-            tool_ids=tool_ids,
-            network_requests=sum(item == CODEX_WEB_SEARCH_TOOL for item in tool_ids),
+            count=fold.count,
+            tool_ids=fold.tool_ids,
+            network_requests=fold.network_requests,
             input_tokens=token_fields["input_tokens"],
             cached_input_tokens=token_fields["cached_input_tokens"],
             output_tokens=token_fields["output_tokens"],
             reasoning_output_tokens=token_fields["reasoning_output_tokens"],
+        )
+
+    def _parse_observed_events(self, payload: bytes) -> _EventFacts:
+        """Return bounded tool/event facts even when the turn failed."""
+
+        return self._facts_from_fold(self._fold_events(payload))
+
+    def _parse_events(self, payload: bytes) -> _EventFacts:
+        fold = self._fold_events(payload)
+        if fold.failed:
+            raise ValueError("Codex event stream reports failure")
+        if fold.completed is None:
+            raise ValueError("Codex event stream has no completed turn")
+        return self._facts_from_fold(fold)
+
+    def _is_transient_model_capacity_failure(
+        self,
+        process: _ProcessCapture,
+    ) -> bool:
+        """Recognize only the exact structured failure emitted in live V3.
+
+        Exit status and stderr are deliberately insufficient: a retry is
+        allowed only when the validated JSONL stream corroborates the exact
+        provider failure and ends in its matching ``turn.failed`` event.
+        """
+
+        if (
+            process.exit_code != 1
+            or process.launch_diagnostic
+            or process.timed_out
+            or process.limits
+        ):
+            return False
+        try:
+            fold = self._fold_events(process.stdout)
+            self._facts_from_fold(fold)
+        except (ValueError, UnicodeError, RecursionError):
+            return False
+        return (
+            fold.failed
+            and fold.completed is None
+            and fold.exact_capacity_error_count == 1
+            and fold.exact_capacity_turn_failed_count == 1
+            and not fold.other_failure_seen
+            and fold.final_event
+            == {
+                "error": {"message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE},
+                "type": "turn.failed",
+            }
+        )
+
+    @staticmethod
+    def _aggregate_event_facts(
+        attempts: tuple[_EventFacts, ...],
+    ) -> _EventFacts:
+        if not attempts:
+            return _EventFacts()
+
+        def total_if_complete(field: str) -> int | None:
+            values = tuple(getattr(item, field) for item in attempts)
+            if any(value is None for value in values):
+                return None
+            return sum(value for value in values if value is not None)
+
+        tool_ids = tuple(
+            tool_id for attempt in attempts for tool_id in attempt.tool_ids
+        )
+        return _EventFacts(
+            count=sum(item.count for item in attempts),
+            tool_ids=tool_ids,
+            network_requests=sum(item.network_requests for item in attempts),
+            input_tokens=total_if_complete("input_tokens"),
+            cached_input_tokens=total_if_complete("cached_input_tokens"),
+            output_tokens=total_if_complete("output_tokens"),
+            reasoning_output_tokens=total_if_complete(
+                "reasoning_output_tokens"
+            ),
         )
 
     @staticmethod
@@ -3009,6 +3206,7 @@ __all__ = [
     "CODEX_FILE_CHANGE_TOOL",
     "CODEX_MANIFEST_SCHEMA_VERSION",
     "CODEX_MCP_TOOL",
+    "CODEX_MODEL_CAPACITY_ERROR_MESSAGE",
     "CODEX_WEB_SEARCH_TOOL",
     "CODEX_WORKER_PROFILE",
     "BoundCodexResearchWorker",
