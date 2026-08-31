@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -28,6 +29,7 @@ from proofgraph_research.distributed_control import (
     JoinWorkerCommand,
     PauseCampaignCommand,
     ResumeCampaignCommand,
+    _legacy_operator_configuration_digest,
 )
 from proofgraph_research.distributed_runtime import CoordinatorFence
 from proofgraph_research.distributed_http import (
@@ -252,6 +254,48 @@ class DurableDistributedControlTests(unittest.TestCase):
         self.assertEqual(restored.revision, 5)
         restored.check_durable_integrity()
 
+    def test_registered_campaign_survives_restart_and_is_claim_eligible(self) -> None:
+        dynamic_campaign = digest("adaptive-child-campaign")
+        control = self._control()
+        registered = control.register_campaign(dynamic_campaign)
+        dynamic_work = replace(
+            self.fixture.work,
+            work_digest="",
+            campaign_digest=dynamic_campaign,
+        ).with_digest()
+        self.fixture.broker.publish(dynamic_work, self.fixture.action)
+        self.assertEqual(control.revision, 0)
+        self.assertEqual(control.audit_records(), ())
+        control.check_durable_integrity()
+        control.close()
+        self.fence.close()
+
+        self.clock.milliseconds += 500
+        self.fence = self._acquire_fence()
+        restored = self._control(fence=self.fence)
+        self.assertEqual(
+            restored.register_campaign(dynamic_campaign),
+            registered,
+        )
+        policy = restored.active_campaign_priority_view()
+        self.assertEqual(policy.registered_campaign_count, 2)
+        self.assertIn(
+            dynamic_campaign,
+            tuple(entry.campaign_digest for entry in policy.active_campaigns),
+        )
+        lease = self.fixture.broker.claim_durable_controlled(
+            "static-worker",
+            "static-worker:dynamic-campaign-consumer",
+            self.capability.worker_identity_digest,
+            self.capability.checker_identity_digest,
+            coordinator_id="coordinator",
+            coordinator_epoch=self.fence.epoch.epoch,
+        )
+        self.assertIsNotNone(lease)
+        assert lease is not None
+        self.assertEqual(lease.work, dynamic_work)
+        restored.check_durable_integrity()
+
     def test_reopen_rejects_changed_operator_or_campaign_configuration(self) -> None:
         control = self._control()
         control.close()
@@ -265,6 +309,39 @@ class DurableDistributedControlTests(unittest.TestCase):
             "campaign configuration differs",
         ):
             self._control(campaign_digests=(digest("another-campaign"),))
+
+    def test_legacy_registry_migrates_after_exact_campaign_reconciliation(self) -> None:
+        control = self._control()
+        control.close()
+        with closing(sqlite3.connect(self.database)) as connection:
+            current_digest = connection.execute(
+                "SELECT operator_configuration_digest FROM "
+                "distributed_control_metadata WHERE singleton = 1"
+            ).fetchone()[0]
+            legacy_digest = _legacy_operator_configuration_digest(
+                {"operator": self.operator_credential}
+            )
+            self.assertNotEqual(current_digest, legacy_digest)
+            connection.execute(
+                "UPDATE distributed_control_metadata SET "
+                "operator_configuration_digest = ? WHERE singleton = 1",
+                (legacy_digest,),
+            )
+            connection.commit()
+
+        with self.assertRaisesRegex(
+            DistributedControlError,
+            "campaign configuration differs",
+        ):
+            self._control(campaign_digests=(digest("another-campaign"),))
+        restored = self._control()
+        restored.check_durable_integrity()
+        with closing(sqlite3.connect(self.database)) as connection:
+            migrated_digest = connection.execute(
+                "SELECT operator_configuration_digest FROM "
+                "distributed_control_metadata WHERE singleton = 1"
+            ).fetchone()[0]
+        self.assertEqual(migrated_digest, current_digest)
 
     def test_reopen_detects_tampered_canonical_audit(self) -> None:
         control = self._control()

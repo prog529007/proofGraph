@@ -1,0 +1,1512 @@
+"""Concrete one-turn child campaigns for Adaptive ProofGraph v1.
+
+Every materialized adaptive node is executed as an ordinary, independently
+journaled :class:`ResearchCampaignSpec`.  This module is the narrow bridge
+between those two layers:
+
+* :class:`AdaptiveCodexNodeCampaignFactory` builds one exact graph-context
+  manifest, one static-checker Codex action, and one deterministic child slot;
+* :class:`AdaptiveNodeCampaignAdapter` records the checked submission as
+  authority-inert research observations and then stops after one turn; and
+* :class:`AdaptivePacketOutcomeProjector` converts the checked packet's
+  successor *intents* into coordinator-owned successor recipes.
+
+The worker never creates DAG records.  In particular, local sibling IDs are
+resolved here in declared order and the distributed adaptive coordinator
+remains the only component which materializes proposals and nodes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Final
+
+from proofgraph.canonical import (
+    SCHEMA_VERSION,
+    canonical_json_bytes,
+    sha256_digest,
+    validate_digest,
+)
+from proofgraph.research import (
+    ResearchNetworkPolicy,
+    ResearchNodeEnvelope,
+    ResearchOutputBlob,
+    ResearchResourceBudget,
+    ResearchToolPolicy,
+)
+from proofgraph.storage import ContentAddressedStore
+
+from .adaptive import (
+    AdaptiveJournal,
+    AdaptiveNodeBudget,
+    AdaptiveNodeKind,
+    AdaptiveNodeSpec,
+    AdaptiveNodeTerminal,
+    AdaptiveNodeTerminalDisposition,
+    AdaptivePrerequisiteTerminal,
+)
+from .adaptive_codex import (
+    ADAPTIVE_CODEX_ALLOWED_TOOL_IDS,
+    ADAPTIVE_CODEX_CONFIG_OVERRIDES,
+    ADAPTIVE_CODEX_FRONTIER_MODEL,
+    ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
+    ADAPTIVE_CODEX_PROFILE,
+    AdaptiveCodexToolchain,
+    AdaptiveGraphContextManifest,
+    AdaptiveGraphPayloadBinding,
+    AdaptiveWorkspaceCheckpointManifest,
+    adaptive_codex_network_policy,
+    adaptive_codex_tool_policy,
+)
+from .adaptive_distributed import (
+    AdaptiveCampaignOutcome,
+    AdaptiveCampaignOutcomeProjector,
+    AdaptiveProjectedSuccessor,
+)
+from .adaptive_packet import (
+    ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
+    ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+    AdaptiveBlocker,
+    AdaptiveCitation,
+    AdaptiveExecutionBinding,
+    AdaptiveIntentBudgetHint,
+    AdaptivePacketStatus,
+    AdaptiveProgressClaim,
+    AdaptiveResearchPacket,
+    AdaptiveResearchPacketChecker,
+    AdaptiveSuccessorIntent,
+    AdaptiveSuccessorIntentKind,
+    adaptive_research_packet_checker_identity,
+)
+from .adaptive_packet_emitter import source_bytes as adaptive_packet_emitter_source_bytes
+from .adaptive_runtime import adaptive_semantic_dedup_key
+from .campaign import ResearchCampaignResult
+from .distributed_campaign_fleet import DistributedCampaignSlot
+from .journal import (
+    ResearchCampaignSpec,
+    ResearchInitialGraph,
+    ResearchJournal,
+)
+from .models import (
+    CheckedResearchAttempt,
+    DerivedResearchDelta,
+    ProposedResearchAction,
+    ResearchActionBinding,
+    ResearchCampaignLimits,
+    ResearchCheckVerdict,
+    ResearchGraphDelta,
+    ResearchStateView,
+)
+
+
+ADAPTIVE_NODE_ADAPTER_ID: Final[str] = "adaptive-node-v1"
+ADAPTIVE_NODE_ACTION_KIND: Final[str] = "adaptive-research"
+ADAPTIVE_NODE_STRATEGY_ID: Final[str] = "adaptive-codex-v1"
+ADAPTIVE_NODE_CAMPAIGN_PROFILE: Final[str] = (
+    "proofgraph.research.adaptive.node-campaign/1"
+)
+ADAPTIVE_PACKET_OUTCOME_PROJECTOR_PROFILE: Final[str] = (
+    "proofgraph.research.adaptive.packet-outcome-projector/1"
+)
+ADAPTIVE_NODE_SPEC_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.adaptive-node-spec+json;version=1"
+)
+ADAPTIVE_NODE_EXECUTION_PROFILE: Final[str] = (
+    "proofgraph.research.adaptive.node-execution-profile/1"
+)
+ADAPTIVE_NODE_EXECUTION_PROFILE_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.adaptive-node-execution-profile+json;version=1"
+)
+ADAPTIVE_PACKET_CONTRACT_PROFILE: Final[str] = (
+    "proofgraph.research.adaptive.packet-contract/1"
+)
+ADAPTIVE_PACKET_CONTRACT_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.adaptive-packet-contract+json;version=1"
+)
+ADAPTIVE_PACKET_EMITTER_MEDIA_TYPE: Final[str] = (
+    "text/x-python; charset=utf-8; profile=proofgraph-adaptive-packet-emitter-v1"
+)
+ADAPTIVE_NODE_TERMINAL_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.adaptive-node-terminal+json;version=1"
+)
+ADAPTIVE_EXECUTION_BINDING_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.adaptive-execution-binding+json;version=1"
+)
+ADAPTIVE_SUCCESSOR_PROPOSAL_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.adaptive-successor-proposal+json;version=1"
+)
+ADAPTIVE_GRAPH_CONTEXT_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.adaptive-graph-context+json;version=1"
+)
+ADAPTIVE_CHECKPOINT_MANIFEST_MEDIA_TYPE: Final[str] = (
+    "application/vnd.proofgraph.adaptive-workspace-checkpoint+json;version=1"
+)
+ADAPTIVE_CHECKPOINT_BLOB_MEDIA_TYPE: Final[str] = "application/octet-stream"
+
+
+class AdaptiveNodeCampaignError(ValueError):
+    """A concrete adaptive child campaign is ambiguous or cross-wired."""
+
+
+@dataclass(frozen=True, slots=True)
+class AdaptiveNodeExecutionProfile:
+    """Exact semantics which turn an adaptive node into a live child run.
+
+    This record is part of the child campaign's initial graph.  Consequently
+    changing a worker/checker implementation, sandbox, model profile, or any
+    declared research executable necessarily changes the campaign identity.
+    Paths alone are insufficient: each tool binding also carries its bytes'
+    digest and size through :class:`AdaptiveCodexToolchain`.
+    """
+
+    execution_implementation_identity_digest: str
+    worker_identity_digest: str
+    checker_implementation_identity_digest: str
+    checker_identity_digest: str
+    sandbox_policy_digest: str
+    packet_contract_digest: str
+    packet_emitter_digest: str
+    toolchain: AdaptiveCodexToolchain
+
+    def __post_init__(self) -> None:
+        _digest(
+            self.execution_implementation_identity_digest,
+            "adaptive execution implementation identity",
+        )
+        _digest(self.worker_identity_digest, "adaptive worker identity")
+        _digest(
+            self.checker_implementation_identity_digest,
+            "adaptive checker implementation identity",
+        )
+        _digest(self.checker_identity_digest, "adaptive checker identity")
+        _digest(self.sandbox_policy_digest, "adaptive sandbox policy")
+        _digest(self.packet_contract_digest, "adaptive packet contract")
+        _digest(self.packet_emitter_digest, "adaptive packet emitter")
+        if type(self.toolchain) is not AdaptiveCodexToolchain:
+            raise AdaptiveNodeCampaignError(
+                "adaptive execution profile toolchain has wrong type"
+            )
+        self.toolchain.__post_init__()
+
+    def to_dict(self) -> dict[str, object]:
+        self.__post_init__()
+        return {
+            "action_kind": ADAPTIVE_NODE_ACTION_KIND,
+            "adapter_id": ADAPTIVE_NODE_ADAPTER_ID,
+            "allowed_tool_ids": list(ADAPTIVE_CODEX_ALLOWED_TOOL_IDS),
+            "campaign_profile": ADAPTIVE_NODE_CAMPAIGN_PROFILE,
+            "checker_capability": ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
+            "checker_identity_digest": self.checker_identity_digest,
+            "checker_implementation_identity_digest": (
+                self.checker_implementation_identity_digest
+            ),
+            "codex_config_overrides": [
+                [key, value] for key, value in ADAPTIVE_CODEX_CONFIG_OVERRIDES
+            ],
+            "codex_profile": ADAPTIVE_CODEX_PROFILE,
+            "execution_implementation_identity_digest": (
+                self.execution_implementation_identity_digest
+            ),
+            "model": ADAPTIVE_CODEX_FRONTIER_MODEL,
+            "network_policy": adaptive_codex_network_policy().to_dict(),
+            "packet_contract_digest": self.packet_contract_digest,
+            "packet_emitter_digest": self.packet_emitter_digest,
+            "profile": ADAPTIVE_NODE_EXECUTION_PROFILE,
+            "read_only_runtime_roots": [
+                path.as_posix()
+                for path in self.toolchain.read_only_runtime_roots
+            ],
+            "sandbox_policy_digest": self.sandbox_policy_digest,
+            "schema_version": SCHEMA_VERSION,
+            "strategy_id": ADAPTIVE_NODE_STRATEGY_ID,
+            "tool_policy": adaptive_codex_tool_policy(
+                self.sandbox_policy_digest
+            ).to_dict(),
+            "tools": self.toolchain.to_dicts(),
+            "worker_identity_digest": self.worker_identity_digest,
+        }
+
+    def to_bytes(self) -> bytes:
+        return canonical_json_bytes(self.to_dict())
+
+    @property
+    def payload_digest(self) -> str:
+        return sha256_digest(self.to_bytes())
+
+
+def _digest(value: object, label: str) -> str:
+    try:
+        return validate_digest(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise AdaptiveNodeCampaignError(
+            f"{label} is not a canonical digest"
+        ) from exc
+
+
+def _stored(
+    store: ContentAddressedStore,
+    payload: bytes,
+    *,
+    label: str,
+) -> str:
+    if type(payload) is not bytes:
+        raise AdaptiveNodeCampaignError(f"{label} is not exact bytes")
+    digest = sha256_digest(payload)
+    observed = store.put(payload, expected_id=digest)
+    if observed != digest:
+        raise AdaptiveNodeCampaignError(
+            f"content store changed the {label} digest"
+        )
+    return digest
+
+
+def _canonical_record_bytes(record: object, *, label: str) -> bytes:
+    to_dict = getattr(record, "to_dict", None)
+    if not callable(to_dict):
+        raise AdaptiveNodeCampaignError(f"{label} is not a canonical record")
+    try:
+        return canonical_json_bytes(to_dict())
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise AdaptiveNodeCampaignError(
+            f"{label} cannot be canonically encoded"
+        ) from exc
+
+
+def _node_resource_budget(node_budget: AdaptiveNodeBudget) -> ResearchResourceBudget:
+    """Translate a graph allocation into the exact live Codex envelope."""
+
+    if type(node_budget) is not AdaptiveNodeBudget:
+        raise AdaptiveNodeCampaignError("adaptive node budget has wrong type")
+    node_budget.__post_init__()
+    if node_budget.max_tool_calls < 1 or node_budget.max_search_events < 1:
+        raise AdaptiveNodeCampaignError(
+            "full adaptive Codex nodes require positive tool and internet budgets"
+        )
+    return ResearchResourceBudget(
+        max_output_blobs=64,
+        max_output_blob_bytes=min(1024 * 1024, node_budget.max_output_bytes),
+        max_total_output_bytes=node_budget.max_output_bytes,
+        max_wall_time_ms=node_budget.max_wall_time_ms,
+        max_peak_memory_bytes=ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
+        max_tool_calls=node_budget.max_tool_calls,
+        max_network_requests=node_budget.max_search_events,
+    )
+
+
+def _packet_contract_draft_template() -> dict[str, object]:
+    """Return one content-only draft covering every packet record/kind."""
+
+    intents: list[dict[str, object]] = []
+    for ordinal, kind in enumerate(AdaptiveSuccessorIntentKind):
+        local_id = f"{kind.value}_lane"
+        sibling_ids: list[str] = []
+        if kind is AdaptiveSuccessorIntentKind.REPAIR:
+            sibling_ids = ["critic_lane"]
+        elif kind is AdaptiveSuccessorIntentKind.JOIN:
+            sibling_ids = ["critic_lane", "repair_lane"]
+        intents.append(
+            {
+                "budget_hint": {
+                    "max_output_bytes": 1048576,
+                    "max_search_events": 8,
+                    "max_tool_calls": 16,
+                    "max_wall_time_ms": 60000,
+                },
+                "existing_dependency_node_digests": [],
+                "expected_output": (
+                    f"Return a rigorous checked {kind.value} research dossier."
+                ),
+                "kind": kind.value,
+                "local_id": local_id,
+                "local_sibling_dependency_ids": sibling_ids,
+                "objective": f"Pursue the {kind.value} lane rigorously.",
+                "priority_hint": max(0, 900 - ordinal),
+                "rationale": (
+                    f"The current state exposes a useful {kind.value} direction."
+                ),
+            }
+        )
+    return {
+        "blockers": [
+            {
+                "code": "remaining_gap",
+                "description": "A clearly identified research gap remains.",
+                "related_input_digests": [],
+            }
+        ],
+        "citations": [
+            {
+                "citation_id": "source_1",
+                "locator": "Exact theorem, section, page, or result locator.",
+                "retrieved_payload_digest": None,
+                "title": "Replace with the exact cited source title",
+                "url": "https://example.com/source",
+            }
+        ],
+        "progress_claims": [
+            {
+                "basis": "Give the concrete derivation, computation, or source basis.",
+                "citation_ids": ["source_1"],
+                "claim_id": "concrete_progress",
+                "related_input_digests": [],
+                "statement": "State one precise authority-inert research conclusion.",
+            }
+        ],
+        "status": AdaptivePacketStatus.PROGRESS.value,
+        "successor_intents": intents,
+        "summary": "Replace with a concise account of concrete progress and remaining gaps.",
+    }
+
+
+def adaptive_packet_contract_payload() -> bytes:
+    """Canonical human/machine packet contract supplied to every node."""
+
+    draft_template = _packet_contract_draft_template()
+    nested_fields = {
+        "blocker": {
+            "fields": sorted(AdaptiveBlocker._FIELDS),
+            "types": {
+                "code": "token string [a-z][a-z0-9_]{0,63}",
+                "description": "nonempty trimmed UTF-8 string, at most 32768 bytes",
+                "related_input_digests": (
+                    "sorted duplicate-free array of target/context sha256 digests"
+                ),
+            },
+        },
+        "budget_hint": {
+            "fields": sorted(AdaptiveIntentBudgetHint._FIELDS),
+            "types": {
+                "max_output_bytes": "integer 1..268435456",
+                "max_search_events": "integer 0..100000",
+                "max_tool_calls": "integer 0..100000",
+                "max_wall_time_ms": "integer 1..604800000",
+            },
+        },
+        "citation": {
+            "fields": sorted(AdaptiveCitation._FIELDS),
+            "types": {
+                "citation_id": "token string [a-z][a-z0-9_]{0,63}",
+                "locator": "nonempty trimmed UTF-8 string, at most 32768 bytes",
+                "retrieved_payload_digest": "null or canonical sha256 digest",
+                "title": "nonempty trimmed UTF-8 string, at most 32768 bytes",
+                "url": "unauthenticated absolute http(s) URL, at most 8192 bytes",
+            },
+        },
+        "progress_claim": {
+            "fields": sorted(AdaptiveProgressClaim._FIELDS),
+            "types": {
+                "basis": "nonempty trimmed UTF-8 string, at most 32768 bytes",
+                "citation_ids": (
+                    "sorted duplicate-free array of citation_id tokens declared in this draft"
+                ),
+                "claim_id": "token string [a-z][a-z0-9_]{0,63}",
+                "related_input_digests": (
+                    "sorted duplicate-free array of target/context sha256 digests"
+                ),
+                "statement": "nonempty trimmed UTF-8 string, at most 32768 bytes",
+            },
+        },
+        "successor_intent": {
+            "fields": sorted(AdaptiveSuccessorIntent._FIELDS),
+            "types": {
+                "budget_hint": "null or exact budget_hint object; coordinator may ignore/clamp",
+                "existing_dependency_node_digests": (
+                    "sorted duplicate-free array allowed by AdaptiveExecutionBinding"
+                ),
+                "expected_output": "nonempty trimmed UTF-8 string, at most 32768 bytes",
+                "kind": "one value from intent_kinds",
+                "local_id": "packet-local token string [a-z][a-z0-9_]{0,63}",
+                "local_sibling_dependency_ids": (
+                    "sorted duplicate-free prior local_id array; backward references only"
+                ),
+                "objective": "nonempty trimmed UTF-8 string, at most 65536 bytes",
+                "priority_hint": "integer 0..1000; non-authoritative scheduling hint",
+                "rationale": "nonempty trimmed UTF-8 string, at most 65536 bytes",
+            },
+        },
+    }
+    payload = {
+        "authority": False,
+        "authority_effect": "none",
+        "auto_bound_fields": {
+            "authoritative_status_created": "constant false",
+            "authority": "constant false",
+            "authority_effect": "constant 'none'",
+            "child_campaign_digest": "the unique AdaptiveExecutionBinding context",
+            "closure_created": "constant false",
+            "context_input_digests": "control/envelope.json context_digests",
+            "exploration_digest": "the unique AdaptiveExecutionBinding context",
+            "node_digest": "the unique AdaptiveExecutionBinding context",
+            "node_envelope_digest": "verified sha256 of control/envelope.json",
+            "profile": "constant 'proofgraph.research.adaptive.packet/1'",
+            "schema_version": "constant integer 1",
+            "target_input_digest": "control/envelope.json target_digest",
+            "workspace_checkpoint_output_digest": (
+                "constant null; the runner-owned checkpoint boundary may patch it later"
+            ),
+        },
+        "draft_fields": sorted(
+            {
+                "blockers",
+                "citations",
+                "progress_claims",
+                "status",
+                "successor_intents",
+                "summary",
+            }
+        ),
+        "draft_template": draft_template,
+        "emitter": {
+            "draft_default": "work/adaptive-packet-draft.json",
+            "instructions": [
+                (
+                    "Parse the AdaptiveGraphContextManifest context, select its context "
+                    "binding whose semantic_role is packet_emitter, and map that binding's "
+                    "payload_digest to a path in control/request.json contexts."
+                ),
+                (
+                    "Save a content-only JSON object with exactly draft_fields; the "
+                    "draft_template is structurally complete and may be copied and edited."
+                ),
+                (
+                    "Run: python3 <packet_emitter_context_path> --workspace . "
+                    "--draft work/adaptive-packet-draft.json "
+                    "--output outputs/adaptive-packet.json"
+                ),
+                (
+                    "The emitter validates immutable request/envelope/context bindings, "
+                    "writes canonical packet bytes, and prints the exact generic output "
+                    "manifest entry. Include that entry in the final response manifest."
+                ),
+            ],
+            "output_default": "outputs/adaptive-packet.json",
+            "semantic_role": "packet_emitter",
+            "stdlib_only": True,
+        },
+        "intent_kinds": [item.value for item in AdaptiveSuccessorIntentKind],
+        "nested_fields": nested_fields,
+        "packet_template": {
+            "authoritative_status_created": False,
+            "authority": False,
+            "authority_effect": "none",
+            "blockers": draft_template["blockers"],
+            "child_campaign_digest": (
+                "<auto:AdaptiveExecutionBinding.child_campaign_digest>"
+            ),
+            "citations": draft_template["citations"],
+            "closure_created": False,
+            "context_input_digests": (
+                "<auto:control/envelope.json.context_digests>"
+            ),
+            "exploration_digest": (
+                "<auto:AdaptiveExecutionBinding.exploration_digest>"
+            ),
+            "node_digest": "<auto:AdaptiveExecutionBinding.node_digest>",
+            "node_envelope_digest": "<auto:sha256(control/envelope.json)>",
+            "profile": "proofgraph.research.adaptive.packet/1",
+            "progress_claims": draft_template["progress_claims"],
+            "schema_version": SCHEMA_VERSION,
+            "status": draft_template["status"],
+            "successor_intents": draft_template["successor_intents"],
+            "summary": draft_template["summary"],
+            "target_input_digest": (
+                "<auto:control/envelope.json.target_digest>"
+            ),
+            "workspace_checkpoint_output_digest": None,
+        },
+        "packet_template_notice": (
+            "This shows the complete emitted shape. Never copy <auto:...> "
+            "placeholders into an output; the packet_emitter replaces them from "
+            "immutable inputs. Edit and submit only draft_template fields."
+        ),
+        "packet_fields": sorted(AdaptiveResearchPacket._FIELDS),
+        "packet_media_type": ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+        "packet_profile": "proofgraph.research.adaptive.packet/1",
+        "profile": ADAPTIVE_PACKET_CONTRACT_PROFILE,
+        "rules": [
+            "The packet is an authority-inert research report and never a proof claim.",
+            "All record IDs/codes are duplicate-free within their arrays.",
+            "A repair with sibling references must include an earlier critic.",
+            "A join needs at least two existing and/or prior-sibling dependencies.",
+            "blocked, exhausted, and inconclusive require at least one blocker.",
+            "candidate and counterexample require at least one progress claim.",
+            "progress requires at least one progress claim or successor intent.",
+            "At most 128 claims, 128 blockers, 256 citations, and 64 intents are allowed.",
+        ],
+        "schema_version": SCHEMA_VERSION,
+        "statuses": [item.value for item in AdaptivePacketStatus],
+    }
+    return canonical_json_bytes(payload)
+
+
+def _instruction(node: AdaptiveNodeSpec) -> str:
+    """Return the graph-native, full-agent output contract for one node.
+
+    The envelope digest is deliberately not interpolated here: doing so would
+    create a self-referential hash.  The worker can hash the immutable
+    ``control/envelope.json`` which the boundary materializes.
+    """
+
+    return (
+        "proofgraph.adaptive-node-prompt/1\n"
+        f"Node kind: {node.kind.value}\n"
+        f"Objective: {node.objective}\n"
+        f"Expected result: {node.expected_output}\n\n"
+        "You are a full mathematical research agent at one node of an adaptive "
+        "exploration DAG. Use deep reasoning, live internet research, shell, "
+        "Python, Lean, and CaDiCaL whenever useful. Make substantive progress "
+        "on this exact objective; inspect every relevant digest-bound parent, "
+        "dependency, result, citation, and checkpoint supplied in inputs/. "
+        "You may create and revise files under work/ for calculations and proof "
+        "notes. Do not attempt to invoke another Codex/ChatGPT process.\n\n"
+        "The target is the exact root problem statement. One context is the "
+        "AdaptiveGraphContextManifest and exactly one is the "
+        "AdaptiveExecutionBinding. Read control/request.json to map every "
+        "digest to a file. In the graph manifest, locate the context binding "
+        "with semantic_role 'packet_contract' and the one with semantic_role "
+        "'packet_emitter'; map both payload_digest values through the request "
+        "context records. The canonical contract contains every exact nested "
+        "field, type, status, successor kind, rule, and a complete content-only "
+        "draft template. Read it before writing the packet.\n\n"
+        "Prefer the supplied stdlib-only emitter: save a draft with exactly "
+        "blockers, citations, progress_claims, status, successor_intents, and "
+        "summary under work/, then run `python3 <packet_emitter_context_path> "
+        "--workspace . --draft work/adaptive-packet-draft.json --output "
+        "outputs/adaptive-packet.json`. It validates the draft, verifies the "
+        "immutable request/envelope/inputs, and auto-binds all exploration, "
+        "node, child-campaign, envelope, target, context, schema, profile, and "
+        "authority-inert fields. It prints the exact generic output-manifest "
+        "entry for the packet. Do not override or guess those fields. Declare "
+        "exactly one AdaptiveResearchPacket output with media type "
+        f"{ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE!r}. The packet is a research "
+        "report, never a proof claim.\n\n"
+        "Successor intents are requests only; the coordinator decides whether "
+        "to create them. Useful kinds are critic, repair, continuation, "
+        "alternative, counterexample, formalization, join, deepen, verify, "
+        "assumption_analysis, literature, generalize, and synthesize. Each "
+        "intent has local_id, kind, objective, expected_output, rationale, "
+        "priority_hint, budget_hint, existing_dependency_node_digests, and "
+        "local_sibling_dependency_ids. Sibling references must point backward "
+        "to earlier intents in this same packet; joins require at least two "
+        "dependencies and a repair using sibling references must include an "
+        "earlier critic. Only name existing dependency nodes allowed by the "
+        "execution binding.\n\n"
+        "Set workspace_checkpoint_output_digest to null; the runner-owned "
+        "checkpoint boundary may attach a bounded checkpoint after execution. "
+        "Auxiliary reports, code, formalizations, and computation logs are "
+        "welcome as separately declared outputs. Serialize the packet with "
+        "sorted keys and compact JSON separators. Follow the generic final "
+        "output-manifest contract supplied by the worker boundary."
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AdaptiveNodeCampaignMaterial:
+    """Exact local material reconstructed for one activated adaptive node."""
+
+    slot: DistributedCampaignSlot
+    action: ProposedResearchAction
+    context_manifest: AdaptiveGraphContextManifest
+    execution_binding: AdaptiveExecutionBinding
+    execution_profile: AdaptiveNodeExecutionProfile
+
+    def __post_init__(self) -> None:
+        if type(self.slot) is not DistributedCampaignSlot:
+            raise AdaptiveNodeCampaignError("adaptive material slot has wrong type")
+        if type(self.action) is not ProposedResearchAction:
+            raise AdaptiveNodeCampaignError("adaptive material action has wrong type")
+        if type(self.context_manifest) is not AdaptiveGraphContextManifest:
+            raise AdaptiveNodeCampaignError(
+                "adaptive material context manifest has wrong type"
+            )
+        if type(self.execution_binding) is not AdaptiveExecutionBinding:
+            raise AdaptiveNodeCampaignError(
+                "adaptive material execution binding has wrong type"
+            )
+        if type(self.execution_profile) is not AdaptiveNodeExecutionProfile:
+            raise AdaptiveNodeCampaignError(
+                "adaptive material execution profile has wrong type"
+            )
+        self.slot.__post_init__()
+        self.action.__post_init__()
+        self.context_manifest.__post_init__()
+        self.execution_binding.__post_init__()
+        self.execution_profile.__post_init__()
+        if (
+            self.slot.campaign_digest
+            != self.execution_binding.child_campaign_digest
+            or self.action.envelope.target_digest
+            != self.context_manifest.target.payload_digest
+        ):
+            raise AdaptiveNodeCampaignError(
+                "adaptive node material components differ"
+            )
+
+
+class AdaptiveNodeCampaignAdapter:
+    """Propose one exact action, retain its outputs, and terminate."""
+
+    interface_version = "research.domain-adapter/1"
+    adapter_id = ADAPTIVE_NODE_ADAPTER_ID
+
+    def __init__(self, action: ProposedResearchAction) -> None:
+        if type(action) is not ProposedResearchAction:
+            raise AdaptiveNodeCampaignError("adaptive adapter action has wrong type")
+        action.__post_init__()
+        if action.binding.adapter_id != self.adapter_id:
+            raise AdaptiveNodeCampaignError("adaptive adapter action route changed")
+        self.action = action
+        self.coordinator_derivation_identity_digest = sha256_digest(
+            canonical_json_bytes(
+                {
+                    "action_digest": action.binding.action_digest,
+                    "adapter_id": self.adapter_id,
+                    "profile": ADAPTIVE_NODE_CAMPAIGN_PROFILE,
+                    "schema_version": SCHEMA_VERSION,
+                }
+            )
+        )
+
+    def propose_actions(
+        self,
+        state: ResearchStateView,
+        resolved_observations: Mapping[str, bytes],
+    ) -> tuple[ProposedResearchAction, ...]:
+        if type(state) is not ResearchStateView:
+            raise AdaptiveNodeCampaignError("adaptive adapter state has wrong type")
+        if not isinstance(resolved_observations, Mapping):
+            raise AdaptiveNodeCampaignError(
+                "adaptive adapter observations are not a mapping"
+            )
+        if state.completed_steps:
+            return ()
+        if self.action.envelope.frontier_digest != state.frontier_digest:
+            raise AdaptiveNodeCampaignError(
+                "adaptive action was built for another child frontier"
+            )
+        return (self.action,)
+
+    def derive_delta(
+        self,
+        state: ResearchStateView,
+        attempt: CheckedResearchAttempt,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> DerivedResearchDelta:
+        if type(state) is not ResearchStateView:
+            raise AdaptiveNodeCampaignError("adaptive delta state has wrong type")
+        if type(attempt) is not CheckedResearchAttempt:
+            raise AdaptiveNodeCampaignError("adaptive attempt has wrong type")
+        attempt.__post_init__()
+        if attempt.action != self.action:
+            raise AdaptiveNodeCampaignError("adaptive adapter received another action")
+        required = {
+            self.action.envelope.target_digest,
+            *self.action.envelope.context_digests,
+        }
+        if not isinstance(resolved_inputs, Mapping) or set(resolved_inputs) != required:
+            raise AdaptiveNodeCampaignError("adaptive action inputs changed")
+        output_digests = (
+            ()
+            if attempt.submission is None
+            else tuple(
+                sorted(item.payload_digest for item in attempt.submission.outputs)
+            )
+        )
+        check_digest = (
+            None
+            if attempt.check_result is None
+            else attempt.check_result.check_digest
+        )
+        delta = ResearchGraphDelta(
+            action_digest=attempt.action.binding.action_digest,
+            check_result_digest=check_digest,
+            artifacts=(),
+            claims=(),
+            edges=(),
+            assessments=(),
+            opaque_observation_digests=output_digests,
+        ).with_digest()
+        return DerivedResearchDelta(delta)
+
+
+class AdaptiveCodexNodeCampaignFactory:
+    """Deterministically materialize full-Codex child campaign slots."""
+
+    interface_version = "proofgraph.research.adaptive-node-campaign-factory/1"
+
+    def __init__(
+        self,
+        *,
+        adaptive_journal: AdaptiveJournal,
+        research_journal: ResearchJournal,
+        toolchain: AdaptiveCodexToolchain,
+        worker_identity_digest: str,
+        checker_implementation_identity_digest: str,
+        sandbox_policy_digest: str,
+        execution_implementation_identity_digest: str,
+    ) -> None:
+        if type(adaptive_journal) is not AdaptiveJournal:
+            raise AdaptiveNodeCampaignError("factory requires an adaptive journal")
+        if type(research_journal) is not ResearchJournal:
+            raise AdaptiveNodeCampaignError("factory requires a research journal")
+        if adaptive_journal.ledger is not research_journal.ledger:
+            raise AdaptiveNodeCampaignError("factory journals do not share a ledger")
+        if type(toolchain) is not AdaptiveCodexToolchain:
+            raise AdaptiveNodeCampaignError("factory toolchain has wrong type")
+        toolchain.__post_init__()
+        if not isinstance(research_journal.store, ContentAddressedStore):
+            raise AdaptiveNodeCampaignError("factory store has wrong interface")
+        self.adaptive_journal = adaptive_journal
+        self.research_journal = research_journal
+        self.store = research_journal.store
+        self.toolchain = toolchain
+        self.worker_identity_digest = _digest(
+            worker_identity_digest,
+            "adaptive worker identity",
+        )
+        self.checker_implementation_identity_digest = _digest(
+            checker_implementation_identity_digest,
+            "adaptive checker implementation identity",
+        )
+        self.sandbox_policy_digest = _digest(
+            sandbox_policy_digest,
+            "adaptive sandbox policy",
+        )
+        self.execution_implementation_identity_digest = _digest(
+            execution_implementation_identity_digest,
+            "adaptive execution implementation identity",
+        )
+        self.checker = AdaptiveResearchPacketChecker(
+            expected_worker_identity_digest=self.worker_identity_digest,
+            implementation_identity_digest=(
+                self.checker_implementation_identity_digest
+            ),
+        )
+        self.checker_identity_digest = (
+            adaptive_research_packet_checker_identity(
+                implementation_identity_digest=(
+                    self.checker_implementation_identity_digest
+                ),
+                expected_worker_identity_digest=self.worker_identity_digest,
+            )
+        )
+        if self.checker.checker_identity_digest != self.checker_identity_digest:
+            raise AdaptiveNodeCampaignError("static checker identity changed")
+        self.packet_contract_payload = adaptive_packet_contract_payload()
+        self.packet_emitter_payload = adaptive_packet_emitter_source_bytes()
+        self.packet_contract_digest = sha256_digest(self.packet_contract_payload)
+        self.packet_emitter_digest = sha256_digest(self.packet_emitter_payload)
+        self.execution_profile = AdaptiveNodeExecutionProfile(
+            execution_implementation_identity_digest=(
+                self.execution_implementation_identity_digest
+            ),
+            worker_identity_digest=self.worker_identity_digest,
+            checker_implementation_identity_digest=(
+                self.checker_implementation_identity_digest
+            ),
+            checker_identity_digest=self.checker_identity_digest,
+            sandbox_policy_digest=self.sandbox_policy_digest,
+            packet_contract_digest=self.packet_contract_digest,
+            packet_emitter_digest=self.packet_emitter_digest,
+            toolchain=self.toolchain,
+        )
+
+    def materialize(
+        self,
+        node: AdaptiveNodeSpec,
+        prerequisites: tuple[AdaptivePrerequisiteTerminal, ...],
+    ) -> DistributedCampaignSlot:
+        return self.materialize_with_context(node, prerequisites).slot
+
+    def materialize_with_context(
+        self,
+        node: AdaptiveNodeSpec,
+        prerequisites: tuple[AdaptivePrerequisiteTerminal, ...],
+    ) -> AdaptiveNodeCampaignMaterial:
+        if type(node) is not AdaptiveNodeSpec:
+            raise AdaptiveNodeCampaignError("factory node has wrong type")
+        node.require_valid_digest()
+        if (
+            node.checker_capability
+            != ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY
+            or node.checker_identity_digest != self.checker_identity_digest
+        ):
+            raise AdaptiveNodeCampaignError(
+                "adaptive node does not pin the static packet checker route"
+            )
+        if type(prerequisites) is not tuple or any(
+            type(item) is not AdaptivePrerequisiteTerminal
+            for item in prerequisites
+        ):
+            raise AdaptiveNodeCampaignError(
+                "factory prerequisites have wrong types"
+            )
+        for item in prerequisites:
+            item.__post_init__()
+
+        state = self.adaptive_journal.resume(node.exploration_digest)
+        if node.node_digest not in {
+            item.node_digest for item in state.materialized_nodes
+        }:
+            raise AdaptiveNodeCampaignError("factory node is not materialized")
+        expected_prerequisites = tuple(
+            sorted({*node.parent_node_digests, *node.dependency_node_digests})
+        )
+        if tuple(item.node_digest for item in prerequisites) != expected_prerequisites:
+            raise AdaptiveNodeCampaignError(
+                "factory prerequisite inventory differs from the node"
+            )
+        terminal_by_node = {
+            item.node_digest: item for item in state.node_terminals
+        }
+        for prerequisite in prerequisites:
+            terminal = terminal_by_node.get(prerequisite.node_digest)
+            if terminal is None or (
+                terminal.campaign_digest != prerequisite.campaign_digest
+                or terminal.campaign_terminal_digest
+                != prerequisite.campaign_terminal_digest
+            ):
+                raise AdaptiveNodeCampaignError(
+                    "factory prerequisite terminal binding changed"
+                )
+
+        node_payload = _canonical_record_bytes(node, label="adaptive node")
+        node_payload_digest = _stored(
+            self.store,
+            node_payload,
+            label="adaptive node",
+        )
+        execution_profile_payload = self.execution_profile.to_bytes()
+        execution_profile_payload_digest = _stored(
+            self.store,
+            execution_profile_payload,
+            label="adaptive node execution profile",
+        )
+        packet_contract_payload_digest = _stored(
+            self.store,
+            self.packet_contract_payload,
+            label="adaptive packet contract",
+        )
+        packet_emitter_payload_digest = _stored(
+            self.store,
+            self.packet_emitter_payload,
+            label="adaptive packet emitter",
+        )
+        initial = ResearchInitialGraph(
+            root_question_digest=state.spec.root_question_digest,
+            artifacts=(),
+            claims=(),
+            edges=(),
+            assessments=(),
+            opaque_observation_digests=tuple(
+                sorted(
+                    (
+                        node_payload_digest,
+                        execution_profile_payload_digest,
+                        packet_contract_payload_digest,
+                        packet_emitter_payload_digest,
+                    )
+                )
+            ),
+        ).with_digest()
+        campaign = ResearchCampaignSpec(
+            root_question_digest=state.spec.root_question_digest,
+            initial_state_digest=initial.initial_state_digest,
+            initial_frontier_digest=initial.initial_state_digest,
+            adapter_id=ADAPTIVE_NODE_ADAPTER_ID,
+            limits=ResearchCampaignLimits(
+                max_steps=1,
+                max_failures=1,
+                max_wall_time_ms=node.requested_budget.max_wall_time_ms,
+                max_total_output_bytes=node.requested_budget.max_output_bytes,
+            ),
+        ).with_digest()
+        execution_binding = AdaptiveExecutionBinding(
+            exploration_digest=node.exploration_digest,
+            node_digest=node.node_digest,
+            child_campaign_digest=campaign.campaign_digest,
+            allowed_dependency_node_digests=expected_prerequisites,
+        )
+        manifest, payloads = self._context(
+            state=state,
+            node=node,
+            node_payload=node_payload,
+            execution_profile_payload=execution_profile_payload,
+            packet_contract_payload=self.packet_contract_payload,
+            packet_emitter_payload=self.packet_emitter_payload,
+            execution_binding=execution_binding,
+            terminal_by_node=terminal_by_node,
+        )
+        target_digest, context_digests, resolved = manifest.worker_inputs(payloads)
+        for digest, payload in resolved.items():
+            if _stored(self.store, payload, label="adaptive action input") != digest:
+                raise AdaptiveNodeCampaignError(
+                    "adaptive action input identity changed"
+                )
+
+        envelope = ResearchNodeEnvelope(
+            node_id=f"adaptive-{node.kind.value}-{node.node_digest[7:23]}",
+            frontier_digest=initial.initial_state_digest,
+            target_digest=target_digest,
+            context_digests=context_digests,
+            instruction=_instruction(node),
+            budget=_node_resource_budget(node.requested_budget),
+            tool_policy=adaptive_codex_tool_policy(self.sandbox_policy_digest),
+            network_policy=adaptive_codex_network_policy(),
+        )
+        action = ProposedResearchAction(
+            ResearchActionBinding(
+                node_envelope_digest=envelope.payload_digest,
+                adapter_id=ADAPTIVE_NODE_ADAPTER_ID,
+                action_kind=ADAPTIVE_NODE_ACTION_KIND,
+                strategy_id=ADAPTIVE_NODE_STRATEGY_ID,
+                worker_identity_digest=self.worker_identity_digest,
+                checker_capability=ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
+                checker_identity_digest=self.checker_identity_digest,
+            ).with_digest(),
+            envelope,
+        )
+        adapter = AdaptiveNodeCampaignAdapter(action)
+        self.research_journal.persist_initial_graph(initial)
+        self.research_journal.append_campaign(campaign)
+        material = AdaptiveNodeCampaignMaterial(
+            slot=DistributedCampaignSlot(
+                spec=campaign,
+                initial_graph=initial,
+                adapter=adapter,
+            ),
+            action=action,
+            context_manifest=manifest,
+            execution_binding=execution_binding,
+            execution_profile=self.execution_profile,
+        )
+        return material
+
+    def _context(
+        self,
+        *,
+        state,  # AdaptiveReplayState, kept unimported to avoid a wide surface.
+        node: AdaptiveNodeSpec,
+        node_payload: bytes,
+        execution_profile_payload: bytes,
+        packet_contract_payload: bytes,
+        packet_emitter_payload: bytes,
+        execution_binding: AdaptiveExecutionBinding,
+        terminal_by_node: Mapping[str, AdaptiveNodeTerminal],
+    ) -> tuple[AdaptiveGraphContextManifest, dict[str, bytes]]:
+        try:
+            target_payload = self.store.get(state.spec.root_question_digest)
+        except Exception as exc:
+            raise AdaptiveNodeCampaignError(
+                "root question bytes are absent from the content store"
+            ) from exc
+        if sha256_digest(target_payload) != state.spec.root_question_digest:
+            raise AdaptiveNodeCampaignError("root question bytes changed")
+        target = AdaptiveGraphPayloadBinding.capture(
+            semantic_role="root_problem",
+            relation="target",
+            media_type="text/plain; charset=utf-8",
+            payload=target_payload,
+        )
+        payloads: dict[str, bytes] = {
+            target.payload_digest: target_payload,
+        }
+        contexts: list[AdaptiveGraphPayloadBinding] = []
+
+        def add(
+            *,
+            semantic_role: str,
+            relation: str,
+            media_type: str,
+            payload: bytes,
+            source_node_digest: str | None = None,
+            result_digest: str | None = None,
+        ) -> None:
+            binding = AdaptiveGraphPayloadBinding.capture(
+                semantic_role=semantic_role,
+                relation=relation,
+                media_type=media_type,
+                payload=payload,
+                source_node_digest=source_node_digest,
+                result_digest=result_digest,
+            )
+            existing = payloads.get(binding.payload_digest)
+            if existing is not None:
+                if existing != payload:
+                    raise AdaptiveNodeCampaignError("adaptive context digest collision")
+                return
+            payloads[binding.payload_digest] = payload
+            contexts.append(binding)
+
+        add(
+            semantic_role="node_spec",
+            relation="source",
+            media_type=ADAPTIVE_NODE_SPEC_MEDIA_TYPE,
+            payload=node_payload,
+            source_node_digest=node.node_digest,
+        )
+        add(
+            semantic_role="execution_profile",
+            relation="reference",
+            media_type=ADAPTIVE_NODE_EXECUTION_PROFILE_MEDIA_TYPE,
+            payload=execution_profile_payload,
+            source_node_digest=node.node_digest,
+        )
+        add(
+            semantic_role="packet_contract",
+            relation="reference",
+            media_type=ADAPTIVE_PACKET_CONTRACT_MEDIA_TYPE,
+            payload=packet_contract_payload,
+            source_node_digest=node.node_digest,
+        )
+        add(
+            semantic_role="packet_emitter",
+            relation="reference",
+            media_type=ADAPTIVE_PACKET_EMITTER_MEDIA_TYPE,
+            payload=packet_emitter_payload,
+            source_node_digest=node.node_digest,
+        )
+        binding_payload = execution_binding.to_bytes()
+        add(
+            semantic_role="execution_binding",
+            relation="reference",
+            media_type=ADAPTIVE_EXECUTION_BINDING_MEDIA_TYPE,
+            payload=binding_payload,
+            source_node_digest=node.node_digest,
+        )
+
+        proposal = next(
+            (
+                item
+                for item in state.proposals
+                if item.proposed_node_digest == node.node_digest
+            ),
+            None,
+        )
+        if node.root_node_digest is None:
+            if proposal is not None:
+                raise AdaptiveNodeCampaignError("adaptive root unexpectedly has a proposal")
+        elif proposal is None:
+            raise AdaptiveNodeCampaignError("adaptive child has no source proposal")
+        if proposal is not None:
+            add(
+                semantic_role="source_proposal",
+                relation="source",
+                media_type=ADAPTIVE_SUCCESSOR_PROPOSAL_MEDIA_TYPE,
+                payload=_canonical_record_bytes(
+                    proposal,
+                    label="adaptive source proposal",
+                ),
+                source_node_digest=proposal.proposer_node_digest,
+            )
+
+        result_digests: list[str] = []
+        for prerequisite_node in sorted(
+            {*node.parent_node_digests, *node.dependency_node_digests}
+        ):
+            terminal = terminal_by_node[prerequisite_node]
+            result_digests.append(terminal.terminal_digest)
+            if terminal.checked_packet_digest is None:
+                result_payload = _canonical_record_bytes(
+                    terminal,
+                    label="adaptive prerequisite terminal",
+                )
+                role = "prerequisite_terminal"
+                media_type = ADAPTIVE_NODE_TERMINAL_MEDIA_TYPE
+            else:
+                result_payload = self.store.get(terminal.checked_packet_digest)
+                if sha256_digest(result_payload) != terminal.checked_packet_digest:
+                    raise AdaptiveNodeCampaignError(
+                        "checked prerequisite packet bytes changed"
+                    )
+                role = "checked_parent_packet"
+                media_type = ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE
+            add(
+                semantic_role=role,
+                relation="result",
+                media_type=media_type,
+                payload=result_payload,
+                source_node_digest=prerequisite_node,
+                result_digest=terminal.terminal_digest,
+            )
+
+        checkpoint_digest = self._checkpoint_context(
+            proposal=proposal,
+            terminal_by_node=terminal_by_node,
+            add=add,
+        )
+        manifest = AdaptiveGraphContextManifest(
+            node_digest=node.node_digest,
+            source_proposal_digest=(
+                None if proposal is None else proposal.proposal_digest
+            ),
+            lineage_node_digests=node.parent_node_digests,
+            dependency_node_digests=node.dependency_node_digests,
+            result_digests=tuple(sorted(result_digests)),
+            target=target,
+            contexts=tuple(sorted(contexts, key=lambda item: item.sort_key)),
+            tools=self.toolchain.tools,
+            checkpoint_manifest_digest=checkpoint_digest,
+        )
+        return manifest, payloads
+
+    def _checkpoint_context(
+        self,
+        *,
+        proposal,
+        terminal_by_node: Mapping[str, AdaptiveNodeTerminal],
+        add,
+    ) -> str | None:
+        if proposal is None:
+            return None
+        source_terminal = terminal_by_node[proposal.proposer_node_digest]
+        packet_digest = source_terminal.checked_packet_digest
+        if packet_digest is None:
+            return None
+        packet = AdaptiveResearchPacket.from_bytes(self.store.get(packet_digest))
+        manifest_digest = packet.workspace_checkpoint_output_digest
+        if manifest_digest is None:
+            return None
+        manifest_payload = self.store.get(manifest_digest)
+        manifest = AdaptiveWorkspaceCheckpointManifest.from_bytes(manifest_payload)
+        if manifest.source_node_digest != proposal.proposer_node_digest:
+            raise AdaptiveNodeCampaignError(
+                "continuation checkpoint belongs to another source node"
+            )
+        add(
+            semantic_role="workspace_checkpoint",
+            relation="checkpoint",
+            media_type=ADAPTIVE_CHECKPOINT_MANIFEST_MEDIA_TYPE,
+            payload=manifest_payload,
+            source_node_digest=proposal.proposer_node_digest,
+        )
+        for item in manifest.files:
+            blob_payload = self.store.get(item.payload_digest)
+            if len(blob_payload) != item.size_bytes:
+                raise AdaptiveNodeCampaignError(
+                    "continuation checkpoint blob size changed"
+                )
+            add(
+                semantic_role="checkpoint_blob",
+                relation="checkpoint",
+                media_type=ADAPTIVE_CHECKPOINT_BLOB_MEDIA_TYPE,
+                payload=blob_payload,
+                source_node_digest=proposal.proposer_node_digest,
+            )
+        return manifest_digest
+
+
+_INTENT_KIND_TO_NODE_KIND: Final[dict[AdaptiveSuccessorIntentKind, AdaptiveNodeKind]] = {
+    AdaptiveSuccessorIntentKind.CRITIC: AdaptiveNodeKind.VERIFY,
+    AdaptiveSuccessorIntentKind.REPAIR: AdaptiveNodeKind.REPAIR,
+    AdaptiveSuccessorIntentKind.CONTINUATION: AdaptiveNodeKind.CONTINUE_RESEARCH,
+    AdaptiveSuccessorIntentKind.ALTERNATIVE: AdaptiveNodeKind.ALTERNATIVE,
+    AdaptiveSuccessorIntentKind.COUNTEREXAMPLE: AdaptiveNodeKind.COUNTEREXAMPLE,
+    AdaptiveSuccessorIntentKind.FORMALIZATION: AdaptiveNodeKind.FORMALIZE,
+    AdaptiveSuccessorIntentKind.JOIN: AdaptiveNodeKind.JOIN,
+    AdaptiveSuccessorIntentKind.DEEPEN: AdaptiveNodeKind.DEEPEN,
+    AdaptiveSuccessorIntentKind.VERIFY: AdaptiveNodeKind.VERIFY,
+    AdaptiveSuccessorIntentKind.ASSUMPTION_ANALYSIS: (
+        AdaptiveNodeKind.ASSUMPTION_ANALYSIS
+    ),
+    AdaptiveSuccessorIntentKind.LITERATURE: AdaptiveNodeKind.LITERATURE,
+    AdaptiveSuccessorIntentKind.GENERALIZE: AdaptiveNodeKind.GENERALIZE,
+    AdaptiveSuccessorIntentKind.SYNTHESIZE: AdaptiveNodeKind.SYNTHESIZE,
+}
+
+
+class AdaptivePacketOutcomeProjector:
+    """Project checked packets into deterministic coordinator recipes."""
+
+    interface_version = "proofgraph.research.adaptive-packet-projector/1"
+
+    def __init__(
+        self,
+        *,
+        adaptive_journal: AdaptiveJournal,
+        research_journal: ResearchJournal,
+        checker_identity_digest: str,
+        successor_budget: AdaptiveNodeBudget,
+    ) -> None:
+        if type(adaptive_journal) is not AdaptiveJournal:
+            raise AdaptiveNodeCampaignError("projector requires adaptive journal")
+        if type(research_journal) is not ResearchJournal:
+            raise AdaptiveNodeCampaignError("projector requires research journal")
+        if adaptive_journal.ledger is not research_journal.ledger:
+            raise AdaptiveNodeCampaignError("projector journals differ")
+        if type(successor_budget) is not AdaptiveNodeBudget:
+            raise AdaptiveNodeCampaignError("projector successor budget has wrong type")
+        successor_budget.__post_init__()
+        self.adaptive_journal = adaptive_journal
+        self.research_journal = research_journal
+        self.checker_identity_digest = _digest(
+            checker_identity_digest,
+            "projector checker identity",
+        )
+        self.successor_budget = successor_budget
+        self.identity_digest = sha256_digest(
+            canonical_json_bytes(
+                {
+                    "checker_capability": (
+                        ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY
+                    ),
+                    "checker_identity_digest": self.checker_identity_digest,
+                    "intent_kind_mapping": {
+                        key.value: value.value
+                        for key, value in sorted(
+                            _INTENT_KIND_TO_NODE_KIND.items(),
+                            key=lambda item: item[0].value,
+                        )
+                    },
+                    "profile": ADAPTIVE_PACKET_OUTCOME_PROJECTOR_PROFILE,
+                    "schema_version": SCHEMA_VERSION,
+                    "successor_budget": successor_budget.to_dict(),
+                }
+            )
+        )
+        if not isinstance(self, AdaptiveCampaignOutcomeProjector):
+            raise AdaptiveNodeCampaignError("projector protocol changed")
+
+    def project(
+        self,
+        node: AdaptiveNodeSpec,
+        result: ResearchCampaignResult,
+    ) -> AdaptiveCampaignOutcome:
+        if type(node) is not AdaptiveNodeSpec:
+            raise AdaptiveNodeCampaignError("projected node has wrong type")
+        if type(result) is not ResearchCampaignResult:
+            raise AdaptiveNodeCampaignError("projected result has wrong type")
+        if result.spec.adapter_id != ADAPTIVE_NODE_ADAPTER_ID:
+            raise AdaptiveNodeCampaignError("projected campaign uses another adapter")
+        if len(result.journal_state.step_terminals) != 1:
+            return self._failed(node, result)
+        step = result.journal_state.step_terminals[0]
+        attempt = self.research_journal.load_checked_attempt(
+            action_digest=step.action_digest,
+            submission_digest=step.submission_digest,
+            telemetry_digest=step.telemetry_digest,
+            check_result_digest=step.check_result_digest,
+        )
+        if attempt.submission is None or attempt.check_result is None:
+            return self._failed(node, result)
+        packet_outputs = tuple(
+            item
+            for item in attempt.submission.outputs
+            if item.media_type == ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE
+        )
+        if len(packet_outputs) != 1:
+            return self._failed(node, result)
+        packet_output = packet_outputs[0]
+        if packet_output.payload_digest not in set(
+            attempt.check_result.checked_output_digests
+        ):
+            return self._failed(node, result)
+        try:
+            packet = AdaptiveResearchPacket.from_bytes(packet_output.payload)
+        except Exception:
+            return self._failed(node, result)
+        if (
+            packet.node_digest != node.node_digest
+            or packet.exploration_digest != node.exploration_digest
+            or packet.child_campaign_digest != result.spec.campaign_digest
+        ):
+            raise AdaptiveNodeCampaignError(
+                "checked packet differs from projected node/campaign"
+            )
+
+        disposition = self._disposition(packet, attempt.check_result.verdict)
+        successors = (
+            self._successors(node, packet)
+            if disposition is AdaptiveNodeTerminalDisposition.PROGRESS
+            else ()
+        )
+        return AdaptiveCampaignOutcome(
+            projector_identity_digest=self.identity_digest,
+            node_digest=node.node_digest,
+            campaign_digest=result.spec.campaign_digest,
+            campaign_terminal_digest=result.terminal.campaign_terminal_digest,
+            disposition=disposition,
+            checked_packet_digest=packet_output.payload_digest,
+            successors=successors,
+        )
+
+    def _failed(
+        self,
+        node: AdaptiveNodeSpec,
+        result: ResearchCampaignResult,
+    ) -> AdaptiveCampaignOutcome:
+        return AdaptiveCampaignOutcome(
+            projector_identity_digest=self.identity_digest,
+            node_digest=node.node_digest,
+            campaign_digest=result.spec.campaign_digest,
+            campaign_terminal_digest=result.terminal.campaign_terminal_digest,
+            disposition=AdaptiveNodeTerminalDisposition.FAILED,
+            checked_packet_digest=None,
+            successors=(),
+        )
+
+    @staticmethod
+    def _disposition(
+        packet: AdaptiveResearchPacket,
+        verdict: ResearchCheckVerdict,
+    ) -> AdaptiveNodeTerminalDisposition:
+        if packet.status is AdaptivePacketStatus.BLOCKED:
+            return AdaptiveNodeTerminalDisposition.BLOCKED
+        if packet.status is AdaptivePacketStatus.EXHAUSTED:
+            return AdaptiveNodeTerminalDisposition.EXHAUSTED
+        if packet.status is AdaptivePacketStatus.INCONCLUSIVE:
+            return AdaptiveNodeTerminalDisposition.BLOCKED
+        if verdict is not ResearchCheckVerdict.VALID_CANDIDATE:
+            return AdaptiveNodeTerminalDisposition.FAILED
+        return AdaptiveNodeTerminalDisposition.PROGRESS
+
+    def _successors(
+        self,
+        source: AdaptiveNodeSpec,
+        packet: AdaptiveResearchPacket,
+    ) -> tuple[AdaptiveProjectedSuccessor, ...]:
+        state = self.adaptive_journal.resume(source.exploration_digest)
+        materialized = {
+            item.node_digest: item for item in state.materialized_nodes
+        }
+        semantic_nodes = {
+            item.semantic_dedup_key: item for item in state.materialized_nodes
+        }
+        local_nodes: dict[str, AdaptiveNodeSpec] = {}
+        projected: list[AdaptiveProjectedSuccessor] = []
+        for ordinal, intent in enumerate(packet.successor_intents):
+            dependencies = tuple(
+                sorted(
+                    {
+                        *intent.existing_dependency_node_digests,
+                        *(
+                            local_nodes[item].node_digest
+                            for item in intent.local_sibling_dependency_ids
+                        ),
+                    }
+                )
+            )
+            missing = set(intent.existing_dependency_node_digests) - set(materialized)
+            if missing:
+                raise AdaptiveNodeCampaignError(
+                    "checked successor intent references an unavailable node"
+                )
+            projected_item = AdaptiveProjectedSuccessor(
+                ordinal=ordinal,
+                kind=_INTENT_KIND_TO_NODE_KIND[intent.kind],
+                objective=intent.objective,
+                display_label=self._display_label(intent),
+                expected_output=intent.expected_output,
+                checker_capability=(
+                    ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY
+                ),
+                checker_identity_digest=self.checker_identity_digest,
+                priority=intent.priority_hint,
+                requested_budget=self.successor_budget,
+                rationale=intent.rationale,
+                dependency_node_digests=dependencies,
+            )
+            projected.append(projected_item)
+            prospective = self._prospective_node(
+                state=state,
+                source=source,
+                projected=projected_item,
+                prior_local_nodes=local_nodes,
+            )
+            resolved_local = semantic_nodes.get(
+                prospective.semantic_dedup_key,
+                prospective,
+            )
+            local_nodes[intent.local_id] = resolved_local
+            semantic_nodes.setdefault(
+                prospective.semantic_dedup_key,
+                prospective,
+            )
+            materialized[resolved_local.node_digest] = resolved_local
+        return tuple(projected)
+
+    @staticmethod
+    def _display_label(intent: AdaptiveSuccessorIntent) -> str:
+        prefix = (
+            f"{intent.kind.value.replace('_', ' ').title()} "
+            f"[{intent.local_id}]"
+        )
+        available = max(1, 1024 - len(prefix.encode("utf-8")) - 2)
+        objective = intent.objective.encode("utf-8")[:available].decode(
+            "utf-8",
+            errors="ignore",
+        )
+        return f"{prefix}: {objective}".strip()
+
+    def _prospective_node(
+        self,
+        *,
+        state,
+        source: AdaptiveNodeSpec,
+        projected: AdaptiveProjectedSuccessor,
+        prior_local_nodes: Mapping[str, AdaptiveNodeSpec],
+    ) -> AdaptiveNodeSpec:
+        known = {item.node_digest: item for item in state.materialized_nodes}
+        for local in prior_local_nodes.values():
+            previous = known.setdefault(local.node_digest, local)
+            if previous != local:
+                raise AdaptiveNodeCampaignError(
+                    "local successor identity collides with another node"
+                )
+        parents = (source.node_digest,)
+        references = tuple(sorted({*parents, *projected.dependency_node_digests}))
+        try:
+            depth = 1 + max(known[item].depth for item in references)
+        except KeyError as exc:
+            raise AdaptiveNodeCampaignError(
+                "prospective successor dependency is unavailable"
+            ) from exc
+        semantic = adaptive_semantic_dedup_key(
+            kind=projected.kind,
+            objective=projected.objective,
+            expected_output=projected.expected_output,
+            prerequisite_node_digests=references,
+            checker_capability=projected.checker_capability,
+            checker_identity_digest=projected.checker_identity_digest,
+            coordinator_policy_digest=state.spec.coordinator_policy_digest,
+        )
+        return AdaptiveNodeSpec(
+            exploration_digest=source.exploration_digest,
+            root_node_digest=state.root_node.node_digest,
+            parent_node_digests=parents,
+            dependency_node_digests=projected.dependency_node_digests,
+            depth=depth,
+            semantic_dedup_key=semantic,
+            objective=projected.objective,
+            display_label=projected.display_label,
+            kind=projected.kind,
+            expected_output=projected.expected_output,
+            checker_capability=projected.checker_capability,
+            checker_identity_digest=projected.checker_identity_digest,
+            priority=projected.priority,
+            requested_budget=projected.requested_budget,
+        ).with_digest()
+
+
+__all__ = [
+    "ADAPTIVE_GRAPH_CONTEXT_MEDIA_TYPE",
+    "ADAPTIVE_NODE_ACTION_KIND",
+    "ADAPTIVE_NODE_ADAPTER_ID",
+    "ADAPTIVE_NODE_CAMPAIGN_PROFILE",
+    "ADAPTIVE_NODE_EXECUTION_PROFILE",
+    "ADAPTIVE_NODE_EXECUTION_PROFILE_MEDIA_TYPE",
+    "ADAPTIVE_NODE_SPEC_MEDIA_TYPE",
+    "ADAPTIVE_NODE_STRATEGY_ID",
+    "ADAPTIVE_PACKET_CONTRACT_MEDIA_TYPE",
+    "ADAPTIVE_PACKET_CONTRACT_PROFILE",
+    "ADAPTIVE_PACKET_EMITTER_MEDIA_TYPE",
+    "ADAPTIVE_PACKET_OUTCOME_PROJECTOR_PROFILE",
+    "AdaptiveCodexNodeCampaignFactory",
+    "AdaptiveNodeCampaignAdapter",
+    "AdaptiveNodeCampaignError",
+    "AdaptiveNodeCampaignMaterial",
+    "AdaptiveNodeExecutionProfile",
+    "AdaptivePacketOutcomeProjector",
+    "adaptive_packet_contract_payload",
+]

@@ -1,0 +1,412 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import stat
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+
+from proofgraph.canonical import sha256_digest
+from proofgraph_research.adaptive import AdaptiveJournal, AdaptiveNodeKind
+from proofgraph_research.adaptive_codex import AdaptiveCodexToolchain
+from proofgraph_research.adaptive_local import (
+    AdaptiveLocalComponentContext,
+    AdaptiveLocalComponents,
+    AdaptiveLocalLaunchConfig,
+    AdaptiveLocalLaunchError,
+    AdaptiveLocalRunManifest,
+    open_adaptive_local_runtime,
+)
+from proofgraph_research.adaptive_node_campaign import (
+    AdaptiveCodexNodeCampaignFactory,
+    AdaptivePacketOutcomeProjector,
+)
+from proofgraph_research.adaptive_packet import (
+    ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+    AdaptiveExecutionBinding,
+    AdaptiveIntentBudgetHint,
+    AdaptivePacketStatus,
+    AdaptiveProgressClaim,
+    AdaptiveResearchPacket,
+    AdaptiveSuccessorIntent,
+    AdaptiveSuccessorIntentKind,
+)
+from proofgraph_research.codex_executor import CodexCliResearchExecutor
+from proofgraph_research.codex_worker import CodexWorkerResult, CodexWorkerTelemetry
+
+
+def digest(label: str) -> str:
+    return sha256_digest(label.encode("utf-8"))
+
+
+class _DynamicPacketBoundary:
+    def __init__(
+        self,
+        adaptive_journal: AdaptiveJournal,
+        *,
+        block_started: threading.Event | None = None,
+        block_release: threading.Event | None = None,
+    ) -> None:
+        self.adaptive_journal = adaptive_journal
+        self.executed: list[str] = []
+        self.block_started = block_started
+        self.block_release = block_release
+
+    def run(self, envelope, resolved_inputs):  # type: ignore[no-untyped-def]
+        bindings = []
+        for payload in resolved_inputs.values():
+            try:
+                bindings.append(AdaptiveExecutionBinding.from_bytes(payload))
+            except Exception:
+                pass
+        if len(bindings) != 1:
+            raise AssertionError("fake adaptive boundary needs one binding")
+        binding = bindings[0]
+        node = self.adaptive_journal.load_node(binding.node_digest)
+        self.executed.append(node.node_digest)
+        if self.block_started is not None:
+            self.block_started.set()
+            if self.block_release is None or not self.block_release.wait(timeout=10):
+                raise AssertionError("blocking adaptive test boundary was not released")
+        successors = ()
+        if node.kind is AdaptiveNodeKind.ROOT:
+            successors = (
+                AdaptiveSuccessorIntent(
+                    local_id="deepen_once",
+                    kind=AdaptiveSuccessorIntentKind.DEEPEN,
+                    objective="Deepen the concrete reduction found at the root.",
+                    expected_output="Return a checked deeper argument.",
+                    rationale="The root exposed one exact unresolved implication.",
+                    priority_hint=900,
+                    budget_hint=AdaptiveIntentBudgetHint(
+                        max_wall_time_ms=30_000,
+                        max_tool_calls=8,
+                        max_search_events=4,
+                        max_output_bytes=1024 * 1024,
+                    ),
+                ),
+            )
+        packet = AdaptiveResearchPacket(
+            exploration_digest=binding.exploration_digest,
+            node_digest=binding.node_digest,
+            child_campaign_digest=binding.child_campaign_digest,
+            node_envelope_digest=envelope.payload_digest,
+            target_input_digest=envelope.target_digest,
+            context_input_digests=envelope.context_digests,
+            status=AdaptivePacketStatus.PROGRESS,
+            summary=f"Completed {node.kind.value} fake research.",
+            progress_claims=(
+                AdaptiveProgressClaim(
+                    claim_id="concrete_progress",
+                    statement="One concrete inference was checked at this node.",
+                    basis="The exact target and digest-bound context were inspected.",
+                    related_input_digests=(envelope.target_digest,),
+                ),
+            ),
+            blockers=(),
+            citations=(),
+            workspace_checkpoint_output_digest=None,
+            successor_intents=successors,
+        )
+        payload = packet.to_bytes()
+        return CodexWorkerResult(
+            outputs=((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, payload),),
+            retained_artifacts=(),
+            telemetry=CodexWorkerTelemetry(
+                status="succeeded",
+                diagnostic="",
+                exit_code=0,
+                wall_time_ms=10,
+                timed_out=False,
+                limit_exceeded=None,
+                stdout_bytes=10,
+                stderr_bytes=0,
+                event_count=2,
+                tool_calls=1,
+                network_requests=1,
+                output_files=1,
+                output_bytes=len(payload),
+            ),
+            invocation_argv=("fake-adaptive-codex",),
+        )
+
+
+class _FakeComponentBuilder:
+    def __init__(
+        self,
+        toolchain: AdaptiveCodexToolchain,
+        *,
+        block_started: threading.Event | None = None,
+        block_release: threading.Event | None = None,
+    ) -> None:
+        self.toolchain = toolchain
+        self.boundaries: list[_DynamicPacketBoundary] = []
+        self.block_started = block_started
+        self.block_release = block_release
+
+    def __call__(self, context: AdaptiveLocalComponentContext, node_budget):  # type: ignore[no-untyped-def]
+        worker_identity = digest("adaptive-local-fake-worker-v1")
+        checker_implementation = digest("adaptive-local-fake-checker-v1")
+        factory = AdaptiveCodexNodeCampaignFactory(
+            adaptive_journal=context.adaptive_journal,
+            research_journal=context.research_journal,
+            toolchain=self.toolchain,
+            worker_identity_digest=worker_identity,
+            checker_implementation_identity_digest=checker_implementation,
+            sandbox_policy_digest=digest("adaptive-local-fake-sandbox-v1"),
+            execution_implementation_identity_digest=digest(
+                "adaptive-local-fake-execution-v1"
+            ),
+        )
+        projector = AdaptivePacketOutcomeProjector(
+            adaptive_journal=context.adaptive_journal,
+            research_journal=context.research_journal,
+            checker_identity_digest=factory.checker_identity_digest,
+            successor_budget=node_budget,
+        )
+        boundary = _DynamicPacketBoundary(
+            context.adaptive_journal,
+            block_started=self.block_started,
+            block_release=self.block_release,
+        )
+        # Only the first opened process lifetime blocks.  A resumed runtime
+        # gets a fresh, ordinary fake boundary.
+        self.block_started = None
+        self.block_release = None
+        self.boundaries.append(boundary)
+        executor = CodexCliResearchExecutor(
+            boundary,
+            worker_identity_digest=worker_identity,
+            store=context.store,
+            checkers={factory.checker_identity_digest: factory.checker},
+            peak_memory_resolver=lambda _result: 1024,
+        )
+        return AdaptiveLocalComponents(
+            campaign_factory=factory,
+            outcome_projector=projector,
+            attempt_executor=executor,
+            worker_identity_digest=worker_identity,
+            checker_identity_digest=factory.checker_identity_digest,
+        )
+
+
+class AdaptiveLocalLauncherTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(prefix="proofgraph-adaptive-local-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.problem = self.root / "problem.txt"
+        self.problem.write_text(
+            "Open finite graph problem: prove the specified decomposition.\n",
+            encoding="utf-8",
+        )
+        runtime = self.root / "tools"
+        runtime.mkdir()
+        tools = {}
+        for name in ("python", "shell", "lean", "cadical"):
+            path = runtime / name
+            path.write_bytes(f"synthetic-{name}".encode("ascii"))
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+            tools[name] = path
+        self.toolchain = AdaptiveCodexToolchain.capture(
+            python_executable=tools["python"],
+            shell_executable=tools["shell"],
+            lean_executable=tools["lean"],
+            cadical_executable=tools["cadical"],
+            read_only_runtime_roots=(runtime,),
+        )
+        self.run_root = self.root / "run"
+
+    def config(self, *, resume: bool) -> AdaptiveLocalLaunchConfig:
+        return AdaptiveLocalLaunchConfig(
+            run_root=self.run_root,
+            problem_path=self.problem,
+            resume=resume,
+            worker_count=2,
+            max_nodes=4,
+            max_depth=3,
+            max_children_per_node=2,
+            max_concurrent_nodes=2,
+            node_wall_time_ms=30_000,
+            node_tool_calls=16,
+            node_search_events=8,
+            node_output_bytes=2 * 1024 * 1024,
+            run_wall_time_ms=60_000,
+            ui_port=0,
+            coordinator_poll_seconds=0.02,
+        )
+
+    def test_fake_full_transport_creates_dynamic_child_and_resumes_settled(self) -> None:
+        builder = _FakeComponentBuilder(self.toolchain)
+        runtime = open_adaptive_local_runtime(self.config(resume=False), builder)
+        ready_urls: list[str] = []
+
+        def observe(opened):  # type: ignore[no-untyped-def]
+            ready_urls.append(opened.ui_url)
+            with urllib.request.urlopen(
+                opened.ui_url + "api/v1/exploration",
+                timeout=5,
+            ) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn(
+                    b'"type":"AdaptiveExplorationObservation@1"',
+                    response.read(),
+                )
+            with urllib.request.urlopen(
+                opened.ui_url + "api/v1/live-view",
+                timeout=5,
+            ) as response:
+                live = json.loads(response.read())
+                self.assertEqual(live["adaptive"]["state"], "ready")
+                self.assertEqual(live["fleet"]["state"], "available")
+
+        result = runtime.run(
+            ready=observe,
+            install_signal_handlers=False,
+        )
+
+        self.assertEqual(result.status, "settled")
+        self.assertEqual(result.materialized_nodes, 2)
+        self.assertEqual(result.terminal_nodes, 2)
+        self.assertEqual(result.campaign_count, 2)
+        self.assertEqual(len(builder.boundaries[0].executed), 2)
+        self.assertEqual(len(set(builder.boundaries[0].executed)), 2)
+        self.assertEqual(len(ready_urls), 1)
+        self.assertRegex(ready_urls[0], r"\Ahttp://127\.0\.0\.1:\d+/\Z")
+
+        manifest = AdaptiveLocalRunManifest.from_bytes(
+            (self.run_root / "launch.json").read_bytes()
+        )
+        self.assertEqual(manifest.exploration_digest, result.exploration_digest)
+        status = (self.run_root / "status.json").read_text(encoding="utf-8")
+        self.assertIn('"status":"settled"', status)
+
+        reopened = open_adaptive_local_runtime(self.config(resume=True), builder)
+        replayed = reopened.run(install_signal_handlers=False)
+        self.assertEqual(replayed.status, "settled")
+        self.assertEqual(replayed.exploration_digest, result.exploration_digest)
+        self.assertEqual(builder.boundaries[1].executed, [])
+
+    def test_fresh_refuses_nonempty_root_and_resume_rejects_problem_change(self) -> None:
+        builder = _FakeComponentBuilder(self.toolchain)
+        self.run_root.mkdir()
+        (self.run_root / "unrelated").write_text("keep me", encoding="utf-8")
+        with self.assertRaisesRegex(AdaptiveLocalLaunchError, "not empty"):
+            open_adaptive_local_runtime(self.config(resume=False), builder)
+        self.assertEqual(
+            (self.run_root / "unrelated").read_text(encoding="utf-8"),
+            "keep me",
+        )
+
+        other_run = self.root / "other-run"
+        original = self.run_root
+        self.run_root = other_run
+        runtime = open_adaptive_local_runtime(self.config(resume=False), builder)
+        runtime.run(install_signal_handlers=False)
+        self.problem.write_text("Different graph problem.\n", encoding="utf-8")
+        with self.assertRaisesRegex(AdaptiveLocalLaunchError, "differs"):
+            open_adaptive_local_runtime(self.config(resume=True), builder)
+        self.run_root = original
+
+    def test_requested_stop_is_durable_and_resume_completes(self) -> None:
+        builder = _FakeComponentBuilder(self.toolchain)
+        runtime = open_adaptive_local_runtime(self.config(resume=False), builder)
+        interrupted = runtime.run(
+            ready=lambda opened: opened.request_stop(),
+            install_signal_handlers=False,
+        )
+        self.assertEqual(interrupted.status, "interrupted")
+        self.assertIn(
+            '"status":"interrupted"',
+            (self.run_root / "status.json").read_text(encoding="utf-8"),
+        )
+
+        resumed = open_adaptive_local_runtime(self.config(resume=True), builder)
+        settled = resumed.run(install_signal_handlers=False)
+        self.assertEqual(settled.status, "settled")
+        self.assertEqual(settled.materialized_nodes, 2)
+        self.assertEqual(settled.terminal_nodes, 2)
+
+    def test_stop_drains_active_worker_before_closing_authority_resources(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        builder = _FakeComponentBuilder(
+            self.toolchain,
+            block_started=started,
+            block_release=release,
+        )
+        runtime = open_adaptive_local_runtime(self.config(resume=False), builder)
+        returned: dict[str, object] = {}
+
+        def run() -> None:
+            try:
+                returned["result"] = runtime.run(install_signal_handlers=False)
+            except BaseException as exc:  # pragma: no cover - assertion below reports it
+                returned["error"] = exc
+
+        thread = threading.Thread(target=run, name="adaptive-stop-test")
+        thread.start()
+        self.assertTrue(started.wait(timeout=10), "worker never entered boundary")
+        runtime.request_stop()
+
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            status = (self.run_root / "status.json").read_text(encoding="utf-8")
+            if '"status":"draining"' in status:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("runtime did not expose its draining state")
+
+        self.assertTrue(thread.is_alive())
+        self.assertEqual(runtime.broker.counts.leased, 1)
+        runtime.fence.require_current()
+        runtime.adaptive_journal.resume(runtime.manifest.exploration_digest)
+
+        release.set()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive(), "graceful worker drain did not finish")
+        self.assertNotIn("error", returned)
+        result = returned["result"]
+        self.assertEqual(result.status, "interrupted")  # type: ignore[union-attr]
+        retained_status = json.loads(
+            (self.run_root / "status.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(retained_status["broker"]["completed"], 1)
+
+        resumed = open_adaptive_local_runtime(self.config(resume=True), builder)
+        settled = resumed.run(install_signal_handlers=False)
+        self.assertEqual(settled.status, "settled")
+        self.assertEqual(settled.terminal_nodes, 2)
+
+    def test_original_wall_deadline_is_not_extended_by_resume(self) -> None:
+        builder = _FakeComponentBuilder(self.toolchain)
+        short = self.config(resume=False)
+        short = AdaptiveLocalLaunchConfig(
+            **{
+                field: getattr(short, field)
+                for field in short.__dataclass_fields__
+                if field != "run_wall_time_ms"
+            },
+            run_wall_time_ms=1,
+        )
+        first = open_adaptive_local_runtime(short, builder).run(
+            install_signal_handlers=False
+        )
+        self.assertEqual(first.status, "budget_exhausted")
+        self.assertEqual(builder.boundaries[0].executed, [])
+
+        # The resume config's larger run_wall_time_ms is deliberately ignored:
+        # deadline_unix_ms is retained in the original immutable manifest.
+        replayed = open_adaptive_local_runtime(
+            self.config(resume=True), builder
+        ).run(install_signal_handlers=False)
+        self.assertEqual(replayed.status, "budget_exhausted")
+        self.assertEqual(builder.boundaries[1].executed, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

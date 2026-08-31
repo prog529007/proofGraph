@@ -137,8 +137,8 @@
 
             <label class="switch-row" for="show-unselected">
               <span>
-                <b>Show unselected candidates</b>
-                <small>Retain the full decision frontier</small>
+                <b id="frontier-toggle-label">Show unselected candidates</b>
+                <small id="frontier-toggle-detail">Retain the full decision frontier</small>
               </span>
               <input id="show-unselected" type="checkbox" checked>
               <span class="switch" aria-hidden="true"></span>
@@ -148,7 +148,7 @@
           <section class="panel frontier-panel" aria-labelledby="frontier-heading">
             <div class="panel-heading">
               <div>
-                <p class="eyebrow">Latest decision</p>
+                <p id="frontier-eyebrow" class="eyebrow">Latest decision</p>
                 <h2 id="frontier-heading">Candidate frontier</h2>
               </div>
               <span id="frontier-count" class="count-pill">0</span>
@@ -178,11 +178,15 @@
           <section class="panel graph-panel" aria-labelledby="graph-heading">
             <div class="panel-heading graph-heading-row">
               <div>
-                <p class="eyebrow">Mathematical state</p>
+                <p id="graph-eyebrow" class="eyebrow">Mathematical state</p>
                 <h2 id="graph-heading">Discovery graph</h2>
               </div>
               <div class="graph-toolbar" aria-label="Graph controls">
-                <div class="legend" aria-label="Node legend">
+                <div id="graph-mode" class="graph-mode" aria-label="Graph view">
+                  <button id="graph-mode-exploration" type="button" aria-pressed="false" disabled>Exploration</button>
+                  <button id="graph-mode-evidence" type="button" aria-pressed="true">Evidence</button>
+                </div>
+                <div id="graph-legend" class="legend" aria-label="Node legend">
                   <span><i class="legend-dot claim"></i>Claim</span>
                   <span><i class="legend-dot evidence"></i>Evidence</span>
                   <span><i class="legend-dot artifact"></i>Artifact</span>
@@ -204,7 +208,7 @@
                 tabindex="0"
               >
                 <desc id="graph-description">
-                  Interactive graph of mathematical claims, artifacts, evidence, and research assessments. Use arrow keys to move between nodes, Enter to inspect, plus and minus to zoom, and F to fit.
+                  Interactive graph of adaptive research nodes or mathematical evidence. Use arrow keys to move between nodes, Enter to inspect, plus and minus to zoom, and F to fit.
                 </desc>
                 <defs>
                   <marker id="arrow-neutral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -221,8 +225,8 @@
               </svg>
               <div id="graph-empty" class="graph-empty">
                 <span class="empty-glyph large" aria-hidden="true">◇</span>
-                <strong>Waiting for mathematical nodes</strong>
-                <p>The graph will assemble itself as claims and evidence enter the journal.</p>
+                <strong id="graph-empty-heading">Waiting for mathematical nodes</strong>
+                <p id="graph-empty-detail">The graph will assemble itself as claims and evidence enter the journal.</p>
               </div>
               <div class="graph-hint" aria-hidden="true">Drag to pan · Scroll to zoom · Select a node to inspect</div>
             </div>

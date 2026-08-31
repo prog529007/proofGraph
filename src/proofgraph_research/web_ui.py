@@ -35,6 +35,11 @@ from ._experimental_fleet_projection import (
     ExperimentalFleetProjectionError,
     ExperimentalSQLiteFleetObserver,
 )
+from .adaptive import AdaptiveJournal
+from .adaptive_observer import (
+    AdaptiveExplorationObserver,
+    AdaptiveObservationError,
+)
 from .distributed_activity import (
     DistributedActivityError,
     ExperimentalSQLiteDistributedActivityObserver,
@@ -134,6 +139,7 @@ class ResearchWebUIApplication:
         distributed_activity_observer: (
             ExperimentalSQLiteDistributedActivityObserver | None
         ) = None,
+        adaptive_observer: AdaptiveExplorationObserver | None = None,
         control_plane: ExperimentalDistributedControlPlane | None = None,
     ) -> None:
         if type(observer) is not ResearchObserver:
@@ -231,6 +237,11 @@ class ResearchWebUIApplication:
         ) is not ExperimentalSQLiteDistributedActivityObserver:
             raise TypeError("distributed activity observer has wrong type")
         self.distributed_activity_observer = distributed_activity_observer
+        if adaptive_observer is not None and type(
+            adaptive_observer
+        ) is not AdaptiveExplorationObserver:
+            raise TypeError("adaptive observer has wrong type")
+        self.adaptive_observer = adaptive_observer
         if control_plane is not None and type(
             control_plane
         ) is not ExperimentalDistributedControlPlane:
@@ -266,6 +277,7 @@ class ResearchWebUIApplication:
             "distributed_activity_configured": (
                 self.distributed_activity_observer is not None
             ),
+            "adaptive_exploration_configured": self.adaptive_observer is not None,
             "distributed_control_configured": self.control_plane is not None,
             "schema_version": SCHEMA_VERSION,
             "service": WEB_UI_SERVICE,
@@ -336,9 +348,45 @@ class ResearchWebUIApplication:
             "activity": self._runtime_activity_readers[
                 observer.campaign_digest
             ].view(snapshot).to_dict(),
+            "adaptive": self.adaptive_exploration(),
             "fleet": fleet,
             "control": self.control_snapshot(),
             "portfolio": self.portfolio(),
+        }
+
+    def adaptive_exploration(self) -> dict[str, Any]:
+        """Return the immutable adaptive replay projection, if configured."""
+
+        observer = self.adaptive_observer
+        common: dict[str, Any] = {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "closure_created": False,
+            "schema_version": SCHEMA_VERSION,
+        }
+        if observer is None:
+            return {
+                **common,
+                "configured": False,
+                "polling_complete": True,
+                "reason_code": "adaptive_exploration_not_configured",
+                "state": "unconfigured",
+            }
+        try:
+            snapshot = observer.snapshot()
+        except (AdaptiveObservationError, OSError):
+            return {
+                **common,
+                "configured": True,
+                "exploration_digest": observer.exploration_digest,
+                "polling_complete": False,
+                "reason_code": "adaptive_exploration_unavailable",
+                "state": "unavailable",
+            }
+        return {
+            **snapshot.to_dict(),
+            "reason_code": "",
         }
 
     def control_snapshot(self) -> dict[str, Any]:
@@ -851,6 +899,14 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                     head_only=head_only,
                 )
                 return
+            if path == "/api/v1/exploration":
+                _require_no_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.adaptive_exploration(),
+                    head_only=head_only,
+                )
+                return
             if path == "/api/v1/portfolio":
                 _require_no_query(target.query)
                 self._send_json(
@@ -1248,6 +1304,7 @@ def create_server(
     runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
     distributed_state_path: str | Path | None = None,
     distributed_activity_path: str | Path | None = None,
+    adaptive_exploration_digest: str | None = None,
     control_plane: ExperimentalDistributedControlPlane | None = None,
     static_root: str | Path | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
@@ -1311,6 +1368,14 @@ def create_server(
                     distributed_activity_path
                 )
             ),
+            adaptive_observer=(
+                None
+                if adaptive_exploration_digest is None
+                else AdaptiveExplorationObserver(
+                    AdaptiveJournal(ledger),
+                    exploration_digest=adaptive_exploration_digest,
+                )
+            ),
             control_plane=control_plane,
         )
         return ResearchWebUIServer(
@@ -1335,6 +1400,7 @@ def serve(
     runtime_activity_stale_after_ms: int = DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
     distributed_state_path: str | Path | None = None,
     distributed_activity_path: str | Path | None = None,
+    adaptive_exploration_digest: str | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = DEFAULT_WEB_UI_PORT,
 ) -> None:
@@ -1351,6 +1417,7 @@ def serve(
         runtime_activity_stale_after_ms=runtime_activity_stale_after_ms,
         distributed_state_path=distributed_state_path,
         distributed_activity_path=distributed_activity_path,
+        adaptive_exploration_digest=adaptive_exploration_digest,
         host=host,
         port=port,
     )
@@ -1378,6 +1445,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--runtime-activity", type=Path)
     parser.add_argument("--distributed-state", type=Path)
     parser.add_argument("--distributed-activity", type=Path)
+    parser.add_argument("--adaptive-exploration")
     parser.add_argument(
         "--runtime-activity-stale-after-ms",
         default=DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
@@ -1402,6 +1470,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             runtime_activity_stale_after_ms=args.runtime_activity_stale_after_ms,
             distributed_state_path=args.distributed_state,
             distributed_activity_path=args.distributed_activity,
+            adaptive_exploration_digest=args.adaptive_exploration,
             host=args.host,
             port=args.port,
         )
@@ -1409,6 +1478,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     except (
         DigestValidationError,
+        AdaptiveObservationError,
         DistributedActivityError,
         ResearchRuntimeActivityError,
         ResearchWebUIError,

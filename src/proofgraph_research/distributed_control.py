@@ -1225,9 +1225,11 @@ class _DurableControlState:
     ]
 
 
-def _operator_configuration_digest(
+def _legacy_operator_configuration_digest(
     operators: Mapping[str, DistributedControlOperatorCredential],
 ) -> str:
+    """Return the pre-registration operator-only deployment identity."""
+
     payload = {
         "operators": [
             {
@@ -1236,6 +1238,36 @@ def _operator_configuration_digest(
             }
             for principal_id in sorted(operators)
         ]
+    }
+    return sha256_digest(canonical_json_bytes(payload))
+
+
+def _operator_configuration_digest(
+    operators: Mapping[str, DistributedControlOperatorCredential],
+    initial_campaign_digests: tuple[str, ...],
+) -> str:
+    """Bind operators and the immutable startup campaign inventory.
+
+    Coordinator-created campaigns are deliberately absent. They are durable
+    additions to this exact startup configuration, never a way to reinterpret
+    which campaigns the deployment originally declared.
+    """
+
+    campaigns = tuple(validate_digest(item) for item in initial_campaign_digests)
+    if campaigns != tuple(sorted(set(campaigns))):
+        raise DistributedControlError(
+            "initial campaign configuration must be sorted and unique"
+        )
+    payload = {
+        "campaign_digests": list(campaigns),
+        "operators": [
+            {
+                "bearer_digest": operators[principal_id]._bearer_digest,
+                "principal": operators[principal_id].principal.to_dict(),
+            }
+            for principal_id in sorted(operators)
+        ],
+        "profile": "proofgraph.research.distributed-control-configuration/1",
     }
     return sha256_digest(canonical_json_bytes(payload))
 
@@ -1395,12 +1427,14 @@ class _SQLiteDistributedControlRegistry:
         coordinator_id: str,
         coordinator_epoch: int,
         operator_configuration_digest: str,
+        legacy_operator_configuration_digest: str,
         initial_workers: Mapping[str, _WorkerState],
         initial_campaigns: Mapping[str, _CampaignState],
     ) -> _DurableControlState:
         """Create a new registry or strictly reconcile and restore one."""
 
         validate_digest(operator_configuration_digest)
+        validate_digest(legacy_operator_configuration_digest)
         with self._lock:
             connection = self._begin()
             failed = True
@@ -1428,6 +1462,7 @@ class _SQLiteDistributedControlRegistry:
                         initial_workers,
                         initial_campaigns,
                     )
+                    legacy_configuration = False
                 else:
                     if (
                         metadata["schema_version"]
@@ -1435,11 +1470,24 @@ class _SQLiteDistributedControlRegistry:
                         or metadata["interface_version"]
                         != DURABLE_CONTROL_REGISTRY_INTERFACE
                         or metadata["coordinator_id"] != coordinator_id
-                        or metadata["operator_configuration_digest"]
-                        != operator_configuration_digest
                     ):
                         raise DistributedControlError(
                             "durable control registry configuration differs"
+                        )
+                    retained_configuration_digest = metadata[
+                        "operator_configuration_digest"
+                    ]
+                    if retained_configuration_digest == operator_configuration_digest:
+                        legacy_configuration = False
+                    elif (
+                        retained_configuration_digest
+                        == legacy_operator_configuration_digest
+                    ):
+                        legacy_configuration = True
+                    else:
+                        raise DistributedControlError(
+                            "durable control registry operator or campaign "
+                            "configuration differs"
                         )
                     connection.execute(
                         "UPDATE distributed_control_metadata SET current_epoch = ? "
@@ -1451,7 +1499,14 @@ class _SQLiteDistributedControlRegistry:
                     state,
                     initial_workers=initial_workers,
                     initial_campaigns=initial_campaigns,
+                    allow_dynamic_campaigns=not legacy_configuration,
                 )
+                if legacy_configuration:
+                    connection.execute(
+                        "UPDATE distributed_control_metadata SET "
+                        "operator_configuration_digest = ? WHERE singleton = 1",
+                        (operator_configuration_digest,),
+                    )
                 failed = False
                 return state
             finally:
@@ -1684,6 +1739,7 @@ class _SQLiteDistributedControlRegistry:
         *,
         initial_workers: Mapping[str, _WorkerState],
         initial_campaigns: Mapping[str, _CampaignState],
+        allow_dynamic_campaigns: bool,
     ) -> None:
         expected_static = {
             principal_id: worker
@@ -1713,10 +1769,94 @@ class _SQLiteDistributedControlRegistry:
                 raise DistributedControlError(
                     "durable static worker enrollment differs"
                 )
-        if set(state.campaigns) != set(initial_campaigns):
+        retained_campaigns = set(state.campaigns)
+        configured_campaigns = set(initial_campaigns)
+        campaigns_match = (
+            configured_campaigns.issubset(retained_campaigns)
+            if allow_dynamic_campaigns
+            else configured_campaigns == retained_campaigns
+        )
+        if not campaigns_match:
             raise DistributedControlError(
                 "durable campaign configuration differs"
             )
+
+    def persist_campaign_registration(
+        self,
+        *,
+        coordinator_id: str,
+        coordinator_epoch: int,
+        expected_revision: int,
+        campaign: _CampaignState,
+    ) -> _CampaignState:
+        """Insert one coordinator-created campaign without operator revision churn.
+
+        An existing row wins so a retry after a commit/process-publication gap
+        returns its exact retained control state instead of reactivating or
+        reprioritizing it.
+        """
+
+        if type(campaign) is not _CampaignState:
+            raise TypeError("durable campaign registration has wrong state type")
+        campaign_payload = self._campaign_payload(campaign)
+        with self._lock:
+            connection = self._begin()
+            failed = True
+            try:
+                metadata = connection.execute(
+                    "SELECT coordinator_id, current_epoch, revision FROM "
+                    "distributed_control_metadata WHERE singleton = 1"
+                ).fetchone()
+                if metadata is None:
+                    raise DistributedControlError(
+                        "durable control metadata disappeared"
+                    )
+                if (
+                    metadata["coordinator_id"] != coordinator_id
+                    or metadata["current_epoch"] != coordinator_epoch
+                ):
+                    raise DistributedControlReplayRejected(
+                        "durable control registry belongs to another coordinator epoch"
+                    )
+                if metadata["revision"] != expected_revision:
+                    raise DistributedControlConflict(
+                        "durable control registry advanced concurrently"
+                    )
+                existing = connection.execute(
+                    "SELECT * FROM distributed_control_campaigns "
+                    "WHERE campaign_digest = ?",
+                    (campaign.campaign_digest,),
+                ).fetchone()
+                if existing is not None:
+                    retained = self._decode_campaign(existing)
+                else:
+                    campaign_count = connection.execute(
+                        "SELECT COUNT(*) FROM distributed_control_campaigns"
+                    ).fetchone()[0]
+                    if campaign_count >= MAX_CONTROL_CAMPAIGNS:
+                        raise DistributedControlError(
+                            "campaign control set reached its bound"
+                        )
+                    connection.execute(
+                        "INSERT INTO distributed_control_campaigns "
+                        "(campaign_digest, state, priority, state_payload) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            campaign.campaign_digest,
+                            campaign.state,
+                            campaign.priority,
+                            campaign_payload,
+                        ),
+                    )
+                    retained = campaign
+                failed = False
+                return retained
+            except sqlite3.IntegrityError as exc:
+                raise DistributedControlError(
+                    "durable campaign registration violated registry integrity"
+                ) from exc
+            finally:
+                self._finish(failed=failed)
 
     def persist_transition(
         self,
@@ -1945,11 +2085,16 @@ class ExperimentalDistributedControlPlane:
                 busy_timeout_ms=busy_timeout_ms,
             )
             try:
+                initial_campaign_digests = tuple(sorted(campaigns))
                 restored = registry.open(
                     coordinator_id=self.coordinator_id,
                     coordinator_epoch=fence.epoch.epoch,
                     operator_configuration_digest=_operator_configuration_digest(
-                        principals
+                        principals,
+                        initial_campaign_digests,
+                    ),
+                    legacy_operator_configuration_digest=(
+                        _legacy_operator_configuration_digest(principals)
                     ),
                     initial_workers=workers,
                     initial_campaigns=campaigns,
@@ -2647,6 +2792,45 @@ class ExperimentalDistributedControlPlane:
                 registered_campaign_count=len(self._campaigns),
                 active_campaigns=active,
             )
+
+    def register_campaign(
+        self,
+        campaign_digest: str,
+    ) -> DistributedControlCampaignView:
+        """Register one active campaign under the current coordinator fence.
+
+        Registration is topology materialization rather than an operator
+        command, so it does not consume an operator revision or synthesize an
+        audit receipt. Exact retries return the retained state and never resume
+        or reprioritize an existing campaign.
+        """
+
+        digest = validate_digest(campaign_digest)
+        with self.fence.guard() as epoch:
+            with self._lock:
+                existing = self._campaigns.get(digest)
+                if existing is not None:
+                    return existing.view()
+                if len(self._campaigns) >= MAX_CONTROL_CAMPAIGNS:
+                    raise DistributedControlError(
+                        "campaign control set reached its bound"
+                    )
+                registered = _CampaignState(
+                    campaign_digest=digest,
+                    updated_at_unix_ms=_clock_ms(self._clock_ns),
+                )
+                registry = self._registry
+                if registry is not None:
+                    registered = registry.persist_campaign_registration(
+                        coordinator_id=self.coordinator_id,
+                        coordinator_epoch=epoch.epoch,
+                        expected_revision=self._revision,
+                        campaign=registered,
+                    )
+                campaigns = dict(self._campaigns)
+                campaigns[digest] = registered
+                self._campaigns = campaigns
+                return registered.view()
 
     def campaign_may_claim(self, campaign_digest: str) -> bool:
         """Return whether new broker claims may target this campaign."""

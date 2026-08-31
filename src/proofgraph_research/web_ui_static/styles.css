@@ -709,6 +709,15 @@ select:focus-visible,
   border-radius: 2px;
 }
 
+.frontier-item[data-disposition="rejected"],
+.frontier-item[data-disposition="budget_exhausted"] {
+  border-left-color: var(--coral);
+}
+
+.frontier-item[data-disposition="deduplicated"] {
+  opacity: 0.72;
+}
+
 .candidate-rank {
   display: grid;
   width: 27px;
@@ -817,6 +826,34 @@ select:focus-visible,
   gap: 7px;
 }
 
+.graph-mode {
+  display: inline-flex;
+  padding: 2px;
+  background: #0b1214;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.graph-mode button {
+  padding: 5px 8px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.graph-mode button[aria-pressed="true"] {
+  color: var(--mint-bright);
+  background: rgba(114, 214, 184, 0.1);
+}
+
+.graph-mode button:disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
+}
+
 .legend {
   gap: 10px;
   color: var(--muted);
@@ -839,6 +876,29 @@ select:focus-visible,
 .legend-dot.evidence { background: var(--evidence); }
 .legend-dot.artifact { background: var(--artifact); }
 .legend-dot.assessment { background: var(--assessment); }
+.legend-dot.adaptive-running { background: var(--mint); }
+.legend-dot.adaptive-waiting { background: var(--amber); }
+.legend-dot.adaptive-blocked { background: var(--coral); }
+.legend-dot.adaptive-join { background: var(--assessment); }
+
+.legend-line {
+  display: inline-block;
+  width: 12px;
+  margin: 0 4px 2px 0;
+  border-top: 2px solid var(--muted);
+}
+
+.legend-line.relation-created_by { border-color: var(--blue); }
+.legend-line.relation-depends_on {
+  border-color: var(--amber);
+  border-top-style: dashed;
+}
+
+.legend-line.relation-joins {
+  border-color: var(--assessment);
+  border-top-style: dashed;
+}
+.legend-line.relation-duplicate_of { border-top-style: dotted; }
 
 .toolbar-divider {
   width: 1px;
@@ -906,6 +966,11 @@ select:focus-visible,
   stroke-opacity: 0.18;
 }
 
+.graph-edge.relation-created_by { stroke: var(--blue); }
+.graph-edge.relation-depends_on { stroke: var(--amber); stroke-dasharray: 5 4; }
+.graph-edge.relation-joins { stroke: var(--assessment); stroke-dasharray: 7 3; }
+.graph-edge.relation-duplicate_of { stroke: var(--muted); stroke-dasharray: 2 5; }
+
 .graph-node {
   cursor: pointer;
   outline: none;
@@ -942,6 +1007,19 @@ select:focus-visible,
 .graph-node[data-status="valid"] .node-shape { stroke: var(--mint); }
 .graph-node[data-status="uncommitted"] .node-shape { stroke-dasharray: 2 3; }
 
+.graph-node[data-phase="running"] .node-shape { stroke: var(--mint); stroke-dasharray: 4 3; }
+.graph-node[data-phase="ready"] .node-shape { stroke: var(--blue); }
+.graph-node[data-phase="waiting_dependencies"] .node-shape,
+.graph-node[data-phase="proposed"] .node-shape { stroke: var(--amber); stroke-dasharray: 5 4; }
+.graph-node[data-phase="completed"] .node-shape { stroke: var(--mint); }
+.graph-node[data-phase="blocked"] .node-shape,
+.graph-node[data-phase="exhausted"] .node-shape,
+.graph-node[data-phase="budget_exhausted"] .node-shape { stroke: var(--amber); }
+.graph-node[data-phase="failed"] .node-shape,
+.graph-node[data-phase="rejected"] .node-shape { stroke: var(--coral); }
+.graph-node[data-phase="deduplicated"] .node-shape,
+.graph-node[data-phase="inert"] .node-shape { stroke-dasharray: 2 4; opacity: 0.72; }
+
 .graph-node .node-accent {
   stroke: none;
 }
@@ -951,6 +1029,20 @@ select:focus-visible,
 .graph-node[data-node-kind="artifact"] .node-accent { fill: var(--artifact); }
 .graph-node[data-node-kind="assessment"] .node-accent { fill: var(--assessment); }
 .graph-node[data-node-kind="question"] .node-accent { fill: var(--question); }
+.graph-node[data-node-kind="root"] .node-accent { fill: var(--question); }
+.graph-node[data-node-kind="join"] .node-accent,
+.graph-node[data-node-kind="synthesize"] .node-accent { fill: var(--assessment); }
+.graph-node[data-node-kind="counterexample"] .node-accent,
+.graph-node[data-node-kind="critic"] .node-accent,
+.graph-node[data-node-kind="repair"] .node-accent { fill: var(--coral); }
+.graph-node[data-node-kind="formalize"] .node-accent,
+.graph-node[data-node-kind="verify"] .node-accent { fill: var(--blue); }
+.graph-node[data-node-kind="literature"] .node-accent { fill: var(--amber); }
+.graph-node[data-node-kind="deepen"] .node-accent,
+.graph-node[data-node-kind="alternative"] .node-accent,
+.graph-node[data-node-kind="assumption_analysis"] .node-accent,
+.graph-node[data-node-kind="generalize"] .node-accent,
+.graph-node[data-node-kind="continue_research"] .node-accent { fill: var(--claim); }
 
 .graph-node text {
   pointer-events: none;

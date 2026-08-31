@@ -271,7 +271,7 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         self.assertTrue(script_body)
         self.assertTrue(style_body)
         self.assertIn(
-            b"!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet)",
+            b"!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet, state.adaptive)",
             script_body,
         )
 
@@ -295,6 +295,8 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             "show-unselected",
             "refresh-button",
             "fit-graph",
+            "graph-mode-exploration",
+            "graph-mode-evidence",
             "fleet-state",
             "fleet-summary",
             "fleet-work-list",
@@ -335,6 +337,10 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b'addEventListener("visibilitychange"',
             b"document.hidden",
             b'requestJson("/api/v1/live-view", requestedCampaign)',
+            b"state.graphMode = adaptive.state === \"ready\" ? \"exploration\" : \"evidence\";",
+            b'edge.relation',
+            b'"waiting_dependencies"',
+            b"duplicate_of_node_digest",
             b'fleet.polling_complete === true',
             b'"Completion is durable and awaiting coordinator import"',
             b'"No mathematical conclusion is implied"',
@@ -359,6 +365,7 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"setPointerCapture(event.pointerId)",
             b'addEventListener("lostpointercapture"',
             b'addEventListener("dblclick"',
+            b'const key = state.graphMode === "exploration" ? node.depth : node.kind;',
         ):
             self.assertIn(graph_navigation_contract, script_body)
         for semantic_display_contract in (
@@ -471,7 +478,9 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                             'const malformedCursor = terminalPollingComplete({lifecycle_status: "terminal", cursor: "invalid"}, 10);',
                             'const fleetPending = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: false});',
                             'const fleetSettled = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true});',
-                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind, terminalCaughtUp, terminalEventsBehind, openCaughtUp, malformedCursor, fleetPending, fleetSettled}));',
+                            'const adaptivePending = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true}, {state: "ready", polling_complete: false});',
+                            'const adaptiveSettled = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true}, {state: "ready", polling_complete: true});',
+                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind, terminalCaughtUp, terminalEventsBehind, openCaughtUp, malformedCursor, fleetPending, fleetSettled, adaptivePending, adaptiveSettled}));',
                         )
                     ),
                 ),
@@ -533,6 +542,8 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             self.assertFalse(semantics["malformedCursor"])
             self.assertFalse(semantics["fleetPending"])
             self.assertTrue(semantics["fleetSettled"])
+            self.assertFalse(semantics["adaptivePending"])
+            self.assertTrue(semantics["adaptiveSettled"])
 
         head_status, head_headers, head_body = self.request("/", method="HEAD")
         self.assertEqual(head_status, 200)

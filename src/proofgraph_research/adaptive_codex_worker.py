@@ -1,0 +1,596 @@
+"""Runner-owned live workspace continuation for adaptive Codex nodes.
+
+The ordinary :class:`~proofgraph_research.codex_worker.CodexCliResearchWorker`
+deliberately gives every action a fresh scratch directory.  Adaptive research
+needs a small, explicit exception to that ephemerality: files below ``work/``
+may continue to a later graph node.  This module implements that exception
+without exposing or retaining the scratch directory itself.
+
+An input :class:`AdaptiveWorkspaceCheckpoint` is validated and restored while
+the base worker is still materializing its scratch tree, before process launch.
+After a successful process run, ``work/`` is captured under independent bounds.
+The runner then patches the sole ``AdaptiveResearchPacket`` with the manifest
+digest and appends the manifest and duplicate-free content blobs as declared
+outputs.  These records remain authority-inert research data.  Any ambiguity,
+tampering, or budget overflow suppresses submission and keeps only forensic
+run artifacts.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+import os
+from pathlib import Path
+import shutil
+import threading
+from typing import Any, ClassVar
+
+from proofgraph.canonical import validate_digest
+from proofgraph.research import NO_AUTHORITY, ResearchNodeEnvelope
+
+from .adaptive_codex import (
+    AdaptiveCheckpointLimits,
+    AdaptiveWorkspaceCheckpoint,
+    AdaptiveWorkspaceCheckpointManifest,
+)
+from .adaptive_packet import (
+    ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+    ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+    ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
+    AdaptiveExecutionBinding,
+    AdaptiveResearchPacket,
+)
+from .codex_worker import (
+    CodexCliResearchWorker,
+    CodexRetainedArtifact,
+    CodexWorkerConfigurationError,
+    CodexWorkerResult,
+    CodexWorkerTelemetry,
+)
+
+
+ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE = (
+    "proofgraph.research.adaptive-codex-worker-boundary/1"
+)
+
+# These bounds fit inside the hard ResearchSubmission byte channels while
+# leaving room for the packet and useful auxiliary reports.  The exact node
+# envelope remains the final, potentially stricter output ceiling.
+ADAPTIVE_RUNNER_CHECKPOINT_LIMITS = AdaptiveCheckpointLimits(
+    max_files=48,
+    max_directories=256,
+    max_file_bytes=512 * 1024,
+    max_total_bytes=2 * 1024 * 1024,
+)
+
+_CHECKPOINT_MANIFEST_ARTIFACT_PATH = "runner/checkpoint/manifest.json"
+_CHECKPOINT_BLOB_ARTIFACT_PREFIX = "runner/checkpoint/blobs"
+_CHECKPOINT_PACKET_ARTIFACT_PATH = "runner/checkpoint/patched-packet.json"
+_TELEMETRY_ARTIFACT_PATH = "raw/telemetry.json"
+
+
+class AdaptiveCodexWorkerBoundaryError(ValueError):
+    """The continuation boundary was configured or cleaned up unsafely."""
+
+
+class _AdaptiveAttachmentError(ValueError):
+    """A successful model run cannot be converted into a safe submission."""
+
+
+class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
+    """Wrap one existing Codex worker with bounded ``work/`` continuation.
+
+    The supplied worker is a configuration template.  Its scratch-retention
+    setting is overridden internally so post-processing can inspect ``work/``;
+    the returned result never contains a scratch path, and the directory is
+    removed after every success or failure.  One boundary may safely serve
+    concurrent actions because run-local scratch facts live in thread-local
+    state.
+    """
+
+    interface_version = ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE
+    authority_effect: ClassVar[str] = NO_AUTHORITY
+    authority: ClassVar[bool] = False
+
+    def __init__(
+        self,
+        worker: CodexCliResearchWorker,
+        *,
+        input_checkpoint: AdaptiveWorkspaceCheckpoint | None = None,
+        checkpoint_limits: AdaptiveCheckpointLimits = (
+            ADAPTIVE_RUNNER_CHECKPOINT_LIMITS
+        ),
+    ) -> None:
+        if type(worker) is not CodexCliResearchWorker:
+            raise AdaptiveCodexWorkerBoundaryError(
+                "adaptive boundary requires an exact CodexCliResearchWorker"
+            )
+        if input_checkpoint is not None:
+            if type(input_checkpoint) is not AdaptiveWorkspaceCheckpoint:
+                raise AdaptiveCodexWorkerBoundaryError(
+                    "input checkpoint has the wrong type"
+                )
+            input_checkpoint.__post_init__()
+        if type(checkpoint_limits) is not AdaptiveCheckpointLimits:
+            raise AdaptiveCodexWorkerBoundaryError(
+                "checkpoint limits have the wrong type"
+            )
+        checkpoint_limits.__post_init__()
+
+        # CodexCliResearchWorker already copied and validated these values at
+        # construction.  Reusing the exact inherited subset avoids consulting
+        # ambient environment during wrapper creation.
+        retained_config = replace(worker.config, retain_scratch=True)
+        super().__init__(
+            retained_config,
+            environment=dict(worker._inherited_environment),
+            progress_sink=worker._progress_sink,
+        )
+        self._input_checkpoint = input_checkpoint
+        self._checkpoint_limits = checkpoint_limits
+        self._adaptive_local = threading.local()
+
+    def _materialize(
+        self,
+        scratch: Path,
+        envelope: ResearchNodeEnvelope,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> tuple[Any, dict[str, tuple[str, str, bytes]], dict[Path, str]]:
+        """Extend base materialization with the writable continuation tree."""
+
+        self._adaptive_local.scratch = scratch
+        layout, retained, protected = super()._materialize(
+            scratch,
+            envelope,
+            resolved_inputs,
+        )
+        binding = self._execution_binding(envelope, resolved_inputs)
+        self._adaptive_local.source_node_digest = binding.node_digest
+        checkpoint = self._checkpoint_from_inputs(envelope, resolved_inputs)
+        expected_checkpoint = self._input_checkpoint
+        if expected_checkpoint is not None and checkpoint != expected_checkpoint:
+            raise AdaptiveCodexWorkerBoundaryError(
+                "explicit checkpoint differs from digest-bound action inputs"
+            )
+        if checkpoint is not None and (
+            checkpoint.manifest.source_node_digest
+            not in binding.allowed_dependency_node_digests
+        ):
+            raise AdaptiveCodexWorkerBoundaryError(
+                "checkpoint source is absent from allowed node dependencies"
+            )
+        self._adaptive_local.input_checkpoint = checkpoint
+
+        work = scratch / "work"
+        if checkpoint is None:
+            work.mkdir(mode=0o700)
+        else:
+            checkpoint.__post_init__()
+            self._require_checkpoint_within_local_limits(checkpoint)
+            checkpoint.restore_into(work)
+        return layout, retained, protected
+
+    def run(
+        self,
+        envelope: ResearchNodeEnvelope,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> CodexWorkerResult:
+        """Execute, attach a checkpoint on success, and always erase scratch."""
+
+        self._clear_run_state()
+        result: CodexWorkerResult | None = None
+        scratch: Path | None = None
+        try:
+            result = super().run(envelope, resolved_inputs)
+            scratch = self._scratch_from_result_or_state(result)
+            if not result.succeeded:
+                return replace(result, scratch_directory=None)
+            if scratch is None:
+                return self._postprocess_failure(
+                    result,
+                    "retained-scratch-missing",
+                )
+            try:
+                attached = self._attach_checkpoint(
+                    result,
+                    envelope=envelope,
+                    scratch=scratch,
+                )
+            except Exception as exc:
+                return self._postprocess_failure(
+                    result,
+                    f"{type(exc).__name__}",
+                )
+            return attached
+        finally:
+            if scratch is None:
+                scratch = self._state_scratch()
+            if scratch is not None:
+                self._remove_scratch(scratch)
+            self._clear_run_state()
+
+    @staticmethod
+    def _execution_binding(
+        envelope: ResearchNodeEnvelope,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> AdaptiveExecutionBinding:
+        candidates: list[AdaptiveExecutionBinding] = []
+        for digest in envelope.context_digests:
+            payload = resolved_inputs[digest]
+            try:
+                candidate = AdaptiveExecutionBinding.from_bytes(payload)
+            except Exception:
+                continue
+            candidates.append(candidate)
+        if len(candidates) != 1:
+            raise AdaptiveCodexWorkerBoundaryError(
+                "adaptive action requires exactly one execution binding context"
+            )
+        return candidates[0]
+
+    @staticmethod
+    def _checkpoint_from_inputs(
+        envelope: ResearchNodeEnvelope,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> AdaptiveWorkspaceCheckpoint | None:
+        candidates: list[tuple[bytes, AdaptiveWorkspaceCheckpointManifest]] = []
+        for digest in envelope.context_digests:
+            payload = resolved_inputs[digest]
+            try:
+                manifest = AdaptiveWorkspaceCheckpointManifest.from_bytes(payload)
+            except Exception:
+                continue
+            candidates.append((payload, manifest))
+        if not candidates:
+            return None
+        if len(candidates) != 1:
+            raise AdaptiveCodexWorkerBoundaryError(
+                "adaptive action contains multiple workspace checkpoint manifests"
+            )
+        manifest_payload, manifest = candidates[0]
+        expected_blob_digests = {
+            item.payload_digest for item in manifest.files
+        }
+        if not expected_blob_digests.issubset(resolved_inputs):
+            raise AdaptiveCodexWorkerBoundaryError(
+                "checkpoint blob is absent from digest-bound action inputs"
+            )
+        blobs = {
+            digest: resolved_inputs[digest]
+            for digest in expected_blob_digests
+        }
+        return AdaptiveWorkspaceCheckpoint.from_manifest_bytes(
+            manifest_payload,
+            blobs,
+        )
+
+    def _require_checkpoint_within_local_limits(
+        self,
+        checkpoint: AdaptiveWorkspaceCheckpoint,
+    ) -> None:
+        manifest = checkpoint.manifest
+        limits = self._checkpoint_limits
+        if (
+            len(manifest.files) > limits.max_files
+            or manifest.directory_count > limits.max_directories
+            or manifest.total_size_bytes > limits.max_total_bytes
+            or any(item.size_bytes > limits.max_file_bytes for item in manifest.files)
+        ):
+            raise AdaptiveCodexWorkerBoundaryError(
+                "input checkpoint exceeds this boundary's restore limits"
+            )
+
+    def _attach_checkpoint(
+        self,
+        result: CodexWorkerResult,
+        *,
+        envelope: ResearchNodeEnvelope,
+        scratch: Path,
+    ) -> CodexWorkerResult:
+        source_node_digest = getattr(
+            self._adaptive_local,
+            "source_node_digest",
+            None,
+        )
+        try:
+            validate_digest(source_node_digest)
+        except (TypeError, ValueError) as exc:
+            raise _AdaptiveAttachmentError(
+                "source node binding is absent"
+            ) from exc
+
+        original_packets = tuple(
+            (index, payload)
+            for index, (media_type, payload) in enumerate(result.outputs)
+            if media_type == ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE
+        )
+        if len(original_packets) != 1:
+            raise _AdaptiveAttachmentError(
+                "successful action did not emit exactly one adaptive packet"
+            )
+        if any(
+            media_type
+            in {
+                ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
+                ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+            }
+            for media_type, _payload in result.outputs
+        ):
+            raise _AdaptiveAttachmentError(
+                "model output used a runner-reserved checkpoint media type"
+            )
+
+        packet_index, original_packet_bytes = original_packets[0]
+        packet = AdaptiveResearchPacket.from_bytes(original_packet_bytes)
+        if packet.workspace_checkpoint_output_digest is not None:
+            raise _AdaptiveAttachmentError(
+                "model packet pre-populated the runner checkpoint digest"
+            )
+
+        checkpoint = AdaptiveWorkspaceCheckpoint.capture(
+            scratch / "work",
+            source_node_digest=source_node_digest,
+            parent_checkpoint_digest=(
+                None
+                if getattr(self._adaptive_local, "input_checkpoint", None) is None
+                else self._adaptive_local.input_checkpoint.manifest_digest
+            ),
+            limits=self._checkpoint_limits,
+        )
+        manifest_bytes = checkpoint.manifest_bytes
+        patched_packet = replace(
+            packet,
+            workspace_checkpoint_output_digest=checkpoint.manifest_digest,
+        )
+        patched_packet_bytes = patched_packet.to_bytes()
+
+        final_outputs = list(result.outputs)
+        final_outputs[packet_index] = (
+            ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+            patched_packet_bytes,
+        )
+        final_outputs.append(
+            (
+                ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
+                manifest_bytes,
+            )
+        )
+        final_outputs.extend(
+            (
+                ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+                blob.payload,
+            )
+            for blob in checkpoint.blobs
+        )
+        outputs = tuple(final_outputs)
+        self._require_output_budget(outputs, envelope)
+
+        telemetry = replace(
+            result.telemetry,
+            output_files=len(outputs),
+            output_bytes=sum(len(payload) for _media_type, payload in outputs),
+        )
+        retained = self._attached_artifacts(
+            result.retained_artifacts,
+            original_packet_bytes=original_packet_bytes,
+            patched_packet_bytes=patched_packet_bytes,
+            checkpoint=checkpoint,
+            telemetry=telemetry,
+        )
+        return CodexWorkerResult(
+            outputs=outputs,
+            retained_artifacts=retained,
+            telemetry=telemetry,
+            invocation_argv=result.invocation_argv,
+            scratch_directory=None,
+        )
+
+    def _require_output_budget(
+        self,
+        outputs: tuple[tuple[str, bytes], ...],
+        envelope: ResearchNodeEnvelope,
+    ) -> None:
+        if len(outputs) > min(
+            self.config.max_output_entries,
+            envelope.budget.max_output_blobs,
+        ):
+            raise _AdaptiveAttachmentError(
+                "runner-attached checkpoint exceeds output-count budget"
+            )
+        if any(
+            len(payload)
+            > min(
+                self.config.max_output_file_bytes,
+                envelope.budget.max_output_blob_bytes,
+            )
+            for _media_type, payload in outputs
+        ):
+            raise _AdaptiveAttachmentError(
+                "runner-attached checkpoint exceeds per-output byte budget"
+            )
+        if sum(len(payload) for _media_type, payload in outputs) > min(
+            self.config.max_total_output_bytes,
+            envelope.budget.max_total_output_bytes,
+        ):
+            raise _AdaptiveAttachmentError(
+                "runner-attached checkpoint exceeds aggregate output budget"
+            )
+
+    @staticmethod
+    def _attached_artifacts(
+        retained: tuple[CodexRetainedArtifact, ...],
+        *,
+        original_packet_bytes: bytes,
+        patched_packet_bytes: bytes,
+        checkpoint: AdaptiveWorkspaceCheckpoint,
+        telemetry: CodexWorkerTelemetry,
+    ) -> tuple[CodexRetainedArtifact, ...]:
+        packet_artifact_indices = tuple(
+            index
+            for index, artifact in enumerate(retained)
+            if artifact.media_type == ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE
+            and artifact.payload == original_packet_bytes
+        )
+        if len(packet_artifact_indices) != 1:
+            raise _AdaptiveAttachmentError(
+                "retained packet artifact inventory is ambiguous"
+            )
+        telemetry_indices = tuple(
+            index
+            for index, artifact in enumerate(retained)
+            if artifact.path == _TELEMETRY_ARTIFACT_PATH
+        )
+        if len(telemetry_indices) != 1:
+            raise _AdaptiveAttachmentError(
+                "retained telemetry artifact inventory is ambiguous"
+            )
+
+        updated = list(retained)
+        # Preserve the exact model-authored packet under its ordinary output
+        # path.  The raw final manifest continues to bind that payload.  The
+        # separately named artifact below is the exact runner-patched packet
+        # which becomes the declared ResearchSubmission output.
+        updated.append(
+            CodexRetainedArtifact.capture(
+                _CHECKPOINT_PACKET_ARTIFACT_PATH,
+                "adaptive_research_packet",
+                ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+                patched_packet_bytes,
+            )
+        )
+        telemetry_index = telemetry_indices[0]
+        telemetry_artifact = retained[telemetry_index]
+        updated[telemetry_index] = CodexRetainedArtifact.capture(
+            telemetry_artifact.path,
+            telemetry_artifact.role,
+            telemetry_artifact.media_type,
+            telemetry.to_bytes(),
+        )
+        updated.append(
+            CodexRetainedArtifact.capture(
+                _CHECKPOINT_MANIFEST_ARTIFACT_PATH,
+                "workspace_checkpoint_manifest",
+                ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
+                checkpoint.manifest_bytes,
+            )
+        )
+        updated.extend(
+            CodexRetainedArtifact.capture(
+                (
+                    f"{_CHECKPOINT_BLOB_ARTIFACT_PREFIX}/"
+                    f"{blob.payload_digest.removeprefix('sha256:')}.bin"
+                ),
+                "workspace_checkpoint_blob",
+                ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+                blob.payload,
+            )
+            for blob in checkpoint.blobs
+        )
+        result = tuple(sorted(updated, key=lambda item: item.path))
+        paths = tuple(item.path for item in result)
+        if len(paths) != len(set(paths)):
+            raise _AdaptiveAttachmentError(
+                "runner checkpoint artifact path collides with retained output"
+            )
+        return result
+
+    @staticmethod
+    def _replace_telemetry_artifact(
+        retained: tuple[CodexRetainedArtifact, ...],
+        telemetry: CodexWorkerTelemetry,
+    ) -> tuple[CodexRetainedArtifact, ...]:
+        matches = tuple(
+            index
+            for index, artifact in enumerate(retained)
+            if artifact.path == _TELEMETRY_ARTIFACT_PATH
+        )
+        if len(matches) != 1:
+            # The base worker normally always retains telemetry.  If that
+            # invariant changes, suppressing outputs remains safer than
+            # inventing a second, potentially contradictory observation.
+            return retained
+        updated = list(retained)
+        index = matches[0]
+        artifact = retained[index]
+        updated[index] = CodexRetainedArtifact.capture(
+            artifact.path,
+            artifact.role,
+            artifact.media_type,
+            telemetry.to_bytes(),
+        )
+        return tuple(updated)
+
+    def _postprocess_failure(
+        self,
+        result: CodexWorkerResult,
+        reason: str,
+    ) -> CodexWorkerResult:
+        diagnostic = f"adaptive-checkpoint-postprocess-failed:{reason}"
+        telemetry = replace(
+            result.telemetry,
+            status="invalid_output",
+            diagnostic=diagnostic[:65536],
+            timed_out=False,
+            limit_exceeded=None,
+        )
+        return CodexWorkerResult(
+            outputs=(),
+            retained_artifacts=self._replace_telemetry_artifact(
+                result.retained_artifacts,
+                telemetry,
+            ),
+            telemetry=telemetry,
+            invocation_argv=result.invocation_argv,
+            scratch_directory=None,
+        )
+
+    def _scratch_from_result_or_state(
+        self,
+        result: CodexWorkerResult,
+    ) -> Path | None:
+        scratch = result.scratch_directory
+        if scratch is not None:
+            return scratch
+        return self._state_scratch()
+
+    def _state_scratch(self) -> Path | None:
+        value = getattr(self._adaptive_local, "scratch", None)
+        return value if type(value) is type(Path()) else None
+
+    def _clear_run_state(self) -> None:
+        for name in ("input_checkpoint", "scratch", "source_node_digest"):
+            if hasattr(self._adaptive_local, name):
+                delattr(self._adaptive_local, name)
+
+    def _remove_scratch(self, scratch: Path) -> None:
+        root = self.config.scratch_root
+        if (
+            type(scratch) is not type(Path())
+            or scratch.parent != root
+            or not scratch.name.startswith("proofgraph-codex-")
+        ):
+            raise AdaptiveCodexWorkerBoundaryError(
+                "refusing to clean an unexpected scratch path"
+            )
+        try:
+            if scratch.is_symlink():
+                scratch.unlink()
+            elif scratch.exists():
+                shutil.rmtree(scratch)
+        except OSError as exc:
+            raise AdaptiveCodexWorkerBoundaryError(
+                "adaptive scratch cleanup failed"
+            ) from exc
+        if os.path.lexists(scratch):
+            raise AdaptiveCodexWorkerBoundaryError(
+                "adaptive scratch remains after cleanup"
+            )
+
+
+__all__ = [
+    "ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE",
+    "ADAPTIVE_RUNNER_CHECKPOINT_LIMITS",
+    "AdaptiveCodexWorkerBoundary",
+    "AdaptiveCodexWorkerBoundaryError",
+]

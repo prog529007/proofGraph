@@ -1,0 +1,175 @@
+# Adaptive ProofGraph v1
+
+Status: implementation contract for `dev/adaptive-proofgraph-v1`. The static
+theorem-scale Wave B/C campaign is paused while this vertical slice is built.
+
+## Objective
+
+Adaptive ProofGraph must generate new research work from checked intermediate
+states. A worker should be able to deepen a promising route, open a genuinely
+different route, attack an assumption, search for a counterexample, repair a
+criticized argument, formalize a lemma, or synthesize several completed nodes.
+Those choices must become durable graph structure rather than an invisible
+conversation inside one model process.
+
+The existing `ResearchJournal` remains the execution journal for one node. It
+is deliberately linear and has one open decision. Branching is implemented by
+a new immutable exploration DAG above those journals, with one small child
+campaign for each substantial research node. Independent child campaigns can
+then be leased concurrently without weakening the tested CAS, checker, broker,
+fence, or single-writer boundaries.
+
+## Durable transition
+
+```text
+checked node result
+  -> successor proposal
+  -> coordinator expansion decision
+  -> logical node specification
+  -> wait for exact parent/dependency terminals
+  -> node activation bound to a child campaign
+  -> checked node terminal
+  -> more successor proposals
+```
+
+Logical materialization and runnable activation are separate. This is required
+for a synthesis or join node: its dependency nodes can be named before their
+result digests exist, but it cannot become runnable until their exact terminal
+and result identities are durable.
+
+Models propose research; they do not select worker identities, checker
+identities, campaign authority, budgets, or broker state. The coordinator
+computes semantic deduplication keys, applies hard exploration limits, records
+every materialize/deduplicate/reject/exhaust decision, and activates only nodes
+whose prerequisites replay exactly.
+
+## Replay and crash behavior
+
+Adaptive records are immutable and authority-inert. Replay must reject:
+
+- an ordinal fork or gap;
+- more than one decision for a proposal;
+- a proposal not bound to a checked source node terminal;
+- cross-exploration references, missing nodes, self-dependencies, or cycles;
+- a wrong depth or root lineage;
+- node, depth, child, concurrency, or aggregate allocation overrun;
+- activation before all parent and dependency terminals exist;
+- a campaign, activation, or terminal bound to another node; and
+- a second terminal for the same node.
+
+Component records and child campaign seeds may be persisted before the record
+that makes them live. A crash may therefore leave harmless orphan components,
+but it may not leave an invalid runnable node. Resume first resolves any
+pending proposal, reconstructs terminals from already-closed child journals,
+then activates newly ready nodes. Exact semantic duplicates point to their
+canonical existing node and never consume another execution allocation.
+
+## Full research-node capability
+
+The adaptive worker profile is intentionally capable rather than a shortened
+chat completion:
+
+- a pinned frontier Codex model with explicitly maximum reasoning effort;
+- live hosted search and command network access;
+- shell, Python, repository-independent mathematical tooling, Lean/Lake, and
+  solver launchers when those declared tool roots are installed;
+- a typed context index containing the theorem, lineage, dependency results,
+  critiques, reusable artifacts, and exact payload digests;
+- one canonical research packet plus bounded auxiliary artifacts;
+- a content-addressed workspace checkpoint that a continuation or repair child
+  can reconstruct in a fresh isolated workspace; and
+- enough wall time, tool calls, search events, output, and memory for serious
+  work, bounded by the node and exploration budgets.
+
+`--ephemeral` may still isolate one invocation. Intellectual continuity comes
+from durable graph context, research packets, and workspace checkpoints rather
+than ambient host state. The worker still does not receive credentials,
+unchecked graph-write authority, checker bypass, the ambient host filesystem,
+or an invisible nested-agent scheduler. Parallel delegation is represented as
+ordinary child nodes so it remains inspectable and reusable.
+
+## v1 scheduling policy
+
+The first policy is deliberately small and explicit:
+
+1. process checked source terminals in stable node order;
+2. process each packet's proposals in declared order;
+3. normalize the kind, objective, exact dependency results, context, and route
+   policy into a coordinator-owned semantic key;
+4. deduplicate exact keys, reject malformed or disallowed requests, and reserve
+   aggregate budget before materialization;
+5. rank ready nodes by priority, then creation ordinal and node digest;
+6. run at most the exploration concurrency limit; and
+7. stop honestly on goal reached, exhausted frontier, aggregate budget, an
+   operator request, or an unrecoverable integrity error.
+
+Semantic-similarity deduplication, learned scheduling, and UI steering are
+later policy layers. They must not become v1 correctness assumptions.
+
+## Acceptance experiment
+
+Before returning to a theorem-scale campaign, a retained adaptive POC must
+show all of the following end to end:
+
+1. one root node produces at least two independent checked successors;
+2. the siblings are simultaneously runnable and can hold concurrent leases;
+3. one critic result generates and executes a repair successor;
+4. an exact duplicate is recorded but not executed;
+5. a join waits, then activates with the exact sibling terminal/result digests;
+6. a continuation receives its predecessor packet and reconstructed workspace
+   checkpoint;
+7. coordinator restart between each durable seam reproduces the same DAG;
+8. archive/restore replays the adaptive records and every child campaign;
+9. the web UI displays creation, dependency, join, duplicate, phase, budget,
+   worker, and result relationships from durable records; and
+10. normal and optimized tests plus the existing distributed regressions pass.
+
+The first live problem should be new to the adaptive run but small enough that
+we can inspect why branches were created and reused. Its purpose is to measure
+mathematical exploration quality, not merely transport throughput.
+
+## Current implementation and local launch
+
+The retained fake-boundary acceptance run now exercises the complete dynamic
+path: root branching, simultaneous siblings, exact deduplication,
+critic-to-repair handoff, continuation checkpoint restoration, a waiting join,
+coordinator restart, archive projection, distributed campaign registration,
+and the adaptive UI. The same suite runs with and without Python assertions.
+
+The live single-host POC uses three worker slots by default on an eight-vCPU
+host. Each slot runs the pinned `gpt-5.6-sol` profile at maximum reasoning with
+live web search and the declared shell, Python, Lean, and CaDiCaL toolchain.
+Every child receives a digest-bound packet contract and standalone emitter so
+mathematical work is not lost to hand-authored packet boilerplate.
+
+```sh
+PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
+  --run-root /absolute/path/to/run \
+  --problem /absolute/path/to/problem.txt \
+  --workers 3
+```
+
+Resume retains the exact problem, execution identities, node/exploration
+budgets, and original absolute run deadline:
+
+```sh
+PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
+  --run-root /absolute/path/to/run \
+  --resume \
+  --workers 3
+```
+
+`Ctrl-C` stops new claims and enters a durable drain. An already running node
+is allowed to submit or reach its finite node timeout while the broker, fence,
+journals, and ledger remain live; shutdown does not orphan its Codex process.
+The UI URL is printed at launch and exposes both exploration-DAG and evidence
+views.
+
+## Deliberately deferred
+
+Multi-host deployment, workers joining during a live run, interactive UI
+steering, learned value estimates, embedding-based semantic reuse, and a
+cross-theorem public node pool remain planned extensions. Adaptive v1 keeps the
+single-VM SQLite/CAS coordinator and current worker fleet so the experiment
+tests the new exploration semantics rather than several new failure domains at
+once.

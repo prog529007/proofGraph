@@ -1,0 +1,1429 @@
+"""Resumable single-host launcher for Adaptive ProofGraph v1.
+
+This is the deliberately small live vertical slice.  One process owns the
+adaptive/research journals and fenced coordinator, exposes the existing
+loopback broker transport, runs a configurable handful of ordinary
+``DistributedWorkerAgent`` threads, and serves the read-only research UI.
+Child campaigns are discovered and registered dynamically by
+``ExperimentalAdaptiveDistributedFleet``; there is no frozen campaign list.
+
+The launch manifest and status sidecar are operational records only.  A
+``settled`` status means that every materialized adaptive node has a durable
+child terminal and every proposal has a decision.  It is not mathematical
+closure and grants no ProofGraph authority.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from typing import Any, Protocol, runtime_checkable
+
+from proofgraph.canonical import (
+    SCHEMA_VERSION,
+    canonical_json_bytes,
+    sha256_digest,
+    validate_digest,
+)
+from proofgraph.ledger import SQLiteLedger
+from proofgraph.research import NO_AUTHORITY
+from proofgraph.storage import FilesystemContentAddressedStore
+
+from ._experimental_distributed_runtime import (
+    ExperimentalDistributedResearchCoordinator,
+)
+from ._experimental_sqlite_broker import ExperimentalSQLiteResearchBroker
+from .adaptive import (
+    AdaptiveExplorationBudget,
+    AdaptiveExplorationSpec,
+    AdaptiveJournal,
+    AdaptiveNodeBudget,
+    AdaptiveNodeKind,
+    AdaptiveNodeSpec,
+)
+from .adaptive_codex import (
+    AdaptiveCodexToolchain,
+    adaptive_codex_worker_config,
+)
+from .adaptive_codex_worker import AdaptiveCodexWorkerBoundary
+from .adaptive_distributed import (
+    AdaptiveCampaignOutcomeProjector,
+    ExperimentalAdaptiveDistributedFleet,
+)
+from .adaptive_node_campaign import (
+    AdaptiveCodexNodeCampaignFactory,
+    AdaptivePacketOutcomeProjector,
+)
+from .adaptive_packet import (
+    ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
+    AdaptiveResearchPacketChecker,
+)
+from .adaptive_runtime import (
+    AdaptiveExpansionPolicy,
+    AdaptiveExplorationCoordinator,
+    AdaptiveNodeCampaignFactory,
+    adaptive_semantic_dedup_key,
+)
+from .campaign import ResearchAttemptExecutor, ResearchCampaignRunner
+from .codex_executor import CodexCliResearchExecutor
+from .codex_worker import (
+    CodexCliResearchWorker,
+    CodexFilesystemIsolation,
+)
+from .distributed_control import (
+    CONTROL_SCOPES,
+    DistributedControlOperator,
+    DistributedControlOperatorCredential,
+    ExperimentalDistributedControlPlane,
+)
+from .distributed_http import (
+    DistributedHTTPClient,
+    DistributedWorkerPrincipal,
+    FencedBrokerService,
+    create_distributed_server,
+    serve_in_thread,
+)
+from .distributed_runtime import (
+    CoordinatorFence,
+    FencedDistributedResearchCoordinator,
+)
+from .distributed_worker import DistributedWorkerAgent
+from .journal import ResearchJournal
+from .web_ui import ResearchWebUIServer, create_server as create_web_ui_server
+
+
+ADAPTIVE_LOCAL_LAUNCH_PROFILE = "proofgraph.research.adaptive-local-launch/1"
+ADAPTIVE_LOCAL_STATUS_PROFILE = "proofgraph.research.adaptive-local-status/1"
+ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE = (
+    "proofgraph.research.adaptive-local-live-components/1"
+)
+
+DEFAULT_LOCAL_WORKERS = 3
+DEFAULT_MAX_NODES = 48
+DEFAULT_MAX_DEPTH = 12
+DEFAULT_MAX_CHILDREN = 8
+DEFAULT_MAX_CONCURRENT_NODES = 3
+DEFAULT_NODE_WALL_TIME_MS = 90 * 60 * 1000
+DEFAULT_NODE_TOOL_CALLS = 256
+DEFAULT_NODE_SEARCH_EVENTS = 128
+DEFAULT_NODE_OUTPUT_BYTES = 4 * 1024 * 1024
+DEFAULT_RUN_WALL_TIME_MS = 7 * 24 * 60 * 60 * 1000
+
+_MAX_PROBLEM_BYTES = 8 * 1024 * 1024
+_MAX_MANIFEST_BYTES = 1024 * 1024
+_MAX_STATUS_BYTES = 1024 * 1024
+_TOKEN_BYTES = 48
+
+
+class AdaptiveLocalLaunchError(RuntimeError):
+    """A local adaptive run cannot be created or resumed exactly."""
+
+
+def _strict_object(payload: bytes, *, label: str, maximum: int) -> dict[str, Any]:
+    if type(payload) is not bytes or not 0 < len(payload) <= maximum:
+        raise AdaptiveLocalLaunchError(f"{label} bytes are outside their bound")
+    try:
+        value = json.loads(payload.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise AdaptiveLocalLaunchError(f"{label} is not JSON") from exc
+    if type(value) is not dict or canonical_json_bytes(value) != payload:
+        raise AdaptiveLocalLaunchError(f"{label} is not a canonical object")
+    return value
+
+
+def _write_atomic(path: Path, payload: bytes, *, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    descriptor = os.open(
+        temporary,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+        mode,
+    )
+    try:
+        with os.fdopen(descriptor, "wb", closefd=True) as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _read_bounded(path: Path, *, label: str, maximum: int) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise AdaptiveLocalLaunchError(f"{label} is not a regular file")
+    try:
+        size = path.stat().st_size
+        if not 0 < size <= maximum:
+            raise AdaptiveLocalLaunchError(f"{label} exceeds its byte bound")
+        payload = path.read_bytes()
+    except OSError as exc:
+        raise AdaptiveLocalLaunchError(f"{label} could not be read") from exc
+    if len(payload) != size:
+        raise AdaptiveLocalLaunchError(f"{label} changed while being read")
+    return payload
+
+
+def _secret(path: Path) -> str:
+    if path.exists():
+        payload = _read_bounded(path, label=path.name, maximum=512)
+        try:
+            value = payload.decode("ascii").strip()
+        except UnicodeError as exc:
+            raise AdaptiveLocalLaunchError("local credential is not ASCII") from exc
+        if len(value) < 32:
+            raise AdaptiveLocalLaunchError("local credential is malformed")
+        return value
+    value = secrets.token_hex(_TOKEN_BYTES)
+    _write_atomic(path, (value + "\n").encode("ascii"), mode=0o600)
+    return value
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveLocalPaths:
+    run_root: Path
+    ledger: Path
+    store: Path
+    broker: Path
+    fence: Path
+    scratch: Path
+    workers: Path
+    manifest: Path
+    status: Path
+    operator_secret: Path
+    worker_secret: Path
+
+    @classmethod
+    def under(cls, run_root: str | Path) -> "AdaptiveLocalPaths":
+        root = Path(run_root).expanduser()
+        if not root.is_absolute():
+            root = (Path.cwd() / root).resolve()
+        else:
+            root = root.resolve()
+        return cls(
+            run_root=root,
+            ledger=root / "authority.sqlite3",
+            store=root / "objects",
+            broker=root / "broker.sqlite3",
+            fence=root / "coordinator-fence",
+            scratch=root / "scratch",
+            workers=root / "workers",
+            manifest=root / "launch.json",
+            status=root / "status.json",
+            operator_secret=root / "operator.token",
+            worker_secret=root / "worker.token",
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveLocalLaunchConfig:
+    """Operator inputs for one local process lifetime.
+
+    On a fresh run, ``run_wall_time_ms`` is converted to one absolute deadline
+    in the immutable launch manifest.  Resume never resets or extends that
+    deadline, so stopped time counts against the finite campaign window.
+    """
+
+    run_root: Path
+    problem_path: Path | None
+    resume: bool = False
+    worker_count: int = DEFAULT_LOCAL_WORKERS
+    max_nodes: int = DEFAULT_MAX_NODES
+    max_depth: int = DEFAULT_MAX_DEPTH
+    max_children_per_node: int = DEFAULT_MAX_CHILDREN
+    max_concurrent_nodes: int = DEFAULT_MAX_CONCURRENT_NODES
+    node_wall_time_ms: int = DEFAULT_NODE_WALL_TIME_MS
+    node_tool_calls: int = DEFAULT_NODE_TOOL_CALLS
+    node_search_events: int = DEFAULT_NODE_SEARCH_EVENTS
+    node_output_bytes: int = DEFAULT_NODE_OUTPUT_BYTES
+    run_wall_time_ms: int = DEFAULT_RUN_WALL_TIME_MS
+    ui_host: str = "127.0.0.1"
+    ui_port: int = 8765
+    coordinator_poll_seconds: float = 0.20
+    maximum_deliveries: int = 3
+
+    def __post_init__(self) -> None:
+        if type(self.run_root) is not type(Path()) or not self.run_root.is_absolute():
+            raise AdaptiveLocalLaunchError("run_root must be an absolute Path")
+        if self.problem_path is not None and type(self.problem_path) is not type(Path()):
+            raise AdaptiveLocalLaunchError("problem_path must be a Path or None")
+        if type(self.resume) is not bool:
+            raise AdaptiveLocalLaunchError("resume must be boolean")
+        if type(self.worker_count) is not int or not 1 <= self.worker_count <= 4:
+            raise AdaptiveLocalLaunchError("worker_count must be in 1..4")
+        for value, label, minimum, maximum in (
+            (self.max_nodes, "max_nodes", 1, 256),
+            (self.max_depth, "max_depth", 0, 128),
+            (self.max_children_per_node, "max_children_per_node", 1, 64),
+            (self.max_concurrent_nodes, "max_concurrent_nodes", 1, 32),
+            (self.node_wall_time_ms, "node_wall_time_ms", 1, 24 * 60 * 60 * 1000),
+            (self.node_tool_calls, "node_tool_calls", 0, 100_000),
+            (self.node_search_events, "node_search_events", 0, 100_000),
+            (self.node_output_bytes, "node_output_bytes", 1, 1024 * 1024 * 1024),
+            (self.run_wall_time_ms, "run_wall_time_ms", 1, 30 * 24 * 60 * 60 * 1000),
+            (self.ui_port, "ui_port", 0, 65_535),
+            (self.maximum_deliveries, "maximum_deliveries", 1, 100),
+        ):
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise AdaptiveLocalLaunchError(
+                    f"{label} must be an integer in {minimum}..{maximum}"
+                )
+        if self.max_concurrent_nodes > self.max_nodes:
+            raise AdaptiveLocalLaunchError("concurrency exceeds max_nodes")
+        if self.ui_host != "127.0.0.1":
+            raise AdaptiveLocalLaunchError("the POC UI must bind IPv4 loopback")
+        if (
+            type(self.coordinator_poll_seconds) not in (int, float)
+            or not 0.01 <= self.coordinator_poll_seconds <= 5.0
+        ):
+            raise AdaptiveLocalLaunchError("coordinator poll interval is invalid")
+
+    @property
+    def node_budget(self) -> AdaptiveNodeBudget:
+        return AdaptiveNodeBudget(
+            max_wall_time_ms=self.node_wall_time_ms,
+            max_tool_calls=self.node_tool_calls,
+            max_search_events=self.node_search_events,
+            max_output_bytes=self.node_output_bytes,
+        )
+
+    @property
+    def exploration_budget(self) -> AdaptiveExplorationBudget:
+        return AdaptiveExplorationBudget(
+            max_nodes=self.max_nodes,
+            max_depth=self.max_depth,
+            max_children_per_node=self.max_children_per_node,
+            max_concurrent_nodes=self.max_concurrent_nodes,
+            max_total_requested_wall_time_ms=(
+                self.max_nodes * self.node_wall_time_ms
+            ),
+            max_total_requested_tool_calls=self.max_nodes * self.node_tool_calls,
+            max_total_requested_search_events=(
+                self.max_nodes * self.node_search_events
+            ),
+            max_total_requested_output_bytes=(
+                self.max_nodes * self.node_output_bytes
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveLocalComponentContext:
+    adaptive_journal: AdaptiveJournal
+    research_journal: ResearchJournal
+    store: FilesystemContentAddressedStore
+    scratch_root: Path
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveLocalComponents:
+    campaign_factory: AdaptiveNodeCampaignFactory
+    outcome_projector: AdaptiveCampaignOutcomeProjector
+    attempt_executor: ResearchAttemptExecutor
+    worker_identity_digest: str
+    checker_identity_digest: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.campaign_factory, AdaptiveNodeCampaignFactory):
+            raise AdaptiveLocalLaunchError("component factory has another interface")
+        if not isinstance(self.outcome_projector, AdaptiveCampaignOutcomeProjector):
+            raise AdaptiveLocalLaunchError("component projector has another interface")
+        if not isinstance(self.attempt_executor, ResearchAttemptExecutor):
+            raise AdaptiveLocalLaunchError("component executor has another interface")
+        validate_digest(self.worker_identity_digest)
+        validate_digest(self.checker_identity_digest)
+
+
+@runtime_checkable
+class AdaptiveLocalComponentBuilder(Protocol):
+    def __call__(
+        self,
+        context: AdaptiveLocalComponentContext,
+        node_budget: AdaptiveNodeBudget,
+    ) -> AdaptiveLocalComponents: ...
+
+
+def _file_identity(path: Path) -> dict[str, object]:
+    payload = path.read_bytes()
+    return {
+        "path": path.as_posix(),
+        "payload_digest": sha256_digest(payload),
+        "size_bytes": len(payload),
+    }
+
+
+def _source_closure_identity(*objects: object) -> str:
+    sources: dict[str, dict[str, object]] = {}
+    for value in objects:
+        module_name = getattr(value, "__module__", None)
+        module = sys.modules.get(module_name) if type(module_name) is str else None
+        source = getattr(module, "__file__", None)
+        if type(source) is not str:
+            raise AdaptiveLocalLaunchError("live component source is unavailable")
+        path = Path(source).resolve(strict=True)
+        sources[path.as_posix()] = _file_identity(path)
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "profile": "proofgraph.research.adaptive-local-source-closure/1",
+                "schema_version": SCHEMA_VERSION,
+                "sources": [sources[key] for key in sorted(sources)],
+            }
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveLocalLiveComponentBuilder:
+    """Construct the full frontier-model/maximum-reasoning/live-web boundary."""
+
+    codex_executable: Path
+    bubblewrap_executable: Path
+    codex_home: Path
+    toolchain: AdaptiveCodexToolchain
+    isolation_read_only_paths: tuple[Path, ...]
+
+    def __call__(
+        self,
+        context: AdaptiveLocalComponentContext,
+        node_budget: AdaptiveNodeBudget,
+    ) -> AdaptiveLocalComponents:
+        isolation = CodexFilesystemIsolation(
+            mode="bubblewrap",
+            bubblewrap_executable=self.bubblewrap_executable,
+            read_only_paths=self.isolation_read_only_paths,
+            codex_home=self.codex_home,
+        )
+        worker_config = adaptive_codex_worker_config(
+            codex_executable=self.codex_executable,
+            scratch_root=context.scratch_root,
+            filesystem_isolation=isolation,
+            toolchain=self.toolchain,
+        )
+        worker_identity = sha256_digest(
+            canonical_json_bytes(
+                {
+                    "boundary_profile": AdaptiveCodexWorkerBoundary.interface_version,
+                    "bubblewrap": _file_identity(self.bubblewrap_executable),
+                    "codex": _file_identity(self.codex_executable),
+                    "codex_home": self.codex_home.as_posix(),
+                    "effective_config": [
+                        list(item) for item in worker_config.effective_config
+                    ],
+                    "filesystem_roots": [
+                        item.as_posix() for item in self.isolation_read_only_paths
+                    ],
+                    "implementation_identity_digest": _source_closure_identity(
+                        AdaptiveCodexWorkerBoundary,
+                        CodexCliResearchWorker,
+                        CodexCliResearchExecutor,
+                    ),
+                    "profile": ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE,
+                    "schema_version": SCHEMA_VERSION,
+                    "toolchain": self.toolchain.to_dicts(),
+                    "worker_profile": CodexCliResearchWorker.interface_version,
+                }
+            )
+        )
+        checker_implementation = _source_closure_identity(
+            AdaptiveResearchPacketChecker,
+        )
+        execution_implementation = _source_closure_identity(
+            AdaptiveCodexNodeCampaignFactory,
+            AdaptiveCodexWorkerBoundary,
+            CodexCliResearchExecutor,
+        )
+        sandbox_policy = sha256_digest(
+            canonical_json_bytes(
+                {
+                    "effective_config": [
+                        list(item) for item in worker_config.effective_config
+                    ],
+                    "isolation": "bubblewrap",
+                    "profile": "proofgraph.research.adaptive-local-sandbox/1",
+                    "schema_version": SCHEMA_VERSION,
+                }
+            )
+        )
+        factory = AdaptiveCodexNodeCampaignFactory(
+            adaptive_journal=context.adaptive_journal,
+            research_journal=context.research_journal,
+            toolchain=self.toolchain,
+            worker_identity_digest=worker_identity,
+            checker_implementation_identity_digest=checker_implementation,
+            sandbox_policy_digest=sandbox_policy,
+            execution_implementation_identity_digest=execution_implementation,
+        )
+        projector = AdaptivePacketOutcomeProjector(
+            adaptive_journal=context.adaptive_journal,
+            research_journal=context.research_journal,
+            checker_identity_digest=factory.checker_identity_digest,
+            successor_budget=node_budget,
+        )
+        base_worker = CodexCliResearchWorker(worker_config, environment={})
+        boundary = AdaptiveCodexWorkerBoundary(base_worker)
+        executor = CodexCliResearchExecutor(
+            boundary,
+            worker_identity_digest=worker_identity,
+            store=context.store,
+            checkers={factory.checker_identity_digest: factory.checker},
+        )
+        return AdaptiveLocalComponents(
+            campaign_factory=factory,
+            outcome_projector=projector,
+            attempt_executor=executor,
+            worker_identity_digest=worker_identity,
+            checker_identity_digest=factory.checker_identity_digest,
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveLocalRunManifest:
+    root_question_digest: str
+    exploration_digest: str
+    root_node_digest: str
+    coordinator_policy_digest: str
+    worker_identity_digest: str
+    checker_identity_digest: str
+    node_budget: AdaptiveNodeBudget
+    exploration_budget: AdaptiveExplorationBudget
+    created_at_unix_ms: int
+    deadline_unix_ms: int
+    schema_version: int = SCHEMA_VERSION
+    profile: str = ADAPTIVE_LOCAL_LAUNCH_PROFILE
+    authority_effect: str = NO_AUTHORITY
+    closure_created: bool = False
+
+    def __post_init__(self) -> None:
+        for value in (
+            self.root_question_digest,
+            self.exploration_digest,
+            self.root_node_digest,
+            self.coordinator_policy_digest,
+            self.worker_identity_digest,
+            self.checker_identity_digest,
+        ):
+            validate_digest(value)
+        self.node_budget.__post_init__()
+        self.exploration_budget.__post_init__()
+        if (
+            type(self.created_at_unix_ms) is not int
+            or type(self.deadline_unix_ms) is not int
+            or self.created_at_unix_ms < 0
+            or self.deadline_unix_ms <= self.created_at_unix_ms
+        ):
+            raise AdaptiveLocalLaunchError("local launch timestamps are invalid")
+        if (
+            self.schema_version != SCHEMA_VERSION
+            or self.profile != ADAPTIVE_LOCAL_LAUNCH_PROFILE
+            or self.authority_effect != NO_AUTHORITY
+            or self.closure_created is not False
+        ):
+            raise AdaptiveLocalLaunchError("local launch constants changed")
+
+    def to_dict(self) -> dict[str, object]:
+        self.__post_init__()
+        return {
+            "authority_effect": self.authority_effect,
+            "checker_identity_digest": self.checker_identity_digest,
+            "closure_created": self.closure_created,
+            "coordinator_policy_digest": self.coordinator_policy_digest,
+            "created_at_unix_ms": self.created_at_unix_ms,
+            "deadline_unix_ms": self.deadline_unix_ms,
+            "exploration_budget": self.exploration_budget.to_dict(),
+            "exploration_digest": self.exploration_digest,
+            "node_budget": self.node_budget.to_dict(),
+            "profile": self.profile,
+            "root_node_digest": self.root_node_digest,
+            "root_question_digest": self.root_question_digest,
+            "schema_version": self.schema_version,
+            "worker_identity_digest": self.worker_identity_digest,
+        }
+
+    def to_bytes(self) -> bytes:
+        payload = canonical_json_bytes(self.to_dict())
+        if len(payload) > _MAX_MANIFEST_BYTES:
+            raise AdaptiveLocalLaunchError("local launch manifest is too large")
+        return payload
+
+    @property
+    def manifest_digest(self) -> str:
+        return sha256_digest(self.to_bytes())
+
+    @classmethod
+    def from_bytes(cls, payload: bytes) -> "AdaptiveLocalRunManifest":
+        value = _strict_object(
+            payload,
+            label="local launch manifest",
+            maximum=_MAX_MANIFEST_BYTES,
+        )
+        expected = {
+            "authority_effect",
+            "checker_identity_digest",
+            "closure_created",
+            "coordinator_policy_digest",
+            "created_at_unix_ms",
+            "deadline_unix_ms",
+            "exploration_budget",
+            "exploration_digest",
+            "node_budget",
+            "profile",
+            "root_node_digest",
+            "root_question_digest",
+            "schema_version",
+            "worker_identity_digest",
+        }
+        if set(value) != expected:
+            raise AdaptiveLocalLaunchError("local launch manifest fields changed")
+        try:
+            result = cls(
+                root_question_digest=value["root_question_digest"],
+                exploration_digest=value["exploration_digest"],
+                root_node_digest=value["root_node_digest"],
+                coordinator_policy_digest=value["coordinator_policy_digest"],
+                worker_identity_digest=value["worker_identity_digest"],
+                checker_identity_digest=value["checker_identity_digest"],
+                node_budget=AdaptiveNodeBudget.from_dict(value["node_budget"]),
+                exploration_budget=AdaptiveExplorationBudget.from_dict(
+                    value["exploration_budget"]
+                ),
+                created_at_unix_ms=value["created_at_unix_ms"],
+                deadline_unix_ms=value["deadline_unix_ms"],
+                schema_version=value["schema_version"],
+                profile=value["profile"],
+                authority_effect=value["authority_effect"],
+                closure_created=value["closure_created"],
+            )
+        except (TypeError, ValueError) as exc:
+            raise AdaptiveLocalLaunchError("local launch manifest is invalid") from exc
+        if result.to_bytes() != payload:
+            raise AdaptiveLocalLaunchError("local launch manifest bytes changed")
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveLocalRunResult:
+    status: str
+    exploration_digest: str
+    manifest_digest: str
+    ui_url: str
+    materialized_nodes: int
+    terminal_nodes: int
+    campaign_count: int
+
+
+class AdaptiveLocalRuntime:
+    """Opened local resources and the coordinator reconciliation loop."""
+
+    def __init__(
+        self,
+        *,
+        config: AdaptiveLocalLaunchConfig,
+        paths: AdaptiveLocalPaths,
+        manifest: AdaptiveLocalRunManifest,
+        ledger: SQLiteLedger,
+        store: FilesystemContentAddressedStore,
+        broker: ExperimentalSQLiteResearchBroker,
+        fence: CoordinatorFence,
+        control: ExperimentalDistributedControlPlane,
+        adaptive_journal: AdaptiveJournal,
+        fleet: ExperimentalAdaptiveDistributedFleet,
+        components: AdaptiveLocalComponents,
+        root_campaign_digest: str,
+        worker_token: str,
+    ) -> None:
+        self.config = config
+        self.paths = paths
+        self.manifest = manifest
+        self.ledger = ledger
+        self.store = store
+        self.broker = broker
+        self.fence = fence
+        self.control = control
+        self.adaptive_journal = adaptive_journal
+        self.fleet = fleet
+        self.components = components
+        self.root_campaign_digest = root_campaign_digest
+        self.worker_token = worker_token
+        self._stop = threading.Event()
+        self._worker_errors: list[BaseException] = []
+        self._worker_error_lock = threading.Lock()
+        self._worker_threads: list[threading.Thread] = []
+        self._transport_server = None
+        self._transport_thread: threading.Thread | None = None
+        self._ui_server: ResearchWebUIServer | None = None
+        self._ui_thread: threading.Thread | None = None
+        self._closed = False
+
+    @property
+    def ui_url(self) -> str:
+        return "" if self._ui_server is None else self._ui_server.local_url
+
+    def request_stop(self) -> None:
+        """Request a journal-safe stop; the same run root can then resume."""
+
+        self._stop.set()
+
+    def _write_status(self, status: str, *, diagnostic: str = "") -> None:
+        state = self.adaptive_journal.resume(self.manifest.exploration_digest)
+        broker = self.broker.counts
+        payload = canonical_json_bytes(
+            {
+                "authority_effect": NO_AUTHORITY,
+                "broker": {
+                    "acknowledged": broker.acknowledged,
+                    "completed": broker.completed,
+                    "dead_letter": broker.dead_letter,
+                    "leased": broker.leased,
+                    "pending": broker.pending,
+                },
+                "campaign_count": self.control.snapshot().campaign_count,
+                "closure_created": False,
+                "diagnostic": diagnostic[:4096],
+                "exploration_digest": self.manifest.exploration_digest,
+                "manifest_digest": self.manifest.manifest_digest,
+                "materialized_nodes": len(state.materialized_nodes),
+                "pending_proposals": len(state.pending_proposals),
+                "profile": ADAPTIVE_LOCAL_STATUS_PROFILE,
+                "schema_version": SCHEMA_VERSION,
+                "status": status,
+                "terminal_nodes": len(state.node_terminals),
+                "updated_at_unix_ms": time.time_ns() // 1_000_000,
+            }
+        )
+        if len(payload) > _MAX_STATUS_BYTES:
+            raise AdaptiveLocalLaunchError("local status exceeds its byte bound")
+        _write_atomic(self.paths.status, payload)
+
+    def _settled(self) -> bool:
+        state = self.adaptive_journal.resume(self.manifest.exploration_digest)
+        return (
+            not state.pending_proposals
+            and not state.active_node_digests
+            and len(state.activations) == len(state.materialized_nodes)
+            and len(state.node_terminals) == len(state.materialized_nodes)
+        )
+
+    def _start_servers_and_workers(self) -> None:
+        route = (
+            self.components.worker_identity_digest,
+            self.components.checker_identity_digest,
+        )
+        principal = DistributedWorkerPrincipal(
+            principal_id="adaptive-local-worker",
+            bearer_token=self.worker_token,
+            bootstrap_manifest_digest=sha256_digest(
+                canonical_json_bytes(
+                    {
+                        "manifest_digest": self.manifest.manifest_digest,
+                        "profile": "proofgraph.research.adaptive-local-worker/1",
+                        "route": list(route),
+                        "schema_version": SCHEMA_VERSION,
+                    }
+                )
+            ),
+            capabilities=(route,),
+        )
+        service = FencedBrokerService(
+            self.broker,
+            self.fence,
+            object_service=self.store,
+        )
+        self._transport_server = create_distributed_server(
+            "127.0.0.1",
+            0,
+            service,
+            (principal,),
+        )
+        self._transport_thread, base_url = serve_in_thread(
+            self._transport_server
+        )
+
+        self._ui_server = create_web_ui_server(
+            ledger_path=self.paths.ledger,
+            store_path=self.paths.store,
+            campaign_digest=self.root_campaign_digest,
+            adaptive_exploration_digest=self.manifest.exploration_digest,
+            distributed_state_path=self.paths.broker,
+            control_plane=self.control,
+            host=self.config.ui_host,
+            port=self.config.ui_port,
+        )
+        self._ui_thread = threading.Thread(
+            target=self._ui_server.serve_forever,
+            kwargs={"poll_interval": 0.10},
+            daemon=True,
+            name="adaptive-local-ui",
+        )
+        self._ui_thread.start()
+
+        for index in range(self.config.worker_count):
+            worker_root = self.paths.workers / f"worker-{index + 1:02d}"
+            cache_path = worker_root / "cache"
+            spool_path = worker_root / "spool"
+            cache_path.mkdir(parents=True, exist_ok=True)
+            spool_path.mkdir(parents=True, exist_ok=True)
+            agent = DistributedWorkerAgent(
+                DistributedHTTPClient(
+                    base_url,
+                    self.worker_token,
+                    timeout_seconds=30,
+                ),
+                consumer_id=f"local-{index + 1:02d}",
+                capabilities=(route,),
+                attempt_executor=self.components.attempt_executor,
+                cache=FilesystemContentAddressedStore(cache_path),
+                spool_directory=spool_path,
+                heartbeat_interval_seconds=10,
+                completion_attempts=5,
+                retry_delay_seconds=0.20,
+            )
+
+            def worker_loop(selected: DistributedWorkerAgent = agent) -> None:
+                try:
+                    while not self._stop.is_set():
+                        result = selected.run_once()
+                        if result.status == "idle":
+                            self._stop.wait(self.config.coordinator_poll_seconds)
+                except BaseException as exc:
+                    with self._worker_error_lock:
+                        self._worker_errors.append(exc)
+                    self._stop.set()
+
+            thread = threading.Thread(
+                target=worker_loop,
+                # A graceful process stop must not orphan the Codex process
+                # owned by this thread.  The base worker enforces the finite
+                # node timeout; this launcher drains the thread before it
+                # closes transport, broker, fence, or ledger resources.
+                daemon=False,
+                name=f"adaptive-local-worker-{index + 1:02d}",
+            )
+            self._worker_threads.append(thread)
+            thread.start()
+
+    def run(
+        self,
+        *,
+        ready: Callable[["AdaptiveLocalRuntime"], None] | None = None,
+        install_signal_handlers: bool = True,
+    ) -> AdaptiveLocalRunResult:
+        previous_handlers: tuple[tuple[int, Any], ...] = ()
+
+        def request_stop(_number: int, _frame: object) -> None:
+            self._stop.set()
+
+        if install_signal_handlers:
+            if threading.current_thread() is not threading.main_thread():
+                raise AdaptiveLocalLaunchError(
+                    "signal handlers require run() on the main thread"
+                )
+            previous_handlers = tuple(
+                (number, signal.getsignal(number))
+                for number in (signal.SIGINT, signal.SIGTERM)
+            )
+            for number, _handler in previous_handlers:
+                signal.signal(number, request_stop)
+
+        try:
+            self._start_servers_and_workers()
+            if ready is not None:
+                ready(self)
+            self._write_status("running")
+            status = "interrupted"
+            diagnostic = "operator_stop"
+            while not self._stop.is_set():
+                if time.time_ns() // 1_000_000 >= self.manifest.deadline_unix_ms:
+                    status = "budget_exhausted"
+                    diagnostic = "run_wall_time_exhausted"
+                    self._stop.set()
+                    break
+                self.fleet.tick(self.manifest.exploration_digest)
+                if self.broker.counts.dead_letter:
+                    status = "failed"
+                    diagnostic = "broker_dead_letter"
+                    self._stop.set()
+                    break
+                if self._settled():
+                    status = "settled"
+                    diagnostic = ""
+                    self._stop.set()
+                    break
+                self._write_status("running")
+                self._stop.wait(self.config.coordinator_poll_seconds)
+            with self._worker_error_lock:
+                if self._worker_errors:
+                    status = "failed"
+                    diagnostic = type(self._worker_errors[0]).__name__
+            # There is intentionally no false asynchronous-cancellation claim
+            # here.  Once a worker owns a lease, graceful stop lets that finite
+            # node finish and durably spool/submit its result.  Reconciliation
+            # of a completion produced during this drain happens on resume.
+            self._write_status("draining", diagnostic=diagnostic)
+            self._drain_worker_threads()
+            self._write_status(status, diagnostic=diagnostic)
+            state = self.adaptive_journal.resume(self.manifest.exploration_digest)
+            return AdaptiveLocalRunResult(
+                status=status,
+                exploration_digest=self.manifest.exploration_digest,
+                manifest_digest=self.manifest.manifest_digest,
+                ui_url=self.ui_url,
+                materialized_nodes=len(state.materialized_nodes),
+                terminal_nodes=len(state.node_terminals),
+                campaign_count=self.control.snapshot().campaign_count,
+            )
+        finally:
+            try:
+                # Keep the graceful signal handler installed while close may
+                # still be draining a live node.  Repeated Ctrl-C requests do
+                # not turn a safe drain into an orphaning KeyboardInterrupt.
+                self.close()
+            finally:
+                for number, handler in previous_handlers:
+                    signal.signal(number, handler)
+
+    def _drain_worker_threads(self) -> None:
+        """Wait for every finite active node before closing shared resources."""
+
+        current = threading.current_thread()
+        if any(thread is current for thread in self._worker_threads):
+            raise AdaptiveLocalLaunchError(
+                "a worker thread cannot close its own adaptive runtime"
+            )
+        for thread in self._worker_threads:
+            while thread.is_alive():
+                thread.join(timeout=1.0)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._stop.set()
+        self._drain_worker_threads()
+        if self._ui_server is not None:
+            self._ui_server.shutdown()
+            self._ui_server.server_close()
+        if self._ui_thread is not None:
+            self._ui_thread.join(timeout=5)
+        if self._transport_server is not None:
+            self._transport_server.shutdown()
+            self._transport_server.server_close()
+        if self._transport_thread is not None:
+            self._transport_thread.join(timeout=5)
+        self.control.close()
+        self.fence.close()
+        self.broker.close()
+        self.ledger.close()
+
+    def __enter__(self) -> "AdaptiveLocalRuntime":
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:  # type: ignore[no-untyped-def]
+        self.close()
+
+
+def _root_node(
+    spec: AdaptiveExplorationSpec,
+    *,
+    checker_identity_digest: str,
+    policy_identity_digest: str,
+    node_budget: AdaptiveNodeBudget,
+) -> AdaptiveNodeSpec:
+    objective = (
+        "Analyze the exact open finite graph problem, make concrete progress, "
+        "and adaptively propose the strongest causally useful next research nodes."
+    )
+    expected = (
+        "Return one statically checked adaptive research packet containing "
+        "precise progress, blockers, evidence, and any justified successor intents."
+    )
+    return AdaptiveNodeSpec(
+        exploration_digest=spec.exploration_digest,
+        root_node_digest=None,
+        parent_node_digests=(),
+        dependency_node_digests=(),
+        depth=0,
+        semantic_dedup_key=adaptive_semantic_dedup_key(
+            kind=AdaptiveNodeKind.ROOT,
+            objective=objective,
+            expected_output=expected,
+            prerequisite_node_digests=(),
+            checker_capability=ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
+            checker_identity_digest=checker_identity_digest,
+            coordinator_policy_digest=policy_identity_digest,
+        ),
+        objective=objective,
+        display_label="Adaptive root investigation",
+        kind=AdaptiveNodeKind.ROOT,
+        expected_output=expected,
+        checker_capability=ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
+        checker_identity_digest=checker_identity_digest,
+        priority=1_000,
+        requested_budget=node_budget,
+    ).with_digest()
+
+
+def open_adaptive_local_runtime(
+    config: AdaptiveLocalLaunchConfig,
+    component_builder: AdaptiveLocalComponentBuilder,
+) -> AdaptiveLocalRuntime:
+    """Create or exactly resume one local adaptive run without starting it."""
+
+    config.__post_init__()
+    if not isinstance(component_builder, AdaptiveLocalComponentBuilder):
+        raise AdaptiveLocalLaunchError("component builder has another interface")
+    paths = AdaptiveLocalPaths.under(config.run_root)
+    if paths.run_root.exists() and paths.run_root.is_symlink():
+        raise AdaptiveLocalLaunchError("run root must not be a symbolic link")
+    if config.resume:
+        if not paths.manifest.is_file() or paths.manifest.is_symlink():
+            raise AdaptiveLocalLaunchError("resume requires an existing launch manifest")
+    else:
+        if paths.run_root.exists() and any(paths.run_root.iterdir()):
+            raise AdaptiveLocalLaunchError("fresh run root is not empty")
+    paths.run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(paths.run_root, 0o700)
+    for directory in (paths.store, paths.scratch, paths.workers):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    ledger: SQLiteLedger | None = None
+    broker: ExperimentalSQLiteResearchBroker | None = None
+    fence: CoordinatorFence | None = None
+    control: ExperimentalDistributedControlPlane | None = None
+    try:
+        store = FilesystemContentAddressedStore(paths.store)
+        ledger = SQLiteLedger(paths.ledger)
+        research_journal = ResearchJournal(ledger, store)
+        adaptive_journal = AdaptiveJournal(ledger)
+        components = component_builder(
+            AdaptiveLocalComponentContext(
+                adaptive_journal=adaptive_journal,
+                research_journal=research_journal,
+                store=store,
+                scratch_root=paths.scratch,
+            ),
+            config.node_budget,
+        )
+        components.__post_init__()
+        policy = AdaptiveExpansionPolicy(
+            require_checker_identity=True,
+            outcome_projection_identity_digest=(
+                components.outcome_projector.identity_digest
+            ),
+        )
+        adaptive_coordinator = AdaptiveExplorationCoordinator(
+            adaptive_journal,
+            research_journal,
+            policy,
+        )
+
+        if config.resume:
+            manifest = AdaptiveLocalRunManifest.from_bytes(
+                _read_bounded(
+                    paths.manifest,
+                    label="local launch manifest",
+                    maximum=_MAX_MANIFEST_BYTES,
+                )
+            )
+            if (
+                manifest.worker_identity_digest
+                != components.worker_identity_digest
+                or manifest.checker_identity_digest
+                != components.checker_identity_digest
+                or manifest.coordinator_policy_digest != policy.identity_digest
+                or manifest.node_budget != config.node_budget
+                or manifest.exploration_budget != config.exploration_budget
+            ):
+                raise AdaptiveLocalLaunchError(
+                    "resume configuration differs from the launch manifest"
+                )
+            state = adaptive_journal.resume(manifest.exploration_digest)
+            if (
+                state.spec.root_question_digest != manifest.root_question_digest
+                or state.root_node.node_digest != manifest.root_node_digest
+            ):
+                raise AdaptiveLocalLaunchError("resumed adaptive identity changed")
+            problem_payload = store.get(manifest.root_question_digest)
+            if sha256_digest(problem_payload) != manifest.root_question_digest:
+                raise AdaptiveLocalLaunchError("resumed root problem bytes changed")
+            if config.problem_path is not None:
+                supplied = _read_bounded(
+                    config.problem_path,
+                    label="problem file",
+                    maximum=_MAX_PROBLEM_BYTES,
+                )
+                if sha256_digest(supplied) != manifest.root_question_digest:
+                    raise AdaptiveLocalLaunchError(
+                        "supplied problem differs from the resumed run"
+                    )
+        else:
+            if config.problem_path is None:
+                raise AdaptiveLocalLaunchError("fresh run requires a problem file")
+            problem_payload = _read_bounded(
+                config.problem_path,
+                label="problem file",
+                maximum=_MAX_PROBLEM_BYTES,
+            )
+            root_question_digest = store.put(problem_payload)
+            spec = AdaptiveExplorationSpec(
+                root_question_digest=root_question_digest,
+                coordinator_policy_digest=policy.identity_digest,
+                budget=config.exploration_budget,
+            ).with_digest()
+            root = _root_node(
+                spec,
+                checker_identity_digest=components.checker_identity_digest,
+                policy_identity_digest=policy.identity_digest,
+                node_budget=config.node_budget,
+            )
+            adaptive_coordinator.initialize(spec, root)
+            created = time.time_ns() // 1_000_000
+            manifest = AdaptiveLocalRunManifest(
+                root_question_digest=root_question_digest,
+                exploration_digest=spec.exploration_digest,
+                root_node_digest=root.node_digest,
+                coordinator_policy_digest=policy.identity_digest,
+                worker_identity_digest=components.worker_identity_digest,
+                checker_identity_digest=components.checker_identity_digest,
+                node_budget=config.node_budget,
+                exploration_budget=config.exploration_budget,
+                created_at_unix_ms=created,
+                deadline_unix_ms=created + config.run_wall_time_ms,
+            )
+            _write_atomic(paths.manifest, manifest.to_bytes())
+
+        # Establish at least the root campaign before opening the UI.  The
+        # operation is idempotent; all later registrations remain dynamic.
+        adaptive_coordinator.activate_ready(
+            manifest.exploration_digest,
+            components.campaign_factory,
+            max_new_activations=1,
+        )
+        state = adaptive_journal.resume(manifest.exploration_digest)
+        root_activation = next(
+            (
+                item
+                for item in state.activations
+                if item.node_digest == manifest.root_node_digest
+            ),
+            None,
+        )
+        if root_activation is None:
+            raise AdaptiveLocalLaunchError("adaptive root campaign was not activated")
+
+        broker = ExperimentalSQLiteResearchBroker(
+            paths.broker,
+            store,
+            lease_duration_ns=120 * 1_000_000_000,
+            max_deliveries=config.maximum_deliveries,
+        )
+        fence = CoordinatorFence.acquire(paths.fence)
+        operator_token = _secret(paths.operator_secret)
+        worker_token = _secret(paths.worker_secret)
+        control = ExperimentalDistributedControlPlane(
+            coordinator_id="adaptive-local-coordinator",
+            fence=fence,
+            operator_credentials=(
+                DistributedControlOperatorCredential(
+                    DistributedControlOperator(
+                        principal_id="adaptive-local-operator",
+                        scopes=tuple(sorted(CONTROL_SCOPES)),
+                    ),
+                    operator_token,
+                ),
+            ),
+            campaign_digests=(),
+            database_path=paths.broker,
+        )
+        research_runner = ResearchCampaignRunner(
+            research_journal,
+            _CoordinatorMustNotExecute(),
+        )
+        fenced = FencedDistributedResearchCoordinator(
+            ExperimentalDistributedResearchCoordinator(research_runner, broker),
+            fence,
+        )
+        fleet = ExperimentalAdaptiveDistributedFleet(
+            adaptive_coordinator,
+            components.campaign_factory,
+            fenced,
+            control,
+            components.outcome_projector,
+            max_deliveries=config.maximum_deliveries,
+        )
+        broker.check_integrity()
+        control.check_durable_integrity()
+        return AdaptiveLocalRuntime(
+            config=config,
+            paths=paths,
+            manifest=manifest,
+            ledger=ledger,
+            store=store,
+            broker=broker,
+            fence=fence,
+            control=control,
+            adaptive_journal=adaptive_journal,
+            fleet=fleet,
+            components=components,
+            root_campaign_digest=root_activation.node_campaign_digest,
+            worker_token=worker_token,
+        )
+    except BaseException:
+        if control is not None:
+            control.close()
+        if fence is not None:
+            fence.close()
+        if broker is not None:
+            broker.close()
+        if ledger is not None:
+            ledger.close()
+        raise
+
+
+class _CoordinatorMustNotExecute:
+    def execute(self, action, resolved_inputs):  # type: ignore[no-untyped-def]
+        raise AssertionError("adaptive coordinator cannot execute worker actions")
+
+
+def _which(name: str) -> Path:
+    selected = shutil.which(name)
+    if selected is None:
+        raise AdaptiveLocalLaunchError(f"required executable {name!r} is absent")
+    return Path(selected).resolve(strict=True)
+
+
+def _default_codex() -> Path:
+    entry = _which("codex")
+    if entry.name != "codex.js":
+        return entry
+    package = entry.parent.parent
+    matches = sorted(
+        package.glob(
+            "node_modules/@openai/codex-linux-*/vendor/*/bin/codex"
+        )
+    )
+    if len(matches) != 1:
+        raise AdaptiveLocalLaunchError(
+            "could not select one native Codex executable; pass --codex"
+        )
+    return matches[0].resolve(strict=True)
+
+
+def _default_lean() -> Path:
+    try:
+        completed = subprocess.run(
+            ("elan", "which", "lean"),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        selected = completed.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return _which("lean")
+    if not selected:
+        return _which("lean")
+    return Path(selected).resolve(strict=True)
+
+
+def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiveComponentBuilder:
+    codex = (
+        _default_codex()
+        if args.codex is None
+        else args.codex.expanduser().resolve(strict=True)
+    )
+    bwrap = (
+        _which("bwrap")
+        if args.bubblewrap is None
+        else args.bubblewrap.expanduser().resolve(strict=True)
+    )
+    python = (
+        _which("python3")
+        if args.python is None
+        else args.python.expanduser().resolve(strict=True)
+    )
+    shell = (
+        _which("bash")
+        if args.shell is None
+        else args.shell.expanduser().resolve(strict=True)
+    )
+    lean = (
+        _default_lean()
+        if args.lean is None
+        else args.lean.expanduser().resolve(strict=True)
+    )
+    cadical = (
+        _which("cadical")
+        if args.cadical is None
+        else args.cadical.expanduser().resolve(strict=True)
+    )
+    codex_home = (
+        Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
+        if args.codex_home is None
+        else args.codex_home
+    ).expanduser().resolve(strict=True)
+
+    lean_root = lean.parent.parent if (lean.parent.parent / "lib").is_dir() else lean.parent
+    tool_roots = tuple(
+        sorted(
+            {python.parent, shell.parent, cadical.parent, lean_root},
+            key=lambda item: item.as_posix(),
+        )
+    )
+    toolchain = AdaptiveCodexToolchain.capture(
+        python_executable=python,
+        shell_executable=shell,
+        lean_executable=lean,
+        cadical_executable=cadical,
+        read_only_runtime_roots=tool_roots,
+    )
+    extras = tuple(
+        path
+        for path in (
+            Path("/usr/lib"),
+            Path("/usr/lib64"),
+            Path("/lib64"),
+            Path("/etc/ssl/certs"),
+            Path("/etc/resolv.conf"),
+            Path("/etc/hosts"),
+            Path("/etc/nsswitch.conf"),
+        )
+        if path.exists()
+    )
+    supplied = tuple(
+        item.expanduser().resolve(strict=True) for item in args.runtime_root
+    )
+    isolation_roots = tuple(
+        sorted(
+            {codex.parent, *tool_roots, *extras, *supplied},
+            key=lambda item: item.as_posix(),
+        )
+    )
+    return AdaptiveLocalLiveComponentBuilder(
+        codex_executable=codex,
+        bubblewrap_executable=bwrap,
+        codex_home=codex_home,
+        toolchain=toolchain,
+        isolation_read_only_paths=isolation_roots,
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run or resume the local Adaptive ProofGraph v1 POC."
+    )
+    parser.add_argument("--run-root", required=True, type=Path)
+    parser.add_argument("--problem", type=Path)
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="resume exact retained state without extending its original deadline",
+    )
+    parser.add_argument("--workers", type=int, default=DEFAULT_LOCAL_WORKERS)
+    parser.add_argument("--max-nodes", type=int, default=DEFAULT_MAX_NODES)
+    parser.add_argument("--max-depth", type=int, default=DEFAULT_MAX_DEPTH)
+    parser.add_argument("--max-children", type=int, default=DEFAULT_MAX_CHILDREN)
+    parser.add_argument(
+        "--max-concurrent",
+        type=int,
+        default=DEFAULT_MAX_CONCURRENT_NODES,
+    )
+    parser.add_argument("--ui-port", type=int, default=8765)
+    parser.add_argument("--codex", type=Path)
+    parser.add_argument("--codex-home", type=Path)
+    parser.add_argument("--bubblewrap", type=Path)
+    parser.add_argument("--python", type=Path)
+    parser.add_argument("--shell", type=Path)
+    parser.add_argument("--lean", type=Path)
+    parser.add_argument("--cadical", type=Path)
+    parser.add_argument(
+        "--runtime-root",
+        action="append",
+        default=[],
+        type=Path,
+        help="additional exact read-only outer bubblewrap path",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        run_root = args.run_root.expanduser().resolve()
+        problem = None if args.problem is None else args.problem.expanduser().resolve(strict=True)
+        config = AdaptiveLocalLaunchConfig(
+            run_root=run_root,
+            problem_path=problem,
+            resume=args.resume,
+            worker_count=args.workers,
+            max_nodes=args.max_nodes,
+            max_depth=args.max_depth,
+            max_children_per_node=args.max_children,
+            max_concurrent_nodes=args.max_concurrent,
+            ui_port=args.ui_port,
+        )
+        builder = default_live_component_builder(args)
+        runtime = open_adaptive_local_runtime(config, builder)
+
+        def ready(opened: AdaptiveLocalRuntime) -> None:
+            print(f"Adaptive exploration: {opened.manifest.exploration_digest}")
+            print(f"UI: {opened.ui_url}")
+            print(
+                "Ctrl-C stops new claims and waits for active finite nodes; "
+                "rerun with --resume to continue."
+            )
+
+        result = runtime.run(ready=ready)
+        print(
+            f"{result.status}: {result.terminal_nodes}/"
+            f"{result.materialized_nodes} nodes terminal"
+        )
+        return 0 if result.status in {"settled", "interrupted"} else 2
+    except (AdaptiveLocalLaunchError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "ADAPTIVE_LOCAL_LAUNCH_PROFILE",
+    "ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE",
+    "ADAPTIVE_LOCAL_STATUS_PROFILE",
+    "AdaptiveLocalComponentBuilder",
+    "AdaptiveLocalComponentContext",
+    "AdaptiveLocalComponents",
+    "AdaptiveLocalLaunchConfig",
+    "AdaptiveLocalLaunchError",
+    "AdaptiveLocalLiveComponentBuilder",
+    "AdaptiveLocalPaths",
+    "AdaptiveLocalRunManifest",
+    "AdaptiveLocalRunResult",
+    "AdaptiveLocalRuntime",
+    "default_live_component_builder",
+    "main",
+    "open_adaptive_local_runtime",
+]

@@ -25,9 +25,12 @@
     "control-workers",
     "dossier-panel", "execution-lane", "filter-search", "filter-status",
     "filter-type", "fit-graph", "frontier-count", "frontier-list",
+    "frontier-eyebrow", "frontier-toggle-detail", "frontier-toggle-label",
     "fleet-activity-summary", "fleet-consumers", "fleet-state", "fleet-summary",
     "fleet-topology", "fleet-topology-links", "fleet-topology-nodes", "fleet-work-list",
-    "graph-camera", "graph-edges", "graph-empty", "graph-nodes",
+    "graph-camera", "graph-edges", "graph-empty", "graph-empty-detail",
+    "graph-empty-heading", "graph-eyebrow", "graph-heading", "graph-legend", "graph-mode",
+    "graph-mode-evidence", "graph-mode-exploration", "graph-nodes",
     "graph-viewport", "inspector-heading", "inspector-kicker",
     "lifecycle-badge", "lifecycle-detail", "load-error",
     "load-error-message", "node-detail", "proof-graph", "refresh-button",
@@ -38,6 +41,7 @@
 
   const state = {
     snapshot: null,
+    adaptive: null,
     portfolio: null,
     selectedCampaign: null,
     activity: null,
@@ -48,6 +52,9 @@
     events: [],
     eventCursor: 0,
     selected: null,
+    graphMode: "evidence",
+    graphModeInitialized: false,
+    filterMode: "",
     graphNodes: [],
     graphById: new Map(),
     previewText: "",
@@ -254,14 +261,18 @@
     return digest ? actions.get(digest) || null : null;
   }
 
-  function terminalPollingComplete(snapshot, eventCursor, fleet) {
+  function terminalPollingComplete(snapshot, eventCursor, fleet, adaptive) {
     const snapshotCursor = snapshot?.cursor;
+    const adaptiveComplete = !adaptive
+      || adaptive.state === "unconfigured"
+      || adaptive.polling_complete === true;
     return snapshot?.lifecycle_status === "terminal"
       && Number.isSafeInteger(snapshotCursor)
       && snapshotCursor >= 0
       && Number.isSafeInteger(eventCursor)
       && eventCursor >= snapshotCursor
-      && (!fleet || fleet.polling_complete === true);
+      && (!fleet || fleet.polling_complete === true)
+      && adaptiveComplete;
   }
 
   function replace(node, ...children) {
@@ -338,6 +349,11 @@
         return;
       }
       const snapshot = liveView.snapshot;
+      const adaptive = liveView.adaptive || {
+        configured: false,
+        polling_complete: true,
+        state: "unconfigured"
+      };
       const activity = liveView.activity;
       const fleet = liveView.fleet;
       const control = liveView.control;
@@ -346,6 +362,7 @@
         throw new Error("live campaign view is malformed");
       }
       state.snapshot = snapshot;
+      state.adaptive = adaptive;
       state.portfolio = portfolio;
       state.selectedCampaign = snapshot.campaign_digest;
       state.activity = activity;
@@ -354,6 +371,10 @@
       state.events.push(...eventResult.events);
       if (state.events.length > 3000) state.events.splice(0, state.events.length - 3000);
       state.eventCursor = eventResult.cursor;
+      if (!state.graphModeInitialized) {
+        state.graphMode = adaptive.state === "ready" ? "exploration" : "evidence";
+        state.graphModeInitialized = true;
+      }
       renderAll();
       dom["load-error"].hidden = true;
       setConnection("live", snapshot.lifecycle_status === "terminal" ? "Sealed" : "Live");
@@ -376,6 +397,7 @@
     renderHeader();
     renderChecks();
     renderResources();
+    renderGraphMode();
     renderFrontier();
     renderGraph();
     renderFleet();
@@ -535,7 +557,151 @@
       .sort((left, right) => left.candidate_rank - right.candidate_rank);
   }
 
+  function option(value, label) {
+    const item = element("option", "", label);
+    item.value = value;
+    return item;
+  }
+
+  function setFilterOptions(mode) {
+    if (state.filterMode === mode) return;
+    state.filterMode = mode;
+    if (mode === "exploration") {
+      const kinds = Array.from(new Set(
+        (state.adaptive && Array.isArray(state.adaptive.nodes) ? state.adaptive.nodes : [])
+          .map((node) => node.node_kind)
+          .filter((kind) => typeof kind === "string" && kind)
+      )).sort();
+      replace(
+        dom["filter-type"],
+        option("all", "All node kinds"),
+        ...kinds.map((kind) => option(kind, titleCase(kind)))
+      );
+      replace(
+        dom["filter-status"],
+        option("all", "All branch states"),
+        option("running", "Running"),
+        option("ready", "Ready"),
+        option("waiting_dependencies", "Waiting for dependencies"),
+        option("proposed", "Pending proposal"),
+        option("completed", "Completed research"),
+        option("blocked", "Blocked"),
+        option("exhausted", "Exhausted"),
+        option("failed", "Failed execution"),
+        option("deduplicated", "Deduplicated"),
+        option("rejected", "Rejected proposal"),
+        option("budget_exhausted", "Budget exhausted")
+      );
+    } else {
+      replace(
+        dom["filter-type"],
+        option("all", "All entities"),
+        option("claim", "Claims"),
+        option("evidence", "Evidence"),
+        option("artifact", "Artifacts"),
+        option("assessment", "Assessments"),
+        option("question", "Root question")
+      );
+      replace(
+        dom["filter-status"],
+        option("all", "All states"),
+        option("active", "Active"),
+        option("valid", "Positive research state"),
+        option("invalid", "Rejected / refuting state"),
+        option("inconclusive", "Inconclusive"),
+        option("uncommitted", "Uncommitted")
+      );
+    }
+  }
+
+  function graphLegend(entries) {
+    return entries.map(([kind, label]) => {
+      const item = element("span");
+      const glyphClass = kind.startsWith("relation-")
+        ? `legend-line ${kind}`
+        : `legend-dot ${kind}`;
+      item.append(element("i", glyphClass), document.createTextNode(label));
+      return item;
+    });
+  }
+
+  function renderGraphMode() {
+    const available = Boolean(state.adaptive && state.adaptive.state === "ready");
+    if (!available && state.graphMode === "exploration") state.graphMode = "evidence";
+    dom["graph-mode-exploration"].disabled = !available;
+    dom["graph-mode-exploration"].setAttribute("aria-pressed", String(state.graphMode === "exploration"));
+    dom["graph-mode-evidence"].setAttribute("aria-pressed", String(state.graphMode === "evidence"));
+    setFilterOptions(state.graphMode);
+    if (state.graphMode === "exploration") {
+      dom["graph-eyebrow"].textContent = "Immutable adaptive state · no mathematical authority";
+      dom["graph-heading"].textContent = "Exploration graph";
+      dom["frontier-eyebrow"].textContent = "Checked successor records";
+      dom["frontier-heading"].textContent = "Expansion frontier";
+      dom["frontier-toggle-label"].textContent = "Show resolved proposals";
+      dom["frontier-toggle-detail"].textContent = "Retain rejected, deduplicated, and materialized routes";
+      dom["graph-empty-heading"].textContent = "Waiting for adaptive nodes";
+      dom["graph-empty-detail"].textContent = "Runtime-created nodes appear after their immutable specifications enter the adaptive journal.";
+      replace(dom["graph-legend"], ...graphLegend([
+        ["relation-created_by", "Generated"],
+        ["relation-depends_on", "Depends"],
+        ["relation-joins", "Join"],
+        ["relation-duplicate_of", "Duplicate"]
+      ]));
+    } else {
+      dom["graph-eyebrow"].textContent = "Mathematical state";
+      dom["graph-heading"].textContent = "Discovery graph";
+      dom["frontier-eyebrow"].textContent = "Latest decision";
+      dom["frontier-heading"].textContent = "Candidate frontier";
+      dom["frontier-toggle-label"].textContent = "Show unselected candidates";
+      dom["frontier-toggle-detail"].textContent = "Retain the full decision frontier";
+      dom["graph-empty-heading"].textContent = "Waiting for mathematical nodes";
+      dom["graph-empty-detail"].textContent = "The graph will assemble itself as claims and evidence enter the journal.";
+      replace(dom["graph-legend"], ...graphLegend([
+        ["claim", "Claim"],
+        ["evidence", "Evidence"],
+        ["artifact", "Artifact"],
+        ["assessment", "Assessment"]
+      ]));
+    }
+  }
+
+  function renderAdaptiveFrontier() {
+    const proposals = state.adaptive && Array.isArray(state.adaptive.proposals)
+      ? state.adaptive.proposals
+      : [];
+    const showResolved = dom["show-unselected"].checked;
+    const candidates = proposals.filter((proposal) => showResolved || proposal.disposition === "pending");
+    dom["frontier-count"].textContent = String(candidates.length);
+    if (!candidates.length) {
+      const empty = element("div", "empty-state compact-empty");
+      empty.append(element("span", "empty-glyph", "◇"), element("p", "", "No successor proposals in this view."));
+      replace(dom["frontier-list"], empty);
+      return;
+    }
+    replace(dom["frontier-list"], ...candidates.slice().reverse().map((proposal) => {
+      const pending = proposal.disposition === "pending";
+      const button = element("button", `frontier-item${pending ? " selected" : ""}`);
+      button.type = "button";
+      button.dataset.proposalDigest = proposal.proposal_digest;
+      button.dataset.disposition = proposal.disposition;
+      button.setAttribute("aria-current", state.selected && state.selected.value === proposal ? "true" : "false");
+      button.append(element("span", "candidate-rank", `#${proposal.ordinal + 1}`));
+      const main = element("span", "frontier-main");
+      main.append(
+        element("strong", "", proposal.proposed_display_label),
+        element("small", "", `${titleCase(proposal.proposed_node_kind)} · ${shortDigest(proposal.proposal_digest, 16)}`)
+      );
+      button.append(main, element("span", "selection-tag", titleCase(proposal.disposition)));
+      button.addEventListener("click", () => select({ type: "expansion proposal", value: proposal }));
+      return button;
+    }));
+  }
+
   function renderFrontier() {
+    if (state.graphMode === "exploration") {
+      renderAdaptiveFrontier();
+      return;
+    }
     const showUnselected = dom["show-unselected"].checked;
     const candidates = latestFrontier().filter((action) => showUnselected || action.selected);
     dom["frontier-count"].textContent = String(candidates.length);
@@ -569,7 +735,7 @@
     return "inconclusive";
   }
 
-  function graphModel() {
+  function evidenceGraphModel() {
     const snapshot = state.snapshot;
     const nodes = [];
     const links = [];
@@ -647,6 +813,50 @@
     return { nodes, links: links.filter(([from, to]) => ids.has(from) && ids.has(to)) };
   }
 
+  function adaptiveNodeSubtitle(node) {
+    if (node.phase === "waiting_dependencies") {
+      return `${node.ready_dependency_count}/${node.required_dependency_count} dependencies ready`;
+    }
+    if (node.phase === "running") return "Activated campaign running";
+    if (node.phase === "proposed") return "Awaiting expansion decision";
+    if (node.phase === "deduplicated") return `Duplicate of ${shortDigest(node.duplicate_of_node_digest, 10)}`;
+    if (node.terminal_disposition) return titleCase(node.terminal_disposition);
+    return titleCase(node.phase);
+  }
+
+  function adaptiveGraphModel() {
+    const adaptive = state.adaptive;
+    if (!adaptive || adaptive.state !== "ready") return { nodes: [], links: [] };
+    const nodes = (adaptive.nodes || []).map((value) => ({
+      id: value.node_digest,
+      kind: value.node_kind,
+      label: value.display_label,
+      subtitle: adaptiveNodeSubtitle(value),
+      status: value.phase,
+      value,
+      depth: Number(value.depth || 0),
+      creationRank: Number(value.creation_rank || 0),
+      typeLabel: value.node_kind === "root" ? "root node" : value.node_kind
+    }));
+    const ids = new Set(nodes.map((node) => node.id));
+    const links = (adaptive.edges || [])
+      .filter((edge) => ids.has(edge.source_node_digest) && ids.has(edge.target_node_digest))
+      .map((edge) => ({
+        from: edge.source_node_digest,
+        to: edge.target_node_digest,
+        relation: edge.relation,
+        id: edge.edge_digest,
+        value: edge
+      }));
+    return { nodes, links };
+  }
+
+  function graphModel() {
+    return state.graphMode === "exploration"
+      ? adaptiveGraphModel()
+      : evidenceGraphModel();
+  }
+
   function selectGraphNode(node) {
     if (!node) return;
     select({
@@ -671,24 +881,45 @@
     const columns = { question: 0, claim: 1, evidence: 2, artifact: 3, assessment: 4 };
     const grouped = new Map();
     model.nodes.forEach((node) => {
-      const key = node.kind;
+      const key = state.graphMode === "exploration" ? node.depth : node.kind;
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(node);
     });
-    grouped.forEach((values) => values.sort((left, right) => left.id.localeCompare(right.id)));
+    grouped.forEach((values) => values.sort((left, right) => (
+      state.graphMode === "exploration"
+        ? left.creationRank - right.creationRank
+        : left.id.localeCompare(right.id)
+    )));
     const columnWidth = 225;
     const rowHeight = 82;
     let maxRows = 1;
-    Object.entries(columns).forEach(([kind, column]) => {
-      const values = grouped.get(kind) || [];
-      maxRows = Math.max(maxRows, values.length);
-      values.forEach((node, row) => {
-        node.x = 28 + column * columnWidth;
-        node.y = 28 + row * rowHeight;
+    let columnCount = 5;
+    if (state.graphMode === "exploration") {
+      const depths = Array.from(grouped.keys()).sort((left, right) => left - right);
+      columnCount = Math.max(1, ...depths.map((depth) => Number(depth) + 1));
+      depths.forEach((depth) => {
+        const values = grouped.get(depth) || [];
+        maxRows = Math.max(maxRows, values.length);
+        values.forEach((node, row) => {
+          node.x = 28 + Number(depth) * columnWidth;
+          // Creation rank is immutable; using it as the within-depth order
+          // keeps every existing row stable as later nodes are appended.
+          node.y = 28 + row * rowHeight;
+        });
       });
-    });
+    } else {
+      Object.entries(columns).forEach(([kind, column]) => {
+        const values = grouped.get(kind) || [];
+        maxRows = Math.max(maxRows, values.length);
+        values.forEach((node, row) => {
+          node.x = 28 + column * columnWidth;
+          node.y = 28 + row * rowHeight;
+        });
+      });
+    }
     const viewBoxHeight = Math.max(620, maxRows * rowHeight + 70);
-    dom["proof-graph"].setAttribute("viewBox", `0 0 1160 ${viewBoxHeight}`);
+    const viewBoxWidth = Math.max(1160, columnCount * columnWidth + 70);
+    dom["proof-graph"].setAttribute("viewBox", `0 0 ${viewBoxWidth} ${viewBoxHeight}`);
 
     const query = dom["filter-search"].value.trim().toLowerCase();
     const typeFilter = dom["filter-type"].value;
@@ -703,11 +934,15 @@
       return matchesText && matchesType && matchesStatus;
     };
 
-    const edgeNodes = model.links.map(([from, to]) => {
-      const source = state.graphById.get(from);
-      const target = state.graphById.get(to);
+    const edgeNodes = model.links.map((link) => {
+      const normalized = Array.isArray(link)
+        ? { from: link[0], to: link[1], relation: "evidence" }
+        : link;
+      const source = state.graphById.get(normalized.from);
+      const target = state.graphById.get(normalized.to);
       const path = svgElement("path", {
-        class: `graph-edge${visible(source) && visible(target) ? "" : " dimmed"}`,
+        class: `graph-edge relation-${normalized.relation || "evidence"}${visible(source) && visible(target) ? "" : " dimmed"}`,
+        "data-edge-relation": normalized.relation || "evidence",
         d: `M ${source.x + 160} ${source.y + 30} C ${source.x + 190} ${source.y + 30}, ${target.x - 30} ${target.y + 30}, ${target.x} ${target.y + 30}`
       });
       return path;
@@ -722,6 +957,7 @@
         "data-node-kind": node.kind,
         "data-node-id": node.id,
         "data-status": node.status,
+        "data-phase": state.graphMode === "exploration" ? node.status : "",
         "data-node-index": index,
         "aria-label": `${titleCase(node.kind)}: ${titleCase(node.label)}`,
         "aria-current": state.selected && state.selected.graphId === node.id ? "true" : "false"
@@ -731,7 +967,7 @@
         svgElement("rect", { class: "node-accent", width: 4, height: 34, x: 9, y: 13, rx: 2 })
       );
       const typeText = svgElement("text", { class: "node-type", x: 22, y: 16 });
-      typeText.textContent = node.kind;
+      typeText.textContent = node.typeLabel || node.kind;
       const labelText = svgElement("text", { class: "node-label", x: 22, y: 34 });
       labelText.textContent = titleCase(node.label).slice(0, 27);
       const digestText = svgElement("text", { class: "node-digest", x: 22, y: 49 });
@@ -750,7 +986,7 @@
     });
     replace(dom["graph-edges"], ...edgeNodes);
     replace(dom["graph-nodes"], ...renderedNodes);
-    const extent = `${model.nodes.length}:${maxRows}:${viewBoxHeight}`;
+    const extent = `${state.graphMode}:${model.nodes.length}:${columnCount}:${maxRows}:${viewBoxWidth}:${viewBoxHeight}`;
     if (!state.camera.userAdjusted && state.graphExtent !== extent) {
       fitGraph({ announce: false });
     } else {
@@ -1349,6 +1585,19 @@
     latestAssessmentsBySubject(snapshot.assessments, actions).forEach(({ assessment }) => {
       if (["inconclusive", "rejected", "refuted_by_checked_counterexample"].includes(assessment.kind)) blockers.push([titleCase(assessment.kind), assessment.diagnostic || shortDigest(assessment.assessment_digest)]);
     });
+    if (state.adaptive && state.adaptive.state === "ready") {
+      (state.adaptive.nodes || []).forEach((node) => {
+        if (["blocked", "exhausted", "failed", "budget_exhausted"].includes(node.phase)) {
+          const reasons = Array.isArray(node.decision_reason_codes) && node.decision_reason_codes.length
+            ? ` · ${node.decision_reason_codes.join(", ")}`
+            : "";
+          blockers.push([
+            `${titleCase(node.phase)} · depth ${node.depth}`,
+            `${node.display_label}${reasons}`
+          ]);
+        }
+      });
+    }
     dom["blocker-count"].textContent = String(blockers.length);
     if (!blockers.length) {
       const clear = element("li", "all-clear");
@@ -1375,12 +1624,12 @@
     const value = selection.value || {};
     const heading = selection.type === "artifact"
       ? artifactLabel(value)
-      : value.display_label || value.kind || value.action_kind || value.event_type || value.status || "Selection details";
+      : value.display_label || value.proposed_display_label || value.kind || value.node_kind || value.action_kind || value.event_type || value.status || "Selection details";
     dom["inspector-kicker"].textContent = titleCase(selection.type);
     dom["inspector-heading"].textContent = titleCase(heading);
     const header = element("div", "detail-header");
     header.append(badge(titleCase(selection.type), value.verdict === "invalid_candidate" ? "invalid" : "neutral"));
-    const identity = selection.graphId || value.action_digest || value.check_digest || value.payload_digest || value.record_id || value.assessment_digest || value.artifact_digest || value.claim_digest || value.edge_digest;
+    const identity = selection.graphId || value.node_digest || value.proposal_digest || value.decision_digest || value.action_digest || value.check_digest || value.payload_digest || value.record_id || value.assessment_digest || value.artifact_digest || value.claim_digest || value.edge_digest;
     header.append(element("h3", "", titleCase(heading)));
     if (identity) header.append(element("span", "detail-digest", identity));
 
@@ -1389,6 +1638,55 @@
       .slice(0, 14)
       .map(([key, item]) => [key, digestPattern.test(String(item)) ? shortDigest(String(item), 18) : item]);
     const children = [header, keyValueGrid(scalarEntries)];
+    if (value.node_digest && value.phase) {
+      const section = element("section", "detail-section adaptive-state-detail");
+      section.append(
+        element("h4", "", "Adaptive branch state"),
+        keyValueGrid([
+          ["phase", titleCase(value.phase)],
+          ["depth", value.depth],
+          ["creation rank", value.creation_rank],
+          ["dependencies", `${value.ready_dependency_count}/${value.required_dependency_count} terminal`],
+          ["materialized", value.materialized],
+          ["campaign", value.campaign_digest ? shortDigest(value.campaign_digest, 18) : "—"],
+          ["terminal disposition", value.terminal_disposition ? titleCase(value.terminal_disposition) : "—"],
+          ["child proposals", `${value.outgoing_decision_count}/${value.outgoing_proposal_count} decided · ${value.pending_proposal_count} pending`]
+        ], "detail-grid adaptive-state-grid")
+      );
+      children.push(section);
+    }
+    if (value.requested_budget && typeof value.requested_budget === "object") {
+      const budget = value.requested_budget;
+      const section = element("section", "detail-section");
+      section.append(
+        element("h4", "", "Allocated node budget"),
+        keyValueGrid([
+          ["wall time", humanDuration(budget.max_wall_time_ms)],
+          ["tool calls", budget.max_tool_calls],
+          ["search events", budget.max_search_events],
+          ["output", humanBytes(budget.max_output_bytes)]
+        ])
+      );
+      children.push(section);
+    }
+    if ([
+      value.actual_wall_time_ms,
+      value.actual_tool_calls,
+      value.actual_search_events,
+      value.actual_output_bytes
+    ].some((item) => Number.isSafeInteger(item))) {
+      const section = element("section", "detail-section");
+      section.append(
+        element("h4", "", "Terminal resource usage"),
+        keyValueGrid([
+          ["wall time", humanDuration(value.actual_wall_time_ms)],
+          ["tool calls", value.actual_tool_calls],
+          ["search events", value.actual_search_events],
+          ["output", humanBytes(value.actual_output_bytes)]
+        ])
+      );
+      children.push(section);
+    }
     const provenanceEntries = artifactProvenanceEntries(value)
       .map(([key, item]) => [key, digestPattern.test(String(item)) ? shortDigest(String(item), 18) : item]);
     if (provenanceEntries.length) {
@@ -1408,6 +1706,51 @@
         button.type = "button";
         button.append(element("span", "", shortDigest(digest, 22)), element("b", "", "inspect"));
         button.addEventListener("click", () => selectGraphNode(state.graphById.get(digest)));
+        list.append(button);
+      });
+      section.append(list);
+      children.push(section);
+    }
+    const adaptiveRelations = [
+      ["Parents", value.parent_node_digests],
+      ["Dependencies", value.dependency_node_digests]
+    ];
+    adaptiveRelations.forEach(([label, digests]) => {
+      if (!Array.isArray(digests) || !digests.length) return;
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", label));
+      const list = element("div", "digest-list");
+      digests.forEach((digest) => {
+        const button = element("button", "digest-link");
+        button.type = "button";
+        button.append(element("span", "", shortDigest(digest, 22)), element("b", "", "inspect"));
+        button.addEventListener("click", () => selectGraphNode(state.graphById.get(digest)));
+        list.append(button);
+      });
+      section.append(list);
+      children.push(section);
+    });
+    const provenanceDigests = [
+      ["Source proposal", value.source_proposal_digest],
+      ["Expansion decision", value.expansion_decision_digest],
+      ["Duplicate of", value.duplicate_of_node_digest],
+      ["Activation", value.activation_digest],
+      ["Node terminal", value.terminal_digest]
+    ].filter(([, digest]) => digestPattern.test(String(digest || "")));
+    if (provenanceDigests.length) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Adaptive provenance"));
+      const list = element("div", "digest-list");
+      provenanceDigests.forEach(([label, digest]) => {
+        const button = element("button", "digest-link");
+        button.type = "button";
+        button.append(element("span", "", shortDigest(digest, 22)), element("b", "", label));
+        button.addEventListener("click", () => {
+          const node = state.graphById.get(digest);
+          if (node) selectGraphNode(node);
+          const proposal = state.adaptive && (state.adaptive.proposals || []).find((item) => item.proposal_digest === digest);
+          if (proposal) select({ type: "expansion proposal", value: proposal });
+        });
         list.append(button);
       });
       section.append(list);
@@ -1437,6 +1780,14 @@
       section.append(list);
       children.push(section);
     }
+    if (Array.isArray(value.decision_reason_codes) && value.decision_reason_codes.length) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Expansion decision reasons"));
+      const list = element("ul", "reason-list");
+      value.decision_reason_codes.forEach((reason) => list.append(element("li", "", reason)));
+      section.append(list);
+      children.push(section);
+    }
     if (Array.isArray(value.failure_facts) && value.failure_facts.length) {
       const section = element("section", "detail-section");
       section.append(element("h4", "", "Failure facts"));
@@ -1459,6 +1810,7 @@
   function select(selection) {
     state.selected = selection;
     const identity = selection.graphId || (selection.value && (
+      selection.value.node_digest || selection.value.proposal_digest || selection.value.decision_digest ||
       selection.value.action_digest || selection.value.check_digest ||
       selection.value.assessment_digest || selection.value.artifact_digest ||
       selection.value.claim_digest || selection.value.edge_digest
@@ -1499,7 +1851,14 @@
       return;
     }
     const action = (state.snapshot.actions || []).find((item) => item.action_digest === requested);
-    if (action) select({ type: "action", value: action });
+    if (action) {
+      select({ type: "action", value: action });
+      return;
+    }
+    const proposal = ((state.adaptive && state.adaptive.proposals) || []).find((item) => (
+      item.proposal_digest === requested || item.decision_digest === requested
+    ));
+    if (proposal) select({ type: "expansion proposal", value: proposal });
   }
 
   async function loadPreview(digest) {
@@ -1582,6 +1941,20 @@
     dom["retry-button"].addEventListener("click", () => refresh({ force: true }));
     dom["close-inspector"].addEventListener("click", clearSelection);
     dom["show-unselected"].addEventListener("change", renderFrontier);
+    const chooseGraphMode = (mode) => {
+      if (mode === "exploration" && (!state.adaptive || state.adaptive.state !== "ready")) return;
+      if (state.graphMode === mode) return;
+      state.graphMode = mode;
+      state.filterMode = "";
+      state.graphExtent = "";
+      state.camera = { scale: 1, x: 0, y: 0, userAdjusted: false };
+      clearSelection();
+      renderGraphMode();
+      renderFrontier();
+      renderGraph();
+    };
+    dom["graph-mode-exploration"].addEventListener("click", () => chooseGraphMode("exploration"));
+    dom["graph-mode-evidence"].addEventListener("click", () => chooseGraphMode("evidence"));
     [dom["filter-search"], dom["filter-type"], dom["filter-status"]].forEach((control) => control.addEventListener("input", renderGraph));
     dom["clear-filters"].addEventListener("click", () => {
       dom["filter-search"].value = "";
@@ -1607,6 +1980,7 @@
       state.refreshGeneration += 1;
       state.selectedCampaign = selected;
       state.snapshot = null;
+      state.adaptive = null;
       state.activity = null;
       state.control = null;
       state.fleet = null;
@@ -1757,7 +2131,7 @@
       // caught up to the exact snapshot prefix. Snapshot and event requests
       // run concurrently, so the terminal snapshot can legitimately arrive
       // with an older event page during the same refresh.
-      if (!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet)) refresh();
+      if (!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet, state.adaptive)) refresh();
     }, POLL_MS);
   }
 

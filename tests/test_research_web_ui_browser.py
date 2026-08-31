@@ -10,6 +10,10 @@ import unittest
 from proofgraph.canonical import sha256_digest
 from proofgraph.ledger import SQLiteLedger
 from proofgraph.storage import FilesystemContentAddressedStore
+from proofgraph_research.adaptive import (
+    AdaptiveJournal,
+    AdaptiveNodeTerminalDisposition,
+)
 from proofgraph_research.journal import (
     ResearchCampaignSpec,
     ResearchCampaignTerminal,
@@ -23,6 +27,15 @@ from proofgraph_spider_research.experiment import (
     RUNTIME_LEDGER_NAME,
     RUNTIME_STORE_NAME,
     run_exact16_experiment,
+)
+
+from tests.test_research_adaptive_observer import (
+    _activation,
+    _child,
+    _proposal,
+    _root,
+    _spec,
+    _terminal,
 )
 
 
@@ -101,6 +114,44 @@ class ResearchWebUIBrowserTests(unittest.TestCase):
                     stop_reason=ResearchStopReason.COMPLETED,
                 ).with_digest()
             )
+
+            adaptive_journal = AdaptiveJournal(secondary_ledger)
+            cls.adaptive_spec = _spec()
+            adaptive_journal.append_exploration(cls.adaptive_spec)
+            adaptive_root = _root(cls.adaptive_spec)
+            adaptive_journal.append_node(adaptive_root)
+            adaptive_activation = _activation(
+                cls.adaptive_spec,
+                adaptive_root,
+                ordinal=0,
+                previous=None,
+            )
+            adaptive_journal.append_activation(adaptive_activation)
+            adaptive_terminal = _terminal(
+                cls.adaptive_spec,
+                adaptive_root,
+                adaptive_activation,
+                ordinal=0,
+                previous=None,
+                disposition=AdaptiveNodeTerminalDisposition.PROGRESS,
+            )
+            adaptive_journal.append_node_terminal(adaptive_terminal)
+            pending = _child(
+                cls.adaptive_spec,
+                adaptive_root,
+                "Browser runtime successor",
+            )
+            adaptive_journal.append_node(pending)
+            adaptive_journal.append_proposal(
+                _proposal(
+                    cls.adaptive_spec,
+                    adaptive_root,
+                    adaptive_terminal,
+                    pending,
+                    ordinal=0,
+                    previous=None,
+                )
+            )
         finally:
             secondary_ledger.close()
         cls.ledger_before = cls.ledger_path.read_bytes()
@@ -109,6 +160,7 @@ class ResearchWebUIBrowserTests(unittest.TestCase):
             ledger_path=cls.ledger_path,
             store_path=cls.store_path,
             campaign_digest=cls.result.spec.campaign_digest,
+            adaptive_exploration_digest=cls.adaptive_spec.exploration_digest,
             portfolio_campaign_digests=(cls.secondary_spec.campaign_digest,),
             observation_index_path=Path(cls.temporary.name) / "browser-observation.sqlite3",
             host="127.0.0.1",
@@ -172,6 +224,29 @@ class ResearchWebUIBrowserTests(unittest.TestCase):
             self.assertFalse(page.locator("#load-error").is_visible())
             self.assertGreater(page.locator("#graph-nodes .graph-node").count(), 0)
             self.assertGreater(page.locator("#execution-lane .timeline-entry").count(), 0)
+            self.assertEqual(
+                page.locator("#graph-mode-exploration").get_attribute("aria-pressed"),
+                "true",
+            )
+            exploration_node = page.locator("#graph-nodes .graph-node").first
+            exploration_node.focus()
+            exploration_node.press("Enter")
+            self.assertIn(
+                page.locator("#inspector-kicker").text_content(),
+                {"Root", "Deepen"},
+            )
+            self.assertGreater(
+                page.locator("#frontier-list [data-proposal-digest]").count(),
+                0,
+            )
+            page.locator("#graph-mode-evidence").click()
+            self.assertEqual(
+                page.locator("#graph-mode-evidence").get_attribute("aria-pressed"),
+                "true",
+            )
+            page.wait_for_function(
+                "() => document.querySelectorAll('#graph-nodes .graph-node').length > 0"
+            )
 
             campaign_select = page.locator("#campaign-select")
             self.assertTrue(campaign_select.is_visible())

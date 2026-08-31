@@ -14,6 +14,7 @@ from proofgraph_research.distributed_control import (
     CONTROL_SCOPE_CAMPAIGNS_RESUME,
     CONTROL_SCOPE_WORKERS_DRAIN,
     CONTROL_SCOPE_WORKERS_JOIN,
+    MAX_CONTROL_CAMPAIGNS,
     OPERATIONAL_CONTROL_AUTHORITY,
     ControlWorkerCapability,
     DistributedActiveCampaignPriorityView,
@@ -577,6 +578,77 @@ class DistributedControlTests(unittest.TestCase):
                 bearer_token=self.OPERATOR_TOKEN,
             )
 
+    def test_coordinator_campaign_registration_is_idempotent_and_bounded(self) -> None:
+        dynamic_campaign = digest("dynamic-campaign")
+        registered = self.control.register_campaign(dynamic_campaign)
+        self.assertEqual(
+            (
+                registered.campaign_digest,
+                registered.state,
+                registered.priority,
+                registered.updated_at_unix_ms,
+            ),
+            (dynamic_campaign, "active", 0, self.clock.milliseconds),
+        )
+        self.assertTrue(self.control.campaign_may_claim(dynamic_campaign))
+        self.assertEqual(self.control.revision, 0)
+        self.assertEqual(self.control.audit_records(), ())
+
+        self.clock.milliseconds += 500
+        self.assertEqual(
+            self.control.register_campaign(dynamic_campaign),
+            registered,
+        )
+        policy = self.control.active_campaign_priority_view()
+        self.assertEqual(policy.registered_campaign_count, 2)
+        self.assertEqual(
+            {entry.campaign_digest for entry in policy.active_campaigns},
+            {self.campaign_digest, dynamic_campaign},
+        )
+        self.control.apply_operator_request(
+            self._operator_request(
+                PrioritizeCampaignCommand(
+                    campaign_digest=dynamic_campaign,
+                    priority=17,
+                ),
+                key="prioritize-dynamic-campaign",
+            ),
+            bearer_token=self.OPERATOR_TOKEN,
+        )
+        self.control.apply_operator_request(
+            self._operator_request(
+                PauseCampaignCommand(campaign_digest=dynamic_campaign),
+                key="pause-dynamic-campaign",
+            ),
+            bearer_token=self.OPERATOR_TOKEN,
+        )
+        retained = next(
+            campaign
+            for campaign in self.control.snapshot().campaigns
+            if campaign.campaign_digest == dynamic_campaign
+        )
+        retained_revision = self.control.revision
+        self.clock.milliseconds += 500
+        self.assertEqual(self.control.register_campaign(dynamic_campaign), retained)
+        self.assertEqual(self.control.revision, retained_revision)
+
+        bounded = ExperimentalDistributedControlPlane(
+            coordinator_id="coordinator-bounded",
+            fence=self.fence,
+            operator_credentials=(self.full_credential,),
+            static_enrollments=(),
+            static_worker_credentials={},
+            campaign_digests=tuple(
+                sorted(
+                    digest(f"bounded-campaign-{index}")
+                    for index in range(MAX_CONTROL_CAMPAIGNS)
+                )
+            ),
+            clock_ns=self.clock,
+        )
+        with self.assertRaisesRegex(DistributedControlError, "reached its bound"):
+            bounded.register_campaign(digest("one-campaign-too-many"))
+
     def test_every_public_control_record_is_explicitly_authority_inert(self) -> None:
         request = self._operator_request(
             PauseCampaignCommand(campaign_digest=self.campaign_digest),
@@ -608,6 +680,8 @@ class DistributedControlTests(unittest.TestCase):
                 request,
                 bearer_token=self.OPERATOR_TOKEN,
             )
+        with self.assertRaises(CoordinatorFenceLost):
+            self.control.register_campaign(digest("closed-fence-campaign"))
         self.assertEqual(self.control.revision, 0)
 
 

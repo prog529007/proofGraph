@@ -20,6 +20,24 @@ from .models import (
     ResearchStateView,
     bind_check_outcome,
 )
+from .adaptive import (
+    AdaptiveExpansionDecision,
+    AdaptiveExpansionDisposition,
+    AdaptiveExplorationBudget,
+    AdaptiveExplorationSpec,
+    AdaptiveJournal,
+    AdaptiveNodeActivation,
+    AdaptiveNodeBudget,
+    AdaptiveNodeKind,
+    AdaptiveNodeSpec,
+    AdaptiveNodeTerminal,
+    AdaptiveNodeTerminalDisposition,
+    AdaptivePrerequisiteTerminal,
+    AdaptiveReplayIntegrityError,
+    AdaptiveReplayState,
+    AdaptiveSuccessorProposal,
+    reduce_adaptive_records,
+)
 from .protocols import (
     ResearchChecker,
     ResearchDomainAdapter,
@@ -46,6 +64,21 @@ from .strategy import (
 )
 
 __all__ = [
+    "AdaptiveExpansionDecision",
+    "AdaptiveExpansionDisposition",
+    "AdaptiveExplorationBudget",
+    "AdaptiveExplorationSpec",
+    "AdaptiveJournal",
+    "AdaptiveNodeActivation",
+    "AdaptiveNodeBudget",
+    "AdaptiveNodeKind",
+    "AdaptiveNodeSpec",
+    "AdaptiveNodeTerminal",
+    "AdaptiveNodeTerminalDisposition",
+    "AdaptivePrerequisiteTerminal",
+    "AdaptiveReplayIntegrityError",
+    "AdaptiveReplayState",
+    "AdaptiveSuccessorProposal",
     "CheckedResearchAttempt",
     "DerivedResearchDelta",
     "LocalResearchWorkClaim",
@@ -76,5 +109,6 @@ __all__ = [
     "closed_strategy_capsule_payloads",
     "research_strategy_catalog_text",
     "research_strategy_recipe",
+    "reduce_adaptive_records",
     "work_order_for_open_decision",
 ]

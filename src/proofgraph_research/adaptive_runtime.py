@@ -1,0 +1,760 @@
+"""Coordinator-owned scheduling primitives for an adaptive exploration DAG.
+
+The immutable records live in :mod:`proofgraph_research.adaptive`.  This module
+supplies the small amount of operational policy needed to create decisions,
+activate ready child campaigns, reconstruct runnable slots after a restart,
+and bind an exact child-campaign result back to an adaptive node terminal.
+
+None of these operations interpret a mathematical claim or grant authority.
+Workers can propose node objectives, but only this coordinator path reserves
+budgets, chooses an execution route, and makes a node runnable.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+from proofgraph.canonical import (
+    SCHEMA_VERSION,
+    canonical_json_bytes,
+    sha256_digest,
+    validate_digest,
+)
+
+from .adaptive import (
+    AdaptiveExpansionDecision,
+    AdaptiveExpansionDisposition,
+    AdaptiveExplorationSpec,
+    AdaptiveJournal,
+    AdaptiveNodeActivation,
+    AdaptiveNodeKind,
+    AdaptiveNodeSpec,
+    AdaptiveNodeTerminal,
+    AdaptiveNodeTerminalDisposition,
+    AdaptivePrerequisiteTerminal,
+    AdaptiveReplayState,
+    AdaptiveSuccessorProposal,
+)
+from .campaign import ResearchCampaignResult
+from .distributed_campaign_fleet import DistributedCampaignSlot
+from .journal import ResearchJournal
+
+
+ADAPTIVE_COORDINATOR_POLICY_PROFILE = (
+    "proofgraph.research.adaptive.coordinator-policy/1"
+)
+ADAPTIVE_SEMANTIC_KEY_PROFILE = "proofgraph.research.adaptive.semantic-key/1"
+
+
+class AdaptiveRuntimeError(ValueError):
+    """An adaptive coordinator operation is ambiguous or cross-wired."""
+
+
+def adaptive_semantic_dedup_key(
+    *,
+    kind: AdaptiveNodeKind,
+    objective: str,
+    expected_output: str,
+    prerequisite_node_digests: tuple[str, ...],
+    checker_capability: str,
+    checker_identity_digest: str | None,
+    coordinator_policy_digest: str,
+) -> str:
+    """Return the conservative exact-v1 semantic task identity.
+
+    v1 intentionally does not use embeddings or fuzzy text normalization.  A
+    false-positive duplicate would discard real mathematical work, so only an
+    exact objective, output contract, prerequisite set, checker route, and
+    coordinator policy are coalesced.
+    """
+
+    if type(kind) is not AdaptiveNodeKind:
+        raise AdaptiveRuntimeError("adaptive semantic key kind has wrong type")
+    for value, label in (
+        (objective, "objective"),
+        (expected_output, "expected output"),
+        (checker_capability, "checker capability"),
+    ):
+        if type(value) is not str or not value or value.strip() != value:
+            raise AdaptiveRuntimeError(f"adaptive semantic key {label} is invalid")
+    try:
+        policy = validate_digest(coordinator_policy_digest)
+        checker = (
+            None
+            if checker_identity_digest is None
+            else validate_digest(checker_identity_digest)
+        )
+        prerequisites = tuple(
+            validate_digest(item) for item in prerequisite_node_digests
+        )
+    except (TypeError, ValueError) as exc:
+        raise AdaptiveRuntimeError("adaptive semantic key digest is invalid") from exc
+    if prerequisites != tuple(sorted(set(prerequisites))):
+        raise AdaptiveRuntimeError(
+            "adaptive semantic key prerequisites must be sorted and unique"
+        )
+    return sha256_digest(
+        canonical_json_bytes(
+            {
+                "checker_capability": checker_capability,
+                "checker_identity_digest": checker,
+                "coordinator_policy_digest": policy,
+                "expected_output": expected_output,
+                "kind": kind.value,
+                "objective": objective,
+                "prerequisite_node_digests": list(prerequisites),
+                "profile": ADAPTIVE_SEMANTIC_KEY_PROFILE,
+                "schema_version": SCHEMA_VERSION,
+            }
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveExpansionPolicy:
+    """Pinned deterministic materialize/deduplicate/budget policy."""
+
+    allowed_node_kinds: tuple[AdaptiveNodeKind, ...] = tuple(
+        sorted(
+            (item for item in AdaptiveNodeKind if item is not AdaptiveNodeKind.ROOT),
+            key=lambda item: item.value,
+        )
+    )
+    require_checker_identity: bool = False
+    outcome_projection_identity_digest: str | None = None
+    profile: str = ADAPTIVE_COORDINATOR_POLICY_PROFILE
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.allowed_node_kinds) is not tuple
+            or not self.allowed_node_kinds
+            or any(type(item) is not AdaptiveNodeKind for item in self.allowed_node_kinds)
+            or AdaptiveNodeKind.ROOT in self.allowed_node_kinds
+        ):
+            raise AdaptiveRuntimeError("adaptive policy node kinds are invalid")
+        values = tuple(item.value for item in self.allowed_node_kinds)
+        if values != tuple(sorted(set(values))):
+            raise AdaptiveRuntimeError(
+                "adaptive policy node kinds must be value-sorted and unique"
+            )
+        if type(self.require_checker_identity) is not bool:
+            raise AdaptiveRuntimeError(
+                "adaptive checker-identity policy must be boolean"
+            )
+        if self.outcome_projection_identity_digest is not None:
+            try:
+                validate_digest(self.outcome_projection_identity_digest)
+            except (TypeError, ValueError) as exc:
+                raise AdaptiveRuntimeError(
+                    "adaptive outcome-projection identity is invalid"
+                ) from exc
+        if self.profile != ADAPTIVE_COORDINATOR_POLICY_PROFILE:
+            raise AdaptiveRuntimeError("adaptive coordinator policy profile changed")
+
+    @property
+    def identity_digest(self) -> str:
+        self.__post_init__()
+        return sha256_digest(
+            canonical_json_bytes(
+                {
+                    "allowed_node_kinds": [
+                        item.value for item in self.allowed_node_kinds
+                    ],
+                    "profile": self.profile,
+                    "require_checker_identity": self.require_checker_identity,
+                    "outcome_projection_identity_digest": (
+                        self.outcome_projection_identity_digest
+                    ),
+                    "schema_version": SCHEMA_VERSION,
+                    "semantic_key_profile": ADAPTIVE_SEMANTIC_KEY_PROFILE,
+                }
+            )
+        )
+
+    def decide(
+        self,
+        state: AdaptiveReplayState,
+        proposal: AdaptiveSuccessorProposal,
+    ) -> AdaptiveExpansionDecision:
+        """Build the only valid next decision for *proposal*."""
+
+        if type(state) is not AdaptiveReplayState:
+            raise AdaptiveRuntimeError("adaptive policy state has wrong type")
+        if type(proposal) is not AdaptiveSuccessorProposal:
+            raise AdaptiveRuntimeError("adaptive policy proposal has wrong type")
+        if state.spec.coordinator_policy_digest != self.identity_digest:
+            raise AdaptiveRuntimeError("adaptive policy identity differs from spec")
+        if (
+            not state.pending_proposals
+            or state.pending_proposals[0].proposal_digest != proposal.proposal_digest
+            or proposal.ordinal != len(state.decisions)
+        ):
+            raise AdaptiveRuntimeError(
+                "adaptive policy can only resolve the next pending proposal"
+            )
+
+        nodes = {item.node_digest: item for item in state.all_nodes}
+        try:
+            proposed = nodes[proposal.proposed_node_digest]
+        except KeyError as exc:
+            raise AdaptiveRuntimeError("adaptive proposal target is unavailable") from exc
+
+        semantic = {
+            item.semantic_dedup_key: item.node_digest
+            for item in state.materialized_nodes
+        }
+        materialized_ids = {item.node_digest for item in state.materialized_nodes}
+        references = {
+            *proposed.parent_node_digests,
+            *proposed.dependency_node_digests,
+        }
+        unavailable_prerequisites = references - materialized_ids
+        duplicate = semantic.get(proposed.semantic_dedup_key)
+        if unavailable_prerequisites:
+            disposition = AdaptiveExpansionDisposition.REJECTED
+            result_node_digest = None
+            reasons = ("prerequisite_not_materialized",)
+        elif duplicate is not None:
+            disposition = AdaptiveExpansionDisposition.DEDUPLICATED
+            result_node_digest = duplicate
+            reasons = ("exact_semantic_duplicate",)
+        else:
+            rejection_reasons: list[str] = []
+            if proposed.kind not in self.allowed_node_kinds:
+                rejection_reasons.append("node_kind_not_allowed")
+            if self.require_checker_identity and proposed.checker_identity_digest is None:
+                rejection_reasons.append("checker_identity_required")
+            if rejection_reasons:
+                disposition = AdaptiveExpansionDisposition.REJECTED
+                result_node_digest = None
+                reasons = tuple(sorted(rejection_reasons))
+            else:
+                budget_reasons = self._budget_reasons(state, proposed)
+                if budget_reasons:
+                    disposition = AdaptiveExpansionDisposition.BUDGET_EXHAUSTED
+                    result_node_digest = None
+                    reasons = budget_reasons
+                else:
+                    disposition = AdaptiveExpansionDisposition.MATERIALIZED
+                    result_node_digest = proposed.node_digest
+                    reasons = ("within_policy",)
+
+        previous = None if not state.decisions else state.decisions[-1].decision_digest
+        return AdaptiveExpansionDecision(
+            exploration_digest=state.spec.exploration_digest,
+            ordinal=len(state.decisions),
+            previous_decision_digest=previous,
+            proposal_digest=proposal.proposal_digest,
+            disposition=disposition,
+            result_node_digest=result_node_digest,
+            coordinator_identity_digest=self.identity_digest,
+            reason_codes=reasons,
+        ).with_digest()
+
+    @staticmethod
+    def _budget_reasons(
+        state: AdaptiveReplayState,
+        proposed: AdaptiveNodeSpec,
+    ) -> tuple[str, ...]:
+        limits = state.spec.budget
+        reasons: list[str] = []
+        if len(state.materialized_nodes) + 1 > limits.max_nodes:
+            reasons.append("max_nodes")
+        if proposed.depth > limits.max_depth:
+            reasons.append("max_depth")
+        child_counts: dict[str, int] = {}
+        for item in state.materialized_nodes:
+            for parent in item.parent_node_digests:
+                child_counts[parent] = child_counts.get(parent, 0) + 1
+        if any(
+            child_counts.get(parent, 0) + 1 > limits.max_children_per_node
+            for parent in proposed.parent_node_digests
+        ):
+            reasons.append("max_children_per_node")
+        budget = proposed.requested_budget
+        if (
+            state.total_requested_wall_time_ms + budget.max_wall_time_ms
+            > limits.max_total_requested_wall_time_ms
+        ):
+            reasons.append("max_total_requested_wall_time_ms")
+        if (
+            state.total_requested_tool_calls + budget.max_tool_calls
+            > limits.max_total_requested_tool_calls
+        ):
+            reasons.append("max_total_requested_tool_calls")
+        if (
+            state.total_requested_search_events + budget.max_search_events
+            > limits.max_total_requested_search_events
+        ):
+            reasons.append("max_total_requested_search_events")
+        if (
+            state.total_requested_output_bytes + budget.max_output_bytes
+            > limits.max_total_requested_output_bytes
+        ):
+            reasons.append("max_total_requested_output_bytes")
+        return tuple(sorted(reasons))
+
+
+@runtime_checkable
+class AdaptiveNodeCampaignFactory(Protocol):
+    """Deterministically materialize one node's independently journaled slot."""
+
+    def materialize(
+        self,
+        node: AdaptiveNodeSpec,
+        prerequisites: tuple[AdaptivePrerequisiteTerminal, ...],
+    ) -> DistributedCampaignSlot: ...
+
+
+@dataclass(frozen=True, slots=True)
+class AdaptiveActivatedSlot:
+    """One newly durable activation paired with its runnable local material."""
+
+    activation: AdaptiveNodeActivation
+    slot: DistributedCampaignSlot
+
+    def __post_init__(self) -> None:
+        if type(self.activation) is not AdaptiveNodeActivation:
+            raise AdaptiveRuntimeError("adaptive activated slot has wrong activation")
+        if type(self.slot) is not DistributedCampaignSlot:
+            raise AdaptiveRuntimeError("adaptive activated slot has wrong campaign slot")
+        if self.activation.node_campaign_digest != self.slot.campaign_digest:
+            raise AdaptiveRuntimeError(
+                "adaptive activation and campaign slot differ"
+            )
+
+
+class AdaptiveExplorationCoordinator:
+    """Single-writer orchestration over an :class:`AdaptiveJournal`."""
+
+    interface_version = "proofgraph.research.adaptive-exploration-coordinator/1"
+
+    def __init__(
+        self,
+        adaptive_journal: AdaptiveJournal,
+        research_journal: ResearchJournal,
+        policy: AdaptiveExpansionPolicy,
+    ) -> None:
+        if type(adaptive_journal) is not AdaptiveJournal:
+            raise AdaptiveRuntimeError("adaptive coordinator requires its journal")
+        if type(research_journal) is not ResearchJournal:
+            raise AdaptiveRuntimeError("adaptive coordinator requires research journal")
+        if adaptive_journal.ledger is not research_journal.ledger:
+            raise AdaptiveRuntimeError(
+                "adaptive and child campaign journals must share one ledger"
+            )
+        if type(policy) is not AdaptiveExpansionPolicy:
+            raise AdaptiveRuntimeError("adaptive coordinator policy has wrong type")
+        policy.__post_init__()
+        self.adaptive_journal = adaptive_journal
+        self.research_journal = research_journal
+        self.policy = policy
+
+    def initialize(
+        self,
+        spec: AdaptiveExplorationSpec,
+        root: AdaptiveNodeSpec,
+    ) -> AdaptiveReplayState:
+        """Idempotently establish an exploration and its inert root node."""
+
+        if type(spec) is not AdaptiveExplorationSpec:
+            raise AdaptiveRuntimeError("adaptive exploration spec has wrong type")
+        if type(root) is not AdaptiveNodeSpec:
+            raise AdaptiveRuntimeError("adaptive root has wrong type")
+        if spec.coordinator_policy_digest != self.policy.identity_digest:
+            raise AdaptiveRuntimeError("adaptive exploration pins another policy")
+        if (
+            root.exploration_digest != spec.exploration_digest
+            or root.root_node_digest is not None
+            or root.kind is not AdaptiveNodeKind.ROOT
+        ):
+            raise AdaptiveRuntimeError("adaptive root differs from exploration")
+        self.adaptive_journal.append_exploration(spec)
+        self.adaptive_journal.append_node(root)
+        return self.adaptive_journal.resume(spec.exploration_digest)
+
+    def append_successor(
+        self,
+        node: AdaptiveNodeSpec,
+        *,
+        proposer_terminal_digest: str,
+        rationale: str,
+        proposal_check_digest: str | None = None,
+        proposer_input_digests: tuple[str, ...] | None = None,
+    ) -> AdaptiveSuccessorProposal:
+        """Append one checked successor proposal after its inert node record."""
+
+        if type(node) is not AdaptiveNodeSpec:
+            raise AdaptiveRuntimeError("adaptive successor node has wrong type")
+        try:
+            proposer_terminal_id = validate_digest(proposer_terminal_digest)
+        except (TypeError, ValueError) as exc:
+            raise AdaptiveRuntimeError("adaptive proposer terminal is invalid") from exc
+        state = self.adaptive_journal.resume(node.exploration_digest)
+        terminals = {
+            item.terminal_digest: item for item in state.node_terminals
+        }
+        try:
+            terminal = terminals[proposer_terminal_id]
+        except KeyError as exc:
+            raise AdaptiveRuntimeError(
+                "adaptive successor lacks its durable source terminal"
+            ) from exc
+        if terminal.final_step_terminal_digest is None:
+            raise AdaptiveRuntimeError(
+                "adaptive successor source has no completed research step"
+            )
+        if terminal.node_digest not in node.parent_node_digests:
+            raise AdaptiveRuntimeError(
+                "adaptive successor does not name its source as a parent"
+            )
+
+        if proposal_check_digest is None:
+            if len(terminal.check_result_digests) != 1:
+                raise AdaptiveRuntimeError(
+                    "adaptive successor must select one source check result"
+                )
+            check_digest = terminal.check_result_digests[0]
+        else:
+            check_digest = validate_digest(proposal_check_digest)
+        if terminal.checked_packet_digest is None:
+            raise AdaptiveRuntimeError(
+                "adaptive successor source has no checked proposal packet"
+            )
+        inputs = (
+            (terminal.checked_packet_digest,)
+            if proposer_input_digests is None
+            else tuple(validate_digest(item) for item in proposer_input_digests)
+        )
+        if inputs != tuple(sorted(set(inputs))) or not inputs:
+            raise AdaptiveRuntimeError(
+                "adaptive successor proposal inputs must be sorted and unique"
+            )
+
+        for existing in state.proposals:
+            if existing.proposed_node_digest != node.node_digest:
+                continue
+            if (
+                existing.proposer_node_terminal_digest != proposer_terminal_id
+                or existing.proposal_check_digest != check_digest
+                or existing.proposer_input_digests != inputs
+                or existing.rationale != rationale
+            ):
+                raise AdaptiveRuntimeError(
+                    "adaptive proposed node already has conflicting provenance"
+                )
+            return existing
+
+        self.adaptive_journal.append_node(node)
+        # The append above may be a retry of an orphan component.  Re-read the
+        # chain so the proposal link always follows the durable current head.
+        state = self.adaptive_journal.resume(node.exploration_digest)
+        previous = None if not state.proposals else state.proposals[-1].proposal_digest
+        proposal = AdaptiveSuccessorProposal(
+            exploration_digest=node.exploration_digest,
+            ordinal=len(state.proposals),
+            previous_proposal_digest=previous,
+            proposer_campaign_digest=terminal.campaign_digest,
+            proposer_node_digest=terminal.node_digest,
+            proposer_node_terminal_digest=terminal.terminal_digest,
+            proposer_step_terminal_digest=terminal.final_step_terminal_digest,
+            proposer_input_digests=inputs,
+            proposal_check_digest=check_digest,
+            proposed_node_digest=node.node_digest,
+            rationale=rationale,
+        ).with_digest()
+        return self.adaptive_journal.append_proposal(proposal)
+
+    def resolve_pending(
+        self,
+        exploration_digest: str,
+        *,
+        max_decisions: int | None = None,
+    ) -> tuple[AdaptiveExpansionDecision, ...]:
+        """Resolve a bounded pending proposal prefix under the pinned policy."""
+
+        if max_decisions is not None and (
+            type(max_decisions) is not int or not 1 <= max_decisions <= 100_000
+        ):
+            raise AdaptiveRuntimeError("adaptive decision bound is invalid")
+        exploration = validate_digest(exploration_digest)
+        appended: list[AdaptiveExpansionDecision] = []
+        while max_decisions is None or len(appended) < max_decisions:
+            state = self.adaptive_journal.resume(exploration)
+            if not state.pending_proposals:
+                break
+            decision = self.policy.decide(state, state.pending_proposals[0])
+            appended.append(self.adaptive_journal.append_decision(decision))
+        return tuple(appended)
+
+    def activate_ready(
+        self,
+        exploration_digest: str,
+        factory: AdaptiveNodeCampaignFactory,
+        *,
+        max_new_activations: int | None = None,
+    ) -> tuple[AdaptiveActivatedSlot, ...]:
+        """Materialize ready nodes up to the durable concurrency ceiling."""
+
+        if not isinstance(factory, AdaptiveNodeCampaignFactory):
+            raise AdaptiveRuntimeError("adaptive node factory has wrong interface")
+        if max_new_activations is not None and (
+            type(max_new_activations) is not int
+            or not 1 <= max_new_activations <= 100_000
+        ):
+            raise AdaptiveRuntimeError("adaptive activation bound is invalid")
+        exploration = validate_digest(exploration_digest)
+        activated: list[AdaptiveActivatedSlot] = []
+        while max_new_activations is None or len(activated) < max_new_activations:
+            state = self.adaptive_journal.resume(exploration)
+            available = state.spec.budget.max_concurrent_nodes - len(
+                state.active_node_digests
+            )
+            if available <= 0:
+                break
+            activation_by_node = {
+                item.node_digest: item for item in state.activations
+            }
+            terminal_by_node = {
+                item.node_digest: item for item in state.node_terminals
+            }
+            creation_rank = {
+                item.node_digest: rank
+                for rank, item in enumerate(state.materialized_nodes)
+            }
+            candidates = []
+            for node in state.materialized_nodes:
+                if node.node_digest in activation_by_node:
+                    continue
+                prerequisite_ids = {
+                    *node.parent_node_digests,
+                    *node.dependency_node_digests,
+                }
+                if not prerequisite_ids.issubset(terminal_by_node):
+                    continue
+                candidates.append(node)
+            candidates.sort(
+                key=lambda item: (
+                    -item.priority,
+                    creation_rank[item.node_digest],
+                    item.node_digest,
+                )
+            )
+            if not candidates:
+                break
+            node = candidates[0]
+            prerequisites = tuple(
+                AdaptivePrerequisiteTerminal(
+                    node_digest=dependency,
+                    campaign_digest=terminal_by_node[dependency].campaign_digest,
+                    campaign_terminal_digest=terminal_by_node[
+                        dependency
+                    ].campaign_terminal_digest,
+                )
+                for dependency in sorted(
+                    {
+                        *node.parent_node_digests,
+                        *node.dependency_node_digests,
+                    }
+                )
+            )
+            slot = factory.materialize(node, prerequisites)
+            self._require_slot(state.spec, node, prerequisites, slot)
+            previous = (
+                None
+                if not state.activations
+                else state.activations[-1].activation_digest
+            )
+            activation = AdaptiveNodeActivation(
+                exploration_digest=exploration,
+                ordinal=len(state.activations),
+                previous_activation_digest=previous,
+                node_digest=node.node_digest,
+                node_campaign_digest=slot.campaign_digest,
+                prerequisite_terminals=prerequisites,
+            ).with_digest()
+            activation = self.adaptive_journal.append_activation(activation)
+            activated.append(AdaptiveActivatedSlot(activation, slot))
+            if available == 1:
+                break
+        return tuple(activated)
+
+    def runnable_slots(
+        self,
+        exploration_digest: str,
+        factory: AdaptiveNodeCampaignFactory,
+    ) -> tuple[AdaptiveActivatedSlot, ...]:
+        """Reconstruct every nonterminal activation after a coordinator restart."""
+
+        if not isinstance(factory, AdaptiveNodeCampaignFactory):
+            raise AdaptiveRuntimeError("adaptive node factory has wrong interface")
+        state = self.adaptive_journal.resume(validate_digest(exploration_digest))
+        nodes = {item.node_digest: item for item in state.materialized_nodes}
+        active = set(state.active_node_digests)
+        result: list[AdaptiveActivatedSlot] = []
+        for activation in state.activations:
+            if activation.node_digest not in active:
+                continue
+            node = nodes[activation.node_digest]
+            slot = factory.materialize(node, activation.prerequisite_terminals)
+            self._require_slot(
+                state.spec,
+                node,
+                activation.prerequisite_terminals,
+                slot,
+            )
+            if slot.campaign_digest != activation.node_campaign_digest:
+                raise AdaptiveRuntimeError(
+                    "reconstructed adaptive campaign identity changed"
+                )
+            result.append(AdaptiveActivatedSlot(activation, slot))
+        return tuple(result)
+
+    def record_campaign_result(
+        self,
+        exploration_digest: str,
+        node_digest: str,
+        result: ResearchCampaignResult,
+        *,
+        disposition: AdaptiveNodeTerminalDisposition,
+        checked_packet_digest: str | None = None,
+    ) -> AdaptiveNodeTerminal:
+        """Bind one closed child campaign to its adaptive node exactly once."""
+
+        if type(result) is not ResearchCampaignResult:
+            raise AdaptiveRuntimeError("adaptive child result has wrong type")
+        if type(disposition) is not AdaptiveNodeTerminalDisposition:
+            raise AdaptiveRuntimeError("adaptive terminal disposition has wrong type")
+        exploration = validate_digest(exploration_digest)
+        node_id = validate_digest(node_digest)
+        packet = (
+            None
+            if checked_packet_digest is None
+            else validate_digest(checked_packet_digest)
+        )
+        state = self.adaptive_journal.resume(exploration)
+        activation = next(
+            (item for item in state.activations if item.node_digest == node_id),
+            None,
+        )
+        if activation is None:
+            raise AdaptiveRuntimeError("adaptive result names an inactive node")
+        if result.spec.campaign_digest != activation.node_campaign_digest:
+            raise AdaptiveRuntimeError("adaptive result belongs to another campaign")
+        if result.terminal != result.journal_state.campaign_terminal:
+            raise AdaptiveRuntimeError("adaptive result terminal projection changed")
+        if result.terminal.campaign_digest != activation.node_campaign_digest:
+            raise AdaptiveRuntimeError("adaptive campaign terminal binding changed")
+
+        existing = next(
+            (item for item in state.node_terminals if item.node_digest == node_id),
+            None,
+        )
+        if existing is not None:
+            if (
+                existing.activation_digest != activation.activation_digest
+                or existing.campaign_terminal_digest
+                != result.terminal.campaign_terminal_digest
+                or existing.disposition is not disposition
+                or existing.checked_packet_digest != packet
+            ):
+                raise AdaptiveRuntimeError(
+                    "adaptive node already has a conflicting terminal"
+                )
+            return existing
+
+        check_digests: set[str] = set()
+        output_digests: set[str] = set()
+        checked_output_digests: set[str] = set()
+        tool_calls = 0
+        search_events = 0
+        for step in result.journal_state.step_terminals:
+            attempt = self.research_journal.load_checked_attempt(
+                action_digest=step.action_digest,
+                submission_digest=step.submission_digest,
+                telemetry_digest=step.telemetry_digest,
+                check_result_digest=step.check_result_digest,
+            )
+            if attempt.telemetry.tool_calls is None or attempt.telemetry.network_requests is None:
+                raise AdaptiveRuntimeError(
+                    "adaptive full-research nodes require measured tool/search telemetry"
+                )
+            tool_calls += attempt.telemetry.tool_calls
+            search_events += attempt.telemetry.network_requests
+            if attempt.submission is not None:
+                output_digests.update(
+                    item.payload_digest for item in attempt.submission.outputs
+                )
+            if attempt.check_result is not None:
+                check_digests.add(attempt.check_result.check_digest)
+                checked_output_digests.update(
+                    attempt.check_result.checked_output_digests
+                )
+
+        if packet is not None and (
+            packet not in output_digests or packet not in checked_output_digests
+        ):
+            raise AdaptiveRuntimeError(
+                "adaptive packet is not an exact checker-bound child output"
+            )
+        if disposition is AdaptiveNodeTerminalDisposition.PROGRESS and packet is None:
+            raise AdaptiveRuntimeError("adaptive progress requires a checked packet")
+        previous = (
+            None
+            if not state.node_terminals
+            else state.node_terminals[-1].terminal_digest
+        )
+        terminal = AdaptiveNodeTerminal(
+            exploration_digest=exploration,
+            ordinal=len(state.node_terminals),
+            previous_terminal_digest=previous,
+            node_digest=node_id,
+            activation_digest=activation.activation_digest,
+            campaign_digest=result.spec.campaign_digest,
+            campaign_terminal_digest=result.terminal.campaign_terminal_digest,
+            final_step_terminal_digest=result.terminal.head_step_terminal_digest,
+            checked_packet_digest=packet,
+            check_result_digests=tuple(sorted(check_digests)),
+            output_digests=tuple(sorted(output_digests)),
+            disposition=disposition,
+            actual_wall_time_ms=result.terminal.total_wall_time_ms,
+            actual_tool_calls=tool_calls,
+            actual_search_events=search_events,
+            actual_output_bytes=result.terminal.total_output_bytes,
+        ).with_digest()
+        return self.adaptive_journal.append_node_terminal(terminal)
+
+    @staticmethod
+    def _require_slot(
+        spec: AdaptiveExplorationSpec,
+        node: AdaptiveNodeSpec,
+        prerequisites: tuple[AdaptivePrerequisiteTerminal, ...],
+        slot: DistributedCampaignSlot,
+    ) -> None:
+        if type(slot) is not DistributedCampaignSlot:
+            raise AdaptiveRuntimeError("adaptive factory returned another slot type")
+        slot.__post_init__()
+        if slot.spec.root_question_digest != spec.root_question_digest:
+            raise AdaptiveRuntimeError(
+                "adaptive child campaign names another root question"
+            )
+        expected = tuple(
+            sorted({*node.parent_node_digests, *node.dependency_node_digests})
+        )
+        if tuple(item.node_digest for item in prerequisites) != expected:
+            raise AdaptiveRuntimeError(
+                "adaptive factory prerequisites differ from node references"
+            )
+
+
+__all__ = [
+    "ADAPTIVE_COORDINATOR_POLICY_PROFILE",
+    "ADAPTIVE_SEMANTIC_KEY_PROFILE",
+    "AdaptiveActivatedSlot",
+    "AdaptiveExpansionPolicy",
+    "AdaptiveExplorationCoordinator",
+    "AdaptiveNodeCampaignFactory",
+    "AdaptiveRuntimeError",
+    "adaptive_semantic_dedup_key",
+]
