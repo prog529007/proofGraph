@@ -722,7 +722,12 @@ class AdaptiveNodeCampaignAdapter:
             ()
             if attempt.submission is None
             else tuple(
-                sorted(item.payload_digest for item in attempt.submission.outputs)
+                sorted(
+                    {
+                        item.payload_digest
+                        for item in attempt.submission.outputs
+                    }
+                )
             )
         )
         check_digest = (

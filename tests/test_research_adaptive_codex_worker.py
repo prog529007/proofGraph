@@ -606,6 +606,56 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         self.assertEqual(blob_outputs[0], b"same exact bytes")
         self.assert_scratch_removed()
 
+        shared_payload = b"declared output also retained in checkpoint"
+
+        def overlapping_declared_output(work: Path) -> None:
+            (work / "shared.bin").write_bytes(shared_payload)
+
+        overlap = _FakeAdaptiveCodexBoundary(
+            self.base_worker,
+            workspace_writer=overlapping_declared_output,
+        )
+        overlap_result = self.run_boundary(
+            overlap,
+            (
+                (
+                    ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+                    self.packet().to_bytes(),
+                ),
+                ("application/octet-stream", shared_payload),
+            ),
+        )
+        self.assertTrue(overlap_result.succeeded)
+        shared_outputs = tuple(
+            media_type
+            for media_type, payload in overlap_result.outputs
+            if payload == shared_payload
+        )
+        self.assertEqual(
+            shared_outputs,
+            (
+                "application/octet-stream",
+                ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+            ),
+        )
+        worker_identity = digest("overlap-worker-identity")
+        submission = ResearchSubmission(
+            node_envelope_digest=self.envelope.payload_digest,
+            worker_identity_digest=worker_identity,
+            outputs=tuple(
+                ResearchOutputBlob.capture(media_type, payload)
+                for media_type, payload in overlap_result.outputs
+            ),
+        )
+        checked = AdaptiveResearchPacketChecker(
+            expected_worker_identity_digest=worker_identity,
+            implementation_identity_digest=digest(
+                "overlap-checker-implementation"
+            ),
+        ).check(self.envelope, submission, self.inputs)
+        self.assertEqual(checked.verdict, ResearchCheckVerdict.VALID_CANDIDATE)
+        self.assert_scratch_removed()
+
     def test_malformed_or_multiple_packets_fail_without_checkpoint_outputs(self) -> None:
         cases = {
             "malformed": (

@@ -57,6 +57,7 @@ from proofgraph_research.adaptive_runtime import (
 )
 from proofgraph_research.journal import ResearchJournal
 from proofgraph_research.models import ResearchCheckVerdict
+from proofgraph_research.observer import ResearchObserver
 
 
 def digest(label: str) -> str:
@@ -468,11 +469,18 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
                     event_count=4,
                     tool_calls=2,
                     network_requests=1,
-                    output_files=1,
-                    output_bytes=len(payload),
+                    output_files=2,
+                    output_bytes=2 * len(payload),
                 )
                 return CodexWorkerResult(
-                    outputs=((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, payload),),
+                    # A declared artifact may contain the same bytes as a
+                    # checkpoint blob. Submission records preserve both
+                    # roles, while the graph delta must reference the shared
+                    # payload digest only once.
+                    outputs=(
+                        (ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, payload),
+                        ("application/octet-stream", payload),
+                    ),
                     retained_artifacts=(),
                     telemetry=telemetry,
                     invocation_argv=("fake-codex",),
@@ -493,6 +501,16 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
             material.slot.initial_graph,
             material.slot.adapter,
         )
+        self.assertEqual(
+            len(result.state.opaque_observation_digests),
+            len(material.slot.initial_graph.opaque_observation_digests) + 2,
+        )
+        observed = ResearchObserver(
+            self.research_journal,
+            campaign_digest=material.slot.campaign_digest,
+        ).snapshot()
+        self.assertEqual(len(observed.attempts), 1)
+        self.assertEqual(len(observed.attempts[0].output_blob_digests), 2)
         outcome = self.projector.project(self.root_node, result)
         self.assertEqual(
             outcome.disposition.value,
