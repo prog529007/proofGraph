@@ -979,18 +979,17 @@ class CodexWorkerTests(unittest.TestCase):
         codex_argv = argv[separator + 1 :]
         self.assertEqual(codex_argv[0], str(self.fake_codex))
         self.assertEqual(
-            codex_argv[1:5],
+            codex_argv[1:4],
             (
                 "exec",
-                "--dangerously-bypass-approvals-and-sandbox",
                 "--ephemeral",
                 "--json",
             ),
         )
         self.assertNotIn("--sandbox", codex_argv)
-        self.assertEqual(
-            codex_argv.count("--dangerously-bypass-approvals-and-sandbox"),
-            1,
+        self.assertNotIn(
+            "--dangerously-bypass-approvals-and-sandbox",
+            codex_argv,
         )
         self.assertIn(
             "default_permissions="
@@ -1083,8 +1082,11 @@ class CodexWorkerTests(unittest.TestCase):
         self.assertNotIn("LD_LIBRARY_PATH", environment)
         self.assertNotIn("LD_PRELOAD", environment)
         metadata = worker._execution_metadata(self.envelope("success"))
-        self.assertEqual(metadata["model_command_proc"], "isolated-namespace")
-        self.assertEqual(metadata["sandbox"], "external-bubblewrap")
+        self.assertEqual(metadata["model_command_proc"], "denied")
+        self.assertEqual(
+            metadata["sandbox"],
+            f"permission-profile:{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}",
+        )
 
         for proc_path in (
             Path("/proc"),

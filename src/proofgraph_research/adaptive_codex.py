@@ -36,6 +36,7 @@ from proofgraph.research import (
 
 from .codex_worker import (
     CODEX_COMMAND_TOOL,
+    CODEX_DEFAULT_COMMAND_SEARCH_PATHS,
     CODEX_FILE_CHANGE_TOOL,
     CODEX_WEB_SEARCH_TOOL,
     CodexFilesystemIsolation,
@@ -409,12 +410,23 @@ class AdaptiveCodexToolchain:
         self.__post_init__()
         # Invocation paths are also recorded in graph context.  PATH is only a
         # convenience for Codex's shell and uses no undeclared directory.
+        # Dedicated launchers must precede system directories: otherwise a
+        # host shim such as /usr/bin/lean silently shadows the identity-bound
+        # executable declared in this toolchain.
         result: list[Path] = []
         for tool in self.tools:
             parent = tool.executable_path.parent
             if parent not in result:
                 result.append(parent)
-        return tuple(result)
+        return tuple(
+            path
+            for path in result
+            if path not in CODEX_DEFAULT_COMMAND_SEARCH_PATHS
+        ) + tuple(
+            path
+            for path in result
+            if path in CODEX_DEFAULT_COMMAND_SEARCH_PATHS
+        )
 
     def to_dicts(self) -> list[dict[str, Any]]:
         self.__post_init__()

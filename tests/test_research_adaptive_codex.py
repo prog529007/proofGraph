@@ -6,6 +6,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_research.adaptive_codex import (
@@ -88,6 +89,35 @@ class AdaptiveCodexFixture(unittest.TestCase):
 
 
 class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
+    def test_dedicated_launcher_precedes_shared_system_tool_directory(self) -> None:
+        system_runtime = self.root / "system-runtime"
+        system_bin = system_runtime / "bin"
+        system_bin.mkdir(parents=True)
+        launcher_runtime = self.root / "launcher-runtime"
+        launcher_bin = launcher_runtime / "bin"
+        launcher_bin.mkdir(parents=True)
+        python = self._executable(system_bin / "python", b"python")
+        shell = self._executable(system_bin / "shell", b"shell")
+        cadical = self._executable(system_bin / "cadical", b"cadical")
+        lean = self._executable(launcher_bin / "lean", b"lean-launcher")
+        with mock.patch(
+            "proofgraph_research.adaptive_codex.CODEX_DEFAULT_COMMAND_SEARCH_PATHS",
+            (system_bin,),
+        ):
+            toolchain = AdaptiveCodexToolchain.capture(
+                python_executable=python,
+                shell_executable=shell,
+                lean_executable=lean,
+                cadical_executable=cadical,
+                read_only_runtime_roots=tuple(
+                    sorted((launcher_runtime, system_runtime))
+                ),
+            )
+            self.assertEqual(
+                toolchain.command_search_paths,
+                (launcher_bin, system_bin),
+            )
+
     def test_full_research_profile_is_strong_bounded_and_still_isolated(self) -> None:
         config = adaptive_codex_worker_config(
             codex_executable=self.codex,

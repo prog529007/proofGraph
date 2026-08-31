@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import stat
 import tempfile
 import threading
@@ -18,6 +19,9 @@ from proofgraph_research.adaptive_local import (
     AdaptiveLocalLaunchConfig,
     AdaptiveLocalLaunchError,
     AdaptiveLocalRunManifest,
+    _default_outer_bubblewrap,
+    _parser,
+    default_live_component_builder,
     open_adaptive_local_runtime,
 )
 from proofgraph_research.adaptive_node_campaign import (
@@ -245,6 +249,90 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             read_only_runtime_roots=(runtime,),
         )
         self.run_root = self.root / "run"
+
+    def test_default_outer_bubblewrap_requires_exact_bundled_static_helper(
+        self,
+    ) -> None:
+        package = self.root / "native-package"
+        codex = package / "bin" / "codex"
+        helper = package / "codex-resources" / "bwrap"
+        codex.parent.mkdir(parents=True)
+        helper.parent.mkdir(parents=True)
+        codex.write_bytes(b"codex")
+        helper.write_bytes(b"bwrap")
+        codex.chmod(0o755)
+        helper.chmod(0o755)
+        self.assertEqual(_default_outer_bubblewrap(codex), helper)
+
+        helper.chmod(0o644)
+        with self.assertRaisesRegex(AdaptiveLocalLaunchError, "bundled outer"):
+            _default_outer_bubblewrap(codex)
+        helper.unlink()
+        helper.mkdir()
+        with self.assertRaisesRegex(AdaptiveLocalLaunchError, "bundled outer"):
+            _default_outer_bubblewrap(codex)
+        helper.rmdir()
+        target = self.root / "other-bwrap"
+        target.write_bytes(b"other")
+        target.chmod(0o755)
+        helper.symlink_to(target)
+        with self.assertRaisesRegex(AdaptiveLocalLaunchError, "bundled outer"):
+            _default_outer_bubblewrap(codex)
+
+    def test_host_default_builder_binds_safe_nested_sandbox_and_lean_launcher(
+        self,
+    ) -> None:
+        if any(
+            shutil.which(command) is None
+            for command in ("bash", "bwrap", "cadical", "codex", "elan", "python3")
+        ):
+            self.skipTest("live adaptive toolchain is unavailable on this host")
+        args = _parser().parse_args(
+            ("--run-root", (self.root / "unused-live-run").as_posix())
+        )
+        builder = default_live_component_builder(args)
+        lean = next(tool for tool in builder.toolchain.tools if tool.name == "lean")
+        self.assertEqual(
+            lean.executable_path,
+            builder.lean_launcher_root / "bin" / "lean",
+        )
+        self.assertEqual(
+            builder.toolchain.command_search_paths[0],
+            builder.lean_launcher_root / "bin",
+        )
+        self.assertIn(
+            builder.lean_launcher_root,
+            builder.toolchain.read_only_runtime_roots,
+        )
+        self.assertIn(
+            builder.lean_toolchain_root,
+            builder.toolchain.read_only_runtime_roots,
+        )
+        self.assertIn(Path("/bin"), builder.isolation_read_only_paths)
+        self.assertIn(Path("/lib"), builder.isolation_read_only_paths)
+        system_bwrap = Path(shutil.which("bwrap") or "").resolve(strict=True)
+        self.assertTrue(
+            any(
+                system_bwrap == root or root in system_bwrap.parents
+                for root in builder.isolation_read_only_paths
+            )
+        )
+        self.assertFalse(
+            any(
+                builder.bubblewrap_executable == root
+                or root in builder.bubblewrap_executable.parents
+                for root in builder.isolation_read_only_paths
+            )
+        )
+        profiles = {profile for profile, _digest in builder.runtime_identities}
+        self.assertIn(
+            "proofgraph.spiders.research.lean-role-launcher-runtime/1",
+            profiles,
+        )
+        self.assertIn(
+            "proofgraph.spiders.research.pinned-lean-toolchain-runtime/1",
+            profiles,
+        )
 
     def config(self, *, resume: bool) -> AdaptiveLocalLaunchConfig:
         return AdaptiveLocalLaunchConfig(

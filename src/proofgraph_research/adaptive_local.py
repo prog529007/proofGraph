@@ -39,6 +39,14 @@ from proofgraph.canonical import (
 from proofgraph.ledger import SQLiteLedger
 from proofgraph.research import NO_AUTHORITY
 from proofgraph.storage import FilesystemContentAddressedStore
+from proofgraph_spider_research import end_to_end_live as _spider_live
+from proofgraph_spider_research.lean_role_runtime import (
+    LeanRoleRuntimeError,
+    SPIDER_LEAN_ROLE_RUNTIME_COMPILER,
+    SPIDER_LEAN_ROLE_RUNTIME_ROOT,
+    ensure_lean_role_runtime,
+    inspect_lean_role_runtime,
+)
 
 from ._experimental_distributed_runtime import (
     ExperimentalDistributedResearchCoordinator,
@@ -402,12 +410,67 @@ class AdaptiveLocalLiveComponentBuilder:
     codex_home: Path
     toolchain: AdaptiveCodexToolchain
     isolation_read_only_paths: tuple[Path, ...]
+    lean_toolchain_root: Path
+    lean_launcher_root: Path
+    runtime_identities: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.runtime_identities) is not tuple
+            or self.runtime_identities
+            != tuple(sorted(set(self.runtime_identities)))
+        ):
+            raise AdaptiveLocalLaunchError(
+                "live runtime identities must be sorted and duplicate-free"
+            )
+        for identity in self.runtime_identities:
+            if (
+                type(identity) is not tuple
+                or len(identity) != 2
+                or type(identity[0]) is not str
+                or not identity[0]
+                or len(identity[0].encode("utf-8")) > 256
+            ):
+                raise AdaptiveLocalLaunchError("live runtime identity is malformed")
+            try:
+                validate_digest(identity[1])
+            except (TypeError, ValueError) as exc:
+                raise AdaptiveLocalLaunchError(
+                    "live runtime identity digest is malformed"
+                ) from exc
+        try:
+            toolchain_profile, toolchain_digest = (
+                _spider_live._lean_toolchain_identity(self.lean_toolchain_root)
+            )
+            launcher_profile, launcher_digest = inspect_lean_role_runtime(
+                self.lean_launcher_root,
+                toolchain_root=self.lean_toolchain_root,
+                toolchain_digest=toolchain_digest,
+                toolchain_identity_profile=toolchain_profile,
+                compiler=SPIDER_LEAN_ROLE_RUNTIME_COMPILER,
+            )
+        except (LeanRoleRuntimeError, OSError, RuntimeError, ValueError) as exc:
+            raise AdaptiveLocalLaunchError(
+                "identity-bound Lean runtime changed after discovery"
+            ) from exc
+        if tuple(
+            sorted(
+                (
+                    (toolchain_profile, toolchain_digest),
+                    (launcher_profile, launcher_digest),
+                )
+            )
+        ) != self.runtime_identities:
+            raise AdaptiveLocalLaunchError(
+                "identity-bound Lean runtime differs from the worker identity"
+            )
 
     def __call__(
         self,
         context: AdaptiveLocalComponentContext,
         node_budget: AdaptiveNodeBudget,
     ) -> AdaptiveLocalComponents:
+        self.__post_init__()
         isolation = CodexFilesystemIsolation(
             mode="bubblewrap",
             bubblewrap_executable=self.bubblewrap_executable,
@@ -439,6 +502,10 @@ class AdaptiveLocalLiveComponentBuilder:
                         CodexCliResearchExecutor,
                     ),
                     "profile": ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE,
+                    "runtime_identities": [
+                        {"profile": profile, "payload_digest": digest}
+                        for profile, digest in self.runtime_identities
+                    ],
                     "schema_version": SCHEMA_VERSION,
                     "toolchain": self.toolchain.to_dicts(),
                     "worker_profile": CodexCliResearchWorker.interface_version,
@@ -1244,6 +1311,21 @@ def _default_codex() -> Path:
     return matches[0].resolve(strict=True)
 
 
+def _default_outer_bubblewrap(codex_executable: Path) -> Path:
+    """Select the static outer helper, leaving system bwrap for inner policy."""
+
+    bundled = codex_executable.parent.parent / "codex-resources" / "bwrap"
+    if (
+        bundled.is_symlink()
+        or not bundled.is_file()
+        or not os.access(bundled, os.X_OK)
+    ):
+        raise AdaptiveLocalLaunchError(
+            "native Codex package has no executable bundled outer bubblewrap"
+        )
+    return bundled.resolve(strict=True)
+
+
 def _default_lean() -> Path:
     try:
         completed = subprocess.run(
@@ -1261,6 +1343,57 @@ def _default_lean() -> Path:
     return Path(selected).resolve(strict=True)
 
 
+def _prepare_lean_runtime(
+    lean_executable: Path,
+) -> tuple[Path, Path, Path, tuple[tuple[str, str], ...]]:
+    """Prepare the exact launcher needed when model commands cannot read /proc."""
+
+    toolchain_root = lean_executable.parent.parent
+    try:
+        expected_lean = (toolchain_root / "bin" / "lean").resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise AdaptiveLocalLaunchError(
+            "declared Lean executable is outside a complete toolchain"
+        ) from exc
+    if expected_lean != lean_executable:
+        raise AdaptiveLocalLaunchError(
+            "declared Lean executable must be the toolchain bin/lean"
+        )
+    try:
+        toolchain_profile, toolchain_digest = _spider_live._lean_toolchain_identity(
+            toolchain_root
+        )
+        if toolchain_root == _spider_live.SPIDER_LIVE_PINNED_LEAN_TOOLCHAIN_ROOT:
+            launcher_root = SPIDER_LEAN_ROLE_RUNTIME_ROOT
+        else:
+            launcher_root = (
+                SPIDER_LEAN_ROLE_RUNTIME_ROOT.parent
+                / "adaptive-lean-role-runtimes"
+                / toolchain_digest.removeprefix("sha256:")
+            )
+        launcher_profile, launcher_digest = ensure_lean_role_runtime(
+            launcher_root,
+            toolchain_root=toolchain_root,
+            toolchain_digest=toolchain_digest,
+            toolchain_identity_profile=toolchain_profile,
+            compiler=SPIDER_LEAN_ROLE_RUNTIME_COMPILER,
+        )
+        launcher = (launcher_root / "bin" / "lean").resolve(strict=True)
+    except (LeanRoleRuntimeError, OSError, RuntimeError, ValueError) as exc:
+        raise AdaptiveLocalLaunchError(
+            "identity-bound Lean runtime could not be prepared"
+        ) from exc
+    identities = tuple(
+        sorted(
+            (
+                (toolchain_profile, toolchain_digest),
+                (launcher_profile, launcher_digest),
+            )
+        )
+    )
+    return launcher, toolchain_root, launcher_root, identities
+
+
 def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiveComponentBuilder:
     codex = (
         _default_codex()
@@ -1268,7 +1401,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         else args.codex.expanduser().resolve(strict=True)
     )
     bwrap = (
-        _which("bwrap")
+        _default_outer_bubblewrap(codex)
         if args.bubblewrap is None
         else args.bubblewrap.expanduser().resolve(strict=True)
     )
@@ -1298,23 +1431,39 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         else args.codex_home
     ).expanduser().resolve(strict=True)
 
-    lean_root = lean.parent.parent if (lean.parent.parent / "lib").is_dir() else lean.parent
+    lean_launcher, lean_root, lean_launcher_root, runtime_identities = (
+        _prepare_lean_runtime(lean)
+    )
     tool_roots = tuple(
         sorted(
-            {python.parent, shell.parent, cadical.parent, lean_root},
+            {
+                python.parent,
+                shell.parent,
+                cadical.parent,
+                lean_root,
+                lean_launcher_root,
+            },
             key=lambda item: item.as_posix(),
         )
     )
     toolchain = AdaptiveCodexToolchain.capture(
         python_executable=python,
         shell_executable=shell,
-        lean_executable=lean,
+        lean_executable=lean_launcher,
         cadical_executable=cadical,
         read_only_runtime_roots=tool_roots,
     )
     extras = tuple(
         path
         for path in (
+            # The Lean launcher has a /bin/sh shebang.  Keep this literal
+            # usrmerge alias as well as the canonical /usr/bin runtime root.
+            Path("/bin"),
+            # `/lib` is a usrmerge symlink on this host, but dynamic loaders
+            # inside the fresh mount namespace still resolve through that
+            # literal path.  Without it, bwrap, Python, Bash, and the declared
+            # mathematical tools exist but cannot execute.
+            Path("/lib"),
             Path("/usr/lib"),
             Path("/usr/lib64"),
             Path("/lib64"),
@@ -1340,6 +1489,9 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         codex_home=codex_home,
         toolchain=toolchain,
         isolation_read_only_paths=isolation_roots,
+        lean_toolchain_root=lean_root,
+        lean_launcher_root=lean_launcher_root,
+        runtime_identities=runtime_identities,
     )
 
 
