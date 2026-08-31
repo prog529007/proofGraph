@@ -12,8 +12,11 @@ After a successful process run, ``work/`` is captured under independent bounds.
 The runner then patches the sole ``AdaptiveResearchPacket`` with the manifest
 digest and appends the manifest and duplicate-free content blobs as declared
 outputs.  These records remain authority-inert research data.  Any ambiguity,
-tampering, or budget overflow suppresses submission and keeps only forensic
-run artifacts.
+tampering, or unsafe workspace shape suppresses submission and keeps only
+forensic run artifacts.  If the otherwise safe checkpoint exceeds only its
+continuation or output-capacity bounds, the optional checkpoint is omitted
+while the model's original packet and declared outputs remain eligible for
+checking.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from proofgraph.canonical import validate_digest
 from proofgraph.research import NO_AUTHORITY, ResearchNodeEnvelope
 
 from .adaptive_codex import (
+    AdaptiveCheckpointCapacityError,
     AdaptiveCheckpointLimits,
     AdaptiveWorkspaceCheckpoint,
     AdaptiveWorkspaceCheckpointManifest,
@@ -76,6 +80,10 @@ class AdaptiveCodexWorkerBoundaryError(ValueError):
 
 class _AdaptiveAttachmentError(ValueError):
     """A successful model run cannot be converted into a safe submission."""
+
+
+class _AdaptiveCheckpointOutputCapacityError(ValueError):
+    """A safe captured checkpoint does not fit this node's output envelope."""
 
 
 class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
@@ -328,16 +336,19 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                 "model packet pre-populated the runner checkpoint digest"
             )
 
-        checkpoint = AdaptiveWorkspaceCheckpoint.capture(
-            scratch / "work",
-            source_node_digest=source_node_digest,
-            parent_checkpoint_digest=(
-                None
-                if getattr(self._adaptive_local, "input_checkpoint", None) is None
-                else self._adaptive_local.input_checkpoint.manifest_digest
-            ),
-            limits=self._checkpoint_limits,
-        )
+        try:
+            checkpoint = AdaptiveWorkspaceCheckpoint.capture(
+                scratch / "work",
+                source_node_digest=source_node_digest,
+                parent_checkpoint_digest=(
+                    None
+                    if getattr(self._adaptive_local, "input_checkpoint", None) is None
+                    else self._adaptive_local.input_checkpoint.manifest_digest
+                ),
+                limits=self._checkpoint_limits,
+            )
+        except AdaptiveCheckpointCapacityError as exc:
+            return self._checkpoint_omitted(result, str(exc))
         manifest_bytes = checkpoint.manifest_bytes
         patched_packet = replace(
             packet,
@@ -364,7 +375,10 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             for blob in checkpoint.blobs
         )
         outputs = tuple(final_outputs)
-        self._require_output_budget(outputs, envelope)
+        try:
+            self._require_output_budget(outputs, envelope)
+        except _AdaptiveCheckpointOutputCapacityError as exc:
+            return self._checkpoint_omitted(result, str(exc))
 
         telemetry = replace(
             result.telemetry,
@@ -395,7 +409,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             self.config.max_output_entries,
             envelope.budget.max_output_blobs,
         ):
-            raise _AdaptiveAttachmentError(
+            raise _AdaptiveCheckpointOutputCapacityError(
                 "runner-attached checkpoint exceeds output-count budget"
             )
         if any(
@@ -406,16 +420,41 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             )
             for _media_type, payload in outputs
         ):
-            raise _AdaptiveAttachmentError(
+            raise _AdaptiveCheckpointOutputCapacityError(
                 "runner-attached checkpoint exceeds per-output byte budget"
             )
         if sum(len(payload) for _media_type, payload in outputs) > min(
             self.config.max_total_output_bytes,
             envelope.budget.max_total_output_bytes,
         ):
-            raise _AdaptiveAttachmentError(
+            raise _AdaptiveCheckpointOutputCapacityError(
                 "runner-attached checkpoint exceeds aggregate output budget"
             )
+
+    def _checkpoint_omitted(
+        self,
+        result: CodexWorkerResult,
+        reason: str,
+    ) -> CodexWorkerResult:
+        """Keep a valid packet when only its optional continuation is too large."""
+
+        omission = f"adaptive-checkpoint-omitted:{reason}"
+        diagnostic = (
+            omission
+            if not result.telemetry.diagnostic
+            else f"{result.telemetry.diagnostic};{omission}"
+        )[:65536]
+        telemetry = replace(result.telemetry, diagnostic=diagnostic)
+        return CodexWorkerResult(
+            outputs=result.outputs,
+            retained_artifacts=self._replace_telemetry_artifact(
+                result.retained_artifacts,
+                telemetry,
+            ),
+            telemetry=telemetry,
+            invocation_argv=result.invocation_argv,
+            scratch_directory=None,
+        )
 
     @staticmethod
     def _attached_artifacts(

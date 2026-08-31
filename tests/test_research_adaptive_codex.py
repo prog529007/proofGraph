@@ -15,6 +15,7 @@ from proofgraph_research.adaptive_codex import (
     ADAPTIVE_CODEX_FRONTIER_MODEL,
     ADAPTIVE_GRAPH_CONTEXT_PROFILE,
     NO_AUTHORITY,
+    AdaptiveCheckpointCapacityError,
     AdaptiveCheckpointLimits,
     AdaptiveCodexError,
     AdaptiveCodexToolchain,
@@ -465,37 +466,89 @@ class AdaptiveWorkspaceCheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(AdaptiveCodexError, "must not exist"):
             reopened.restore_into(destination)
 
-    def test_capture_rejects_symlink_special_hardlink_and_bounds(self) -> None:
+    def test_capture_rejects_unsafe_shapes_without_capacity_classification(
+        self,
+    ) -> None:
         regular = self.workspace / "regular.txt"
         regular.write_bytes(b"regular")
         symlink = self.workspace / "link.txt"
         symlink.symlink_to(regular)
-        with self.assertRaisesRegex(AdaptiveCodexError, "symbolic link"):
+        with self.assertRaisesRegex(AdaptiveCodexError, "symbolic link") as caught:
             self.capture()
+        self.assertNotIsInstance(caught.exception, AdaptiveCheckpointCapacityError)
         symlink.unlink()
 
         fifo = self.workspace / "pipe"
         os.mkfifo(fifo)
-        with self.assertRaisesRegex(AdaptiveCodexError, "special file"):
+        with self.assertRaisesRegex(AdaptiveCodexError, "special file") as caught:
             self.capture()
+        self.assertNotIsInstance(caught.exception, AdaptiveCheckpointCapacityError)
         fifo.unlink()
 
         hardlink = self.workspace / "hardlink.txt"
         os.link(regular, hardlink)
-        with self.assertRaisesRegex(AdaptiveCodexError, "multiply-linked"):
+        with self.assertRaisesRegex(AdaptiveCodexError, "multiply-linked") as caught:
             self.capture()
+        self.assertNotIsInstance(caught.exception, AdaptiveCheckpointCapacityError)
         hardlink.unlink()
-        regular.unlink()
 
-        (self.workspace / "a.txt").write_bytes(b"a")
-        (self.workspace / "b.txt").write_bytes(b"b")
-        with self.assertRaisesRegex(AdaptiveCodexError, "file cap"):
+    def test_directory_count_limit_is_checkpoint_capacity(self) -> None:
+        (self.workspace / "a").mkdir()
+        (self.workspace / "b").mkdir()
+        with self.assertRaisesRegex(
+            AdaptiveCheckpointCapacityError,
+            "directory cap",
+        ):
             self.capture(
                 limits=AdaptiveCheckpointLimits(
                     max_files=1,
-                    max_directories=2,
-                    max_file_bytes=8,
+                    max_directories=1,
+                    max_file_bytes=1,
+                    max_total_bytes=1,
+                )
+            )
+
+    def test_file_count_limit_is_checkpoint_capacity(self) -> None:
+        (self.workspace / "a.txt").write_bytes(b"a")
+        (self.workspace / "b.txt").write_bytes(b"b")
+        with self.assertRaisesRegex(AdaptiveCheckpointCapacityError, "file cap"):
+            self.capture(
+                limits=AdaptiveCheckpointLimits(
+                    max_files=1,
+                    max_directories=1,
+                    max_file_bytes=2,
+                    max_total_bytes=2,
+                )
+            )
+
+    def test_per_file_limit_is_checkpoint_capacity(self) -> None:
+        (self.workspace / "large.bin").write_bytes(b"12345")
+        with self.assertRaisesRegex(
+            AdaptiveCheckpointCapacityError,
+            "oversized file",
+        ):
+            self.capture(
+                limits=AdaptiveCheckpointLimits(
+                    max_files=1,
+                    max_directories=1,
+                    max_file_bytes=4,
                     max_total_bytes=8,
+                )
+            )
+
+    def test_aggregate_byte_limit_is_checkpoint_capacity(self) -> None:
+        (self.workspace / "a.bin").write_bytes(b"123")
+        (self.workspace / "b.bin").write_bytes(b"456")
+        with self.assertRaisesRegex(
+            AdaptiveCheckpointCapacityError,
+            "aggregate byte cap",
+        ):
+            self.capture(
+                limits=AdaptiveCheckpointLimits(
+                    max_files=2,
+                    max_directories=1,
+                    max_file_bytes=4,
+                    max_total_bytes=5,
                 )
             )
 

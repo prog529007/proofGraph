@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+import os
 from pathlib import Path
 import stat
 import tempfile
@@ -498,7 +499,7 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
                 )
                 self.assert_scratch_removed()
 
-    def test_checkpoint_cap_failure_is_observation_only_and_cleans_scratch(self) -> None:
+    def test_checkpoint_cap_omits_only_continuation_and_keeps_valid_packet(self) -> None:
         def oversized(work: Path) -> None:
             (work / "oversized.bin").write_bytes(b"12345")
 
@@ -512,15 +513,50 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
             ),
             workspace_writer=oversized,
         )
-        result = self.run_boundary(boundary)
+        original_outputs = (
+            (
+                ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+                self.packet().to_bytes(),
+            ),
+            ("text/plain; charset=utf-8", b"durable auxiliary report"),
+        )
+        result = self.run_boundary(boundary, original_outputs)
 
-        self.assertFalse(result.succeeded)
-        self.assertEqual(result.telemetry.status, "invalid_output")
-        self.assertEqual(result.outputs, ())
-        self.assertIn("postprocess-failed", result.telemetry.diagnostic)
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.telemetry.status, "succeeded")
+        self.assertEqual(result.outputs, original_outputs)
+        self.assertEqual(len(result.outputs), 2)
+        self.assertEqual(result.outputs[0][0], ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE)
+        packet = AdaptiveResearchPacket.from_bytes(result.outputs[0][1])
+        self.assertIsNone(packet.workspace_checkpoint_output_digest)
+        self.assertIn("adaptive-checkpoint-omitted", result.telemetry.diagnostic)
+        retained_telemetry = next(
+            artifact
+            for artifact in result.retained_artifacts
+            if artifact.path == "raw/telemetry.json"
+        )
+        self.assertIn(
+            "adaptive-checkpoint-omitted",
+            json.loads(retained_telemetry.payload)["diagnostic"],
+        )
+        worker_identity = digest("adaptive-worker-identity")
+        checker = AdaptiveResearchPacketChecker(
+            expected_worker_identity_digest=worker_identity,
+            implementation_identity_digest=digest("packet-checker-implementation"),
+        )
+        submission = ResearchSubmission(
+            node_envelope_digest=self.envelope.payload_digest,
+            worker_identity_digest=worker_identity,
+            outputs=tuple(
+                ResearchOutputBlob.capture(media_type, payload)
+                for media_type, payload in result.outputs
+            ),
+        )
+        checked = checker.check(self.envelope, submission, self.inputs)
+        self.assertEqual(checked.verdict, ResearchCheckVerdict.VALID_CANDIDATE)
         self.assert_scratch_removed()
 
-    def test_attachment_fails_closed_on_actual_envelope_count_and_byte_budgets(
+    def test_attachment_budget_omits_checkpoint_but_preserves_base_outputs(
         self,
     ) -> None:
         baseline_packet_size = len(self.packet().to_bytes())
@@ -582,9 +618,19 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
                     boundary,
                     envelope=envelope,
                 )
-                self.assertFalse(result.succeeded)
-                self.assertEqual(result.telemetry.status, "invalid_output")
-                self.assertEqual(result.outputs, ())
+                self.assertTrue(result.succeeded)
+                self.assertEqual(result.telemetry.status, "succeeded")
+                self.assertEqual(len(result.outputs), 1)
+                self.assertEqual(
+                    result.outputs[0][0],
+                    ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+                )
+                packet = AdaptiveResearchPacket.from_bytes(result.outputs[0][1])
+                self.assertIsNone(packet.workspace_checkpoint_output_digest)
+                self.assertIn(
+                    "adaptive-checkpoint-omitted",
+                    result.telemetry.diagnostic,
+                )
                 self.assertFalse(
                     any(
                         artifact.media_type
@@ -596,6 +642,23 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
                     )
                 )
                 self.assert_scratch_removed()
+
+    def test_unsafe_checkpoint_shape_still_fails_closed(self) -> None:
+        def special_file(work: Path) -> None:
+            (work / "unsafe.fifo").unlink(missing_ok=True)
+            os.mkfifo(work / "unsafe.fifo")
+
+        boundary = _FakeAdaptiveCodexBoundary(
+            self.base_worker,
+            workspace_writer=special_file,
+        )
+        result = self.run_boundary(boundary)
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(result.telemetry.status, "invalid_output")
+        self.assertEqual(result.outputs, ())
+        self.assertIn("postprocess-failed", result.telemetry.diagnostic)
+        self.assert_scratch_removed()
 
     def test_over_limit_restore_fails_before_launch_and_cleans_scratch(self) -> None:
         parent = self.parent_checkpoint()

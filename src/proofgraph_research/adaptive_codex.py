@@ -143,6 +143,10 @@ class AdaptiveCodexError(ValueError):
     """An adaptive Codex profile, context, or checkpoint is malformed."""
 
 
+class AdaptiveCheckpointCapacityError(AdaptiveCodexError):
+    """A safe checkpoint cannot fit inside its declared continuation bounds."""
+
+
 def _fail(message: str) -> None:
     raise AdaptiveCodexError(message)
 
@@ -1147,7 +1151,9 @@ class AdaptiveWorkspaceCheckpoint:
                 if stat.S_ISDIR(metadata.st_mode):
                     directory_count += 1
                     if directory_count > limits.max_directories:
-                        _fail("checkpoint workspace exceeds its directory cap")
+                        raise AdaptiveCheckpointCapacityError(
+                            "checkpoint workspace exceeds its directory cap"
+                        )
                     visit(Path(entry.path), (*relative_parts, entry.name))
                     continue
                 if not stat.S_ISREG(metadata.st_mode):
@@ -1155,9 +1161,13 @@ class AdaptiveWorkspaceCheckpoint:
                 if metadata.st_nlink != 1:
                     _fail("checkpoint workspace contains a multiply-linked file")
                 if len(captured) >= limits.max_files:
-                    _fail("checkpoint workspace exceeds its file cap")
+                    raise AdaptiveCheckpointCapacityError(
+                        "checkpoint workspace exceeds its file cap"
+                    )
                 if metadata.st_size > limits.max_file_bytes:
-                    _fail("checkpoint workspace contains an oversized file")
+                    raise AdaptiveCheckpointCapacityError(
+                        "checkpoint workspace contains an oversized file"
+                    )
                 flags = os.O_RDONLY
                 if hasattr(os, "O_NOFOLLOW"):
                     flags |= os.O_NOFOLLOW
@@ -1204,7 +1214,9 @@ class AdaptiveWorkspaceCheckpoint:
                     os.close(descriptor)
                 total_size += len(payload)
                 if total_size > limits.max_total_bytes:
-                    _fail("checkpoint workspace exceeds its aggregate byte cap")
+                    raise AdaptiveCheckpointCapacityError(
+                        "checkpoint workspace exceeds its aggregate byte cap"
+                    )
                 captured.append(
                     (
                         AdaptiveCheckpointFile(
@@ -1337,6 +1349,7 @@ __all__ = [
     "ADAPTIVE_GRAPH_CONTEXT_PROFILE",
     "ADAPTIVE_WORKSPACE_CHECKPOINT_PROFILE",
     "AdaptiveCheckpointBlob",
+    "AdaptiveCheckpointCapacityError",
     "AdaptiveCheckpointFile",
     "AdaptiveCheckpointLimits",
     "AdaptiveCodexError",
