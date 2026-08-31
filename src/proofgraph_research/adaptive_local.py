@@ -865,8 +865,23 @@ class AdaptiveLocalRuntime:
                     self._stop.set()
                     break
                 if self._settled():
-                    status = "settled"
-                    diagnostic = ""
+                    state = self.adaptive_journal.resume(
+                        self.manifest.exploration_digest
+                    )
+                    failed_nodes = tuple(
+                        item
+                        for item in state.node_terminals
+                        if item.disposition == "failed"
+                    )
+                    if failed_nodes:
+                        status = "failed"
+                        diagnostic = (
+                            f"adaptive_node_failures:{len(failed_nodes)}:"
+                            f"{failed_nodes[0].node_digest}"
+                        )
+                    else:
+                        status = "settled"
+                        diagnostic = ""
                     self._stop.set()
                     break
                 self._write_status("running")

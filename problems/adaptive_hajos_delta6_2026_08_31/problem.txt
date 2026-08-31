@@ -61,8 +61,12 @@ Known baselines to verify before relying on them:
    graphs", arXiv:1705.08724,
    https://arxiv.org/abs/1705.08724.
    It reports a computational verification for Eulerian graphs on at most 12
-   vertices. Recheck the precise hypotheses and whether later computation has
-   extended this range.
+   vertices. Its minimum-counterexample results state that a minimum
+   counterexample is biconnected and has at most one vertex of degree 2 or 4.
+   Thus, in the present maximum-degree-six slice, the unresolved core is
+   6-regular with at most one degree-2/4 defect and has at least 13 vertices.
+   Recheck the exact hypotheses and whether later computation extended the
+   verified order range before using this reduction.
 
 3. Botler, Sambinelli, Coelho, and Lee, "On Gallai's and Hajós'
    Conjectures for graphs with treewidth at most 3", arXiv:1706.04334,
@@ -78,14 +82,21 @@ Known baselines to verify before relying on them:
    This supports the general open-status baseline but does not by itself prove
    that no paper has settled the exact maximum-degree-six slice.
 
+5. Bucić and Montgomery, "Towards the Erdős--Gallai cycle decomposition
+   conjecture", https://rhmontgomery.warwick.ac.uk/papers/28cyclepacking.pdf,
+   still treats Hajós' exact bound as open while proving a much weaker general
+   asymptotic cycle-decomposition bound. Distinguish exact edge partitions
+   from cycle odd-covers or symmetric-difference representations; results for
+   the latter do not resolve this target.
+
 Potential directions, not assumptions
 -------------------------------------
 
-Because allowed positive degrees are 2, 4, and 6, it is natural to audit
-whether known counterexample-preserving operations reduce this slice to a
-6-regular or nearly 6-regular core. Do not assume those operations preserve
-the maximum-degree-six scope without proving it. Other plausible lanes include
+Because allowed positive degrees are 2, 4, and 6, the cited
+minimum-counterexample theorem makes the 6-regular or nearly 6-regular core a
+natural starting point. Audit its proof and exact preservation properties
+rather than treating this summary as a lemma. Other plausible lanes include
 systematic reducible-configuration analysis, cycle-space/recoloring methods,
-exact optimization on small graphs, and independent criticism of the proposed
+exact optimization beyond order 12, and independent criticism of the proposed
 reduction. These suggestions are nonbinding: node results should determine
 which successors are worth allocating.

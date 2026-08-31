@@ -67,6 +67,7 @@ SUPPORTED_CODEX_TOOL_IDS = frozenset(
 )
 
 _SAFE_SANDBOX = "workspace-write"
+_EXTERNALLY_SANDBOXED_FLAG = "--dangerously-bypass-approvals-and-sandbox"
 CODEX_BUBBLEWRAP_PERMISSION_PROFILE = "proofgraph_worker"
 CODEX_BUBBLEWRAP_STATE_MOUNT = "/proofgraph-state"
 CODEX_BUBBLEWRAP_AUTH_MOUNT = f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/auth.json"
@@ -1894,9 +1895,18 @@ class CodexCliResearchWorker:
                 "--color",
                 "never",
         ]
+        exec_index = argv.index("exec")
         if self.config.filesystem_isolation.mode != "bubblewrap":
-            exec_index = argv.index("exec")
             argv[exec_index + 1 : exec_index + 1] = ["--sandbox", _SAFE_SANDBOX]
+        else:
+            # The runner has already placed the complete Codex process and
+            # every command it can spawn inside the exact outer bubblewrap
+            # namespace assembled by ``build_argv``.  Asking current Codex
+            # releases to add their own sandbox here attempts a nested
+            # bubblewrap launch and fails before a thread can start.  This CLI
+            # flag is specifically documented for an externally sandboxed
+            # invocation; it bypasses only the redundant inner boundary.
+            argv.insert(exec_index + 1, _EXTERNALLY_SANDBOXED_FLAG)
         for key, value in self.config.effective_config:
             argv.extend(("--config", f"{key}={value}"))
         argv.append("-")
@@ -2106,7 +2116,11 @@ class CodexCliResearchWorker:
                 for key, value in self.config.effective_config
             ],
             "filesystem_isolation": isolation.mode,
-            "model_command_proc": "denied",
+            "model_command_proc": (
+                "isolated-namespace"
+                if isolation.mode == "bubblewrap"
+                else "denied"
+            ),
             "hosted_web_search": (
                 "live" if self.config.internet_access else "disabled"
             ),
@@ -2123,7 +2137,7 @@ class CodexCliResearchWorker:
                 spec.to_dict() for spec in self.config.output_role_specs
             ],
             "sandbox": (
-                f"permission-profile:{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}"
+                "external-bubblewrap"
                 if isolation.mode == "bubblewrap"
                 else _SAFE_SANDBOX
             ),

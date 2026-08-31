@@ -49,11 +49,13 @@ class _DynamicPacketBoundary:
         *,
         block_started: threading.Event | None = None,
         block_release: threading.Event | None = None,
+        worker_failure: bool = False,
     ) -> None:
         self.adaptive_journal = adaptive_journal
         self.executed: list[str] = []
         self.block_started = block_started
         self.block_release = block_release
+        self.worker_failure = worker_failure
 
     def run(self, envelope, resolved_inputs):  # type: ignore[no-untyped-def]
         bindings = []
@@ -71,6 +73,27 @@ class _DynamicPacketBoundary:
             self.block_started.set()
             if self.block_release is None or not self.block_release.wait(timeout=10):
                 raise AssertionError("blocking adaptive test boundary was not released")
+        if self.worker_failure:
+            return CodexWorkerResult(
+                outputs=(),
+                retained_artifacts=(),
+                telemetry=CodexWorkerTelemetry(
+                    status="process_failed",
+                    diagnostic="synthetic-launch-failure",
+                    exit_code=1,
+                    wall_time_ms=10,
+                    timed_out=False,
+                    limit_exceeded=None,
+                    stdout_bytes=0,
+                    stderr_bytes=10,
+                    event_count=0,
+                    tool_calls=0,
+                    network_requests=0,
+                    output_files=0,
+                    output_bytes=0,
+                ),
+                invocation_argv=("fake-adaptive-codex",),
+            )
         successors = ()
         if node.kind is AdaptiveNodeKind.ROOT:
             successors = (
@@ -141,11 +164,13 @@ class _FakeComponentBuilder:
         *,
         block_started: threading.Event | None = None,
         block_release: threading.Event | None = None,
+        worker_failure: bool = False,
     ) -> None:
         self.toolchain = toolchain
         self.boundaries: list[_DynamicPacketBoundary] = []
         self.block_started = block_started
         self.block_release = block_release
+        self.worker_failure = worker_failure
 
     def __call__(self, context: AdaptiveLocalComponentContext, node_budget):  # type: ignore[no-untyped-def]
         worker_identity = digest("adaptive-local-fake-worker-v1")
@@ -171,6 +196,7 @@ class _FakeComponentBuilder:
             context.adaptive_journal,
             block_started=self.block_started,
             block_release=self.block_release,
+            worker_failure=self.worker_failure,
         )
         # Only the first opened process lifetime blocks.  A resumed runtime
         # gets a fresh, ordinary fake boundary.
@@ -310,6 +336,22 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(AdaptiveLocalLaunchError, "differs"):
             open_adaptive_local_runtime(self.config(resume=True), builder)
         self.run_root = original
+
+    def test_failed_adaptive_terminal_is_not_reported_as_settled(self) -> None:
+        builder = _FakeComponentBuilder(
+            self.toolchain,
+            worker_failure=True,
+        )
+        runtime = open_adaptive_local_runtime(self.config(resume=False), builder)
+
+        result = runtime.run(install_signal_handlers=False)
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.materialized_nodes, 1)
+        self.assertEqual(result.terminal_nodes, 1)
+        status = json.loads((self.run_root / "status.json").read_bytes())
+        self.assertEqual(status["status"], "failed")
+        self.assertTrue(status["diagnostic"].startswith("adaptive_node_failures:1:"))
 
     def test_requested_stop_is_durable_and_resume_completes(self) -> None:
         builder = _FakeComponentBuilder(self.toolchain)
