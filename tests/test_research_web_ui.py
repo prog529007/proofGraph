@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 import http.client
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -277,6 +278,21 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
 
         inventory = _ElementInventory()
         inventory.feed(index_body.decode("utf-8"))
+        script_text = script_body.decode("utf-8")
+        dom_map_start = script_text.index("  const dom = Object.fromEntries([")
+        dom_map_end = script_text.index("  ].map((id) =>", dom_map_start)
+        declared_dom_ids = set(
+            re.findall(r'"([a-z0-9-]+)"', script_text[dom_map_start:dom_map_end])
+        )
+        referenced_dom_ids = set(
+            re.findall(r'dom\["([a-z0-9-]+)"\]', script_text)
+        )
+        referenced_dom_ids.update(
+            name.replace("_", "-")
+            for name in re.findall(r"dom\.([a-z][a-z0-9_]*)", script_text)
+        )
+        self.assertEqual(referenced_dom_ids - declared_dom_ids, set())
+        self.assertEqual(declared_dom_ids - set(inventory.ids), set())
         expected_ids = {
             "proof-graph",
             "execution-lane",
