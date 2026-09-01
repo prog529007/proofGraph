@@ -115,23 +115,23 @@ The first policy is deliberately small and explicit:
 Semantic-similarity deduplication, learned scheduling, and UI steering are
 later policy layers. They must not become v1 correctness assumptions.
 
-### Optional post-integration handoff reserve
+### Optional causal-handoff reserve
 
 The live V6 allocator can partition the final node slots with
 `handoff_reserve_nodes`. The default is absent and therefore retains the exact
 v1 first-come policy identity and canonical budget bytes. When enabled, the
 coordinator pins
-`proofgraph.research.adaptive.allocation.post-integration-reserve/1` into its
+`proofgraph.research.adaptive.allocation.causal-handoff-reserve/1` into its
 policy identity and applies one replayable rule:
 
 - the first `max_nodes - handoff_reserve_nodes` materializations form the
   ordinary pool (and that pool must be at least the configured concurrency);
-- only a successor emitted by an already materialized `join` or `synthesize`
-  node, or an explicit `continue_research` successor, may cross into the
-  reserve;
+- any successor at coordinator-verified depth two or greater may cross into
+  the reserve, independent of its model-selected node kind; an explicit
+  `continue_research` successor may also cross at depth one;
 - one proposer may consume at most `handoff_reserve_nodes - 1` reserved slots
   (with a minimum limit of one), keeping a slot available to a second checked
-  integrated source; and
+  causal source; and
 - the hard node, depth, fanout, and aggregate requested-resource ceilings still
   apply. There is no eviction, budget refund, or hidden deferral.
 
@@ -140,8 +140,9 @@ Blocked ordinary work is durably decided with
 `handoff_source_fair_share`. Pending proposals reserve nothing. The pure replay
 reducer reconstructs reserve use per exact proposer digest, so a restart makes
 the same next decision without relying on process state. This is a POC
-allocation policy, not a mathematical value oracle: it protects late causal
-handoffs while leaving proposal order and checker authority unchanged.
+allocation policy, not a mathematical value oracle: it prevents initial
+depth-one breadth from draining capacity needed by late causal handoffs while
+leaving proposal order and checker authority unchanged.
 The local launcher gives every node the same envelope and sizes each aggregate
 ceiling as `max_nodes` times that envelope, so a saved node slot also retains
 wall-time, tool, search, and output headroom. Generic callers with heterogeneous
@@ -188,8 +189,8 @@ PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --run-root /absolute/path/to/run \
   --problem /absolute/path/to/problem.txt \
   --workers 3 \
-  --max-nodes 16 \
-  --handoff-reserve-nodes 5 \
+  --max-nodes 24 \
+  --handoff-reserve-nodes 8 \
   --node-wall-time-ms 5400000 \
   --node-tool-calls 512 \
   --node-search-events 128 \
@@ -205,8 +206,8 @@ PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --run-root /absolute/path/to/run \
   --resume \
   --workers 3 \
-  --max-nodes 16 \
-  --handoff-reserve-nodes 5 \
+  --max-nodes 24 \
+  --handoff-reserve-nodes 8 \
   --node-wall-time-ms 5400000 \
   --node-tool-calls 512 \
   --node-search-events 128 \

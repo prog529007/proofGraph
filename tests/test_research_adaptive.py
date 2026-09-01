@@ -538,7 +538,7 @@ class AdaptiveReducerTests(unittest.TestCase):
                 (roomy_terminal,),
             )
 
-    def test_replay_rejects_ordinary_materialization_across_handoff_boundary(
+    def test_replay_rejects_depth_one_materialization_across_handoff_boundary(
         self,
     ) -> None:
         spec = exploration_spec(

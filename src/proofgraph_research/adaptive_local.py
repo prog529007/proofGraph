@@ -85,7 +85,7 @@ from .adaptive_packet import (
     AdaptiveResearchPacketChecker,
 )
 from .adaptive_runtime import (
-    ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
+    ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
     AdaptiveExpansionPolicy,
     AdaptiveExplorationCoordinator,
     AdaptiveNodeCampaignFactory,
@@ -1206,7 +1206,7 @@ def open_adaptive_local_runtime(
             allocation_profile=(
                 None
                 if config.handoff_reserve_nodes is None
-                else ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE
+                else ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE
             ),
         )
         adaptive_coordinator = AdaptiveExplorationCoordinator(

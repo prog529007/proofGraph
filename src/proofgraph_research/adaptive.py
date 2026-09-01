@@ -924,19 +924,23 @@ def _budget_violations(
         and candidate_count
         > budget.max_nodes - budget.handoff_reserve_nodes
     ):
-        reserve_eligible = proposer.kind in {
-            AdaptiveNodeKind.JOIN,
-            AdaptiveNodeKind.SYNTHESIZE,
-        } or proposed.kind is AdaptiveNodeKind.CONTINUE_RESEARCH
+        # Depth is coordinator-owned and replay-verified from the complete
+        # parent/dependency set.  Protect second-generation causal handoffs
+        # without trusting a model-selected role label; retain an explicit
+        # root-level continuation escape hatch for checked checkpoints.
+        reserve_eligible = (
+            proposed.depth >= 2
+            or proposed.kind is AdaptiveNodeKind.CONTINUE_RESEARCH
+        )
         if not reserve_eligible:
             result.append("handoff_capacity_reserved")
         elif handoff_reserve_source_counts.get(proposer.node_digest, 0) >= max(
             1,
             budget.handoff_reserve_nodes - 1,
         ):
-            # Keep one slot available to a second integrated source.  This is
-            # deliberately a per-terminal-proposer limit: a checked
-            # continuation may become a new source only after it actually ran.
+            # Keep one slot available to a second causal source.  This is
+            # deliberately a per-terminal-proposer limit: a checked handoff
+            # may become a new source only after it actually ran.
             result.append("handoff_source_fair_share")
     if proposed.depth > budget.max_depth:
         result.append("max_depth")

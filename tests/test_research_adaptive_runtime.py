@@ -21,7 +21,7 @@ from proofgraph_research.adaptive import (
     AdaptiveNodeTerminalDisposition,
 )
 from proofgraph_research.adaptive_runtime import (
-    ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
+    ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
     AdaptiveExpansionPolicy,
     AdaptiveExplorationCoordinator,
     AdaptiveRuntimeError,
@@ -145,7 +145,7 @@ class AdaptiveRuntimeTests(unittest.TestCase):
     def use_handoff_reserve_policy(self) -> None:
         self.policy = AdaptiveExpansionPolicy(
             allocation_profile=(
-                ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE
+                ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE
             )
         )
         self.coordinator = AdaptiveExplorationCoordinator(
@@ -258,12 +258,21 @@ class AdaptiveRuntimeTests(unittest.TestCase):
             self.policy.identity_digest,
             "sha256:0ac262d1d329f342a00a88d4652bb061d6597145380acbcc1181a13b0981e678",
         )
+        self.assertEqual(
+            ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
+            "proofgraph.research.adaptive.allocation.causal-handoff-reserve/1",
+        )
+        reserved_policy = AdaptiveExpansionPolicy(
+            allocation_profile=(
+                ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE
+            )
+        )
+        self.assertEqual(
+            reserved_policy.identity_digest,
+            "sha256:927c2cb097e4d82c3cded2e7ae5dcc3f81ad11c78f83cfc8ce86d001965541c1",
+        )
         self.assertNotEqual(
-            AdaptiveExpansionPolicy(
-                allocation_profile=(
-                    ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE
-                )
-            ).identity_digest,
+            reserved_policy.identity_digest,
             self.policy.identity_digest,
         )
         key = adaptive_semantic_dedup_key(
@@ -596,7 +605,228 @@ class AdaptiveRuntimeTests(unittest.TestCase):
             {root.node_digest: 1},
         )
 
-    def test_post_integration_fair_share_survives_restart_and_saves_late_join(
+    def test_v5_shape_reserves_five_second_generation_causal_handoffs(
+        self,
+    ) -> None:
+        self.use_handoff_reserve_policy()
+        spec = self.exploration(
+            max_nodes=16,
+            max_concurrent=1,
+            handoff_reserve=5,
+        )
+        root, root_terminal = self.seeded_root(spec)
+        terminals = {root.node_digest: root_terminal}
+
+        def run_node(
+            *,
+            kind: AdaptiveNodeKind,
+            label: str,
+            parent: AdaptiveNodeSpec,
+            dependencies: tuple[AdaptiveNodeSpec, ...] = (),
+            depth: int,
+        ) -> AdaptiveNodeSpec:
+            node = self.node(
+                spec,
+                kind=kind,
+                label=label,
+                parents=(parent.node_digest,),
+                dependencies=tuple(item.node_digest for item in dependencies),
+                depth=depth,
+                root_digest=root.node_digest,
+            )
+            self.coordinator.append_successor(
+                node,
+                proposer_terminal_digest=(
+                    terminals[parent.node_digest].terminal_digest
+                ),
+                rationale=f"The checked V5-shaped packet requests {label}.",
+            )
+            resolved = self.coordinator.resolve_pending(
+                spec.exploration_digest
+            )[0]
+            self.assertEqual(
+                resolved.disposition,
+                AdaptiveExpansionDisposition.MATERIALIZED,
+                label,
+            )
+            activated = self.coordinator.activate_ready(
+                spec.exploration_digest,
+                self.factory,
+            )
+            self.assertEqual(
+                tuple(item.activation.node_digest for item in activated),
+                (node.node_digest,),
+                label,
+            )
+            terminals[node.node_digest] = self.complete(
+                spec,
+                node,
+                label=label,
+            )
+            return node
+
+        # Exact V5 materialization kinds/depths through the 11-node ordinary
+        # boundary: ROOT, V, V, F, J, L, V, L, F, J, V.
+        m02 = run_node(
+            kind=AdaptiveNodeKind.VERIFY,
+            label="M02 order13 critic",
+            parent=root,
+            depth=1,
+        )
+        m03 = run_node(
+            kind=AdaptiveNodeKind.VERIFY,
+            label="M03 regular scan",
+            parent=root,
+            depth=1,
+        )
+        m04 = run_node(
+            kind=AdaptiveNodeKind.FORMALIZE,
+            label="M04 order13 formalization",
+            parent=root,
+            dependencies=(m02,),
+            depth=2,
+        )
+        m05 = run_node(
+            kind=AdaptiveNodeKind.JOIN,
+            label="M05 order13 join",
+            parent=root,
+            dependencies=(m02, m03, m04),
+            depth=3,
+        )
+        m06 = run_node(
+            kind=AdaptiveNodeKind.LITERATURE,
+            label="M06 bounded-degree literature",
+            parent=root,
+            depth=1,
+        )
+        m07 = run_node(
+            kind=AdaptiveNodeKind.VERIFY,
+            label="M07 independent scan",
+            parent=m02,
+            dependencies=(root,),
+            depth=2,
+        )
+        m08 = run_node(
+            kind=AdaptiveNodeKind.LITERATURE,
+            label="M08 source audit",
+            parent=m02,
+            dependencies=(root,),
+            depth=2,
+        )
+        m09 = run_node(
+            kind=AdaptiveNodeKind.FORMALIZE,
+            label="M09 conditional formalization",
+            parent=m02,
+            dependencies=(root,),
+            depth=2,
+        )
+        m10 = run_node(
+            kind=AdaptiveNodeKind.JOIN,
+            label="M10 stronger join",
+            parent=m02,
+            dependencies=(root, m07, m08, m09),
+            depth=3,
+        )
+        m11 = run_node(
+            kind=AdaptiveNodeKind.VERIFY,
+            label="M11 non-nauty generator",
+            parent=m03,
+            depth=2,
+        )
+        del m05, m10
+
+        # A model-selected JOIN label does not let fresh depth-one breadth
+        # consume the reserve.
+        blocked_depth_one = self.node(
+            spec,
+            kind=AdaptiveNodeKind.JOIN,
+            label="Late depth-one join",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+        )
+        self.coordinator.append_successor(
+            blocked_depth_one,
+            proposer_terminal_digest=root_terminal.terminal_digest,
+            rationale="Late root breadth must leave the causal reserve intact.",
+        )
+        blocked = self.coordinator.resolve_pending(spec.exploration_digest)[0]
+        self.assertEqual(
+            blocked.disposition,
+            AdaptiveExpansionDisposition.BUDGET_EXHAUSTED,
+        )
+        self.assertEqual(
+            blocked.reason_codes,
+            ("handoff_capacity_reserved",),
+        )
+
+        # These are the actual V5 slots 12--16.  Neither source kind is a
+        # join/synthesis role, and all five must remain eligible by their
+        # coordinator-verified causal depth.
+        m12 = run_node(
+            kind=AdaptiveNodeKind.FORMALIZE,
+            label="M12 certificate formalization",
+            parent=m03,
+            depth=2,
+        )
+        m13 = run_node(
+            kind=AdaptiveNodeKind.JOIN,
+            label="M13 regular evidence join",
+            parent=m03,
+            dependencies=(m11, m12),
+            depth=3,
+        )
+        m14 = run_node(
+            kind=AdaptiveNodeKind.SYNTHESIZE,
+            label="M14 evidence synthesis",
+            parent=m03,
+            dependencies=(root, m13),
+            depth=4,
+        )
+        m15 = run_node(
+            kind=AdaptiveNodeKind.VERIFY,
+            label="M15 critic slice corollary",
+            parent=m06,
+            depth=2,
+        )
+        m16 = run_node(
+            kind=AdaptiveNodeKind.FORMALIZE,
+            label="M16 formalize reductions",
+            parent=m06,
+            dependencies=(m15,),
+            depth=3,
+        )
+
+        restarted = AdaptiveExplorationCoordinator(
+            AdaptiveJournal(self.ledger),
+            ResearchJournal(self.ledger, self.store),
+            self.policy,
+        )
+        replayed = restarted.adaptive_journal.resume(spec.exploration_digest)
+        self.assertEqual(
+            tuple(
+                (item.kind, item.depth)
+                for item in replayed.materialized_nodes[-5:]
+            ),
+            (
+                (AdaptiveNodeKind.FORMALIZE, 2),
+                (AdaptiveNodeKind.JOIN, 3),
+                (AdaptiveNodeKind.SYNTHESIZE, 4),
+                (AdaptiveNodeKind.VERIFY, 2),
+                (AdaptiveNodeKind.FORMALIZE, 3),
+            ),
+        )
+        self.assertEqual(replayed.handoff_reserve_used, 5)
+        self.assertEqual(
+            dict(replayed.handoff_reserve_source_counts),
+            {m03.node_digest: 3, m06.node_digest: 2},
+        )
+        self.assertEqual(
+            tuple(item.node_digest for item in replayed.materialized_nodes[-5:]),
+            tuple(item.node_digest for item in (m12, m13, m14, m15, m16)),
+        )
+
+    def test_causal_handoff_fair_share_survives_restart_and_saves_late_source(
         self,
     ) -> None:
         self.use_handoff_reserve_policy()
@@ -615,25 +845,25 @@ class AdaptiveRuntimeTests(unittest.TestCase):
             root_digest=root.node_digest,
             priority=100,
         )
-        first_join = self.node(
+        first_source = self.node(
             spec,
-            kind=AdaptiveNodeKind.JOIN,
-            label="First integrated source",
+            kind=AdaptiveNodeKind.VERIFY,
+            label="First causal source",
             parents=(root.node_digest,),
             depth=1,
             root_digest=root.node_digest,
             priority=900,
         )
-        second_join = self.node(
+        second_source = self.node(
             spec,
-            kind=AdaptiveNodeKind.SYNTHESIZE,
-            label="Late integrated source",
+            kind=AdaptiveNodeKind.LITERATURE,
+            label="Late causal source",
             parents=(root.node_digest,),
             depth=1,
             root_digest=root.node_digest,
             priority=800,
         )
-        for node in (ordinary, first_join, second_join):
+        for node in (ordinary, first_source, second_source):
             self.coordinator.append_successor(
                 node,
                 proposer_terminal_digest=root_terminal.terminal_digest,
@@ -673,10 +903,10 @@ class AdaptiveRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(
             {item.activation.node_digest for item in activated},
-            {first_join.node_digest, second_join.node_digest},
+            {first_source.node_digest, second_source.node_digest},
         )
-        first_terminal = self.complete(spec, first_join, label="first-join")
-        second_terminal = self.complete(spec, second_join, label="second-join")
+        first_terminal = self.complete(spec, first_source, label="first-source")
+        second_terminal = self.complete(spec, second_source, label="second-source")
 
         def reserve_child(
             source: AdaptiveNodeSpec,
@@ -694,7 +924,7 @@ class AdaptiveRuntimeTests(unittest.TestCase):
             self.coordinator.append_successor(
                 node,
                 proposer_terminal_digest=source_terminal.terminal_digest,
-                rationale=f"Integrated source requests {label}.",
+                rationale=f"Causal source requests {label}.",
             )
             resolved = self.coordinator.resolve_pending(
                 spec.exploration_digest
@@ -702,7 +932,7 @@ class AdaptiveRuntimeTests(unittest.TestCase):
             return node, resolved
 
         for label in ("First handoff A", "First handoff B"):
-            _node, resolved = reserve_child(first_join, first_terminal, label)
+            _node, resolved = reserve_child(first_source, first_terminal, label)
             self.assertEqual(
                 resolved.disposition,
                 AdaptiveExpansionDisposition.MATERIALIZED,
@@ -715,7 +945,7 @@ class AdaptiveRuntimeTests(unittest.TestCase):
         )
         self.coordinator = restarted
         _blocked, fair_share = reserve_child(
-            first_join,
+            first_source,
             first_terminal,
             "First handoff C",
         )
@@ -729,7 +959,7 @@ class AdaptiveRuntimeTests(unittest.TestCase):
         )
 
         _late, late_decision = reserve_child(
-            second_join,
+            second_source,
             second_terminal,
             "Late saved handoff",
         )
@@ -741,11 +971,11 @@ class AdaptiveRuntimeTests(unittest.TestCase):
         self.assertEqual(state.handoff_reserve_used, 3)
         self.assertEqual(
             dict(state.handoff_reserve_source_counts),
-            {first_join.node_digest: 2, second_join.node_digest: 1},
+            {first_source.node_digest: 2, second_source.node_digest: 1},
         )
 
         _full, full_decision = reserve_child(
-            second_join,
+            second_source,
             second_terminal,
             "Beyond hard maximum",
         )

@@ -47,8 +47,8 @@ ADAPTIVE_COORDINATOR_POLICY_PROFILE = (
     "proofgraph.research.adaptive.coordinator-policy/1"
 )
 ADAPTIVE_SEMANTIC_KEY_PROFILE = "proofgraph.research.adaptive.semantic-key/1"
-ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE = (
-    "proofgraph.research.adaptive.allocation.post-integration-reserve/1"
+ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE = (
+    "proofgraph.research.adaptive.allocation.causal-handoff-reserve/1"
 )
 
 
@@ -157,7 +157,7 @@ class AdaptiveExpansionPolicy:
                 ) from exc
         if self.allocation_profile not in {
             None,
-            ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
+            ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
         }:
             raise AdaptiveRuntimeError(
                 "adaptive allocation profile is unsupported"
@@ -195,7 +195,7 @@ class AdaptiveExpansionPolicy:
         reserve_enabled = budget.handoff_reserve_nodes is not None
         profile_enabled = (
             self.allocation_profile
-            == ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE
+            == ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE
         )
         if reserve_enabled != profile_enabled:
             raise AdaptiveRuntimeError(
@@ -814,7 +814,7 @@ class AdaptiveExplorationCoordinator:
 
 __all__ = [
     "ADAPTIVE_COORDINATOR_POLICY_PROFILE",
-    "ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE",
+    "ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE",
     "ADAPTIVE_SEMANTIC_KEY_PROFILE",
     "AdaptiveActivatedSlot",
     "AdaptiveExpansionPolicy",

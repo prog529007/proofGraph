@@ -43,7 +43,7 @@ from proofgraph_research.adaptive_node_campaign import (
     _node_resource_budget,
 )
 from proofgraph_research.adaptive_runtime import (
-    ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
+    ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
 )
 from proofgraph_research.adaptive_packet import (
     ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
@@ -611,7 +611,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         try:
             self.assertEqual(
                 runtime.fleet.adaptive_coordinator.policy.allocation_profile,
-                ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
+                ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
             )
             self.assertEqual(
                 runtime.manifest.exploration_budget.handoff_reserve_nodes,
