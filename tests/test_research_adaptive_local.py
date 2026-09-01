@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+import io
 import json
 from pathlib import Path
 import shutil
@@ -8,7 +10,9 @@ import stat
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import urllib.request
 
 from proofgraph.canonical import sha256_digest
@@ -26,6 +30,7 @@ from proofgraph_research.adaptive_local import (
     _default_outer_bubblewrap,
     _parser,
     default_live_component_builder,
+    main,
     open_adaptive_local_runtime,
 )
 from proofgraph_research.adaptive_node_campaign import (
@@ -372,6 +377,95 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             profiles,
         )
 
+    def test_resource_cli_defaults_overrides_and_positive_validation(self) -> None:
+        parser = _parser()
+        base = ("--run-root", self.run_root.as_posix())
+        defaults = parser.parse_args(base)
+        self.assertEqual(defaults.node_wall_time_ms, 5_400_000)
+        self.assertEqual(defaults.node_tool_calls, 512)
+        self.assertEqual(defaults.node_search_events, 128)
+        self.assertEqual(defaults.node_output_bytes, 4 * 1024 * 1024)
+        self.assertEqual(defaults.run_wall_time_ms, 7 * 24 * 60 * 60 * 1000)
+
+        selected = parser.parse_args(
+            (
+                *base,
+                "--node-wall-time-ms",
+                "6000000",
+                "--node-tool-calls",
+                "640",
+                "--node-search-events",
+                "160",
+                "--node-output-bytes",
+                "8388608",
+                "--run-wall-time-ms",
+                "700000000",
+            )
+        )
+        self.assertEqual(selected.node_wall_time_ms, 6_000_000)
+        self.assertEqual(selected.node_tool_calls, 640)
+        self.assertEqual(selected.node_search_events, 160)
+        self.assertEqual(selected.node_output_bytes, 8 * 1024 * 1024)
+        self.assertEqual(selected.run_wall_time_ms, 700_000_000)
+
+        for flag in (
+            "--node-wall-time-ms",
+            "--node-tool-calls",
+            "--node-search-events",
+            "--node-output-bytes",
+            "--run-wall-time-ms",
+        ):
+            for value in ("0", "-1", "not-an-integer"):
+                with self.subTest(flag=flag, value=value):
+                    with redirect_stderr(io.StringIO()):
+                        with self.assertRaises(SystemExit):
+                            parser.parse_args((*base, flag, value))
+
+    def test_main_wires_resource_cli_into_manifest_bound_config(self) -> None:
+        class _Runtime:
+            def run(self, *, ready):  # type: ignore[no-untyped-def]
+                del ready
+                return SimpleNamespace(
+                    status="interrupted",
+                    terminal_nodes=0,
+                    materialized_nodes=1,
+                )
+
+        argv = (
+            "--run-root",
+            self.run_root.as_posix(),
+            "--problem",
+            self.problem.as_posix(),
+            "--node-wall-time-ms",
+            "6000000",
+            "--node-tool-calls",
+            "640",
+            "--node-search-events",
+            "160",
+            "--node-output-bytes",
+            "8388608",
+            "--run-wall-time-ms",
+            "700000000",
+        )
+        with (
+            patch(
+                "proofgraph_research.adaptive_local.default_live_component_builder",
+                return_value=object(),
+            ),
+            patch(
+                "proofgraph_research.adaptive_local.open_adaptive_local_runtime",
+                return_value=_Runtime(),
+            ) as opened,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(argv), 0)
+        config = opened.call_args.args[0]
+        self.assertEqual(config.node_wall_time_ms, 6_000_000)
+        self.assertEqual(config.node_tool_calls, 640)
+        self.assertEqual(config.node_search_events, 160)
+        self.assertEqual(config.node_output_bytes, 8 * 1024 * 1024)
+        self.assertEqual(config.run_wall_time_ms, 700_000_000)
+
     def config(self, *, resume: bool) -> AdaptiveLocalLaunchConfig:
         return AdaptiveLocalLaunchConfig(
             run_root=self.run_root,
@@ -446,6 +540,17 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(replayed.status, "settled")
         self.assertEqual(replayed.exploration_digest, result.exploration_digest)
         self.assertEqual(builder.boundaries[1].executed, [])
+        with self.assertRaisesRegex(
+            AdaptiveLocalLaunchError,
+            "resume configuration differs",
+        ):
+            open_adaptive_local_runtime(
+                replace(
+                    self.config(resume=True),
+                    node_tool_calls=17,
+                ),
+                builder,
+            )
 
     def test_handoff_reserve_cli_manifest_policy_and_resume_are_exact(self) -> None:
         args = _parser().parse_args(

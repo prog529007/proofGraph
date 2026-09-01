@@ -128,7 +128,7 @@ DEFAULT_MAX_CHILDREN = 8
 DEFAULT_MAX_CONCURRENT_NODES = 3
 DEFAULT_HANDOFF_RESERVE_NODES: int | None = None
 DEFAULT_NODE_WALL_TIME_MS = 90 * 60 * 1000
-DEFAULT_NODE_TOOL_CALLS = 256
+DEFAULT_NODE_TOOL_CALLS = 512
 DEFAULT_NODE_SEARCH_EVENTS = 128
 DEFAULT_NODE_OUTPUT_BYTES = 4 * 1024 * 1024
 DEFAULT_RUN_WALL_TIME_MS = 7 * 24 * 60 * 60 * 1000
@@ -1622,6 +1622,16 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
     return builder
 
 
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run or resume the local Adaptive ProofGraph v1 POC."
@@ -1649,6 +1659,39 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "reserve the final node slots for join/synthesis handoffs or "
             "explicit continuations"
+        ),
+    )
+    parser.add_argument(
+        "--node-wall-time-ms",
+        type=_positive_int,
+        default=DEFAULT_NODE_WALL_TIME_MS,
+        help="per-node wall-time allocation in milliseconds",
+    )
+    parser.add_argument(
+        "--node-tool-calls",
+        type=_positive_int,
+        default=DEFAULT_NODE_TOOL_CALLS,
+        help="per-node tool-call allocation",
+    )
+    parser.add_argument(
+        "--node-search-events",
+        type=_positive_int,
+        default=DEFAULT_NODE_SEARCH_EVENTS,
+        help="per-node hosted-search/network-event allocation",
+    )
+    parser.add_argument(
+        "--node-output-bytes",
+        type=_positive_int,
+        default=DEFAULT_NODE_OUTPUT_BYTES,
+        help="per-node output allocation in bytes",
+    )
+    parser.add_argument(
+        "--run-wall-time-ms",
+        type=_positive_int,
+        default=DEFAULT_RUN_WALL_TIME_MS,
+        help=(
+            "fresh-run campaign window in milliseconds; resume never "
+            "extends the retained deadline"
         ),
     )
     parser.add_argument("--ui-port", type=int, default=8765)
@@ -1685,6 +1728,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_children_per_node=args.max_children,
             max_concurrent_nodes=args.max_concurrent,
             handoff_reserve_nodes=args.handoff_reserve_nodes,
+            node_wall_time_ms=args.node_wall_time_ms,
+            node_tool_calls=args.node_tool_calls,
+            node_search_events=args.node_search_events,
+            node_output_bytes=args.node_output_bytes,
+            run_wall_time_ms=args.run_wall_time_ms,
             ui_port=args.ui_port,
         )
         builder = default_live_component_builder(args)

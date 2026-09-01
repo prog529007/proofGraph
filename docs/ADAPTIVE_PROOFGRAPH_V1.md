@@ -180,7 +180,12 @@ PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --problem /absolute/path/to/problem.txt \
   --workers 3 \
   --max-nodes 16 \
-  --handoff-reserve-nodes 5
+  --handoff-reserve-nodes 5 \
+  --node-wall-time-ms 5400000 \
+  --node-tool-calls 512 \
+  --node-search-events 128 \
+  --node-output-bytes 4194304 \
+  --run-wall-time-ms 604800000
 ```
 
 Resume retains the exact problem, execution identities, node/exploration
@@ -192,8 +197,24 @@ PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --resume \
   --workers 3 \
   --max-nodes 16 \
-  --handoff-reserve-nodes 5
+  --handoff-reserve-nodes 5 \
+  --node-wall-time-ms 5400000 \
+  --node-tool-calls 512 \
+  --node-search-events 128 \
+  --node-output-bytes 4194304 \
+  --run-wall-time-ms 604800000
 ```
+
+This V6 profile gives each maximum-reasoning node 90 minutes, 512 tool calls,
+128 search/network events, and 4 MiB of output, inside the original seven-day
+run window. The five resource flags are positive integers and enter the frozen
+launch profile: the four node flags determine the frozen node/exploration
+budgets, while the run window becomes the manifest's absolute deadline. Resume
+deliberately does not adopt new node defaults, so repeat those four values
+exactly. `--run-wall-time-ms` cannot reset or extend the retained deadline; the
+same value is shown above only to make the operator command explicit. In
+particular, a retained pre-V6 run made with the former 256-tool default must
+pass `--node-tool-calls 256` when resumed.
 
 `Ctrl-C` stops new claims and enters a durable drain. An already running node
 is allowed to submit or reach its finite node timeout while the broker, fence,
