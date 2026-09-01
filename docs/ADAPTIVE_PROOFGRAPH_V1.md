@@ -96,6 +96,11 @@ then compiles and runs C17 and C++17 canaries through both sandbox layers. The
 canary also verifies that `/proc` remains unreadable. Compiled programs are
 authority-inert research aids: they can produce evidence for a checked packet,
 but successful compilation or execution is never itself a proof claim.
+The current POC rechecks this runtime at process launch and resume, not between
+later nodes in the same process. Do not apply GCC, libc, alternatives, or
+system-header package updates during a live campaign; a per-node identity
+guard or frozen runtime image is the intended follow-up before unattended
+multi-day operation.
 
 ## v1 scheduling policy
 
