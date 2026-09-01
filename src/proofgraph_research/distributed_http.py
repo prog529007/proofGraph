@@ -21,7 +21,7 @@ import ipaddress
 import re
 import ssl
 import threading
-from typing import ClassVar
+from typing import Callable, ClassVar
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -365,6 +365,7 @@ class FencedBrokerService:
         object_service: DistributedObjectService | None = None,
         activity_recorder: DistributedActivityRecorder | None = None,
         control_plane: ExperimentalDistributedControlPlane | None = None,
+        claim_admission_open: Callable[[], bool] | None = None,
     ) -> None:
         if not isinstance(broker, DistributedLeaseBrokerBackend):
             raise TypeError("distributed service requires a lease broker backend")
@@ -384,6 +385,10 @@ class FencedBrokerService:
             control_plane
         ) is not ExperimentalDistributedControlPlane:
             raise TypeError("distributed control plane has the wrong type")
+        if claim_admission_open is not None and not callable(
+            claim_admission_open
+        ):
+            raise TypeError("distributed claim admission predicate is not callable")
         if control_plane is not None and control_plane.fence is not fence:
             raise DistributedHTTPError(400, "control_fence_mismatch")
         if control_plane is not None and not isinstance(
@@ -416,6 +421,7 @@ class FencedBrokerService:
         self._objects = objects
         self._activity_recorder = activity_recorder
         self.control_plane = control_plane
+        self._claim_admission_open = claim_admission_open
         self._fence = fence
 
     def worker_control_status(self, bearer_token: str) -> DistributedWorkerControlStatus:
@@ -503,6 +509,24 @@ class FencedBrokerService:
         if not principal.permits(worker, checker):
             raise DistributedHTTPError(403, "capability_not_authorized")
         with self._fence.guard() as epoch:
+            admission_open = self._claim_admission_open
+            if admission_open is not None:
+                try:
+                    admitted = admission_open()
+                except Exception as exc:
+                    raise DistributedHTTPError(
+                        503,
+                        "claim_admission_check_failed",
+                    ) from exc
+                if type(admitted) is not bool:
+                    raise DistributedHTTPError(
+                        503,
+                        "claim_admission_check_failed",
+                    )
+                if not admitted:
+                    # This check runs under the same coordinator fence as the
+                    # broker mutation, closing the client check/request race.
+                    raise DistributedHTTPError(409, "claim_admission_closed")
             control = self.control_plane
             if control is None:
                 lease = self._broker.claim(broker_consumer, worker, checker)

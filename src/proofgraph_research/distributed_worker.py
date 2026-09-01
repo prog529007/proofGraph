@@ -734,6 +734,8 @@ class DistributedWorkerAgent:
     ) -> bool:
         """Reconcile a lifecycle change between status and atomic claim."""
 
+        if error.status == 409 and error.reason_code == "claim_admission_closed":
+            return True
         if self.control_principal_id is None:
             return False
         transitioned = (

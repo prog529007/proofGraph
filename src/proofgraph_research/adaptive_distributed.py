@@ -393,9 +393,9 @@ class AdaptiveDistributedFleetTick:
             self.registered_campaign_digests,
             "registered campaigns",
         )
-        if reconstructed != registered:
+        if not set(registered).issubset(reconstructed):
             raise AdaptiveDistributedError(
-                "every reconstructed campaign must be registered before fleet work"
+                "registered campaigns must be reconstructed by the fleet"
             )
         if self.fleet_tick is None:
             if reconstructed:
@@ -410,6 +410,13 @@ class AdaptiveDistributedFleetTick:
         ):
             raise AdaptiveDistributedError(
                 "adaptive and child fleet epoch/campaign scope differs"
+            )
+        elif any(
+            item.campaign_digest not in set(registered)
+            for item in self.fleet_tick.published
+        ):
+            raise AdaptiveDistributedError(
+                "adaptive fleet published an unregistered campaign"
             )
         outcome_nodes = tuple(item.node_digest for item in self.projected_outcomes)
         if len(outcome_nodes) != len(set(outcome_nodes)):

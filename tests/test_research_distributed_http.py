@@ -121,6 +121,37 @@ class DistributedHTTPTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.client = DistributedHTTPClient(base_url, self.principal.bearer_token)
 
+    def test_claim_admission_is_rechecked_under_coordinator_fence(self) -> None:
+        service = FencedBrokerService(
+            self.fixture.broker,
+            self.fence,
+            claim_admission_open=lambda: False,
+        )
+        server = create_distributed_server(
+            "127.0.0.1",
+            0,
+            service,
+            (self.principal,),
+        )
+        thread, base_url = serve_in_thread(server)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        client = DistributedHTTPClient(base_url, self.principal.bearer_token)
+        pending_before = self.fixture.broker.counts.pending
+
+        with self.assertRaises(DistributedHTTPError) as closed:
+            client.claim(
+                "worker-deadline-race",
+                self.fixture.action.binding.worker_identity_digest,
+                self.fixture.action.binding.checker_identity_digest,
+            )
+
+        self.assertEqual(closed.exception.status, 409)
+        self.assertEqual(closed.exception.reason_code, "claim_admission_closed")
+        self.assertEqual(self.fixture.broker.counts.pending, pending_before)
+        self.assertEqual(self.fixture.broker.counts.leased, 0)
+
     def test_authenticated_claim_inputs_heartbeat_and_idempotent_completion(self) -> None:
         with self.assertRaises(DistributedHTTPError) as unauthorized:
             DistributedHTTPClient(self.client.base_url, "B" * 64).claim(

@@ -134,8 +134,10 @@ requested-resource ceilings from the canonical exploration budget. Discovery
 can therefore keep materializing checked successors to arbitrary practical
 depth until the immutable run deadline. The remaining structural bounds
 (schema decoding, eight successor intents per packet, three concurrent live
-nodes, and each node's own envelope) prevent one malformed record or packet
-from exploding the process; they are not a theorem-exploration quota.
+nodes, each node's own envelope, and a 100,000-entry historical control-registry
+safety guard) prevent one malformed record or packet from exploding the
+process. A serious 24-hour Codex campaign is compute-limited far before that
+registry guard; there is no configured theorem-search node or depth quota.
 
 The coordinator pins
 `proofgraph.research.adaptive.scheduling.causal-lane/1`. A node is causal when
@@ -144,8 +146,13 @@ its coordinator-verified depth is at least two, or it is an explicit
 active, the next free slot goes to the best causal candidate. Every remaining
 slot uses the global ready queue. Both queues are deterministic and
 work-conserving, so no worker is statically pinned and unused causal capacity
-immediately becomes ordinary exploration capacity. Broker claim priority uses
-the same coordinator-derived class separately from the model's priority hint.
+immediately becomes ordinary exploration capacity. Control registrations put
+ordinary and causal work into disjoint priority bands and use a bounded
+quantization of the model's `0..1000` hint within each band. Equal effective
+priorities are broken deterministically by campaign digest. The single-host
+default has one worker for each of its three active slots, so the causal
+guarantee is enforced primarily at activation; the registered priority is also
+available to controlled-claim distributed transport.
 
 Legacy finite journals remain replayable and inspectable with their exact
 canonical bytes. A live launcher resume must repeat `--max-nodes`, optional
@@ -235,8 +242,13 @@ watchdog clamps the node timeout to the campaign time remaining. Capacity
 retry delays consume that same allowance. Admission stops at the deadline;
 bounded cleanup and submission may follow, after which a reconciliation-only
 pass imports results and checked successor proposals without activating new
-work. Resume deliberately does not adopt new node defaults, so repeat those
-four values exactly.
+work. The absolute Unix deadline and process-local monotonic deadline are both
+checked, so VM suspend cannot extend the window. Coordinator admission,
+server-side lease mutation, child decision publication, and every capacity
+retry process launch recheck the same deadline. Resume deliberately does not
+adopt new defaults, so repeat all four node values and every finite exploration
+flag described above.
+
 `--run-wall-time-ms` must be `1..2592000000` and cannot reset or extend the
 retained deadline; the same value is shown above only to make the operator
 command explicit. In particular, an otherwise identity-compatible retained

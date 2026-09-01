@@ -905,6 +905,26 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         )
         self.assert_scratch_removed()
 
+    def test_capacity_retry_resamples_campaign_deadline_before_relaunch(self) -> None:
+        allowances = iter((10_000, 9_999, 9_999, 0))
+        worker = CodexCliResearchWorker(
+            self.base_worker.config,
+            environment={},
+            wall_time_limit_ms=lambda: next(allowances),
+        )
+        boundary = _RetryingAdaptiveCodexBoundary(worker)
+
+        result = self.run_boundary(boundary)
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(boundary.launch_count, 1)
+        self.assertEqual(result.telemetry.status, "timed_out")
+        self.assertEqual(
+            result.telemetry.diagnostic,
+            "campaign-wall-deadline",
+        )
+        self.assert_scratch_removed()
+
     def test_capacity_retries_are_bounded_and_failure_is_retained(self) -> None:
         boundary = _RetryingAdaptiveCodexBoundary(
             self.base_worker,

@@ -622,9 +622,13 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             monotonic_ns=lambda: monotonic[0],
         )
         self.assertEqual(deadline.remaining_ms(), 250)
-        wall[0] = 9_999
+        wall[0] = 1_100
         monotonic[0] += 100_000_000
         self.assertEqual(deadline.remaining_ms(), 150)
+        # A suspended VM may leave CLOCK_MONOTONIC unchanged. The retained
+        # absolute Unix deadline still closes the campaign window.
+        wall[0] = 9_999
+        self.assertEqual(deadline.remaining_ms(), 0)
 
         builder = _FakeComponentBuilder(self.toolchain)
         config = replace(

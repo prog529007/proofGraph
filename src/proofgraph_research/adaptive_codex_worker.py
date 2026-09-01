@@ -223,22 +223,30 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             )
             return min(timeout_ms, max(reported_spent_ms, measured_ms))
 
+        def current_remaining_ms() -> int:
+            remaining = timeout_ms - charged_ms()
+            external = self._external_wall_time_limit_ms()
+            return remaining if external is None else min(remaining, external)
+
+        def deadline_capture() -> _ProcessCapture:
+            return _ProcessCapture(
+                None,
+                b"",
+                b"",
+                charged_ms(),
+                True,
+                (),
+                "",
+                prior_attempts=tuple(prior_attempts),
+                retry_backoff_ms=retry_backoff_ms,
+            )
+
         while True:
-            remaining_ms = timeout_ms - charged_ms()
+            # The absolute campaign allowance is resampled immediately before
+            # every Popen, not only once before entering the retry wrapper.
+            remaining_ms = current_remaining_ms()
             if remaining_ms <= 0:
-                # A process capture always precedes this state: reaching the
-                # wall ceiling merely suppresses another attempt.
-                if not prior_attempts:
-                    raise AdaptiveCodexWorkerBoundaryError(
-                        "capacity retry reached an impossible empty deadline"
-                    )
-                final = prior_attempts.pop()
-                return replace(
-                    final,
-                    wall_time_ms=timeout_ms,
-                    prior_attempts=tuple(prior_attempts),
-                    retry_backoff_ms=retry_backoff_ms,
-                )
+                return deadline_capture()
             process = self._execute_codex_attempt(
                 argv,
                 scratch=scratch,
@@ -260,10 +268,14 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     wall_time_ms=charged_ms(),
                     prior_attempts=tuple(prior_attempts),
                     retry_backoff_ms=retry_backoff_ms,
-                )
+            )
 
             delay_ms = self._capacity_retry_delays_ms[retry_index]
-            if delay_ms >= timeout_ms - charged_ms():
+            retry_remaining_ms = current_remaining_ms()
+            if retry_remaining_ms <= 0:
+                prior_attempts.append(process)
+                return deadline_capture()
+            if delay_ms >= retry_remaining_ms:
                 return replace(
                     process,
                     wall_time_ms=charged_ms(),

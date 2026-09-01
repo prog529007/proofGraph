@@ -158,7 +158,7 @@ class AdaptiveLocalLaunchError(RuntimeError):
 
 
 class AdaptiveRunDeadline:
-    """One persisted Unix deadline anchored to a process-local monotonic clock."""
+    """One persisted Unix deadline guarded by wall and monotonic clocks."""
 
     def __init__(
         self,
@@ -183,14 +183,26 @@ class AdaptiveRunDeadline:
             raise AdaptiveLocalLaunchError("adaptive deadline clocks are invalid")
         remaining_ms = max(0, deadline_unix_ms - observed_wall)
         self.deadline_unix_ms = deadline_unix_ms
+        self._wall_clock_ms = wall
         self._monotonic_ns = monotonic
         self._deadline_monotonic_ns = observed_monotonic + remaining_ms * 1_000_000
 
     def remaining_ms(self) -> int:
         remaining_ns = self._deadline_monotonic_ns - self._monotonic_ns()
-        if remaining_ns <= 0:
+        observed_wall = self._wall_clock_ms()
+        if type(observed_wall) is not int:
+            raise AdaptiveLocalLaunchError("adaptive deadline wall clock is invalid")
+        remaining_wall_ms = self.deadline_unix_ms - observed_wall
+        if remaining_ns <= 0 or remaining_wall_ms <= 0:
             return 0
-        return (remaining_ns + 999_999) // 1_000_000
+        # CLOCK_MONOTONIC commonly pauses while a VM is suspended. The Unix
+        # side prevents suspend from extending an absolute campaign window;
+        # the monotonic side prevents a backwards wall-clock correction from
+        # extending the process-local allowance.
+        return min(
+            remaining_wall_ms,
+            (remaining_ns + 999_999) // 1_000_000,
+        )
 
     @property
     def expired(self) -> bool:
@@ -1011,6 +1023,9 @@ class AdaptiveLocalRuntime:
             self.broker,
             self.fence,
             object_service=self.store,
+            claim_admission_open=lambda: (
+                not self._stop.is_set() and not self.run_deadline.expired
+            ),
         )
         self._transport_server = create_distributed_server(
             "127.0.0.1",
@@ -1166,7 +1181,9 @@ class AdaptiveLocalRuntime:
                     break
                 self.fleet.tick(
                     self.manifest.exploration_digest,
-                    admission_open=lambda: not self.run_deadline.expired,
+                    admission_open=lambda: (
+                        not self._stop.is_set() and not self.run_deadline.expired
+                    ),
                 )
                 if self.broker.counts.dead_letter:
                     status = "failed"
@@ -1223,16 +1240,42 @@ class AdaptiveLocalRuntime:
             except BaseException as exc:
                 with self._worker_error_lock:
                     self._worker_errors.append(exc)
-            # A postflight identity failure can arrive while an operator or
-            # the wall-time deadline is already draining a finite live node.
-            # Reconcile once more after every worker has stopped so the final
-            # status cannot conceal that fail-closed rejection.
+            # Recheck every failure source after drain/reconciliation. A
+            # completion imported in the final pass can create an adaptive
+            # failed terminal, and lease expiry can create a dead letter while
+            # the coordinator was reporting ``draining``.
+            postflight_state = self.adaptive_journal.resume(
+                self.manifest.exploration_digest
+            )
+            postflight_failed_nodes = tuple(
+                item
+                for item in postflight_state.node_terminals
+                if item.disposition == "failed"
+            )
+            postflight_dead_letters = self.broker.counts.dead_letter
             with self._worker_error_lock:
                 if self._worker_errors:
                     status = "failed"
                     diagnostic = type(self._worker_errors[0]).__name__
+                elif postflight_dead_letters:
+                    status = "failed"
+                    diagnostic = "broker_dead_letter"
+                elif postflight_failed_nodes:
+                    failure_detail = (
+                        "adaptive_node_failures:"
+                        f"{len(postflight_failed_nodes)}:"
+                        f"{postflight_failed_nodes[0].node_digest}"
+                    )
+                    if status == "budget_exhausted":
+                        # A process clamped by the campaign deadline is still
+                        # an honest budget stop. Retain the node failure in the
+                        # diagnostic rather than misreporting the stop cause.
+                        diagnostic = f"{diagnostic};{failure_detail}"
+                    else:
+                        status = "failed"
+                        diagnostic = failure_detail
             self._write_status(status, diagnostic=diagnostic)
-            state = self.adaptive_journal.resume(self.manifest.exploration_digest)
+            state = postflight_state
             return AdaptiveLocalRunResult(
                 status=status,
                 exploration_digest=self.manifest.exploration_digest,
