@@ -64,6 +64,10 @@ from proofgraph_research.adaptive_packet import (
 )
 from proofgraph_research.codex_executor import CodexCliResearchExecutor
 from proofgraph_research.codex_worker import CodexWorkerResult, CodexWorkerTelemetry
+from proofgraph_research.distributed_http import (
+    DistributedHTTPClient,
+    DistributedHTTPError,
+)
 
 
 def digest(label: str) -> str:
@@ -1132,6 +1136,132 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         settled = resumed.run(install_signal_handlers=False)
         self.assertEqual(settled.status, "settled")
         self.assertEqual(settled.terminal_nodes, 2)
+
+    def test_closed_admission_retries_fsynced_completion_without_new_claim(
+        self,
+    ) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        builder = _FakeComponentBuilder(
+            self.toolchain,
+            block_started=started,
+            block_release=release,
+        )
+        runtime = open_adaptive_local_runtime(self.config(resume=False), builder)
+        returned: dict[str, object] = {}
+        completion_calls = 0
+        completion_lock = threading.Lock()
+        original_complete = DistributedHTTPClient.complete
+
+        def flaky_complete(client, grant, payload):  # type: ignore[no-untyped-def]
+            nonlocal completion_calls
+            with completion_lock:
+                completion_calls += 1
+                selected_call = completion_calls
+            if selected_call <= 5:
+                raise DistributedHTTPError(503, "transport_unavailable")
+            return original_complete(client, grant, payload)
+
+        def run() -> None:
+            try:
+                returned["result"] = runtime.run(install_signal_handlers=False)
+            except BaseException as exc:  # pragma: no cover - assertion reports it
+                returned["error"] = exc
+
+        with patch.object(DistributedHTTPClient, "complete", new=flaky_complete):
+            thread = threading.Thread(target=run, name="adaptive-outbox-drain")
+            thread.start()
+            self.assertTrue(started.wait(timeout=10), "worker never entered boundary")
+            runtime.request_stop()
+            release.set()
+            thread.join(timeout=15)
+
+        self.assertFalse(thread.is_alive(), "completion-only drain did not finish")
+        self.assertNotIn("error", returned)
+        result = returned["result"]
+        self.assertEqual(result.status, "interrupted")  # type: ignore[union-attr]
+        self.assertEqual(result.terminal_nodes, 1)  # type: ignore[union-attr]
+        self.assertEqual(completion_calls, 6)
+        self.assertEqual(len(builder.boundaries[0].executed), 1)
+        pending = tuple(
+            (self.run_root / "workers").glob(
+                "worker-*/spool/pending/*.completion-outbox.json"
+            )
+        )
+        acknowledged = tuple(
+            (self.run_root / "workers").glob(
+                "worker-*/spool/acknowledged/durably_completed/"
+                "*.completion-outbox.json"
+            )
+        )
+        self.assertEqual(pending, ())
+        self.assertEqual(len(acknowledged), 1)
+        status = json.loads((self.run_root / "status.json").read_bytes())
+        self.assertEqual(status["broker"]["acknowledged"], 1)
+        self.assertEqual(status["broker"]["leased"], 0)
+
+    def test_expired_resume_does_not_activate_retained_ready_successor(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        builder = _FakeComponentBuilder(
+            self.toolchain,
+            block_started=started,
+            block_release=release,
+        )
+        runtime = open_adaptive_local_runtime(self.config(resume=False), builder)
+        returned: dict[str, object] = {}
+
+        def run() -> None:
+            try:
+                returned["result"] = runtime.run(install_signal_handlers=False)
+            except BaseException as exc:  # pragma: no cover - assertion reports it
+                returned["error"] = exc
+
+        thread = threading.Thread(target=run, name="adaptive-expired-resume-seed")
+        thread.start()
+        self.assertTrue(started.wait(timeout=10), "worker never entered boundary")
+        runtime.request_stop()
+        release.set()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", returned)
+
+        staging = open_adaptive_local_runtime(self.config(resume=True), builder)
+        try:
+            decisions = staging.fleet.adaptive_coordinator.resolve_pending(
+                staging.manifest.exploration_digest
+            )
+            self.assertEqual(len(decisions), 1)
+            retained = staging.adaptive_journal.resume(
+                staging.manifest.exploration_digest
+            )
+            self.assertEqual(len(retained.materialized_nodes), 2)
+            self.assertEqual(len(retained.activations), 1)
+        finally:
+            staging.close()
+
+        manifest_path = self.run_root / "launch.json"
+        manifest = AdaptiveLocalRunManifest.from_bytes(manifest_path.read_bytes())
+        expired_manifest = replace(
+            manifest,
+            deadline_unix_ms=manifest.created_at_unix_ms + 1,
+        )
+        manifest_path.write_bytes(expired_manifest.to_bytes())
+
+        expired = open_adaptive_local_runtime(self.config(resume=True), builder)
+        try:
+            retained = expired.adaptive_journal.resume(
+                expired.manifest.exploration_digest
+            )
+            self.assertTrue(expired.run_deadline.expired)
+            self.assertEqual(len(retained.materialized_nodes), 2)
+            self.assertEqual(len(retained.activations), 1)
+            self.assertNotIn(
+                retained.materialized_nodes[1].node_digest,
+                {item.node_digest for item in retained.activations},
+            )
+        finally:
+            expired.close()
 
     def test_original_wall_deadline_is_not_extended_by_resume(self) -> None:
         builder = _FakeComponentBuilder(self.toolchain)

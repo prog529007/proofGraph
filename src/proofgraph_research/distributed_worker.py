@@ -438,8 +438,23 @@ class DistributedWorkerAgent:
         self.retry_delay_seconds = float(retry_delay_seconds)
         self._sleep = sleep
 
-    def run_once(self) -> DistributedWorkerRun:
-        """Execute at most one matching order, deterministically by route."""
+    def run_once(
+        self,
+        *,
+        admission_open: Callable[[], bool] | None = None,
+    ) -> DistributedWorkerRun:
+        """Replay a completion, then execute at most one admitted order.
+
+        ``admission_open`` is deliberately consulted only after the durable
+        completion outbox has been replayed.  A supervisor can therefore close
+        new-work admission at a campaign deadline while still giving an exact,
+        already-produced completion its bounded submission turn.  The predicate
+        is rechecked immediately before each broker claim so time spent in
+        control reconciliation cannot reopen the check-to-claim race.
+        """
+
+        if admission_open is not None and not callable(admission_open):
+            raise DistributedWorkerError("worker admission predicate is invalid")
 
         replayed = self._replay_pending_outbox()
         if replayed is not None:
@@ -450,6 +465,19 @@ class DistributedWorkerAgent:
         grant: DistributedLeaseGrant | None = None
         selected_route: tuple[str, str] | None = None
         for worker_identity, checker_identity in self.capabilities:
+            if admission_open is not None:
+                try:
+                    admitted = admission_open()
+                except Exception as exc:
+                    raise DistributedWorkerError(
+                        "worker admission predicate failed"
+                    ) from exc
+                if type(admitted) is not bool:
+                    raise DistributedWorkerError(
+                        "worker admission predicate returned another type"
+                    )
+                if not admitted:
+                    return DistributedWorkerRun(status="idle")
             try:
                 grant = self.client.claim(
                     self.consumer_id,

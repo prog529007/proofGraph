@@ -303,6 +303,56 @@ class DistributedWorkerTests(unittest.TestCase):
         self.assertEqual(len(acknowledged), 1)
         self.assertEqual(acknowledged[0].read_bytes(), exact_outbox)
 
+    def test_closed_admission_replays_outbox_but_never_claims(self) -> None:
+        self.agent.completion_attempts = 1
+        with mock.patch.object(
+            self.agent.client,
+            "complete",
+            side_effect=DistributedHTTPError(503, "transport_unavailable"),
+        ):
+            with self.assertRaises(DistributedWorkerRetryableError):
+                self.agent.run_once()
+        self.assertEqual(self.executor.calls, 1)
+        self.assertEqual(
+            len(tuple((self.spool / "pending").glob("*.completion-outbox.json"))),
+            1,
+        )
+
+        with mock.patch.object(self.agent.client, "claim") as claim:
+            replayed = self.agent.run_once(admission_open=lambda: False)
+
+        self.assertEqual(replayed.status, "completed")
+        claim.assert_not_called()
+        self.assertEqual(self.executor.calls, 1)
+        self.assertEqual(tuple((self.spool / "pending").iterdir()), ())
+
+        with mock.patch.object(self.agent.client, "claim") as claim:
+            idle = self.agent.run_once(admission_open=lambda: False)
+        self.assertEqual(idle.status, "idle")
+        claim.assert_not_called()
+
+    def test_admission_is_rechecked_immediately_before_claim(self) -> None:
+        observations: list[str] = []
+
+        def admission_open() -> bool:
+            observations.append("admission")
+            return False
+
+        with mock.patch.object(self.agent.client, "claim") as claim:
+            result = self.agent.run_once(admission_open=admission_open)
+
+        self.assertEqual(result.status, "idle")
+        self.assertEqual(observations, ["admission"])
+        claim.assert_not_called()
+        self.assertEqual(self.executor.calls, 0)
+
+        with self.assertRaisesRegex(
+            DistributedWorkerError,
+            "returned another type",
+        ):
+            self.agent.run_once(admission_open=lambda: 1)  # type: ignore[return-value]
+        self.assertEqual(self.executor.calls, 0)
+
     def test_unknown_completion_conflict_is_not_retryable(self) -> None:
         self.agent.completion_attempts = 1
         with mock.patch.object(

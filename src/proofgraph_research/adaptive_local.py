@@ -116,7 +116,10 @@ from .distributed_runtime import (
     CoordinatorFence,
     FencedDistributedResearchCoordinator,
 )
-from .distributed_worker import DistributedWorkerAgent
+from .distributed_worker import (
+    DistributedWorkerAgent,
+    DistributedWorkerRetryableError,
+)
 from .journal import ResearchJournal
 from .web_ui import (
     AdaptiveRunWindow,
@@ -147,6 +150,7 @@ _MAX_PROBLEM_BYTES = 8 * 1024 * 1024
 _MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_STATUS_BYTES = 1024 * 1024
 _TOKEN_BYTES = 48
+_MAX_CLOSED_COMPLETION_REPLAY_FAILURES = 3
 
 
 class AdaptiveLocalLaunchError(RuntimeError):
@@ -1063,12 +1067,48 @@ class AdaptiveLocalRuntime:
             )
 
             def worker_loop(selected: DistributedWorkerAgent = agent) -> None:
+                def admission_open() -> bool:
+                    return not self._stop.is_set() and not self.run_deadline.expired
+
+                closed_replay_failures = 0
                 try:
-                    while not self._stop.is_set():
+                    while True:
                         if self.run_deadline.expired:
                             self._stop.set()
+                        try:
+                            result = selected.run_once(
+                                admission_open=admission_open,
+                            )
+                        except DistributedWorkerRetryableError as exc:
+                            if admission_open():
+                                # Retryable claim/input/completion transport
+                                # ambiguity must yield a worker turn, not fail
+                                # the complete campaign.  A pending completion
+                                # was fsynced before this exception and will be
+                                # replayed before any later claim.
+                                self._stop.wait(
+                                    self.config.coordinator_poll_seconds
+                                )
+                                continue
+                            closed_replay_failures += 1
+                            if (
+                                closed_replay_failures
+                                < _MAX_CLOSED_COMPLETION_REPLAY_FAILURES
+                            ):
+                                # Admission is closed, so the next turn can
+                                # only replay a durable completion outbox.  Do
+                                # not use ``self._stop.wait`` here: the stop bit
+                                # is intentionally already set during drain.
+                                continue
+                            with self._worker_error_lock:
+                                self._worker_errors.append(exc)
+                            self._stop.set()
                             break
-                        result = selected.run_once()
+                        if not admission_open():
+                            # ``run_once`` replayed any pending completion before
+                            # consulting the closed predicate.  No claim was
+                            # issued, so this worker is now safe to drain.
+                            break
                         if result.status == "idle":
                             self._stop.wait(self.config.coordinator_poll_seconds)
                 except BaseException as exc:
@@ -1442,13 +1482,6 @@ def open_adaptive_local_runtime(
             )
             _write_atomic(paths.manifest, manifest.to_bytes())
 
-        # Establish at least the root campaign before opening the UI.  The
-        # operation is idempotent; all later registrations remain dynamic.
-        adaptive_coordinator.activate_ready(
-            manifest.exploration_digest,
-            components.campaign_factory,
-            max_new_activations=1,
-        )
         state = adaptive_journal.resume(manifest.exploration_digest)
         root_activation = next(
             (
@@ -1458,6 +1491,30 @@ def open_adaptive_local_runtime(
             ),
             None,
         )
+        # Establish only a missing root campaign here.  In particular, opening
+        # an expired retained run must not opportunistically activate another
+        # ready node before ``run()`` gets a chance to enforce the immutable
+        # deadline.  Normal successor activation belongs to the governed fleet
+        # tick, not to resource construction.
+        if root_activation is None:
+            if config.resume and run_deadline.expired:
+                raise AdaptiveLocalLaunchError(
+                    "expired adaptive run has no root campaign activation"
+                )
+            adaptive_coordinator.activate_ready(
+                manifest.exploration_digest,
+                components.campaign_factory,
+                max_new_activations=1,
+            )
+            state = adaptive_journal.resume(manifest.exploration_digest)
+            root_activation = next(
+                (
+                    item
+                    for item in state.activations
+                    if item.node_digest == manifest.root_node_digest
+                ),
+                None,
+            )
         if root_activation is None:
             raise AdaptiveLocalLaunchError("adaptive root campaign was not activated")
 
