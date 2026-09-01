@@ -359,7 +359,8 @@ class FencedDistributedResearchCoordinator:
         adapter: ResearchDomainAdapter,
         *,
         max_deliveries: int | None = None,
-    ) -> ResearchWorkOrder | ResearchCampaignResult:
+        admission_open: Callable[[], bool] | None = None,
+    ) -> ResearchWorkOrder | ResearchCampaignResult | None:
         """Open the next durable decision and idempotently publish its work.
 
         This is the coordinator scheduling seam for the process-split POC.  A
@@ -369,14 +370,38 @@ class FencedDistributedResearchCoordinator:
         returned directly and never creates transport work.
         """
 
+        if admission_open is not None and not callable(admission_open):
+            raise TypeError("distributed admission predicate is not callable")
         with self.fence.guard():
+            if admission_open is not None:
+                before_advance = admission_open()
+                if type(before_advance) is not bool:
+                    raise DistributedRuntimeError(
+                        "distributed admission predicate returned non-bool"
+                    )
+                if not before_advance:
+                    return None
             opened = self.coordinator.runner.advance_to_open_decision(
                 spec,
                 initial_graph,
                 adapter,
+                admission_open=admission_open,
             )
+            if opened is None:
+                return None
             if type(opened) is ResearchCampaignResult:
                 return opened
+            if admission_open is not None:
+                before_publish = admission_open()
+                if type(before_publish) is not bool:
+                    raise DistributedRuntimeError(
+                        "distributed admission predicate returned non-bool"
+                    )
+                if not before_publish:
+                    # The open journal decision is its own durable outbox. A
+                    # future admissible run may publish it, but this expired
+                    # run must not create new transport work.
+                    return None
             return self.coordinator.publish_open_work(
                 spec.campaign_digest,
                 adapter,

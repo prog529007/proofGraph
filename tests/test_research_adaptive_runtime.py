@@ -294,6 +294,16 @@ class AdaptiveRuntimeTests(unittest.TestCase):
             reserved_policy.identity_digest,
             self.policy.identity_digest,
         )
+        legacy_node = self.node(
+            self.exploration(),
+            kind=AdaptiveNodeKind.ROOT,
+            label="Legacy priority compatibility",
+            parents=(),
+            depth=0,
+            root_digest=None,
+            priority=1_000,
+        )
+        self.assertEqual(self.policy.effective_campaign_priority(legacy_node), 0)
         key = adaptive_semantic_dedup_key(
             kind=AdaptiveNodeKind.DEEPEN,
             objective="Study route A.",

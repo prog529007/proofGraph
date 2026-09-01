@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 from proofgraph.canonical import SCHEMA_VERSION, validate_digest
 from proofgraph.research import NO_AUTHORITY
@@ -502,17 +502,30 @@ class ExperimentalAdaptiveDistributedFleet:
         self.projector_identity_digest = projector_identity
         self.max_deliveries = max_deliveries
 
-    def tick(self, exploration_digest: str) -> AdaptiveDistributedFleetTick:
+    def tick(
+        self,
+        exploration_digest: str,
+        *,
+        admission_open: Callable[[], bool] | None = None,
+    ) -> AdaptiveDistributedFleetTick:
         """Advance one fair generation and defer new child publication."""
 
+        if admission_open is not None and not callable(admission_open):
+            raise AdaptiveDistributedError(
+                "adaptive fleet admission predicate is not callable"
+            )
         exploration = _digest(exploration_digest, "adaptive exploration")
         with self.distributed_coordinator.fence.guard() as epoch:
             initial = self.adaptive_coordinator.adaptive_journal.resume(exploration)
             self._require_distributed_bounds(initial)
-            resolved_before = self.adaptive_coordinator.resolve_pending(exploration)
+            resolved_before = self.adaptive_coordinator.resolve_pending(
+                exploration,
+                admission_open=admission_open,
+            )
             activated_before_slots = self.adaptive_coordinator.activate_ready(
                 exploration,
                 self.campaign_factory,
+                admission_open=admission_open,
             )
             activated_before = tuple(
                 item.activation for item in activated_before_slots
@@ -528,7 +541,18 @@ class ExperimentalAdaptiveDistributedFleet:
             campaign_digests = tuple(
                 item.slot.campaign_digest for item in ordered_slots
             )
-            self._register_runnable_campaigns(exploration, ordered_slots)
+            should_register = True
+            if admission_open is not None:
+                should_register = admission_open()
+                if type(should_register) is not bool:
+                    raise AdaptiveDistributedError(
+                        "adaptive fleet admission predicate returned non-bool"
+                    )
+            if should_register:
+                self._register_runnable_campaigns(exploration, ordered_slots)
+            registered_campaign_digests = (
+                campaign_digests if should_register else ()
+            )
 
             fleet_tick: DistributedCampaignFleetTick | None = None
             if ordered_slots:
@@ -536,7 +560,7 @@ class ExperimentalAdaptiveDistributedFleet:
                     self.distributed_coordinator,
                     tuple(item.slot for item in ordered_slots),
                     max_deliveries=self.max_deliveries,
-                ).tick()
+                ).tick(admission_open=admission_open)
 
             new_outcomes, recorded_terminals = self._record_fleet_results(
                 exploration,
@@ -549,14 +573,19 @@ class ExperimentalAdaptiveDistributedFleet:
             ensured, successor_decisions = self._ensure_successors(
                 exploration,
                 projected_outcomes,
+                admission_open=admission_open,
             )
             resolved_after = (
                 *successor_decisions,
-                *self.adaptive_coordinator.resolve_pending(exploration),
+                *self.adaptive_coordinator.resolve_pending(
+                    exploration,
+                    admission_open=admission_open,
+                ),
             )
             activated_after_slots = self.adaptive_coordinator.activate_ready(
                 exploration,
                 self.campaign_factory,
+                admission_open=admission_open,
             )
             activated_after = tuple(
                 item.activation for item in activated_after_slots
@@ -567,7 +596,7 @@ class ExperimentalAdaptiveDistributedFleet:
                 resolved_before_tick=resolved_before,
                 activated_before_tick=activated_before,
                 reconstructed_campaign_digests=campaign_digests,
-                registered_campaign_digests=campaign_digests,
+                registered_campaign_digests=registered_campaign_digests,
                 fleet_tick=fleet_tick,
                 recorded_terminals=recorded_terminals,
                 projected_outcomes=projected_outcomes,
@@ -647,8 +676,6 @@ class ExperimentalAdaptiveDistributedFleet:
             ordered_slots = tuple(
                 sorted(runnable, key=lambda item: item.slot.campaign_digest)
             )
-            self._register_runnable_campaigns(exploration, ordered_slots)
-
             broker = self.distributed_coordinator.coordinator.broker
             for activated in ordered_slots:
                 slot = activated.slot
@@ -667,6 +694,16 @@ class ExperimentalAdaptiveDistributedFleet:
             runner = self.distributed_coordinator.coordinator.runner
             for activated in ordered_slots:
                 slot = activated.slot
+                child_state = runner.journal.resume(slot.campaign_digest)
+                # Do not initialize or open work for an untouched activation
+                # during deadline cleanup. A retained child step/campaign
+                # terminal still repairs the crash seam where broker ack won
+                # but adaptive terminal projection did not.
+                if (
+                    not child_state.step_terminals
+                    and child_state.campaign_terminal is None
+                ):
+                    continue
                 opened = runner.advance_to_open_decision(
                     slot.spec,
                     slot.initial_graph,
@@ -846,6 +883,7 @@ class ExperimentalAdaptiveDistributedFleet:
         outcomes: tuple[AdaptiveCampaignOutcome, ...],
         *,
         resolve: bool = True,
+        admission_open: Callable[[], bool] | None = None,
     ) -> tuple[
         tuple[AdaptiveSuccessorProposal, ...],
         tuple[AdaptiveExpansionDecision, ...],
@@ -882,6 +920,7 @@ class ExperimentalAdaptiveDistributedFleet:
                         self.adaptive_coordinator.resolve_pending(
                             exploration_digest,
                             max_decisions=1,
+                            admission_open=admission_open,
                         )
                     )
             replayed = self.adaptive_coordinator.adaptive_journal.resume(

@@ -557,6 +557,25 @@
     return limit === null ? String(materialized) : `${materialized}/${limit}`;
   }
 
+  function adaptiveSchedulingFacts(node) {
+    const budget = state.adaptive && state.adaptive.exploration_budget;
+    if (finiteAdaptiveNodeLimit(budget) !== null) {
+      return {
+        className: titleCase(node.allocation_pool || "ordinary"),
+        effectivePriority: 0
+      };
+    }
+    const causal = Number(node.depth || 0) >= 2
+      || node.node_kind === "continue_research";
+    const hint = Number.isSafeInteger(node.priority) ? node.priority : 0;
+    return {
+      className: causal ? "Causal lane" : "Global queue",
+      effectivePriority: causal
+        ? 500 + Math.floor(hint * 500 / 1000)
+        : Math.floor(hint * 499 / 1000)
+    };
+  }
+
   function renderResources() {
     const resources = state.snapshot.resources;
     const adaptiveCounts = state.adaptive && state.adaptive.state === "ready"
@@ -1726,12 +1745,15 @@
       .map(([key, item]) => [key, digestPattern.test(String(item)) ? shortDigest(String(item), 18) : item]);
     const children = [header, keyValueGrid(scalarEntries)];
     if (value.node_digest && value.phase) {
+      const scheduling = adaptiveSchedulingFacts(value);
       const section = element("section", "detail-section adaptive-state-detail");
       section.append(
         element("h4", "", "Adaptive branch state"),
         keyValueGrid([
           ["phase", titleCase(value.phase)],
-          ["allocation pool", titleCase(value.allocation_pool)],
+          ["scheduling class", scheduling.className],
+          ["effective coordinator priority", scheduling.effectivePriority],
+          ["model priority hint", value.priority],
           ["depth", value.depth],
           ["creation rank", value.creation_rank],
           ["dependencies", `${value.ready_dependency_count}/${value.required_dependency_count} terminal`],

@@ -521,6 +521,9 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             )
             self.assertIs(type(executor.delegate), CodexCliResearchExecutor)
             self.assertIs(executor.runtime, compiler_runtime)
+            self.assertIsNotNone(
+                executor.delegate._worker._wall_time_limit_ms,
+            )
         finally:
             opened.close()
 
@@ -734,6 +737,8 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 live = json.loads(response.read())
                 self.assertEqual(live["adaptive"]["state"], "ready")
                 self.assertEqual(live["fleet"]["state"], "available")
+                self.assertTrue(live["run_window"]["configured"])
+                self.assertEqual(live["run_window"]["state"], "open")
 
         result = runtime.run(
             ready=observe,
@@ -777,6 +782,27 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 ),
                 builder,
             )
+
+    def test_deadline_governed_fake_campaign_runs_end_to_end(self) -> None:
+        builder = _FakeComponentBuilder(self.toolchain)
+        config = replace(
+            self.config(resume=False),
+            max_nodes=None,
+            max_depth=None,
+        )
+        result = open_adaptive_local_runtime(config, builder).run(
+            install_signal_handlers=False
+        )
+        self.assertEqual(result.status, "settled")
+        self.assertEqual(result.materialized_nodes, 2)
+        self.assertEqual(result.terminal_nodes, 2)
+        status = json.loads((self.run_root / "status.json").read_bytes())
+        self.assertNotIn("handoff_reserve", status)
+        manifest = AdaptiveLocalRunManifest.from_bytes(
+            (self.run_root / "launch.json").read_bytes()
+        )
+        self.assertIsNone(manifest.exploration_budget.max_nodes)
+        self.assertIsNone(manifest.exploration_budget.max_depth)
 
     def test_handoff_reserve_cli_manifest_policy_and_resume_are_exact(self) -> None:
         args = _parser().parse_args(
@@ -1097,6 +1123,12 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(result.terminal_nodes, 1)  # type: ignore[union-attr]
 
         resumed = open_adaptive_local_runtime(self.config(resume=True), builder)
+        retained = resumed.adaptive_journal.resume(
+            resumed.manifest.exploration_digest
+        )
+        self.assertEqual(len(retained.materialized_nodes), 1)
+        self.assertEqual(len(retained.node_terminals), 1)
+        self.assertEqual(len(retained.pending_proposals), 1)
         settled = resumed.run(install_signal_handlers=False)
         self.assertEqual(settled.status, "settled")
         self.assertEqual(settled.terminal_nodes, 2)

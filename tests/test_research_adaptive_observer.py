@@ -614,6 +614,42 @@ class AdaptiveExplorationObserverTests(unittest.TestCase):
         self.assertFalse(snapshot.closure_created)
         self.assertEqual(snapshot.counts.completed, 1)
 
+    def test_deadline_governed_projection_has_no_fake_node_ceiling(self) -> None:
+        spec = AdaptiveExplorationSpec(
+            root_question_digest=_digest("unbounded-observer-question"),
+            coordinator_policy_digest=_digest("unbounded-observer-policy"),
+            budget=AdaptiveExplorationBudget(
+                max_children_per_node=8,
+                max_concurrent_nodes=3,
+            ),
+        ).with_digest()
+        journal = AdaptiveJournal(self.ledger)
+        journal.append_exploration(spec)
+        root = _root(spec)
+        journal.append_node(root)
+        root_activation = _activation(spec, root, ordinal=0, previous=None)
+        journal.append_activation(root_activation)
+        journal.append_node_terminal(
+            _terminal(
+                spec,
+                root,
+                root_activation,
+                ordinal=0,
+                previous=None,
+                disposition=AdaptiveNodeTerminalDisposition.PROGRESS,
+            )
+        )
+
+        snapshot = AdaptiveExplorationObserver(
+            journal,
+            exploration_digest=spec.exploration_digest,
+        ).snapshot()
+        self.assertIsNone(snapshot.counts.ordinary_node_limit)
+        self.assertNotIn("ordinary_node_limit", snapshot.counts.to_dict())
+        self.assertEqual(snapshot.counts.handoff_reserve_nodes, 0)
+        self.assertEqual(snapshot.nodes[0].allocation_pool, "ordinary")
+        self.assertNotIn("max_nodes", snapshot.exploration_budget.to_dict())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ budgets, chooses an execution route, and makes a node runnable.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 from proofgraph.canonical import (
     SCHEMA_VERSION,
@@ -57,6 +57,17 @@ ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE = (
 
 class AdaptiveRuntimeError(ValueError):
     """An adaptive coordinator operation is ambiguous or cross-wired."""
+
+
+def _admission_is_open(admission_open: Callable[[], bool] | None) -> bool:
+    if admission_open is None:
+        return True
+    if not callable(admission_open):
+        raise AdaptiveRuntimeError("adaptive admission predicate is not callable")
+    result = admission_open()
+    if type(result) is not bool:
+        raise AdaptiveRuntimeError("adaptive admission predicate returned non-bool")
+    return result
 
 
 def adaptive_semantic_dedup_key(
@@ -291,7 +302,9 @@ class AdaptiveExpansionPolicy:
         if type(node) is not AdaptiveNodeSpec:
             raise AdaptiveRuntimeError("adaptive scheduling node has wrong type")
         if self.scheduling_profile is None:
-            return node.priority
+            # Legacy fleets registered every campaign at priority zero.  Keep
+            # that exact claim ordering when no scheduling profile is pinned.
+            return 0
         if self.scheduling_profile != ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE:
             raise AdaptiveRuntimeError("adaptive scheduling profile is unsupported")
         if self.is_causal_lane_node(node):
@@ -592,8 +605,9 @@ class AdaptiveExplorationCoordinator:
         exploration_digest: str,
         *,
         max_decisions: int | None = None,
+        admission_open: Callable[[], bool] | None = None,
     ) -> tuple[AdaptiveExpansionDecision, ...]:
-        """Resolve a bounded pending proposal prefix under the pinned policy."""
+        """Resolve a bounded pending prefix while admission remains open."""
 
         if max_decisions is not None and (
             type(max_decisions) is not int or not 1 <= max_decisions <= 100_000
@@ -602,10 +616,17 @@ class AdaptiveExplorationCoordinator:
         exploration = validate_digest(exploration_digest)
         appended: list[AdaptiveExpansionDecision] = []
         while max_decisions is None or len(appended) < max_decisions:
+            if not _admission_is_open(admission_open):
+                break
             state = self.adaptive_journal.resume(exploration)
             if not state.pending_proposals:
                 break
             decision = self.policy.decide(state, state.pending_proposals[0])
+            # Policy evaluation is pure but can be non-trivial on a long DAG.
+            # Recheck at the append boundary so expiration during evaluation
+            # cannot admit the proposal into this campaign window.
+            if not _admission_is_open(admission_open):
+                break
             appended.append(self.adaptive_journal.append_decision(decision))
         return tuple(appended)
 
@@ -615,8 +636,9 @@ class AdaptiveExplorationCoordinator:
         factory: AdaptiveNodeCampaignFactory,
         *,
         max_new_activations: int | None = None,
+        admission_open: Callable[[], bool] | None = None,
     ) -> tuple[AdaptiveActivatedSlot, ...]:
-        """Materialize ready nodes up to the durable concurrency ceiling."""
+        """Activate ready nodes up to concurrency while admission is open."""
 
         if not isinstance(factory, AdaptiveNodeCampaignFactory):
             raise AdaptiveRuntimeError("adaptive node factory has wrong interface")
@@ -628,6 +650,8 @@ class AdaptiveExplorationCoordinator:
         exploration = validate_digest(exploration_digest)
         activated: list[AdaptiveActivatedSlot] = []
         while max_new_activations is None or len(activated) < max_new_activations:
+            if not _admission_is_open(admission_open):
+                break
             state = self.adaptive_journal.resume(exploration)
             available = state.spec.budget.max_concurrent_nodes - len(
                 state.active_node_digests
@@ -671,6 +695,11 @@ class AdaptiveExplorationCoordinator:
             )
             slot = factory.materialize(node, prerequisites)
             self._require_slot(state.spec, node, prerequisites, slot)
+            # Factory reconstruction is deterministic and idempotent, but it
+            # can persist a child seed.  Do not make that child runnable if
+            # the campaign deadline elapsed while reconstruction ran.
+            if not _admission_is_open(admission_open):
+                break
             previous = (
                 None
                 if not state.activations

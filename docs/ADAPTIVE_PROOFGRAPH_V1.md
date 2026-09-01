@@ -117,48 +117,46 @@ The first policy is deliberately small and explicit:
 2. process each packet's proposals in declared order;
 3. normalize the kind, objective, exact dependency results, context, and route
    policy into a coordinator-owned semantic key;
-4. deduplicate exact keys, reject malformed or disallowed requests, and reserve
-   aggregate budget before materialization;
-5. rank ready nodes by priority, then creation ordinal and node digest;
+4. deduplicate exact keys and reject malformed or disallowed requests;
+5. maintain one work-conserving causal lane, then rank remaining ready nodes
+   by the model priority hint, creation ordinal, and node digest;
 6. run at most the exploration concurrency limit; and
-7. stop honestly on goal reached, exhausted frontier, aggregate budget, an
-   operator request, or an unrecoverable integrity error.
+7. stop honestly on the immutable campaign deadline, an exhausted frontier,
+   an operator request, or an unrecoverable integrity error.
 
 Semantic-similarity deduplication, learned scheduling, and UI steering are
 later policy layers. They must not become v1 correctness assumptions.
 
-### Optional causal-handoff reserve
+### Deadline-governed causal scheduling
 
-The live V6 allocator can partition the final node slots with
-`handoff_reserve_nodes`. The default is absent and therefore retains the exact
-v1 first-come policy identity and canonical budget bytes. When enabled, the
-coordinator pins
-`proofgraph.research.adaptive.allocation.causal-handoff-reserve/1` into its
-policy identity and applies one replayable rule:
+The live V6 default omits `max_nodes`, `max_depth`, and all four aggregate
+requested-resource ceilings from the canonical exploration budget. Discovery
+can therefore keep materializing checked successors to arbitrary practical
+depth until the immutable run deadline. The remaining structural bounds
+(schema decoding, eight successor intents per packet, three concurrent live
+nodes, and each node's own envelope) prevent one malformed record or packet
+from exploding the process; they are not a theorem-exploration quota.
 
-- the first `max_nodes - handoff_reserve_nodes` materializations form the
-  ordinary pool (and that pool must be at least the configured concurrency);
-- any successor at coordinator-verified depth two or greater may cross into
-  the reserve, independent of its model-selected node kind; an explicit
-  `continue_research` successor may also cross at depth one;
-- one proposer may consume at most `handoff_reserve_nodes - 1` reserved slots
-  (with a minimum limit of one), keeping a slot available to a second checked
-  causal source; and
-- the hard node, depth, fanout, and aggregate requested-resource ceilings still
-  apply. There is no eviction, budget refund, or hidden deferral.
+The coordinator pins
+`proofgraph.research.adaptive.scheduling.causal-lane/1`. A node is causal when
+its coordinator-verified depth is at least two, or it is an explicit
+`continue_research` at depth one. If causal work is ready and no causal node is
+active, the next free slot goes to the best causal candidate. Every remaining
+slot uses the global ready queue. Both queues are deterministic and
+work-conserving, so no worker is statically pinned and unused causal capacity
+immediately becomes ordinary exploration capacity. Broker claim priority uses
+the same coordinator-derived class separately from the model's priority hint.
 
-Blocked ordinary work is durably decided with
-`handoff_capacity_reserved`; a source that reaches its fair share receives
-`handoff_source_fair_share`. Pending proposals reserve nothing. The pure replay
-reducer reconstructs reserve use per exact proposer digest, so a restart makes
-the same next decision without relying on process state. This is a POC
-allocation policy, not a mathematical value oracle: it prevents initial
-depth-one breadth from draining capacity needed by late causal handoffs while
-leaving proposal order and checker authority unchanged.
-The local launcher gives every node the same envelope and sizes each aggregate
-ceiling as `max_nodes` times that envelope, so a saved node slot also retains
-wall-time, tool, search, and output headroom. Generic callers with heterogeneous
-node envelopes must provision their aggregate ceilings explicitly.
+Legacy finite journals remain replayable and inspectable with their exact
+canonical bytes. A live launcher resume must repeat `--max-nodes`, optional
+`--max-depth`, `--handoff-reserve-nodes` when used, and any nondefault
+`--max-children` or `--max-concurrent`, in addition to the four per-node
+resource values. Their aggregate ceilings are still derived exactly as before.
+Existing finite exploration digests, reserve decisions, and policy identities
+are unchanged. This record compatibility does not override the launcher's
+separate source-closure identity check: a campaign created by older live worker
+code can remain intentionally non-executable under newer source even though
+its journal replays exactly.
 
 ## Acceptance experiment
 
@@ -202,13 +200,11 @@ PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --run-root /absolute/path/to/run \
   --problem /absolute/path/to/problem.txt \
   --workers 3 \
-  --max-nodes 24 \
-  --handoff-reserve-nodes 8 \
   --node-wall-time-ms 5400000 \
   --node-tool-calls 512 \
   --node-search-events 128 \
   --node-output-bytes 4194304 \
-  --run-wall-time-ms 604800000
+  --run-wall-time-ms 86400000
 ```
 
 Resume retains the exact problem, execution identities, node/exploration
@@ -219,25 +215,28 @@ PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --run-root /absolute/path/to/run \
   --resume \
   --workers 3 \
-  --max-nodes 24 \
-  --handoff-reserve-nodes 8 \
   --node-wall-time-ms 5400000 \
   --node-tool-calls 512 \
   --node-search-events 128 \
   --node-output-bytes 4194304 \
-  --run-wall-time-ms 604800000
+  --run-wall-time-ms 86400000
 ```
 
 This V6 profile gives each maximum-reasoning node 90 minutes, 512 tool calls,
-128 search/network events, and 4 MiB of output, inside the original seven-day
+128 search/network events, and 4 MiB of output, inside the original 24-hour
 run window. Node wall time must be `1..5400000` ms, tool calls and search events
 must each be `1..100000`, and node output must be `1..4194304` bytes. These
 local hard bounds keep the frozen envelope consistent with the worker watchdog
 and core output boundary instead of accepting an allocation the live process
 cannot honor. The five resource flags enter the frozen launch profile: the
-four node flags determine the frozen node/exploration budgets, while the run
-window becomes the manifest's absolute deadline. Resume deliberately does not
-adopt new node defaults, so repeat those four values exactly.
+four node flags determine the frozen node envelope, while the run window
+becomes the manifest's absolute deadline. At each Codex process launch the
+watchdog clamps the node timeout to the campaign time remaining. Capacity
+retry delays consume that same allowance. Admission stops at the deadline;
+bounded cleanup and submission may follow, after which a reconciliation-only
+pass imports results and checked successor proposals without activating new
+work. Resume deliberately does not adopt new node defaults, so repeat those
+four values exactly.
 `--run-wall-time-ms` must be `1..2592000000` and cannot reset or extend the
 retained deadline; the same value is shown above only to make the operator
 command explicit. In particular, an otherwise identity-compatible retained
@@ -251,10 +250,13 @@ deliberately non-resumable under V6.
 `Ctrl-C` stops new claims and enters a durable drain. An already running node
 is allowed to submit or reach its finite node timeout while the broker, fence,
 journals, and ledger remain live; shutdown does not orphan its Codex process.
+The campaign deadline is stricter: every live Codex process is bounded by the
+remaining campaign window rather than receiving an extra post-deadline node
+window.
 The UI URL is printed at launch and exposes both exploration-DAG and evidence
-views. Its resource panel reports ordinary and reserved node use, each node
-identifies its allocation pool, and rejected proposals retain the exact reserve
-reason code.
+views. Its resource panel reports elapsed and remaining campaign time and the
+unbounded materialized node count. Legacy finite campaigns retain their node
+and handoff-reserve meters.
 
 The adaptive boundary treats only the exact structured Codex
 `Selected model is at capacity` terminal event as transient. It retries the

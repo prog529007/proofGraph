@@ -443,6 +443,33 @@ class ResearchCampaignLoopTests(unittest.TestCase):
         self.assertEqual(adapter.proposed_at_steps, [0, 1, 2])
         self.assertEqual(result.state.completed_steps, 2)
 
+    def test_admission_closing_during_proposal_does_not_commit_decision(self) -> None:
+        adapter = TwoStepAdapter()
+        spec = self.spec()
+        runner = ResearchCampaignRunner(self.journal, self.executor([]))
+        gate = iter((True, True, False))
+
+        opened = runner.advance_to_open_decision(
+            spec,
+            self.initial_graph,
+            adapter,
+            admission_open=lambda: next(gate),
+        )
+
+        self.assertIsNone(opened)
+        retained = self.journal.resume(spec.campaign_digest)
+        self.assertEqual(retained.decisions, ())
+        self.assertEqual(retained.step_terminals, ())
+        self.assertIsNone(retained.campaign_terminal)
+
+        resumed = runner.advance_to_open_decision(
+            spec,
+            self.initial_graph,
+            adapter,
+            admission_open=lambda: True,
+        )
+        self.assertIsInstance(resumed, ResearchStepDecision)
+
     def test_in_flight_completion_cannot_cross_adapter_derivation_upgrade(self) -> None:
         calls: list[str] = []
         original = TwoStepAdapter()

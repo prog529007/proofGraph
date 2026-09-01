@@ -16,6 +16,7 @@ is protected by the existing coordinator fence.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable
 
 from proofgraph.canonical import validate_digest
 
@@ -152,7 +153,11 @@ class ExperimentalDistributedCampaignFleet:
     def campaign_digests(self) -> tuple[str, ...]:
         return tuple(item.campaign_digest for item in self.slots)
 
-    def tick(self) -> DistributedCampaignFleetTick:
+    def tick(
+        self,
+        *,
+        admission_open: Callable[[], bool] | None = None,
+    ) -> DistributedCampaignFleetTick:
         """Import every durable completion, then advance every campaign once.
 
         Importing all completed rows before opening new decisions makes restart
@@ -160,6 +165,10 @@ class ExperimentalDistributedCampaignFleet:
         prevents the first slow campaign from serializing unrelated children.
         """
 
+        if admission_open is not None and not callable(admission_open):
+            raise DistributedCampaignFleetError(
+                "fleet admission predicate is not callable"
+            )
         epoch = self.coordinator.fence.require_current().epoch
         imported: list[ExperimentalCoordinatorImport] = []
         broker = self.coordinator.coordinator.broker
@@ -180,15 +189,24 @@ class ExperimentalDistributedCampaignFleet:
         published: list[ResearchWorkOrder] = []
         terminal: list[ResearchCampaignResult] = []
         for slot in self.slots:
+            if admission_open is not None:
+                is_open = admission_open()
+                if type(is_open) is not bool:
+                    raise DistributedCampaignFleetError(
+                        "fleet admission predicate returned non-bool"
+                    )
+                if not is_open:
+                    break
             result = self.coordinator.advance_and_reconcile(
                 slot.spec,
                 slot.initial_graph,
                 slot.adapter,
                 max_deliveries=self.max_deliveries,
+                admission_open=admission_open,
             )
             if type(result) is ResearchCampaignResult:
                 terminal.append(result)
-            else:
+            elif type(result) is ResearchWorkOrder:
                 published.append(result)
         return DistributedCampaignFleetTick(
             coordinator_epoch=epoch,

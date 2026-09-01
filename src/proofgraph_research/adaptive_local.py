@@ -118,7 +118,11 @@ from .distributed_runtime import (
 )
 from .distributed_worker import DistributedWorkerAgent
 from .journal import ResearchJournal
-from .web_ui import ResearchWebUIServer, create_server as create_web_ui_server
+from .web_ui import (
+    AdaptiveRunWindow,
+    ResearchWebUIServer,
+    create_server as create_web_ui_server,
+)
 
 
 ADAPTIVE_LOCAL_LAUNCH_PROFILE = "proofgraph.research.adaptive-local-launch/1"
@@ -1019,6 +1023,10 @@ class AdaptiveLocalRuntime:
             store_path=self.paths.store,
             campaign_digest=self.root_campaign_digest,
             adaptive_exploration_digest=self.manifest.exploration_digest,
+            adaptive_run_window=AdaptiveRunWindow(
+                created_at_unix_ms=self.manifest.created_at_unix_ms,
+                deadline_unix_ms=self.manifest.deadline_unix_ms,
+            ),
             distributed_state_path=self.paths.broker,
             control_plane=self.control,
             host=self.config.ui_host,
@@ -1116,7 +1124,10 @@ class AdaptiveLocalRuntime:
                     diagnostic = "run_wall_time_exhausted"
                     self._stop.set()
                     break
-                self.fleet.tick(self.manifest.exploration_digest)
+                self.fleet.tick(
+                    self.manifest.exploration_digest,
+                    admission_open=lambda: not self.run_deadline.expired,
+                )
                 if self.broker.counts.dead_letter:
                     status = "failed"
                     diagnostic = "broker_dead_letter"

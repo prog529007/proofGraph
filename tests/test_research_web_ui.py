@@ -290,9 +290,11 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             script_body,
         )
         self.assertIn(
-            b'["allocation pool", titleCase(value.allocation_pool)]',
+            b'["scheduling class", scheduling.className]',
             script_body,
         )
+        self.assertIn(b"adaptiveSchedulingFacts", script_body)
+        self.assertIn(b'["model priority hint", value.priority]', script_body)
 
         inventory = _ElementInventory()
         inventory.feed(index_body.decode("utf-8"))

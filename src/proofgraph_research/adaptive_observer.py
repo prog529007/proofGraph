@@ -389,7 +389,7 @@ class AdaptiveObservationCounts(StrictModel):
     total_nodes: int
     visible_nodes: int
     materialized_nodes: int
-    ordinary_node_limit: int
+    ordinary_node_limit: int | None = None
     handoff_reserve_nodes: int
     handoff_reserve_used: int
     handoff_reserve_remaining: int
@@ -412,8 +412,9 @@ class AdaptiveObservationCounts(StrictModel):
     def __post_init__(self) -> None:
         super().__post_init__()
         for name in self.__dataclass_fields__:
-            if name != "schema_version":
-                _nonnegative(getattr(self, name), f"AdaptiveObservationCounts.{name}")
+            value = getattr(self, name)
+            if name != "schema_version" and value is not None:
+                _nonnegative(value, f"AdaptiveObservationCounts.{name}")
         if (
             self.visible_nodes > self.total_nodes
             or self.visible_edges > self.total_edges
@@ -421,7 +422,16 @@ class AdaptiveObservationCounts(StrictModel):
             raise SchemaValidationError("adaptive visible counts exceed totals")
         if self.pending_proposals > self.proposals:
             raise SchemaValidationError("adaptive pending proposals exceed proposals")
-        if (
+        if self.ordinary_node_limit is None:
+            if (
+                self.handoff_reserve_nodes
+                or self.handoff_reserve_used
+                or self.handoff_reserve_remaining
+            ):
+                raise SchemaValidationError(
+                    "unbounded adaptive counts cannot retain a finite reserve"
+                )
+        elif (
             self.handoff_reserve_used + self.handoff_reserve_remaining
             != self.handoff_reserve_nodes
             or self.handoff_reserve_used > self.materialized_nodes
@@ -505,11 +515,19 @@ class AdaptiveExplorationObservation(StrictModel):
             raise SchemaValidationError("adaptive exploration budget has wrong type")
         self.exploration_budget.__post_init__()
         reserve = self.exploration_budget.handoff_reserve_nodes or 0
-        if (
-            self.counts.ordinary_node_limit + reserve
-            != self.exploration_budget.max_nodes
-            or self.counts.handoff_reserve_nodes != reserve
-        ):
+        if self.exploration_budget.max_nodes is None:
+            reserve_mismatch = (
+                self.counts.ordinary_node_limit is not None
+                or self.counts.handoff_reserve_nodes != 0
+            )
+        else:
+            reserve_mismatch = (
+                self.counts.ordinary_node_limit is None
+                or self.counts.ordinary_node_limit + reserve
+                != self.exploration_budget.max_nodes
+                or self.counts.handoff_reserve_nodes != reserve
+            )
+        if reserve_mismatch:
             raise SchemaValidationError(
                 "adaptive observed reserve differs from exploration budget"
             )
@@ -625,7 +643,11 @@ def _project(
         for rank, item in enumerate(state.materialized_nodes)
     }
     reserve_nodes = state.spec.budget.handoff_reserve_nodes or 0
-    ordinary_node_limit = state.spec.budget.max_nodes - reserve_nodes
+    ordinary_node_limit = (
+        None
+        if state.spec.budget.max_nodes is None
+        else state.spec.budget.max_nodes - reserve_nodes
+    )
     terminal_nodes = set(terminal_by_node)
 
     rank_by_node = {state.root_node.node_digest: 0}
@@ -699,7 +721,8 @@ def _project(
                     "not_materialized"
                     if node.node_digest not in materialized
                     else "handoff_reserve"
-                    if materialized_rank[node.node_digest] >= ordinary_node_limit
+                    if ordinary_node_limit is not None
+                    and materialized_rank[node.node_digest] >= ordinary_node_limit
                     else "ordinary"
                 ),
                 phase=phase,
