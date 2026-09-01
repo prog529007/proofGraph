@@ -213,8 +213,10 @@ budgets, while the run window becomes the manifest's absolute deadline. Resume
 deliberately does not adopt new node defaults, so repeat those four values
 exactly. `--run-wall-time-ms` cannot reset or extend the retained deadline; the
 same value is shown above only to make the operator command explicit. In
-particular, a retained pre-V6 run made with the former 256-tool default must
-pass `--node-tool-calls 256` when resumed.
+particular, an otherwise identity-compatible retained run made with the former
+256-tool default must pass `--node-tool-calls 256` when resumed. Runs whose
+worker, checker, runtime, or policy identity predates V6 still require their
+matching source/runtime and remain deliberately non-resumable under V6.
 
 `Ctrl-C` stops new claims and enters a durable drain. An already running node
 is allowed to submit or reach its finite node timeout while the broker, fence,
