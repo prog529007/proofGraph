@@ -54,7 +54,10 @@ rather than trusting the package's open-ended lower-bound declaration.
   that limits can be installed; they are not yet over-limit qualification tests.
 - `make check-darwin-v2-experimental` requires native Darwin, the selected exact
   Xcode runtime fixture, and the architecture-specific V2 boundary. It runs the
-  live capability/qualification integration plus typed runtime-closure,
+  live capability/qualification integration, including exact retained controls
+  for environment, staged-input immutability, stream/file/open-file ceilings,
+  CPU and memory exhaustion, wall timeout, and IPv4/Unix external-connect
+  denial, plus typed runtime-closure,
   request/preflight, exact six-member manifest-last publication, strict replay,
   manifest-bound deployment-review, authority, bootstrap, and runtime tests.
   Each Darwin architecture job packages the exact live publication in a

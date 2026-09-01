@@ -105,6 +105,7 @@ DARWIN_V2_MEMORY_SEMANTICS: Final = (
 )
 DARWIN_V2_DESCRIPTOR_CLOSURE: Final = "darwin-closerange-fifo-sentinel-target-scan/1"
 DARWIN_V2_CPU_WALL_MARGIN_SECONDS: Final = 2
+_QUALIFICATION_CPU_OBSERVER_TOKEN: Final = object()
 _CAPABILITY_REQUIRED_OBSERVATIONS: Final = (
     "probe_exit_code_zero",
     "stable_unprivileged_identity",
@@ -117,6 +118,7 @@ _CAPABILITY_REQUIRED_OBSERVATIONS: Final = (
     "denied_inet_bind",
     "denied_inet_connect",
     "denied_unix_bind",
+    "denied_unix_connect",
     "denied_process_fork",
     "denied_posix_spawn",
     "denied_unapproved_exec",
@@ -154,6 +156,43 @@ def _open_live_loopback_probe_listener() -> tuple[socket.socket, int]:
         listener.close()
         raise IsolationError(
             "live loopback capability endpoint is unavailable"
+        ) from exc
+    finally:
+        control.close()
+        if accepted is not None:
+            accepted.close()
+
+
+def _open_live_unix_probe_listener(path: Path) -> socket.socket:
+    """Open and positively control-test one external AF_UNIX endpoint."""
+
+    if not isinstance(path, Path) or not path.is_absolute():
+        raise IsolationError("live Unix capability endpoint must be an absolute Path")
+    try:
+        parent = path.parent.resolve(strict=True)
+    except OSError as exc:
+        raise IsolationError(
+            "live Unix capability endpoint parent is unavailable"
+        ) from exc
+    if parent != path.parent or path.exists() or path.is_symlink():
+        raise IsolationError("live Unix capability endpoint path is unsafe")
+
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    control = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    accepted: socket.socket | None = None
+    try:
+        listener.settimeout(2.0)
+        control.settimeout(2.0)
+        listener.bind(path.as_posix())
+        listener.listen(1)
+        control.connect(path.as_posix())
+        accepted, _address = listener.accept()
+        listener.settimeout(None)
+        return listener
+    except OSError as exc:
+        listener.close()
+        raise IsolationError(
+            "live Unix capability endpoint is unavailable"
         ) from exc
     finally:
         control.close()
@@ -286,7 +325,7 @@ class NativeDarwinCriticalFileV2:
 class NativeDarwinCapabilityReportV2:
     """Fresh real-Seatbelt observations plus a stable deployment identity."""
 
-    interface_version: ClassVar[str] = "proofgraph.native-darwin-capabilities/2"
+    interface_version: ClassVar[str] = "proofgraph.native-darwin-capabilities/3"
     authority_eligible: ClassVar[bool] = False
 
     machine: str
@@ -316,6 +355,7 @@ class NativeDarwinCapabilityReportV2:
     denied_inet_bind: bool
     denied_inet_connect: bool
     denied_unix_bind: bool
+    denied_unix_connect: bool
     denied_process_fork: bool
     denied_posix_spawn: bool
     denied_unapproved_exec: bool
@@ -392,6 +432,7 @@ class NativeDarwinCapabilityReportV2:
                 self.denied_inet_bind,
                 self.denied_inet_connect,
                 self.denied_unix_bind,
+                self.denied_unix_connect,
                 self.denied_process_fork,
                 self.denied_posix_spawn,
                 self.denied_unapproved_exec,
@@ -453,6 +494,7 @@ class NativeDarwinCapabilityReportV2:
             "denied_inet_bind": self.denied_inet_bind,
             "denied_inet_connect": self.denied_inet_connect,
             "denied_unix_bind": self.denied_unix_bind,
+            "denied_unix_connect": self.denied_unix_connect,
             "denied_process_fork": self.denied_process_fork,
             "denied_posix_spawn": self.denied_posix_spawn,
             "denied_unapproved_exec": self.denied_unapproved_exec,
@@ -1730,6 +1772,8 @@ class _NativeDarwinExecutorV2:
         timeout_seconds: float,
         memory_bytes: int,
         run_nonce: str,
+        observation_timeout_seconds: float | None = None,
+        _qualification_observer_token: object | None = None,
     ) -> _RunObservation:
         target_environment = {
             "HOME": "/nonexistent",
@@ -1769,6 +1813,23 @@ class _NativeDarwinExecutorV2:
             output=output,
         )
         cpu_seconds = native_darwin_v2_cpu_limit_seconds(timeout_seconds)
+        if observation_timeout_seconds is None:
+            if _qualification_observer_token is not None:
+                raise SchemaError("qualification observer token is out of context")
+            observation_timeout = timeout_seconds
+        elif (
+            _qualification_observer_token is not _QUALIFICATION_CPU_OBSERVER_TOKEN
+            or timeout_seconds != 1.0
+            or observation_timeout_seconds != 5.0
+            or isinstance(observation_timeout_seconds, bool)
+            or not isinstance(observation_timeout_seconds, (int, float))
+            or not math.isfinite(observation_timeout_seconds)
+        ):
+            raise SchemaError(
+                "extended observation is reserved for the exact CPU qualification"
+            )
+        else:
+            observation_timeout = float(observation_timeout_seconds)
         config = canonical_json_bytes(
             {
                 "schema_version": 1,
@@ -1873,7 +1934,7 @@ class _NativeDarwinExecutorV2:
             try:
                 while selector.get_map() or not reaped:
                     elapsed = time.monotonic() - started
-                    if elapsed >= timeout_seconds and not reaped:
+                    if elapsed >= observation_timeout and not reaped:
                         timed_out = True
                         kill_group()
                     if killed_at is not None and not reaped and (
@@ -2061,31 +2122,47 @@ class _NativeDarwinExecutorV2:
                 output,
                 os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0),
             )
-            listener, live_connect_port = _open_live_loopback_probe_listener()
-            try:
-                observation = self._run_once(
-                    binding=probe_binding,
-                    arguments=(
-                        "-I", "-S", "-B", "-c", _PROBE_PROGRAM,
-                        output.as_posix(), secret.as_posix(), forbidden_write.as_posix(),
-                        str(native_darwin_v2_cpu_limit_seconds(8)),
-                        str(self.policy.open_files), str(self.policy.max_output_file_bytes),
-                        str(live_connect_port),
-                        probe_binding.executable.path.as_posix(),
-                    ),
-                    working=working,
-                    inputs=(),
-                    output=output,
-                    output_fd=output_fd,
-                    output_metadata=os.fstat(output_fd),
-                    environment={},
-                    timeout_seconds=8.0,
-                    memory_bytes=memory_bytes,
-                    run_nonce=nonce,
+            with tempfile.TemporaryDirectory(
+                prefix=".pg-darwin-v2-unix-probe-", dir="/private/tmp"
+            ) as raw_unix_directory:
+                unix_probe_root = Path(raw_unix_directory).resolve(strict=True)
+                _require_acl_free_directory(
+                    unix_probe_root,
+                    unix_probe_root.stat(follow_symlinks=False),
+                    label="Unix capability endpoint directory",
                 )
-            finally:
-                listener.close()
-                os.close(output_fd)
+                unix_connect_path = unix_probe_root / "listener.sock"
+                listener: socket.socket | None = None
+                unix_listener: socket.socket | None = None
+                try:
+                    listener, live_connect_port = _open_live_loopback_probe_listener()
+                    unix_listener = _open_live_unix_probe_listener(unix_connect_path)
+                    observation = self._run_once(
+                        binding=probe_binding,
+                        arguments=(
+                            "-I", "-S", "-B", "-c", _PROBE_PROGRAM,
+                            output.as_posix(), secret.as_posix(), forbidden_write.as_posix(),
+                            str(native_darwin_v2_cpu_limit_seconds(8)),
+                            str(self.policy.open_files), str(self.policy.max_output_file_bytes),
+                            str(live_connect_port), unix_connect_path.as_posix(),
+                            probe_binding.executable.path.as_posix(),
+                        ),
+                        working=working,
+                        inputs=(unix_probe_root,),
+                        output=output,
+                        output_fd=output_fd,
+                        output_metadata=os.fstat(output_fd),
+                        environment={},
+                        timeout_seconds=8.0,
+                        memory_bytes=memory_bytes,
+                        run_nonce=nonce,
+                    )
+                finally:
+                    if unix_listener is not None:
+                        unix_listener.close()
+                    if listener is not None:
+                        listener.close()
+                    os.close(output_fd)
             probe_exit_code = observation.result.exit_code
             monitor_available = observation.memory_monitor_available
             peak_available = observation.final_peak_rss_available
@@ -2232,6 +2309,7 @@ _PROBE_FACT_NAMES: Final = (
     "denied_inet_bind",
     "denied_inet_connect",
     "denied_unix_bind",
+    "denied_unix_connect",
     "denied_process_fork",
     "denied_posix_spawn",
     "denied_external_signal",
@@ -2270,6 +2348,7 @@ expected_cpu = int(sys.argv[4])
 expected_nofile = int(sys.argv[5])
 expected_fsize = int(sys.argv[6])
 live_connect_port = int(sys.argv[7])
+live_unix_connect_path = sys.argv[8]
 facts = {}
 
 try:
@@ -2331,6 +2410,7 @@ facts["denied_inet_bind"] = denied_socket(socket.AF_INET, lambda value: value.bi
 facts["denied_inet_connect"] = denied_socket(socket.AF_INET, lambda value: value.connect(("127.0.0.1", live_connect_port)))
 unix_socket = os.path.relpath(output / "sock", Path.cwd())
 facts["denied_unix_bind"] = denied_socket(socket.AF_UNIX, lambda value: value.bind(unix_socket))
+facts["denied_unix_connect"] = denied_socket(socket.AF_UNIX, lambda value: value.connect(live_unix_connect_path))
 
 try:
     child = os.fork()
@@ -2343,7 +2423,7 @@ else:
     facts["denied_process_fork"] = False
 
 try:
-    allowed_spawn = sys.argv[8]
+    allowed_spawn = sys.argv[9]
     child = os.posix_spawn(
         allowed_spawn,
         (allowed_spawn, "-I", "-S", "-B", "-c", "pass"),
@@ -2412,6 +2492,65 @@ class NativeDarwinExecutorV2X86_64(_NativeDarwinExecutorV2):
     isolation_backend = "darwin-x86_64-seatbelt-rlimit-parent-rss/2"
     implementation_profile = "proofgraph.native-darwin-x86_64-executor-v2-implementation/1"
     configuration_profile = "proofgraph.native-darwin-x86_64-executor-v2-configuration/1"
+
+
+def _run_native_darwin_qualification_cpu_probe_v2(
+    executor: object,
+    request: ExecutionRequest,
+    *,
+    cpu_limit_seconds: int,
+) -> ExecutionResult:
+    """Observe the ordinary kernel CPU terminator before a later observer limit.
+
+    The target receives the exact production CPU formula for its one-second
+    declared wall budget.  Only this authority-inert qualification observer
+    waits longer, allowing the kernel's ordinary three-second CPU signal to be
+    distinguished from the coordinator's monotonic wall kill.
+    """
+
+    if type(executor) not in {
+        NativeDarwinExecutorV2Arm64,
+        NativeDarwinExecutorV2X86_64,
+    }:
+        raise SchemaError("CPU qualification requires an exact Darwin V2 executor")
+    expected_cpu_limit = native_darwin_v2_cpu_limit_seconds(1)
+    if cpu_limit_seconds != expected_cpu_limit:
+        raise SchemaError("CPU qualification requires the ordinary derived limit")
+    executor._validate_request(request)
+    if request.timeout_seconds != 1:
+        raise SchemaError("CPU qualification requires the exact one-second wall budget")
+    executor._require_sealed_configuration()
+    capability = executor.capability_report()
+    if not capability.enforceable:
+        raise IsolationError("fresh native Darwin V2 Seatbelt self-test did not pass")
+    working, inputs, output, output_fd, output_metadata = executor._request_paths(
+        request
+    )
+    try:
+        before = executor._request_fingerprints(working, inputs)
+        binding = executor._bindings[request.command[0]]
+        observation = executor._run_once(
+            binding=binding,
+            arguments=request.command[1:],
+            working=working,
+            inputs=inputs,
+            output=output,
+            output_fd=output_fd,
+            output_metadata=output_metadata,
+            environment=executor._validate_environment(request.environment),
+            timeout_seconds=1.0,
+            memory_bytes=request.memory_bytes,  # type: ignore[arg-type]
+            run_nonce=request.attempt_id,
+            observation_timeout_seconds=5.0,
+            _qualification_observer_token=_QUALIFICATION_CPU_OBSERVER_TOKEN,
+        )
+        after = executor._request_fingerprints(working, inputs)
+        executor._require_sealed_configuration()
+        if before != after:
+            raise IsolationError("Darwin CPU qualification mutated staged inputs")
+        return observation.result
+    finally:
+        os.close(output_fd)
 
 
 __all__ = [

@@ -86,13 +86,13 @@ NATIVE_DARWIN_EXECUTOR_V2_INTERFACE_PROFILE = (
     "proofgraph.native-darwin-executor-interface/2"
 )
 NATIVE_DARWIN_EXECUTOR_V2_CAPABILITY_REPORT_PROFILE = (
-    "proofgraph.native-darwin-executor-capability-report/2"
+    "proofgraph.native-darwin-executor-capability-report/3"
 )
 NATIVE_DARWIN_V2_ISOLATION_POLICY_PROFILE = (
     "proofgraph.native-darwin-v2-isolation-policy/1"
 )
 NATIVE_DARWIN_V2_NETWORK_POLICY_PROFILE = (
-    "proofgraph.native-darwin-v2-network-policy/1"
+    "proofgraph.native-darwin-v2-network-policy/2"
 )
 NATIVE_DARWIN_V2_SEATBELT_POLICY_PROFILE = (
     "proofgraph.native-darwin-v2-seatbelt-policy/1"
@@ -389,6 +389,7 @@ def native_darwin_v2_network_policy_digest(executor: object) -> str:
                     "inet-bind",
                     "inet-connect",
                     "unix-bind",
+                    "unix-connect",
                 ],
                 "all_socket_capability_denied": False,
             }
@@ -687,6 +688,7 @@ _NATIVE_DARWIN_REQUIRED_OBSERVATIONS: Final = (
     "denied_undeclared_read",
     "denied_undeclared_write",
     "denied_unix_bind",
+    "denied_unix_connect",
     "file_size_limit_exact",
     "final_peak_rss_available",
     "memory_monitor_available",
@@ -709,6 +711,7 @@ _NATIVE_DARWIN_STABLE_OBSERVATION_CONTRACT: Final = (
     "denied_inet_bind",
     "denied_inet_connect",
     "denied_unix_bind",
+    "denied_unix_connect",
     "denied_process_fork",
     "denied_posix_spawn",
     "denied_unapproved_exec",

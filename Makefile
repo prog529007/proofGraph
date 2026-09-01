@@ -33,6 +33,7 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_native_linux_operator_v2 \
 	tests.test_verification_native_linux_runtime_closure_v2 \
 	tests.test_verification_native_darwin_deployment_review_cli_v2 \
+	tests.test_verification_native_darwin_qualification_hardening_v2 \
 	tests.test_verification_macos_vm_operator_v2 \
 	tests.test_verification_macos_vm_deployment_review_v2 \
 	tests.test_verification_operator_v2 \
@@ -71,6 +72,7 @@ DARWIN_V2_FRAMEWORK_TEST_MODULES := \
 	tests.test_verification_native_darwin_review_workflow_v2 \
 	tests.test_verification_native_darwin_qualification_v2 \
 	tests.test_verification_native_darwin_qualification_hardening_v2 \
+	tests.test_verification_native_darwin_execution_evidence_v2 \
 	tests.test_verification_native_darwin_authority_v2 \
 	tests.test_verification_native_darwin_operator_v2 \
 	tests.test_verification_native_darwin_operator_cli_v2 \

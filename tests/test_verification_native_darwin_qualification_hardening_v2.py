@@ -9,20 +9,42 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from proofgraph.canonical import SCHEMA_VERSION, canonical_json_bytes, sha256_digest
+from proofgraph.canonical import (
+    SCHEMA_VERSION,
+    SchemaValidationError,
+    canonical_json_bytes,
+    sha256_digest,
+)
+from proofgraph.executor_darwin_v2 import NativeDarwinExecutorV2Policy
+from proofgraph.verification_authority import BASELINE_VERIFIER_CAPABILITIES
 from proofgraph.verification_native_darwin_qualification_v2 import (
+    NATIVE_DARWIN_QUALIFICATION_PROBE_EVIDENCE_V2_RECORD_TYPE,
+    NATIVE_DARWIN_QUALIFICATION_REPORT_V2_RECORD_TYPE,
+    NATIVE_DARWIN_QUALIFICATION_STRUCTURAL_EVIDENCE_V2_RECORD_TYPE,
     NATIVE_DARWIN_QUALIFICATION_SUITE_V2_PROFILE,
     NativeDarwinQualificationBundleV2,
+    NativeDarwinQualificationProbeEvidenceV2,
+    NativeDarwinQualificationReportV2,
+    NativeDarwinQualificationStructuralEvidenceV2,
     NativeDarwinQualificationV2Error,
+    _DIRECT_PROBE_DRIVER,
     _NATIVE_DARWIN_QUALIFICATION_SOURCE_CLOSURE_V2,
+    _PROBE_CAPABILITIES,
+    _PROBE_STATUSES,
+    _build_capability_index,
+    _direct_probe_request_object,
     _internal_source_dependencies_v2,
     _memory_excess_request_object,
+    _require_direct_probe_evidence,
     _require_memory_excess_evidence,
     _require_memory_excess_policy_eligibility,
     native_darwin_qualification_suite_digest_v2,
     review_native_darwin_qualification_bundle_v2,
 )
-from proofgraph.verification_qualification_v2 import QualificationEvidenceBlobV2
+from proofgraph.verification_qualification_v2 import (
+    QualificationCapabilityEvidenceV2,
+    QualificationEvidenceBlobV2,
+)
 
 
 class NativeDarwinQualificationSourceClosureV2Tests(unittest.TestCase):
@@ -129,6 +151,369 @@ class NativeDarwinQualificationSourceClosureV2Tests(unittest.TestCase):
                 native_darwin_qualification_suite_digest_v2()
 
 
+class NativeDarwinQualificationGeneration3PortableTests(unittest.TestCase):
+    @staticmethod
+    def _digest(label: str) -> str:
+        return sha256_digest(label.encode("ascii"))
+
+    def _report(self) -> NativeDarwinQualificationReportV2:
+        evidence_digest = self._digest("portable-darwin-evidence")
+        return NativeDarwinQualificationReportV2(
+            candidate_digest=self._digest("portable-darwin-candidate"),
+            profile_digest=self._digest("portable-darwin-profile"),
+            deployment_configuration_digest=self._digest(
+                "portable-darwin-configuration"
+            ),
+            environment_manifest_digest=self._digest(
+                "portable-darwin-environment"
+            ),
+            toolchain_manifest_digest=self._digest("portable-darwin-toolchain"),
+            runtime_closure_digest=self._digest("portable-darwin-runtime"),
+            operational_corpus_digest=self._digest("portable-darwin-corpus"),
+            operational_qualification_report_digest=self._digest(
+                "portable-darwin-operational-report"
+            ),
+            operational_qualification_archive_digest=self._digest(
+                "portable-darwin-operational-archive"
+            ),
+            operational_validator_checker_identity_digests=(),
+            reproduction_only_checker_identity_digests=(),
+            capability_report_digest=self._digest(
+                "portable-darwin-capability-report"
+            ),
+            qualification_suite_digest=self._digest(
+                "portable-darwin-qualification-suite"
+            ),
+            evidence_digests=(evidence_digest,),
+            identity_blob_digests=(self._digest("portable-darwin-identity"),),
+            verified_capabilities=BASELINE_VERIFIER_CAPABILITIES,
+            capability_evidence=tuple(
+                QualificationCapabilityEvidenceV2(
+                    capability=capability,
+                    direct_evidence_digests=(evidence_digest,),
+                    structural_evidence_digests=(),
+                )
+                for capability in BASELINE_VERIFIER_CAPABILITIES
+            ),
+        ).with_digest()
+
+    def test_cpu_capability_has_only_the_behavioral_stress_probe(self) -> None:
+        self.assertEqual(
+            tuple(
+                probe_name
+                for probe_name, capabilities in _PROBE_CAPABILITIES.items()
+                if "resource.cpu-time-enforced" in capabilities
+            ),
+            ("resource.cpu-stress",),
+        )
+
+    def test_generation_two_record_types_are_rejected(self) -> None:
+        request_digest = self._digest("portable-direct-request")
+        result_digest = self._digest("portable-direct-result")
+        probe = NativeDarwinQualificationProbeEvidenceV2(
+            probe_name="environment.clean-fixed",
+            capabilities=("environment.clean-fixed",),
+            request_blob_digest=request_digest,
+            result_blob_digest=result_digest,
+            evidence_blob_digests=tuple(sorted({request_digest, result_digest})),
+            expected_status="succeeded",
+            observed_status="succeeded",
+            passed=True,
+        ).with_digest()
+        structural = NativeDarwinQualificationStructuralEvidenceV2(
+            check_name="candidate.exact",
+            capabilities=(),
+            expected_digest=self._digest("portable-structural"),
+            observed_digest=self._digest("portable-structural"),
+            passed=True,
+        ).with_digest()
+        report = self._report()
+        cases = (
+            (
+                probe,
+                "proofgraph.native-darwin-qualification-probe-evidence/2",
+                "evidence_digest",
+            ),
+            (
+                structural,
+                "proofgraph.native-darwin-qualification-structural-evidence/2",
+                "evidence_digest",
+            ),
+            (
+                report,
+                "proofgraph.native-darwin-qualification-report/2",
+                "report_digest",
+            ),
+        )
+        for record, old_type, identity_field in cases:
+            with self.subTest(record=type(record).__name__), self.assertRaisesRegex(
+                SchemaValidationError,
+                "record_type",
+            ):
+                replace(
+                    record,
+                    **{identity_field: "", "record_type": old_type},
+                )
+        self.assertEqual(
+            probe.record_type,
+            NATIVE_DARWIN_QUALIFICATION_PROBE_EVIDENCE_V2_RECORD_TYPE,
+        )
+        self.assertEqual(
+            structural.record_type,
+            NATIVE_DARWIN_QUALIFICATION_STRUCTURAL_EVIDENCE_V2_RECORD_TYPE,
+        )
+        self.assertEqual(
+            report.record_type,
+            NATIVE_DARWIN_QUALIFICATION_REPORT_V2_RECORD_TYPE,
+        )
+
+    def test_report_rejects_an_incomplete_capability_index(self) -> None:
+        report = self._report()
+        with self.assertRaisesRegex(
+            SchemaValidationError,
+            "capability_evidence",
+        ):
+            replace(
+                report,
+                report_digest="",
+                capability_evidence=report.capability_evidence[:-1],
+            )
+
+
+class NativeDarwinQualificationDirectReplayPortableTests(unittest.TestCase):
+    probe_name = "environment.clean-fixed"
+    nonce = "2" * 64
+    isolation_backend = "portable-native-darwin-seatbelt-v2"
+    candidate_digest = sha256_digest(b"portable-direct-candidate")
+
+    def setUp(self) -> None:
+        self.policy = NativeDarwinExecutorV2Policy(
+            max_stdout_bytes=32,
+            max_stderr_bytes=32,
+            max_output_file_bytes=32,
+            max_aggregate_output_bytes=64,
+            max_timeout_seconds=10,
+            min_memory_bytes=64 * 1024 * 1024,
+            max_memory_bytes=64 * 1024 * 1024,
+            open_files=16,
+        )
+        self.corpus = SimpleNamespace(
+            corpus_digest=sha256_digest(b"portable-direct-corpus"),
+            timeout_control_executable_alias="python",
+            timeout_control_executable_digest=sha256_digest(
+                b"portable-direct-python"
+            ),
+            timeout_control_argv_template=("python", "{timeout_driver}"),
+            timeout_control_memory_bytes=64 * 1024 * 1024,
+        )
+        working = Path("/private/tmp/.proofgraph-direct-portable-v3/input")
+        output = working.parent / "output"
+        self.request = _direct_probe_request_object(
+            probe_name=self.probe_name,
+            nonce=self.nonce,
+            candidate_digest=self.candidate_digest,
+            corpus=self.corpus,
+            working_root=working,
+            output_root=output,
+            policy=self.policy,
+            memory_bytes=self.corpus.timeout_control_memory_bytes,
+        )
+        self.request_blob = QualificationEvidenceBlobV2.capture(
+            canonical_json_bytes(self.request)
+        )
+        self.stdout_blob = QualificationEvidenceBlobV2.capture(
+            b"PASS:environment.clean-fixed\n"
+        )
+        self.stderr_blob = QualificationEvidenceBlobV2.capture(b"")
+        self.driver_blob = QualificationEvidenceBlobV2.capture(_DIRECT_PROBE_DRIVER)
+        self.result = {
+            "schema_version": SCHEMA_VERSION,
+            "profile": "proofgraph.native-darwin-direct-probe-result/3",
+            "probe_name": self.probe_name,
+            "request_blob_digest": self.request_blob.payload_digest,
+            "exit_code": 0,
+            "exit_status": "succeeded",
+            "timed_out": False,
+            "wall_time_nanoseconds": 1,
+            "peak_memory_bytes": 1024,
+            "isolation_backend": self.isolation_backend,
+            "stdout_digest": self.stdout_blob.payload_digest,
+            "stdout_size_bytes": self.stdout_blob.size_bytes,
+            "stderr_digest": self.stderr_blob.payload_digest,
+            "stderr_size_bytes": self.stderr_blob.size_bytes,
+            "output_files": [],
+        }
+        self.result_blob = QualificationEvidenceBlobV2.capture(
+            canonical_json_bytes(self.result)
+        )
+        retained = {
+            self.request_blob.payload_digest,
+            self.result_blob.payload_digest,
+            self.stdout_blob.payload_digest,
+            self.stderr_blob.payload_digest,
+            self.driver_blob.payload_digest,
+        }
+        self.evidence = NativeDarwinQualificationProbeEvidenceV2(
+            probe_name=self.probe_name,
+            capabilities=tuple(sorted(_PROBE_CAPABILITIES[self.probe_name])),
+            request_blob_digest=self.request_blob.payload_digest,
+            result_blob_digest=self.result_blob.payload_digest,
+            evidence_blob_digests=tuple(sorted(retained)),
+            expected_status=_PROBE_STATUSES[self.probe_name],
+            observed_status=_PROBE_STATUSES[self.probe_name],
+            passed=True,
+        ).with_digest()
+        self.blobs = {
+            item.payload_digest: item
+            for item in (
+                self.request_blob,
+                self.result_blob,
+                self.stdout_blob,
+                self.stderr_blob,
+                self.driver_blob,
+            )
+        }
+
+    def _review(
+        self,
+        evidence: NativeDarwinQualificationProbeEvidenceV2,
+        blobs: dict[str, QualificationEvidenceBlobV2],
+    ) -> None:
+        _require_direct_probe_evidence(
+            evidence=evidence,
+            blobs=blobs,
+            candidate_digest=self.candidate_digest,
+            corpus=self.corpus,
+            policy=self.policy,
+            isolation_backend=self.isolation_backend,
+        )
+
+    def _replace_result(
+        self,
+        **changes: object,
+    ) -> tuple[
+        NativeDarwinQualificationProbeEvidenceV2,
+        dict[str, QualificationEvidenceBlobV2],
+    ]:
+        result = {**self.result, **changes}
+        result_blob = QualificationEvidenceBlobV2.capture(
+            canonical_json_bytes(result)
+        )
+        retained = set(self.evidence.evidence_blob_digests)
+        retained.remove(self.result_blob.payload_digest)
+        retained.add(result_blob.payload_digest)
+        evidence = replace(
+            self.evidence,
+            evidence_digest="",
+            result_blob_digest=result_blob.payload_digest,
+            evidence_blob_digests=tuple(sorted(retained)),
+        ).with_digest()
+        blobs = dict(self.blobs)
+        blobs.pop(self.result_blob.payload_digest)
+        blobs[result_blob.payload_digest] = result_blob
+        return evidence, blobs
+
+    def _replace_request(
+        self,
+        **changes: object,
+    ) -> tuple[
+        NativeDarwinQualificationProbeEvidenceV2,
+        dict[str, QualificationEvidenceBlobV2],
+    ]:
+        request_blob = QualificationEvidenceBlobV2.capture(
+            canonical_json_bytes({**self.request, **changes})
+        )
+        result_blob = QualificationEvidenceBlobV2.capture(
+            canonical_json_bytes(
+                {
+                    **self.result,
+                    "request_blob_digest": request_blob.payload_digest,
+                }
+            )
+        )
+        retained = set(self.evidence.evidence_blob_digests)
+        retained.remove(self.request_blob.payload_digest)
+        retained.remove(self.result_blob.payload_digest)
+        retained.update((request_blob.payload_digest, result_blob.payload_digest))
+        evidence = replace(
+            self.evidence,
+            evidence_digest="",
+            request_blob_digest=request_blob.payload_digest,
+            result_blob_digest=result_blob.payload_digest,
+            evidence_blob_digests=tuple(sorted(retained)),
+        ).with_digest()
+        blobs = dict(self.blobs)
+        blobs.pop(self.request_blob.payload_digest)
+        blobs.pop(self.result_blob.payload_digest)
+        blobs[request_blob.payload_digest] = request_blob
+        blobs[result_blob.payload_digest] = result_blob
+        return evidence, blobs
+
+    def test_exact_portable_direct_result_replays(self) -> None:
+        self._review(self.evidence, self.blobs)
+
+    def test_direct_result_rejects_extra_fields_and_generation_two(self) -> None:
+        cases = (
+            ({"unexpected": True}, "result is malformed"),
+            (
+                {"profile": "proofgraph.native-darwin-direct-probe-result/2"},
+                "result is malformed",
+            ),
+        )
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                evidence, blobs = self._replace_result(**changes)
+                with self.assertRaisesRegex(
+                    NativeDarwinQualificationV2Error,
+                    expected,
+                ):
+                    self._review(evidence, blobs)
+
+    def test_direct_result_rejects_type_confused_numeric_fields(self) -> None:
+        cases = (
+            {"schema_version": True},
+            {"exit_code": False},
+            {"stdout_size_bytes": False},
+            {"stderr_size_bytes": True},
+            {"wall_time_nanoseconds": False},
+            {"peak_memory_bytes": False},
+            {"peak_memory_bytes": -1},
+            {"peak_memory_bytes": "1024"},
+        )
+        for changes in cases:
+            with self.subTest(changes=changes):
+                evidence, blobs = self._replace_result(**changes)
+                with self.assertRaisesRegex(
+                    NativeDarwinQualificationV2Error,
+                    "result is malformed",
+                ):
+                    self._review(evidence, blobs)
+
+    def test_direct_request_rejects_type_confused_schema_version(self) -> None:
+        evidence, blobs = self._replace_request(schema_version=True)
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "request was substituted",
+        ):
+            self._review(evidence, blobs)
+
+    def test_direct_result_rejects_an_inexact_blob_closure(self) -> None:
+        evidence = replace(
+            self.evidence,
+            evidence_digest="",
+            evidence_blob_digests=tuple(
+                digest
+                for digest in self.evidence.evidence_blob_digests
+                if digest != self.driver_blob.payload_digest
+            ),
+        ).with_digest()
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "blob closure is inexact",
+        ):
+            self._review(evidence, self.blobs)
+
+
 class NativeDarwinQualificationMemoryReplayV2Tests(unittest.TestCase):
     candidate_digest = sha256_digest(b"portable-native-darwin-candidate")
     isolation_backend = "darwin-seatbelt-v2"
@@ -143,13 +528,12 @@ class NativeDarwinQualificationMemoryReplayV2Tests(unittest.TestCase):
     )
 
     def setUp(self) -> None:
-        self.request_payload = canonical_json_bytes(
-            _memory_excess_request_object(
-                nonce=self.nonce,
-                candidate_digest=self.candidate_digest,
-                corpus=self.corpus,
-            )
+        self.request = _memory_excess_request_object(
+            nonce=self.nonce,
+            candidate_digest=self.candidate_digest,
+            corpus=self.corpus,
         )
+        self.request_payload = canonical_json_bytes(self.request)
         self.result = {
             "schema_version": SCHEMA_VERSION,
             "profile": "proofgraph.native-darwin-memory-excess-result/2",
@@ -165,9 +549,16 @@ class NativeDarwinQualificationMemoryReplayV2Tests(unittest.TestCase):
             "output_paths": [],
         }
 
-    def _review(self, result: dict[str, object]) -> None:
+    def _review(
+        self,
+        result: dict[str, object],
+        *,
+        request_payload: bytes | None = None,
+    ) -> None:
         _require_memory_excess_evidence(
-            request_payload=self.request_payload,
+            request_payload=(
+                self.request_payload if request_payload is None else request_payload
+            ),
             result_payload=canonical_json_bytes(result),
             candidate_digest=self.candidate_digest,
             corpus=self.corpus,
@@ -176,6 +567,25 @@ class NativeDarwinQualificationMemoryReplayV2Tests(unittest.TestCase):
 
     def test_exact_resource_limited_result_replays(self) -> None:
         self._review(self.result)
+
+    def test_replay_rejects_type_confused_result_schema_version(self) -> None:
+        self.result["schema_version"] = True
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "not resource-limited exactly",
+        ):
+            self._review(self.result)
+
+    def test_replay_rejects_type_confused_request_schema_version(self) -> None:
+        request_payload = canonical_json_bytes(
+            {**self.request, "schema_version": True}
+        )
+        self.result["request_blob_digest"] = sha256_digest(request_payload)
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "request was substituted",
+        ):
+            self._review(self.result, request_payload=request_payload)
 
     def test_replay_rejects_success_exit_code_alone(self) -> None:
         self.result["exit_code"] = 0
@@ -296,6 +706,10 @@ class NativeDarwinQualificationMemoryEvidenceV2Tests(unittest.TestCase):
                     for item in (*probes, *self.bundle.structural_evidence)
                 )
             ),
+            capability_evidence=_build_capability_index(
+                probes,
+                self.bundle.structural_evidence,
+            ),
         ).with_digest()
         discarded = {
             original_probe.request_blob_digest,
@@ -337,6 +751,87 @@ class NativeDarwinQualificationMemoryEvidenceV2Tests(unittest.TestCase):
             result["peak_memory_bytes"],
             request["requested_memory_bytes"],
         )
+
+    def test_direct_probe_replay_rejects_self_consistent_memory_substitution(self) -> None:
+        original_probe = next(
+            item
+            for item in self.bundle.probe_evidence
+            if item.probe_name == "environment.clean-fixed"
+        )
+        original_blobs = {
+            item.payload_digest: item for item in self.bundle.blobs
+        }
+        request = json.loads(
+            original_blobs[original_probe.request_blob_digest].payload
+        )
+        request["memory_bytes"] += 1
+        request_blob = QualificationEvidenceBlobV2.capture(
+            canonical_json_bytes(request)
+        )
+        result = json.loads(
+            original_blobs[original_probe.result_blob_digest].payload
+        )
+        result["request_blob_digest"] = request_blob.payload_digest
+        result_blob = QualificationEvidenceBlobV2.capture(
+            canonical_json_bytes(result)
+        )
+        evidence_blobs = set(original_probe.evidence_blob_digests)
+        evidence_blobs.difference_update(
+            {
+                original_probe.request_blob_digest,
+                original_probe.result_blob_digest,
+            }
+        )
+        evidence_blobs.update(
+            {request_blob.payload_digest, result_blob.payload_digest}
+        )
+        forged_probe = replace(
+            original_probe,
+            evidence_digest="",
+            request_blob_digest=request_blob.payload_digest,
+            result_blob_digest=result_blob.payload_digest,
+            evidence_blob_digests=tuple(sorted(evidence_blobs)),
+        ).with_digest()
+        probes = tuple(
+            forged_probe if item is original_probe else item
+            for item in self.bundle.probe_evidence
+        )
+        report = replace(
+            self.bundle.report,
+            report_digest="",
+            evidence_digests=tuple(
+                sorted(
+                    item.evidence_digest
+                    for item in (*probes, *self.bundle.structural_evidence)
+                )
+            ),
+            capability_evidence=_build_capability_index(
+                probes,
+                self.bundle.structural_evidence,
+            ),
+        ).with_digest()
+        discarded = {
+            original_probe.request_blob_digest,
+            original_probe.result_blob_digest,
+        } - {request_blob.payload_digest, result_blob.payload_digest}
+        blobs = {
+            digest: item
+            for digest, item in original_blobs.items()
+            if digest not in discarded
+        }
+        blobs[request_blob.payload_digest] = request_blob
+        blobs[result_blob.payload_digest] = result_blob
+        forged = NativeDarwinQualificationBundleV2(
+            report=report,
+            probe_evidence=probes,
+            structural_evidence=self.bundle.structural_evidence,
+            blobs=tuple(blobs[digest] for digest in sorted(blobs)),
+        )
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "request was substituted",
+        ):
+            review_native_darwin_qualification_bundle_v2(forged)
 
     def test_replay_rejects_missing_memory_excess_probe(self) -> None:
         memory_probe = self._memory_probe()

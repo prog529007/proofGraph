@@ -17,6 +17,7 @@ from proofgraph.executor_darwin_v2 import (
     NativeDarwinCapabilityReportV2,
     NativeDarwinExecutableBindingV2,
     NativeDarwinExecutorV2Arm64,
+    NativeDarwinExecutorV2Policy,
     NativeDarwinExecutorV2X86_64,
 )
 from proofgraph.models import (
@@ -50,6 +51,7 @@ from proofgraph.verification_native_darwin_qualification_v2 import (
     NATIVE_DARWIN_QUALIFICATION_IDENTITY_V2_PROFILE,
     NativeDarwinQualificationBundleV2,
     NativeDarwinQualificationV2Error,
+    _build_capability_index,
     _capability_report_from_bytes,
     _strict_json_object,
     review_native_darwin_qualification_bundle_v2,
@@ -179,6 +181,12 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
             execution_roots=(cls.root,),
             launcher_python=_XCODE_PYTHON,
             launcher_runtime_read_paths=(_XCODE_RUNTIME,),
+            policy=NativeDarwinExecutorV2Policy(
+                max_stdout_bytes=64 * 1024,
+                max_stderr_bytes=64 * 1024,
+                max_output_file_bytes=1024 * 1024,
+                max_aggregate_output_bytes=4 * 1024 * 1024,
+            ),
         )
         cls.blobs: dict[str, QualificationEvidenceBlobV2] = {}
 
@@ -413,11 +421,47 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
             (
                 "capability.before",
                 "operational.corpus",
+                "environment.clean-fixed",
+                "filesystem.staged-readonly",
+                "output.stdout-bound",
+                "output.stderr-bound",
+                "output.file-bound",
+                "resource.open-files",
+                "resource.cpu-stress",
                 "resource.memory-excess",
+                "resource.wall-time",
                 "capability.after",
             ),
         )
         self.assertTrue(all(item.passed for item in self.bundle.probe_evidence))
+        self.assertEqual(
+            tuple(item.capability for item in report.capability_evidence),
+            report.verified_capabilities,
+        )
+        self.assertTrue(
+            all(
+                item.direct_evidence_digests
+                or item.structural_evidence_digests
+                for item in report.capability_evidence
+            )
+        )
+        probes_by_digest = {
+            item.evidence_digest: item.probe_name
+            for item in self.bundle.probe_evidence
+        }
+        cpu_evidence = next(
+            item
+            for item in report.capability_evidence
+            if item.capability == "resource.cpu-time-enforced"
+        )
+        self.assertEqual(
+            tuple(
+                probes_by_digest[digest]
+                for digest in cpu_evidence.direct_evidence_digests
+            ),
+            ("resource.cpu-stress",),
+        )
+        self.assertEqual(cpu_evidence.structural_evidence_digests, ())
         self.assertEqual(report.authority_effect, "none")
         self.assertFalse(report.approval_created)
         self.assertFalse(report.activation_created)
@@ -565,14 +609,21 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
             self.assertFalse(run_summary["activation_created"])
 
     def test_review_rejects_substituted_probe_evidence(self) -> None:
-        first = self.bundle.probe_evidence[0]
+        first_index, first = next(
+            (index, item)
+            for index, item in enumerate(self.bundle.probe_evidence)
+            if item.probe_name == "capability.before"
+        )
         forged = replace(
             first,
             evidence_digest="",
             result_blob_digest=first.request_blob_digest,
             evidence_blob_digests=(first.request_blob_digest,),
         ).with_digest()
-        probes = (forged, *self.bundle.probe_evidence[1:])
+        probes = tuple(
+            forged if index == first_index else item
+            for index, item in enumerate(self.bundle.probe_evidence)
+        )
         report = replace(
             self.bundle.report,
             report_digest="",
@@ -581,6 +632,10 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
                     item.evidence_digest
                     for item in (*probes, *self.bundle.structural_evidence)
                 )
+            ),
+            capability_evidence=_build_capability_index(
+                probes,
+                self.bundle.structural_evidence,
             ),
         ).with_digest()
         bundle = NativeDarwinQualificationBundleV2(
@@ -593,7 +648,154 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
                 if item.payload_digest != first.result_blob_digest
             ),
         )
-        with self.assertRaises(NativeDarwinQualificationV2Error):
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "capability report fields are malformed",
+        ):
+            review_native_darwin_qualification_bundle_v2(bundle)
+
+    def test_review_rejects_self_consistent_forged_probe_capabilities(self) -> None:
+        first_index, first = next(
+            (index, item)
+            for index, item in enumerate(self.bundle.probe_evidence)
+            if item.probe_name == "environment.clean-fixed"
+        )
+        second_index, second = next(
+            (index, item)
+            for index, item in enumerate(self.bundle.probe_evidence)
+            if item.probe_name == "filesystem.staged-readonly"
+        )
+        forged_first = replace(
+            first,
+            evidence_digest="",
+            capabilities=second.capabilities,
+        ).with_digest()
+        forged_second = replace(
+            second,
+            evidence_digest="",
+            capabilities=first.capabilities,
+        ).with_digest()
+        probes = tuple(
+            forged_first
+            if index == first_index
+            else forged_second
+            if index == second_index
+            else item
+            for index, item in enumerate(self.bundle.probe_evidence)
+        )
+        report = replace(
+            self.bundle.report,
+            report_digest="",
+            evidence_digests=tuple(
+                sorted(
+                    item.evidence_digest
+                    for item in (*probes, *self.bundle.structural_evidence)
+                )
+            ),
+            capability_evidence=_build_capability_index(
+                probes,
+                self.bundle.structural_evidence,
+            ),
+        ).with_digest()
+        bundle = NativeDarwinQualificationBundleV2(
+            report=report,
+            probe_evidence=probes,
+            structural_evidence=self.bundle.structural_evidence,
+            blobs=self.bundle.blobs,
+        )
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "probe contract is incomplete or reordered",
+        ):
+            review_native_darwin_qualification_bundle_v2(bundle)
+
+    def test_review_rejects_self_consistent_forged_structural_capabilities(
+        self,
+    ) -> None:
+        source_index, source = next(
+            (index, item)
+            for index, item in enumerate(self.bundle.structural_evidence)
+            if item.check_name == "launch.control-order"
+        )
+        destination_index, destination = next(
+            (index, item)
+            for index, item in enumerate(self.bundle.structural_evidence)
+            if item.check_name == "candidate.exact"
+        )
+        forged_source = replace(
+            source,
+            evidence_digest="",
+            capabilities=(),
+        ).with_digest()
+        forged_destination = replace(
+            destination,
+            evidence_digest="",
+            capabilities=("launch.pre-input-isolated",),
+        ).with_digest()
+        structural = tuple(
+            forged_source
+            if index == source_index
+            else forged_destination
+            if index == destination_index
+            else item
+            for index, item in enumerate(self.bundle.structural_evidence)
+        )
+        report = replace(
+            self.bundle.report,
+            report_digest="",
+            evidence_digests=tuple(
+                sorted(
+                    item.evidence_digest
+                    for item in (*self.bundle.probe_evidence, *structural)
+                )
+            ),
+            capability_evidence=_build_capability_index(
+                self.bundle.probe_evidence,
+                structural,
+            ),
+        ).with_digest()
+        bundle = NativeDarwinQualificationBundleV2(
+            report=report,
+            probe_evidence=self.bundle.probe_evidence,
+            structural_evidence=structural,
+            blobs=self.bundle.blobs,
+        )
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "structural contract is incomplete or reordered",
+        ):
+            review_native_darwin_qualification_bundle_v2(bundle)
+
+    def test_review_rejects_forged_capability_evidence_index(self) -> None:
+        index = next(
+            offset
+            for offset, item in enumerate(self.bundle.report.capability_evidence)
+            if item.capability == "environment.clean-fixed"
+        )
+        original = self.bundle.report.capability_evidence[index]
+        forged_entry = replace(
+            original,
+            direct_evidence_digests=(_digest("forged-darwin-capability-evidence"),),
+        )
+        capability_evidence = tuple(
+            forged_entry if offset == index else item
+            for offset, item in enumerate(self.bundle.report.capability_evidence)
+        )
+        report = replace(
+            self.bundle.report,
+            report_digest="",
+            capability_evidence=capability_evidence,
+        ).with_digest()
+        bundle = NativeDarwinQualificationBundleV2(
+            report=report,
+            probe_evidence=self.bundle.probe_evidence,
+            structural_evidence=self.bundle.structural_evidence,
+            blobs=self.bundle.blobs,
+        )
+        with self.assertRaisesRegex(
+            NativeDarwinQualificationV2Error,
+            "capability evidence index is incomplete or forged",
+        ):
             review_native_darwin_qualification_bundle_v2(bundle)
 
     def _bundle_with_self_consistent_capability_fields(
@@ -604,11 +806,16 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
         original_blobs = {
             item.payload_digest: item for item in self.bundle.blobs
         }
+        probe_index = {
+            item.probe_name: index for index, item in enumerate(original_probes)
+        }
+        before_index = probe_index["capability.before"]
+        after_index = probe_index["capability.after"]
         before = _capability_report_from_bytes(
-            original_blobs[original_probes[0].result_blob_digest].payload
+            original_blobs[original_probes[before_index].result_blob_digest].payload
         )
         after = _capability_report_from_bytes(
-            original_blobs[original_probes[3].result_blob_digest].payload
+            original_blobs[original_probes[after_index].result_blob_digest].payload
         )
         self.assertIs(type(before), NativeDarwinCapabilityReportV2)
         forged_before = replace(before, **changes)
@@ -622,37 +829,41 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
         after_blob = QualificationEvidenceBlobV2.capture(
             canonical_json_bytes(forged_after.to_dict())
         )
-        forged_probes = (
-            replace(
-                original_probes[0],
-                evidence_digest="",
-                request_blob_digest=stable_blob.payload_digest,
-                result_blob_digest=before_blob.payload_digest,
-                evidence_blob_digests=tuple(
-                    sorted(
-                        {
-                            stable_blob.payload_digest,
-                            before_blob.payload_digest,
-                        }
-                    )
-                ),
-            ).with_digest(),
-            original_probes[1],
-            original_probes[2],
-            replace(
-                original_probes[3],
-                evidence_digest="",
-                request_blob_digest=stable_blob.payload_digest,
-                result_blob_digest=after_blob.payload_digest,
-                evidence_blob_digests=tuple(
-                    sorted(
-                        {
-                            stable_blob.payload_digest,
-                            after_blob.payload_digest,
-                        }
-                    )
-                ),
-            ).with_digest(),
+        forged_before_probe = replace(
+            original_probes[before_index],
+            evidence_digest="",
+            request_blob_digest=stable_blob.payload_digest,
+            result_blob_digest=before_blob.payload_digest,
+            evidence_blob_digests=tuple(
+                sorted(
+                    {
+                        stable_blob.payload_digest,
+                        before_blob.payload_digest,
+                    }
+                )
+            ),
+        ).with_digest()
+        forged_after_probe = replace(
+            original_probes[after_index],
+            evidence_digest="",
+            request_blob_digest=stable_blob.payload_digest,
+            result_blob_digest=after_blob.payload_digest,
+            evidence_blob_digests=tuple(
+                sorted(
+                    {
+                        stable_blob.payload_digest,
+                        after_blob.payload_digest,
+                    }
+                )
+            ),
+        ).with_digest()
+        forged_probes = tuple(
+            forged_before_probe
+            if index == before_index
+            else forged_after_probe
+            if index == after_index
+            else item
+            for index, item in enumerate(original_probes)
         )
         index_digest: str | None = None
         for digest in self.bundle.report.identity_blob_digests:
@@ -699,11 +910,15 @@ class NativeDarwinQualificationV2Tests(unittest.TestCase):
             capability_report_digest=forged_before.stable_digest,
             evidence_digests=evidence_digests,
             identity_blob_digests=identity_digests,
+            capability_evidence=_build_capability_index(
+                forged_probes,
+                self.bundle.structural_evidence,
+            ),
         ).with_digest()
         discarded = {
             old_stable_digest,
-            original_probes[0].result_blob_digest,
-            original_probes[3].result_blob_digest,
+            original_probes[before_index].result_blob_digest,
+            original_probes[after_index].result_blob_digest,
             index_digest,
         }
         blobs = {

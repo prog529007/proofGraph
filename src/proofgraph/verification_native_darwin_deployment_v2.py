@@ -89,13 +89,13 @@ NATIVE_DARWIN_EXECUTOR_DEPLOYMENT_CONFIGURATION_V2_RECORD_TYPE: Final = (
     "proofgraph.native-darwin-executor-deployment-configuration/2"
 )
 NATIVE_DARWIN_VERIFIER_CANDIDATE_V2_RECORD_TYPE: Final = (
-    "proofgraph.native-darwin-verifier-candidate/2"
+    "proofgraph.native-darwin-verifier-candidate/3"
 )
 NATIVE_DARWIN_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE: Final = (
-    "proofgraph.native-darwin-runtime-closure-review/2"
+    "proofgraph.native-darwin-runtime-closure-review/3"
 )
 REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE: Final = (
-    "proofgraph.reviewed-native-darwin-verifier-deployment/2"
+    "proofgraph.reviewed-native-darwin-verifier-deployment/3"
 )
 NATIVE_DARWIN_EXECUTOR_INTERFACE_V2: Final = "core.darwin-executor/2"
 NATIVE_DARWIN_SEATBELT_INTERFACE_V2: Final = "sandbox-exec/private-sbpl"
@@ -272,6 +272,22 @@ def _registry_implementation_digests(registry: ValidatorRegistry) -> set[str]:
         *(item.implementation_digest for item in registry.validator_entries),
         *(item.implementation_digest for item in registry.reproducer_entries),
     }
+
+
+def _framework_issuer_digests(registry: ValidatorRegistry) -> set[str]:
+    """Return issuers that can turn this registry's raw runs into evidence."""
+
+    from .reproduction_v3 import reproduction_v3_issuer_implementation_digest
+    from .verification_execution_v2 import (
+        verification_execution_v2_implementation_digest,
+    )
+
+    result: set[str] = set()
+    if registry.validator_entries:
+        result.add(verification_execution_v2_implementation_digest())
+    if registry.reproducer_entries:
+        result.add(reproduction_v3_issuer_implementation_digest())
+    return result
 
 
 def _canonical_digest_leaves(*values: object) -> set[str]:
@@ -923,7 +939,10 @@ class NativeDarwinVerifierCandidateV2(StrictModel):
         super().__post_init__()
         name = type(self).__name__
         if self.record_type != NATIVE_DARWIN_VERIFIER_CANDIDATE_V2_RECORD_TYPE:
-            raise _schema_error(f"{name}.record_type", "is not the exact V2 type")
+            raise _schema_error(
+                f"{name}.record_type",
+                "does not match the current exact record type",
+            )
         _require_digest(
             self.candidate_digest,
             field=f"{name}.candidate_digest",
@@ -1002,6 +1021,8 @@ class NativeDarwinVerifierCandidateV2(StrictModel):
             self.domain_component_digests,
             field=f"{name}.domain_component_digests",
         )
+        if set(core).intersection(domain):
+            raise _schema_error(name, "component role sets must be disjoint")
         if tuple(sorted({*core, *domain})) != self.profile.critical_component_digests:
             raise _schema_error(
                 name, "component role sets differ from the exact profile"
@@ -1147,14 +1168,13 @@ class NativeDarwinVerifierCandidateV2(StrictModel):
             )
         required_core = {
             configuration.executor_implementation_digest,
-            configuration.launcher_executable_digest,
             configuration.runner_implementation_digest,
-            configuration.runner_executable_digest,
+            *_framework_issuer_digests(self.validator_registry),
         }
         if not required_core.issubset(core):
             raise _schema_error(
                 f"{name}.core_component_digests",
-                "omits an exact executor or runner identity",
+                "omits an exact executor, coordinator, or framework issuer identity",
             )
         if not set(self.profile.checker_identity_digests).issubset(domain):
             raise _schema_error(
@@ -1273,7 +1293,10 @@ class NativeDarwinRuntimeClosureReviewV2(StrictModel):
         super().__post_init__()
         name = type(self).__name__
         if self.record_type != NATIVE_DARWIN_RUNTIME_CLOSURE_REVIEW_V2_RECORD_TYPE:
-            raise _schema_error(f"{name}.record_type", "is not the exact V2 type")
+            raise _schema_error(
+                f"{name}.record_type",
+                "does not match the current exact record type",
+            )
         for field in (
             "runtime_closure_review_digest",
             "candidate_digest",
@@ -1451,7 +1474,10 @@ class ReviewedNativeDarwinVerifierDeploymentV2(StrictModel):
             self.record_type
             != REVIEWED_NATIVE_DARWIN_VERIFIER_DEPLOYMENT_V2_RECORD_TYPE
         ):
-            raise _schema_error(f"{name}.record_type", "is not the exact V2 type")
+            raise _schema_error(
+                f"{name}.record_type",
+                "does not match the current exact record type",
+            )
         _require_digest(
             self.deployment_review_digest,
             field=f"{name}.deployment_review_digest",
@@ -2202,8 +2228,7 @@ def capture_native_darwin_verifier_candidate_v2(
     registry_implementations = _registry_implementation_digests(validator_registry)
     mandatory_core = {
         *native_darwin_v2_required_profile_component_digests(selected),
-        configuration.launcher_executable_digest,
-        configuration.runner_executable_digest,
+        *_framework_issuer_digests(validator_registry),
     }
     for collection, label in (
         (additional_core_component_digests, "additional core components"),
@@ -2217,7 +2242,7 @@ def capture_native_darwin_verifier_candidate_v2(
                 *checkers,
                 *registry_implementations,
                 *additional_domain_component_digests,
-            }
+            }.difference(core)
         )
     )
     profile = VerifierProfileV2(

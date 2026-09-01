@@ -28,6 +28,7 @@ from proofgraph.executor_darwin_v2 import (
     _anonymous_verified_payload_file,
     _file_identity,
     _open_live_loopback_probe_listener,
+    _open_live_unix_probe_listener,
     _require_acl_free_directory,
     native_darwin_v2_cpu_limit_seconds,
 )
@@ -83,6 +84,7 @@ def _capability_report(**overrides: object) -> NativeDarwinCapabilityReportV2:
         "denied_inet_bind": True,
         "denied_inet_connect": True,
         "denied_unix_bind": True,
+        "denied_unix_connect": True,
         "denied_process_fork": True,
         "denied_posix_spawn": True,
         "denied_unapproved_exec": True,
@@ -272,6 +274,35 @@ class NativeDarwinV2PortableSchemaTests(unittest.TestCase):
                 max_output_file_bytes=2, max_aggregate_output_bytes=1
             )
 
+    def test_network_policy_identity_binds_unix_connect_probe(self) -> None:
+        from proofgraph import verification_runtime_v2
+
+        retained: dict[str, object] = {}
+
+        def observe(value: object) -> bytes:
+            if isinstance(value, dict):
+                retained.update(value)
+            return canonical_json_bytes(value)
+
+        executor = object.__new__(NativeDarwinExecutorV2Arm64)
+        with mock.patch.object(
+            verification_runtime_v2,
+            "canonical_json_bytes",
+            side_effect=observe,
+        ):
+            observed = verification_runtime_v2.native_darwin_v2_network_policy_digest(
+                executor
+            )
+        validate_digest(observed)
+        self.assertEqual(
+            retained["profile"],
+            "proofgraph.native-darwin-v2-network-policy/2",
+        )
+        self.assertEqual(
+            retained["qualification_probes"],
+            ["inet-bind", "inet-connect", "unix-bind", "unix-connect"],
+        )
+
     def test_capability_requires_zero_probe_exit_and_all_distinct_facts(self) -> None:
         report = _capability_report()
         self.assertTrue(report.enforceable)
@@ -279,6 +310,7 @@ class NativeDarwinV2PortableSchemaTests(unittest.TestCase):
         self.assertFalse(_capability_report(denied_undeclared_read=False).enforceable)
         self.assertTrue(_capability_report(denied_undeclared_write=True).enforceable)
         self.assertFalse(_capability_report(denied_undeclared_write=False).enforceable)
+        self.assertFalse(_capability_report(denied_unix_connect=False).enforceable)
         self.assertFalse(
             _capability_report(
                 real_uid=0,
@@ -380,6 +412,7 @@ class NativeDarwinV2PortableSchemaTests(unittest.TestCase):
         stable = first.stable_identity_object()
         self.assertIn("required_observation_contract", stable)
         self.assertIn("probe_exit_code_zero", stable["required_observation_contract"])
+        self.assertIn("denied_unix_connect", stable["required_observation_contract"])
         self.assertNotIn("probe_run_nonce", stable)
 
     def test_architecture_classes_and_semantics_are_exact_and_distinct(self) -> None:
@@ -449,11 +482,30 @@ class NativeDarwinV2IntegrationTests(unittest.TestCase):
         finally:
             listener.close()
 
+        with tempfile.TemporaryDirectory(
+            prefix=".pg-darwin-unix-listener-test-", dir="/private/tmp"
+        ) as raw_unix_directory:
+            unix_path = Path(raw_unix_directory).resolve(strict=True) / "listener.sock"
+            unix_listener = _open_live_unix_probe_listener(unix_path)
+            try:
+                control = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    control.settimeout(2.0)
+                    control.connect(unix_path.as_posix())
+                    accepted, _address = unix_listener.accept()
+                    accepted.close()
+                finally:
+                    control.close()
+            finally:
+                unix_listener.close()
+
     def test_fresh_capabilities_pass_and_have_distinct_evidence(self) -> None:
         first = self.executor.capability_report()
         second = self.executor.capability_report()
         self.assertTrue(first.enforceable)
         self.assertTrue(second.enforceable)
+        self.assertTrue(first.denied_unix_connect)
+        self.assertTrue(second.denied_unix_connect)
         self.assertNotEqual(first.probe_run_nonce, second.probe_run_nonce)
         self.assertNotEqual(first.digest, second.digest)
         self.assertEqual(first.stable_digest, second.stable_digest)

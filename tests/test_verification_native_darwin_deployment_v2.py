@@ -19,6 +19,7 @@ from proofgraph.models import (
     ValidatorEntry,
     ValidatorRegistry,
 )
+from proofgraph.reproduction_v3 import reproduction_v3_issuer_implementation_digest
 from proofgraph.verification_reproducer_binding_v2 import (
     ReproducerExecutableBindingV2,
 )
@@ -31,6 +32,9 @@ from proofgraph.verification_authority import (
 from proofgraph.verification_environment_v2 import (
     CriticalToolchainFileV2,
     critical_toolchain_manifest_digest,
+)
+from proofgraph.verification_execution_v2 import (
+    verification_execution_v2_implementation_digest,
 )
 from proofgraph.verification_native_darwin_deployment_v2 import (
     MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES,
@@ -65,6 +69,9 @@ from proofgraph.verification_native_darwin_environment_v2 import (
 )
 from proofgraph.verification_native_darwin_qualification_v2 import (
     NativeDarwinQualificationReportV2,
+)
+from proofgraph.verification_qualification_v2 import (
+    QualificationCapabilityEvidenceV2,
 )
 from proofgraph.verification_native_darwin_operator_v2 import (
     NativeDarwinQualificationOutputArtifactV2,
@@ -467,6 +474,8 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
                     launcher["digest"],
                     cls.runner_implementation_digest,
                     cls.runner_executable_digest,
+                    verification_execution_v2_implementation_digest(),
+                    reproduction_v3_issuer_implementation_digest(),
                 }
             )
         )
@@ -571,6 +580,16 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
             evidence_digests=(_digest("darwin-qualification-evidence"),),
             identity_blob_digests=(_digest("darwin-qualification-identity-blob"),),
             verified_capabilities=BASELINE_VERIFIER_CAPABILITIES,
+            capability_evidence=tuple(
+                QualificationCapabilityEvidenceV2(
+                    capability=capability,
+                    direct_evidence_digests=(
+                        _digest(f"darwin-direct-evidence:{capability}"),
+                    ),
+                    structural_evidence_digests=(),
+                )
+                for capability in BASELINE_VERIFIER_CAPABILITIES
+            ),
         ).with_digest()
         cls.qualification_report = qualification_report
         cls.runtime_closure_review = review_native_darwin_runtime_closure_v2(
@@ -701,6 +720,39 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
                 self.assertFalse(record.activation_created)
                 self.assertFalse(record.claim_status_modified)
                 self.assertFalse(record.research_journal_modified)
+
+    def test_framework_evidence_issuers_are_exact_core_components(self) -> None:
+        issuers = (
+            verification_execution_v2_implementation_digest(),
+            reproduction_v3_issuer_implementation_digest(),
+        )
+        for issuer in issuers:
+            with self.subTest(issuer=issuer):
+                self.assertEqual(
+                    self.candidate.core_component_digests.count(issuer), 1
+                )
+                self.assertEqual(
+                    self.candidate.profile.critical_component_digests.count(issuer),
+                    1,
+                )
+                self.assertNotIn(issuer, self.candidate.domain_component_digests)
+                with self.assertRaisesRegex(
+                    SchemaValidationError, "framework issuer identity"
+                ):
+                    replace(
+                        self.candidate,
+                        candidate_digest="",
+                        core_component_digests=tuple(
+                            item
+                            for item in self.candidate.core_component_digests
+                            if item != issuer
+                        ),
+                        domain_component_digests=tuple(
+                            sorted(
+                                {*self.candidate.domain_component_digests, issuer}
+                            )
+                        ),
+                    )
 
     def test_typed_runtime_closure_review_is_candidate_bound_and_nontrace(self) -> None:
         closure = self.runtime_closure_review
@@ -959,26 +1011,21 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
                     self.reproducer_checker_digest,
                 ),
             )
-        shared_role_candidate = replace(
-            self.candidate,
-            candidate_digest="",
-            domain_component_digests=tuple(
-                sorted(
-                    {
-                        *self.candidate.domain_component_digests,
-                        self.executor_implementation_digest,
-                    }
-                )
-            ),
-        ).with_digest()
-        self.assertIn(
-            self.executor_implementation_digest,
-            shared_role_candidate.core_component_digests,
-        )
-        self.assertIn(
-            self.executor_implementation_digest,
-            shared_role_candidate.domain_component_digests,
-        )
+        with self.assertRaisesRegex(
+            SchemaValidationError, "component role sets must be disjoint"
+        ):
+            replace(
+                self.candidate,
+                candidate_digest="",
+                domain_component_digests=tuple(
+                    sorted(
+                        {
+                            *self.candidate.domain_component_digests,
+                            self.executor_implementation_digest,
+                        }
+                    )
+                ),
+            )
         changed_environment = replace(
             self.environment,
             environment_manifest_digest="",

@@ -23,19 +23,27 @@ The implementation provides:
   architecture, Python/toolchain, and declared critical files, with every
   runtime recheck requiring the retained coordinator executable to be the
   interpreter actually running the coordinator;
-- real fresh capability probes for filesystem, external network, process,
-  unapproved-exec, external-signal, descriptor, CPU, file-size, and resource
-  behavior, with equal nonzero real/effective UID and GID plus an untainted
-  `issetugid()` result retained as part of the executor configuration and
-  capability identity;
+- real fresh capability probes for undeclared filesystem access, IPv4 and Unix
+  external network access, process creation, unapproved exec, external signal,
+  and inherited descriptors, plus terminal qualification controls for the
+  fixed environment, declared-input write/chmod denial, stdout/stderr/file
+  byte ceilings, descriptor exhaustion, CPU exhaustion, memory excess, and
+  wall timeout; equal nonzero real/effective UID and GID plus an untainted
+  `issetugid()` result remain part of the executor configuration and capability
+  identity;
 - `capture_native_darwin_verifier_candidate_v2` and exact executor
-  reconstruction from the retained deployment configuration;
+  reconstruction from the retained deployment configuration; candidate core
+  components conditionally include the exact validation/audit and reproduction
+  issuers selected by the registry, matching native Linux and the Linux VM;
 - a typed `NativeDarwinRuntimeClosureReviewV2` that binds the exact candidate,
   environment and configured-runtime inventories, nonempty declarative closure
   bases, distinct corroborating evidence, and an external baseline-completeness
   conclusion without accepting trace-only evidence;
 - `run_native_darwin_qualification_v2`, which runs the fixed semantic and
-  operational corpus and returns a `NativeDarwinQualificationBundleV2`;
+  operational corpus and returns a `NativeDarwinQualificationBundleV2`; its
+  generation-3 retained-evidence format derives every baseline capability from
+  an explicit direct/structural evidence index instead of asserting the
+  baseline tuple unconditionally;
 - shared `darwin-native-v2` qualification archive export/import and strict
   replay;
 - an installed request/preflight/run/replay operator that retains an exact
@@ -54,6 +62,16 @@ above is authority-inert. Low-level executor classes also remain
 `authority_eligible == false`; the only authority path is resolution of an
 exact separately reviewed, approved, and currently enabled deployment through
 the coordinator-owned runtime.
+
+The evidence expansion intentionally rotates the native-Darwin qualification
+probe, structural, report, suite, run, and identity formats to generation 3.
+The candidate, typed runtime-closure review, and reviewed-deployment record
+types also rotate to generation 3 because they embed or validate the changed
+contract. Old generation-2 publications require their exact old source
+checkout for historical replay; they cannot be reused for a fresh current-code
+review or approval. The source-bound executor/configuration, capability,
+network, qualification, runtime, and operator identities therefore rotate as
+well.
 
 ## First concrete production-target profile
 
@@ -169,8 +187,11 @@ retains mode-`0400` copies of the request, candidate, typed closure review, and
 corpus, executes the live suite, exports and fully replays the qualification
 archive, including a mandatory control that touches 128 MiB under a 64 MiB
 request and must terminate as `resource_limit`, and recaptures/rereads the live
-boundary after execution. It then
-commits `manifest.json` last and durably rechecks the completed snapshot. A
+boundary after execution. The CPU stress control gives the target the ordinary
+production formula (`ceil(wall timeout) + 2` seconds) and extends only the
+authority-inert observer deadline, so the kernel CPU signal can be distinguished
+from the independent wall kill without changing normal execution behavior. It
+then commits `manifest.json` last and durably rechecks the completed snapshot. A
 completed directory contains exactly:
 
 ```text
@@ -241,9 +262,9 @@ The native Darwin profile is baseline-only:
 
 - `/usr/bin/sandbox-exec` and SBPL are deprecated/private Apple interfaces;
 - ordinary unbound socket creation and local `socketpair` IPC remain possible,
-  although external bind/connect is denied and probed; the connect probe uses
-  a positively control-tested live loopback listener and accepts only a
-  policy-denial errno;
+  although external bind/connect is denied and probed for IPv4 and Unix
+  sockets; each connect probe uses a positively control-tested live listener
+  and accepts only a policy-denial errno;
 - memory is enforced by parent monitoring plus mandatory final peak-RSS
   acceptance, not a kernel-atomic aggregate job quota; qualification retains
   and replays the over-memory control, but does not change those runtime
@@ -252,7 +273,9 @@ The native Darwin profile is baseline-only:
   same-user mutable-path custody remain external review obligations;
 - the baseline review requires categorized lifecycle cleanup/recovery evidence
   and an operational monitoring plan, but the framework cannot manufacture
-  those deployment-specific facts; and
+  those deployment-specific facts; Darwin has no Linux-style parent-death
+  signal, so host supervision and orphan cleanup remain part of that reviewed
+  lifecycle contract; and
 - immutable-host/measured-boot attestation is not supplied by the framework.
 
 These limitations are explicit profile semantics. They prevent a
