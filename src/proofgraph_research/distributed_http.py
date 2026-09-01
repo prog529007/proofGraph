@@ -40,6 +40,7 @@ from ._experimental_sqlite_broker import (
     ExperimentalBrokerLeaseLost,
 )
 from .distributed_backends import (
+    MAX_CONTROLLED_CLAIM_CAMPAIGNS,
     DistributedControlledClaimBrokerBackend,
     DistributedDrainAwareBrokerBackend,
     DistributedDurableControlBrokerBackend,
@@ -541,15 +542,38 @@ class FencedBrokerService:
                         ) from exc
                 else:
                     policy = control.active_campaign_priority_view()
-                    lease = self._broker.claim_controlled(
-                        broker_consumer,
-                        worker,
-                        checker,
-                        tuple(
-                            (item.campaign_digest, item.priority)
-                            for item in policy.active_campaigns
-                        ),
+                    priorities = tuple(
+                        (item.campaign_digest, item.priority)
+                        for item in policy.active_campaigns
                     )
+                    # The non-durable SQLite backend deliberately bounds one
+                    # VALUES policy input.  Dynamic adaptive registration can
+                    # retain more historical campaigns than that bound, so
+                    # scan canonical priority pages until the best page with
+                    # claimable work is found.  A page later in this sequence
+                    # can never outrank an earlier page.
+                    pages = (
+                        ((),)
+                        if not priorities
+                        else (
+                            priorities[offset : offset + MAX_CONTROLLED_CLAIM_CAMPAIGNS]
+                            for offset in range(
+                                0,
+                                len(priorities),
+                                MAX_CONTROLLED_CLAIM_CAMPAIGNS,
+                            )
+                        )
+                    )
+                    lease = None
+                    for page in pages:
+                        lease = self._broker.claim_controlled(
+                            broker_consumer,
+                            worker,
+                            checker,
+                            page,
+                        )
+                        if lease is not None:
+                            break
             if lease is None:
                 return None
             bundle = WorkBundle.bind(

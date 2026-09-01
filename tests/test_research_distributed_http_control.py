@@ -10,6 +10,9 @@ from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.storage import FilesystemContentAddressedStore
+from proofgraph_research.distributed_backends import (
+    MAX_CONTROLLED_CLAIM_CAMPAIGNS,
+)
 from proofgraph_research.distributed_control import (
     CONTROL_SCOPES,
     ControlWorkerCapability,
@@ -278,6 +281,44 @@ class DistributedHTTPControlTests(unittest.TestCase):
                 control_plane=other_control,
             )
         self.assertEqual(mismatch.exception.reason_code, "control_fence_mismatch")
+
+    def test_non_durable_claim_pages_historical_campaign_registrations(self) -> None:
+        for index in range(MAX_CONTROLLED_CLAIM_CAMPAIGNS):
+            self.control.register_campaign(
+                broker_fixtures.digest(f"historical-campaign-{index}"),
+                priority=1_000,
+            )
+        policy = self.control.active_campaign_priority_view()
+        self.assertEqual(
+            len(policy.active_campaigns),
+            MAX_CONTROLLED_CLAIM_CAMPAIGNS + 1,
+        )
+        self.assertEqual(policy.active_campaigns[-1].priority, 0)
+
+        now = time.time_ns() // 1_000_000
+        activation = DistributedWorkerActivationRequest.bind(
+            coordinator_id="coordinator-control",
+            coordinator_epoch=self.fence.epoch.epoch,
+            worker_principal_id="dynamic-worker",
+            enrollment_digest=self.enrollment_digest,
+            idempotency_key="activate-paged-worker",
+            expected_revision=self.control.revision,
+            issued_at_unix_ms=now,
+            expires_at_unix_ms=now + 60_000,
+        )
+        self.client.activate_worker(activation)
+
+        grant = self.client.claim(
+            "paged-process",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        self.assertIsNotNone(grant)
+        assert grant is not None
+        self.assertEqual(
+            grant.work_bundle.work_order.work_digest,
+            self.fixture.work.work_digest,
+        )
 
     def test_dynamic_activation_scheduling_drain_and_idempotent_ack(self) -> None:
         pending_status = self.client.worker_control_status(
