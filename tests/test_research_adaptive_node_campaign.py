@@ -208,6 +208,14 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
         self.assertEqual(first.context_manifest.target.payload_digest, self.question_digest)
         self.assertEqual(first.context_manifest.checkpoint_manifest_digest, None)
         self.assertIn("live internet research", first.action.envelope.instruction)
+        self.assertIn(
+            "standard `cc`/`c++` compilation",
+            first.action.envelope.instruction,
+        )
+        self.assertIn(
+            "authority-inert research aids, not proof claims",
+            first.action.envelope.instruction,
+        )
         self.assertIn("workspace_checkpoint_output_digest", first.action.envelope.instruction)
         self.assertEqual(first.action.envelope.network_policy.mode, "unrestricted")
         self.assertGreater(first.action.envelope.budget.max_tool_calls, 0)

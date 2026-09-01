@@ -1,0 +1,655 @@
+"""Identity-bound host GCC runtime for Adaptive ProofGraph research nodes.
+
+This is intentionally a direct Linux POC boundary, not a compiler packaging
+system.  It discovers the host's selected GCC/G++ drivers, the helper and
+header trees needed for ordinary standard C/C++ programs, and the exact
+linker/runtime file closure those programs rely on.  The resulting digest is
+part of the adaptive worker identity.  The model-visible tool schema remains
+unchanged: compilation is an ordinary shell capability inside the existing
+authority-inert Codex sandbox.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+
+from proofgraph.canonical import (
+    SCHEMA_VERSION,
+    canonical_json_bytes,
+    sha256_digest,
+    validate_digest,
+)
+from proofgraph_spider_research import end_to_end_live as _spider_live
+
+from .adaptive_codex import AdaptiveCodexToolchain, adaptive_codex_worker_config
+from .codex_worker import (
+    CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
+    CodexCliResearchWorker,
+    CodexFilesystemIsolation,
+)
+
+
+ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE = (
+    "proofgraph.research.adaptive-standard-c-cxx-runtime/1"
+)
+
+_STANDARD_LINK_INPUTS: tuple[str, ...] = (
+    "crt1.o",
+    "crtbeginS.o",
+    "crtendS.o",
+    "crti.o",
+    "crtn.o",
+    "ld-linux-x86-64.so.2",
+    "libc.so",
+    "libc.so.6",
+    "libc_nonshared.a",
+    "libgcc.a",
+    "libgcc_s.so.1",
+    "libm.so",
+    "libm.so.6",
+    "libmvec.so.1",
+    "libstdc++.so",
+    "libstdc++.so.6",
+)
+_MAX_DEPENDENCY_FILES = 256
+_MAX_DEPENDENCY_BYTES = 512 * 1024 * 1024
+_LDD_ABSOLUTE_PATH = re.compile(r"(?P<path>/[^\s(]+)")
+
+
+class AdaptiveCompilerRuntimeError(ValueError):
+    """The selected host compiler runtime is unavailable, changed, or unsafe."""
+
+
+def _environment() -> dict[str, str]:
+    return {
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "PATH": "/usr/bin:/bin",
+        "TMPDIR": "/tmp",
+        "TZ": "UTC",
+    }
+
+
+def _which(name: str) -> Path:
+    selected = shutil.which(name, path="/usr/bin:/bin")
+    if selected is None:
+        raise AdaptiveCompilerRuntimeError(
+            f"required standard compiler program {name!r} is absent"
+        )
+    try:
+        return Path(selected).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise AdaptiveCompilerRuntimeError(
+            f"required standard compiler program {name!r} does not resolve"
+        ) from exc
+
+
+def _file_identity(path: Path) -> dict[str, object]:
+    try:
+        resolved = path.resolve(strict=True)
+        before = resolved.stat(follow_symlinks=False)
+        payload = resolved.read_bytes()
+        after = resolved.stat(follow_symlinks=False)
+    except (OSError, RuntimeError) as exc:
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler runtime file {path} could not be captured"
+        ) from exc
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or len(payload) != before.st_size
+        or before.st_dev != after.st_dev
+        or before.st_ino != after.st_ino
+        or before.st_mode != after.st_mode
+        or before.st_size != after.st_size
+        or before.st_mtime_ns != after.st_mtime_ns
+        or before.st_ctime_ns != after.st_ctime_ns
+    ):
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler runtime file {path} is not stable and regular"
+        )
+    return {
+        "declared_path": path.as_posix(),
+        "mode": stat.S_IMODE(before.st_mode),
+        "resolved_path": resolved.as_posix(),
+        "payload_digest": sha256_digest(payload),
+        "size_bytes": len(payload),
+    }
+
+
+def _probe(
+    compiler: Path,
+    arguments: tuple[str, ...],
+    *,
+    input_bytes: bytes | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    try:
+        completed = subprocess.run(
+            (compiler.as_posix(), *arguments),
+            input=input_bytes,
+            check=False,
+            capture_output=True,
+            cwd=Path("/"),
+            env=_environment(),
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AdaptiveCompilerRuntimeError(
+            f"could not inspect standard compiler {compiler}"
+        ) from exc
+    if completed.returncode != 0:
+        diagnostic = completed.stderr[-4096:].decode("utf-8", errors="replace")
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler probe failed for {compiler}: {diagnostic}"
+        )
+    return completed
+
+
+def _reported_path(
+    compiler: Path,
+    option: str,
+    *,
+    directory: bool = False,
+) -> tuple[str, Path]:
+    completed = _probe(compiler, (option,))
+    try:
+        reported = completed.stdout.decode("utf-8", errors="strict").strip()
+    except UnicodeError as exc:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler returned a non-UTF-8 runtime path"
+        ) from exc
+    candidate = Path(reported)
+    if not reported or not candidate.is_absolute():
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler did not resolve {option!r} to an absolute path"
+        )
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler path for {option!r} does not resolve"
+        ) from exc
+    valid = resolved.is_dir() if directory else resolved.is_file()
+    if not valid:
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler path for {option!r} has the wrong type"
+        )
+    return reported, resolved
+
+
+def _include_search_paths(compiler: Path, language: str) -> tuple[Path, ...]:
+    completed = _probe(
+        compiler,
+        ("-E", "-x", language, "-v", "-"),
+        input_bytes=b"",
+    )
+    try:
+        lines = completed.stderr.decode("utf-8", errors="strict").splitlines()
+    except UnicodeError as exc:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler returned a non-UTF-8 include search path"
+        ) from exc
+    collecting = False
+    found_end = False
+    result: list[Path] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "#include <...> search starts here:":
+            collecting = True
+            continue
+        if not collecting:
+            continue
+        if stripped == "End of search list.":
+            found_end = True
+            break
+        suffix = " (framework directory)"
+        if stripped.endswith(suffix):
+            stripped = stripped[: -len(suffix)]
+        candidate = Path(stripped)
+        if not candidate.is_absolute():
+            continue
+        try:
+            resolved = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_dir() and resolved not in result:
+            result.append(resolved)
+    if not collecting or not found_end or not result:
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler {compiler} exposed no include search path"
+        )
+    return tuple(result)
+
+
+def _minimal_nonempty_roots(paths: Sequence[Path]) -> tuple[Path, ...]:
+    retained: list[Path] = []
+    for path in sorted(set(paths), key=lambda item: (len(item.parts), item.as_posix())):
+        try:
+            nonempty = any(path.iterdir())
+        except OSError as exc:
+            raise AdaptiveCompilerRuntimeError(
+                f"could not inspect standard compiler runtime root {path}"
+            ) from exc
+        if not nonempty:
+            continue
+        if any(path == root or root in path.parents for root in retained):
+            continue
+        retained.append(path)
+    return tuple(sorted(retained, key=lambda item: item.as_posix()))
+
+
+def _dynamic_dependencies(paths: Sequence[Path]) -> tuple[Path, ...]:
+    ldd = _which("ldd")
+    pending = list(paths)
+    inspected: set[Path] = set()
+    dependencies: set[Path] = set()
+    total_bytes = 0
+    while pending:
+        resolved = pending.pop().resolve(strict=True)
+        if resolved in inspected:
+            continue
+        inspected.add(resolved)
+        try:
+            completed = subprocess.run(
+                (ldd.as_posix(), resolved.as_posix()),
+                check=False,
+                capture_output=True,
+                cwd=Path("/"),
+                env=_environment(),
+                timeout=20,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise AdaptiveCompilerRuntimeError(
+                f"could not inspect dynamic dependencies of {resolved}"
+            ) from exc
+        text = (completed.stdout + b"\n" + completed.stderr).decode(
+            "utf-8", errors="replace"
+        )
+        if "=> not found" in text:
+            raise AdaptiveCompilerRuntimeError(
+                "standard compiler has an unresolved dynamic dependency: "
+                + text[-4096:]
+            )
+        if completed.returncode != 0 and not any(
+            marker in text
+            for marker in ("not a dynamic executable", "statically linked")
+        ):
+            raise AdaptiveCompilerRuntimeError(
+                f"could not resolve dynamic dependencies of {resolved}: {text[-4096:]}"
+            )
+        for line in text.splitlines():
+            match = _LDD_ABSOLUTE_PATH.search(line)
+            if match is None:
+                continue
+            candidate = Path(match.group("path"))
+            try:
+                dependency = candidate.resolve(strict=True)
+                metadata = dependency.stat(follow_symlinks=False)
+            except (OSError, RuntimeError) as exc:
+                raise AdaptiveCompilerRuntimeError(
+                    f"dynamic compiler dependency {candidate} does not resolve"
+                ) from exc
+            if not stat.S_ISREG(metadata.st_mode):
+                raise AdaptiveCompilerRuntimeError(
+                    f"dynamic compiler dependency {candidate} is not regular"
+                )
+            if dependency in dependencies:
+                continue
+            dependencies.add(dependency)
+            total_bytes += metadata.st_size
+            if (
+                len(dependencies) > _MAX_DEPENDENCY_FILES
+                or total_bytes > _MAX_DEPENDENCY_BYTES
+            ):
+                raise AdaptiveCompilerRuntimeError(
+                    "standard compiler dependency closure exceeds its bound"
+                )
+            pending.append(dependency)
+    return tuple(sorted(dependencies, key=lambda item: item.as_posix()))
+
+
+def _aliases(
+    c_compiler: Path,
+    cxx_compiler: Path,
+) -> tuple[list[dict[str, object]], tuple[Path, ...]]:
+    expected = {
+        "c++": cxx_compiler,
+        "cc": c_compiler,
+        "g++": cxx_compiler,
+        "gcc": c_compiler,
+    }
+    aliases: list[dict[str, object]] = []
+    support_roots: set[Path] = set()
+    compiler_parents = {c_compiler.parent, cxx_compiler.parent}
+    for name in sorted(expected):
+        selected = shutil.which(name, path="/usr/bin:/bin")
+        if selected is None:
+            raise AdaptiveCompilerRuntimeError(
+                f"standard compiler alias {name!r} is absent"
+            )
+        declared = Path(selected)
+        resolved = declared.resolve(strict=True)
+        if resolved != expected[name]:
+            raise AdaptiveCompilerRuntimeError(
+                f"standard compiler alias {name!r} resolves outside the bound runtime"
+            )
+        chain: list[dict[str, str]] = []
+        current = declared
+        for _hop in range(16):
+            if not current.is_symlink():
+                break
+            target = os.readlink(current)
+            chain.append({"path": current.as_posix(), "target": target})
+            next_path = Path(target)
+            if not next_path.is_absolute():
+                next_path = current.parent / next_path
+            current = Path(os.path.normpath(next_path.as_posix()))
+            if current.parent not in compiler_parents:
+                support_roots.add(current.parent)
+        else:
+            raise AdaptiveCompilerRuntimeError(
+                f"standard compiler alias {name!r} has an excessive symlink chain"
+            )
+        aliases.append(
+            {
+                "declared_path": declared.as_posix(),
+                "name": name,
+                "resolved_path": resolved.as_posix(),
+                "symlink_chain": chain,
+            }
+        )
+    return aliases, tuple(sorted(support_roots, key=lambda item: item.as_posix()))
+
+
+def _capture(
+    c_compiler: Path,
+    cxx_compiler: Path,
+) -> tuple[tuple[Path, ...], str]:
+    try:
+        canonical_c = c_compiler.resolve(strict=True)
+        canonical_cxx = cxx_compiler.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise AdaptiveCompilerRuntimeError(
+            "standard C/C++ compiler does not resolve"
+        ) from exc
+    for compiler, label in ((canonical_c, "C"), (canonical_cxx, "C++")):
+        if not compiler.is_file() or not os.access(compiler, os.X_OK):
+            raise AdaptiveCompilerRuntimeError(
+                f"standard {label} compiler is not a canonical executable"
+            )
+
+    programs: list[dict[str, object]] = []
+    program_paths: list[Path] = [canonical_c, canonical_cxx]
+    for role, compiler, option in (
+        ("assembler", canonical_c, "-print-prog-name=as"),
+        ("c_frontend", canonical_c, "-print-prog-name=cc1"),
+        ("cxx_frontend", canonical_cxx, "-print-prog-name=cc1plus"),
+        ("linker", canonical_c, "-print-prog-name=ld"),
+    ):
+        reported, resolved = _reported_path(compiler, option)
+        programs.append(
+            {
+                "identity": _file_identity(resolved),
+                "reported_path": reported,
+                "role": role,
+            }
+        )
+        program_paths.append(resolved)
+
+    _c_reported, c_private_include = _reported_path(
+        canonical_c, "-print-file-name=include", directory=True
+    )
+    _cxx_reported, cxx_private_include = _reported_path(
+        canonical_cxx, "-print-file-name=include", directory=True
+    )
+    private_roots = {c_private_include.parent, cxx_private_include.parent}
+    helper_roots = {
+        path.parent
+        for path in program_paths[2:]
+        if "/libexec/" in path.as_posix()
+    }
+    include_paths = {
+        *_include_search_paths(canonical_c, "c"),
+        *_include_search_paths(canonical_cxx, "c++"),
+    }
+    aliases, alias_support_roots = _aliases(canonical_c, canonical_cxx)
+    roots = _minimal_nonempty_roots(
+        (*private_roots, *helper_roots, *include_paths, *alias_support_roots)
+    )
+    if not helper_roots or Path("/usr/include") not in roots:
+        raise AdaptiveCompilerRuntimeError(
+            "host GCC did not expose its helper and standard include roots"
+        )
+
+    link_inputs: list[dict[str, object]] = []
+    link_paths: list[Path] = []
+    for name in _STANDARD_LINK_INPUTS:
+        compiler = canonical_cxx if name.startswith("libstdc++") else canonical_c
+        reported, resolved = _reported_path(
+            compiler, f"-print-file-name={name}"
+        )
+        link_inputs.append(
+            {
+                "identity": _file_identity(resolved),
+                "name": name,
+                "reported_path": reported,
+            }
+        )
+        link_paths.append(resolved)
+
+    dependencies = _dynamic_dependencies((*program_paths, *link_paths))
+    try:
+        tree_identities = [
+            _spider_live._runtime_root_identity(root).to_dict() for root in roots
+        ]
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler runtime tree identity could not be captured"
+        ) from exc
+    manifest = {
+        "aliases": aliases,
+        "c_compiler": _file_identity(canonical_c),
+        "cxx_compiler": _file_identity(canonical_cxx),
+        "dynamic_dependencies": [_file_identity(path) for path in dependencies],
+        "link_inputs": link_inputs,
+        "model_read_only_roots": [path.as_posix() for path in roots],
+        "profile": ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+        "programs": programs,
+        "schema_version": SCHEMA_VERSION,
+        "tree_identities": tree_identities,
+    }
+    return roots, sha256_digest(canonical_json_bytes(manifest))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveStandardCCxxRuntime:
+    """One exact host-GCC runtime for ordinary C/C++ research programs."""
+
+    c_compiler: Path
+    cxx_compiler: Path
+    model_read_only_roots: tuple[Path, ...]
+    identity_digest: str
+
+    @classmethod
+    def capture_host_gcc(cls) -> "AdaptiveStandardCCxxRuntime":
+        return cls.capture(c_compiler=_which("gcc"), cxx_compiler=_which("g++"))
+
+    @classmethod
+    def capture(
+        cls,
+        *,
+        c_compiler: Path,
+        cxx_compiler: Path,
+    ) -> "AdaptiveStandardCCxxRuntime":
+        roots, identity = _capture(c_compiler, cxx_compiler)
+        return cls(
+            c_compiler=c_compiler.resolve(strict=True),
+            cxx_compiler=cxx_compiler.resolve(strict=True),
+            model_read_only_roots=roots,
+            identity_digest=identity,
+        )
+
+    def __post_init__(self) -> None:
+        validate_digest(self.identity_digest)
+        if (
+            type(self.model_read_only_roots) is not tuple
+            or not self.model_read_only_roots
+            or self.model_read_only_roots
+            != tuple(
+                sorted(
+                    set(self.model_read_only_roots),
+                    key=lambda item: item.as_posix(),
+                )
+            )
+        ):
+            raise AdaptiveCompilerRuntimeError(
+                "standard compiler roots must be a sorted unique tuple"
+            )
+        for compiler in (self.c_compiler, self.cxx_compiler):
+            if (
+                type(compiler) is not type(Path())
+                or not compiler.is_absolute()
+                or compiler.resolve(strict=True) != compiler
+                or not compiler.is_file()
+                or not os.access(compiler, os.X_OK)
+            ):
+                raise AdaptiveCompilerRuntimeError(
+                    "standard compiler path is not a canonical executable"
+                )
+
+    def require_current_identity(self) -> None:
+        self.__post_init__()
+        roots, identity = _capture(self.c_compiler, self.cxx_compiler)
+        if roots != self.model_read_only_roots or identity != self.identity_digest:
+            raise AdaptiveCompilerRuntimeError(
+                "identity-bound standard C/C++ runtime changed after discovery"
+            )
+
+
+def verify_nested_standard_c_cxx_runtime(
+    *,
+    runtime: AdaptiveStandardCCxxRuntime,
+    codex_executable: Path,
+    bubblewrap_executable: Path,
+    codex_home: Path,
+    toolchain: AdaptiveCodexToolchain,
+    isolation_read_only_paths: tuple[Path, ...],
+) -> None:
+    """Compile and execute C/C++ through outer bwrap and inner Codex policy."""
+
+    runtime.require_current_identity()
+    c_source = """\
+#include <stdint.h>
+#include <stdio.h>
+int main(void) {
+    uint32_t value = UINT32_C(41) + UINT32_C(1);
+    return printf("c:%u\\n", value) == 5 ? 0 : 1;
+}
+"""
+    cxx_source = """\
+#include <algorithm>
+#include <iostream>
+#include <vector>
+int main() {
+    std::vector<int> values{6, 7, 3};
+    std::sort(values.begin(), values.end());
+    std::cout << "cxx:" << values.back() << "\\n";
+    return values.back() == 7 ? 0 : 1;
+}
+"""
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="proofgraph-adaptive-c-cxx-canary-"
+        ) as temporary:
+            scratch = Path(temporary).resolve(strict=True)
+            (scratch / "canary.c").write_text(c_source, encoding="utf-8")
+            (scratch / "canary.cc").write_text(cxx_source, encoding="utf-8")
+            isolation = CodexFilesystemIsolation(
+                mode="bubblewrap",
+                bubblewrap_executable=bubblewrap_executable,
+                read_only_paths=isolation_read_only_paths,
+                codex_home=codex_home,
+            )
+            config = adaptive_codex_worker_config(
+                codex_executable=codex_executable,
+                scratch_root=scratch,
+                filesystem_isolation=isolation,
+                toolchain=toolchain,
+            )
+            worker = CodexCliResearchWorker(config, environment={})
+            outer_argv = worker.build_argv(scratch)
+            codex_index = max(
+                index
+                for index, value in enumerate(outer_argv)
+                if value == codex_executable.as_posix()
+            )
+            permission_key = (
+                f"permissions.{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
+            )
+            permission_value = dict(config.effective_config)[permission_key]
+            shell = next(
+                tool.executable_path
+                for tool in toolchain.tools
+                if tool.name == "shell"
+            )
+            command = "\n".join(
+                (
+                    "set -eu",
+                    "test ! -r /proc/self/status",
+                    "cc -std=c17 -O0 /workspace/canary.c -o /workspace/c-canary",
+                    "/workspace/c-canary",
+                    "c++ -std=c++17 -O0 /workspace/canary.cc -o /workspace/cxx-canary",
+                    "/workspace/cxx-canary",
+                )
+            )
+            sandbox_argv = (
+                codex_executable.as_posix(),
+                "sandbox",
+                "--permission-profile",
+                CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
+                "--cd",
+                "/workspace",
+                "--config",
+                f"{permission_key}={permission_value}",
+                "--",
+                shell.as_posix(),
+                "-c",
+                command,
+            )
+            completed = subprocess.run(
+                (*outer_argv[:codex_index], *sandbox_argv),
+                check=False,
+                capture_output=True,
+                cwd=scratch,
+                env=_environment(),
+                timeout=90,
+            )
+    except AdaptiveCompilerRuntimeError:
+        raise
+    except (OSError, StopIteration, ValueError, subprocess.SubprocessError) as exc:
+        raise AdaptiveCompilerRuntimeError(
+            "nested standard C/C++ compiler canary could not run"
+        ) from exc
+    expected = b"c:42\ncxx:7\n"
+    if completed.returncode != 0 or completed.stdout != expected:
+        diagnostic = (completed.stdout + b"\n" + completed.stderr)[-8192:].decode(
+            "utf-8", errors="replace"
+        )
+        raise AdaptiveCompilerRuntimeError(
+            "nested standard C/C++ compiler canary failed: " + diagnostic
+        )
+
+
+__all__ = [
+    "ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE",
+    "AdaptiveCompilerRuntimeError",
+    "AdaptiveStandardCCxxRuntime",
+    "verify_nested_standard_c_cxx_runtime",
+]

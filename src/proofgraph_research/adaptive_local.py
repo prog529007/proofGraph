@@ -60,6 +60,12 @@ from .adaptive import (
     AdaptiveNodeKind,
     AdaptiveNodeSpec,
 )
+from .adaptive_compiler_runtime import (
+    ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+    AdaptiveCompilerRuntimeError,
+    AdaptiveStandardCCxxRuntime,
+    verify_nested_standard_c_cxx_runtime,
+)
 from .adaptive_codex import (
     AdaptiveCodexToolchain,
     adaptive_codex_worker_config,
@@ -86,10 +92,7 @@ from .adaptive_runtime import (
 )
 from .campaign import ResearchAttemptExecutor, ResearchCampaignRunner
 from .codex_executor import CodexCliResearchExecutor
-from .codex_worker import (
-    CodexCliResearchWorker,
-    CodexFilesystemIsolation,
-)
+from .codex_worker import CodexCliResearchWorker, CodexFilesystemIsolation
 from .distributed_control import (
     CONTROL_SCOPES,
     DistributedControlOperator,
@@ -431,6 +434,7 @@ class AdaptiveLocalLiveComponentBuilder:
     isolation_read_only_paths: tuple[Path, ...]
     lean_toolchain_root: Path
     lean_launcher_root: Path
+    standard_c_cxx_runtime: AdaptiveStandardCCxxRuntime
     runtime_identities: tuple[tuple[str, str], ...]
 
     def __post_init__(self) -> None:
@@ -457,6 +461,16 @@ class AdaptiveLocalLiveComponentBuilder:
                 raise AdaptiveLocalLaunchError(
                     "live runtime identity digest is malformed"
                 ) from exc
+        if type(self.standard_c_cxx_runtime) is not AdaptiveStandardCCxxRuntime:
+            raise AdaptiveLocalLaunchError(
+                "live standard C/C++ runtime has the wrong type"
+            )
+        try:
+            self.standard_c_cxx_runtime.require_current_identity()
+        except AdaptiveCompilerRuntimeError as exc:
+            raise AdaptiveLocalLaunchError(
+                "identity-bound standard C/C++ runtime changed after discovery"
+            ) from exc
         try:
             toolchain_profile, toolchain_digest = (
                 _spider_live._lean_toolchain_identity(self.lean_toolchain_root)
@@ -477,12 +491,50 @@ class AdaptiveLocalLiveComponentBuilder:
                 (
                     (toolchain_profile, toolchain_digest),
                     (launcher_profile, launcher_digest),
+                    (
+                        ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+                        self.standard_c_cxx_runtime.identity_digest,
+                    ),
                 )
             )
         ) != self.runtime_identities:
             raise AdaptiveLocalLaunchError(
-                "identity-bound Lean runtime differs from the worker identity"
+                "identity-bound live runtime differs from the worker identity"
             )
+        for root in self.standard_c_cxx_runtime.model_read_only_roots:
+            if root not in self.toolchain.read_only_runtime_roots:
+                raise AdaptiveLocalLaunchError(
+                    "standard compiler root is absent from the model runtime"
+                )
+        for compiler in (
+            self.standard_c_cxx_runtime.c_compiler,
+            self.standard_c_cxx_runtime.cxx_compiler,
+        ):
+            if not any(
+                compiler == root or root in compiler.parents
+                for root in self.toolchain.read_only_runtime_roots
+            ):
+                raise AdaptiveLocalLaunchError(
+                    "standard compiler is absent from the model runtime"
+                )
+        search_path = ":".join(
+            path.as_posix() for path in self.toolchain.command_search_paths
+        )
+        expected_aliases = {
+            "c++": self.standard_c_cxx_runtime.cxx_compiler,
+            "cc": self.standard_c_cxx_runtime.c_compiler,
+            "g++": self.standard_c_cxx_runtime.cxx_compiler,
+            "gcc": self.standard_c_cxx_runtime.c_compiler,
+        }
+        for name, expected in expected_aliases.items():
+            selected = shutil.which(name, path=search_path)
+            if (
+                selected is None
+                or Path(selected).resolve(strict=True) != expected
+            ):
+                raise AdaptiveLocalLaunchError(
+                    f"model command path does not select the bound {name} compiler"
+                )
 
     def __call__(
         self,
@@ -516,9 +568,11 @@ class AdaptiveLocalLiveComponentBuilder:
                         item.as_posix() for item in self.isolation_read_only_paths
                     ],
                     "implementation_identity_digest": _source_closure_identity(
+                        AdaptiveStandardCCxxRuntime,
                         AdaptiveCodexWorkerBoundary,
                         CodexCliResearchWorker,
                         CodexCliResearchExecutor,
+                        verify_nested_standard_c_cxx_runtime,
                     ),
                     "profile": ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE,
                     "runtime_identities": [
@@ -1462,8 +1516,25 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         else args.codex_home
     ).expanduser().resolve(strict=True)
 
-    lean_launcher, lean_root, lean_launcher_root, runtime_identities = (
+    lean_launcher, lean_root, lean_launcher_root, lean_runtime_identities = (
         _prepare_lean_runtime(lean)
+    )
+    try:
+        standard_c_cxx_runtime = AdaptiveStandardCCxxRuntime.capture_host_gcc()
+    except AdaptiveCompilerRuntimeError as exc:
+        raise AdaptiveLocalLaunchError(
+            "the standard C/C++ research runtime is unavailable"
+        ) from exc
+    runtime_identities = tuple(
+        sorted(
+            (
+                *lean_runtime_identities,
+                (
+                    ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+                    standard_c_cxx_runtime.identity_digest,
+                ),
+            )
+        )
     )
     tool_roots = tuple(
         sorted(
@@ -1473,6 +1544,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
                 cadical.parent,
                 lean_root,
                 lean_launcher_root,
+                *standard_c_cxx_runtime.model_read_only_roots,
             },
             key=lambda item: item.as_posix(),
         )
@@ -1508,13 +1580,22 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
     supplied = tuple(
         item.expanduser().resolve(strict=True) for item in args.runtime_root
     )
+    outer_roots = {codex.parent, *extras, *supplied}
+    # The inner model policy names narrow GCC roots.  A broader existing
+    # dynamic-runtime mount such as /usr/lib may already contain one of them;
+    # do not emit redundant nested bwrap bindings.
+    uncovered_tool_roots = {
+        root
+        for root in tool_roots
+        if not any(root == outer or outer in root.parents for outer in outer_roots)
+    }
     isolation_roots = tuple(
         sorted(
-            {codex.parent, *tool_roots, *extras, *supplied},
+            {*outer_roots, *uncovered_tool_roots},
             key=lambda item: item.as_posix(),
         )
     )
-    return AdaptiveLocalLiveComponentBuilder(
+    builder = AdaptiveLocalLiveComponentBuilder(
         codex_executable=codex,
         bubblewrap_executable=bwrap,
         codex_home=codex_home,
@@ -1522,8 +1603,23 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         isolation_read_only_paths=isolation_roots,
         lean_toolchain_root=lean_root,
         lean_launcher_root=lean_launcher_root,
+        standard_c_cxx_runtime=standard_c_cxx_runtime,
         runtime_identities=runtime_identities,
     )
+    try:
+        verify_nested_standard_c_cxx_runtime(
+            runtime=standard_c_cxx_runtime,
+            codex_executable=codex,
+            bubblewrap_executable=bwrap,
+            codex_home=codex_home,
+            toolchain=toolchain,
+            isolation_read_only_paths=isolation_roots,
+        )
+    except AdaptiveCompilerRuntimeError as exc:
+        raise AdaptiveLocalLaunchError(
+            "the standard C/C++ research runtime failed nested verification"
+        ) from exc
+    return builder
 
 
 def _parser() -> argparse.ArgumentParser:

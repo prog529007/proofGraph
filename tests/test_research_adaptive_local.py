@@ -14,6 +14,9 @@ import urllib.request
 from proofgraph.canonical import sha256_digest
 from proofgraph_research.adaptive import AdaptiveJournal, AdaptiveNodeKind
 from proofgraph_research.adaptive_codex import AdaptiveCodexToolchain
+from proofgraph_research.adaptive_compiler_runtime import (
+    ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+)
 from proofgraph_research.adaptive_local import (
     AdaptiveLocalComponentContext,
     AdaptiveLocalComponents,
@@ -173,15 +176,17 @@ class _FakeComponentBuilder:
         block_started: threading.Event | None = None,
         block_release: threading.Event | None = None,
         worker_failure: bool = False,
+        worker_identity_label: str = "adaptive-local-fake-worker-v1",
     ) -> None:
         self.toolchain = toolchain
         self.boundaries: list[_DynamicPacketBoundary] = []
         self.block_started = block_started
         self.block_release = block_release
         self.worker_failure = worker_failure
+        self.worker_identity_label = worker_identity_label
 
     def __call__(self, context: AdaptiveLocalComponentContext, node_budget):  # type: ignore[no-untyped-def]
-        worker_identity = digest("adaptive-local-fake-worker-v1")
+        worker_identity = digest(self.worker_identity_label)
         checker_implementation = digest("adaptive-local-fake-checker-v1")
         factory = AdaptiveCodexNodeCampaignFactory(
             adaptive_journal=context.adaptive_journal,
@@ -288,7 +293,19 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
     ) -> None:
         if any(
             shutil.which(command) is None
-            for command in ("bash", "bwrap", "cadical", "codex", "elan", "python3")
+            for command in (
+                "bash",
+                "bwrap",
+                "cadical",
+                "c++",
+                "cc",
+                "codex",
+                "elan",
+                "g++",
+                "gcc",
+                "ldd",
+                "python3",
+            )
         ):
             self.skipTest("live adaptive toolchain is unavailable on this host")
         args = _parser().parse_args(
@@ -314,6 +331,22 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         )
         self.assertIn(Path("/bin"), builder.isolation_read_only_paths)
         self.assertIn(Path("/lib"), builder.isolation_read_only_paths)
+        compiler_runtime = builder.standard_c_cxx_runtime
+        self.assertIn(Path("/usr/include"), compiler_runtime.model_read_only_roots)
+        self.assertTrue(
+            any(
+                "/libexec/gcc/" in root.as_posix()
+                for root in compiler_runtime.model_read_only_roots
+            )
+        )
+        for root in compiler_runtime.model_read_only_roots:
+            self.assertIn(root, builder.toolchain.read_only_runtime_roots)
+            self.assertTrue(
+                any(
+                    root == outer or outer in root.parents
+                    for outer in builder.isolation_read_only_paths
+                )
+            )
         system_bwrap = Path(shutil.which("bwrap") or "").resolve(strict=True)
         self.assertTrue(
             any(
@@ -329,6 +362,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             )
         )
         profiles = {profile for profile, _digest in builder.runtime_identities}
+        self.assertIn(ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE, profiles)
         self.assertIn(
             "proofgraph.spiders.research.lean-role-launcher-runtime/1",
             profiles,
@@ -488,6 +522,25 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(AdaptiveLocalLaunchError, "differs"):
             open_adaptive_local_runtime(self.config(resume=True), builder)
         self.run_root = original
+
+    def test_resume_rejects_changed_live_worker_identity(self) -> None:
+        original = _FakeComponentBuilder(
+            self.toolchain,
+            worker_identity_label="worker-with-standard-c-cxx-runtime-a",
+        )
+        open_adaptive_local_runtime(
+            self.config(resume=False), original
+        ).run(install_signal_handlers=False)
+
+        changed = _FakeComponentBuilder(
+            self.toolchain,
+            worker_identity_label="worker-with-standard-c-cxx-runtime-b",
+        )
+        with self.assertRaisesRegex(
+            AdaptiveLocalLaunchError,
+            "resume configuration differs",
+        ):
+            open_adaptive_local_runtime(self.config(resume=True), changed)
 
     def test_failed_adaptive_terminal_is_not_reported_as_settled(self) -> None:
         builder = _FakeComponentBuilder(
