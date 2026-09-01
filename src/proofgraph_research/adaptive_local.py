@@ -78,6 +78,7 @@ from .adaptive_packet import (
     AdaptiveResearchPacketChecker,
 )
 from .adaptive_runtime import (
+    ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
     AdaptiveExpansionPolicy,
     AdaptiveExplorationCoordinator,
     AdaptiveNodeCampaignFactory,
@@ -122,6 +123,7 @@ DEFAULT_MAX_NODES = 48
 DEFAULT_MAX_DEPTH = 12
 DEFAULT_MAX_CHILDREN = 8
 DEFAULT_MAX_CONCURRENT_NODES = 3
+DEFAULT_HANDOFF_RESERVE_NODES: int | None = None
 DEFAULT_NODE_WALL_TIME_MS = 90 * 60 * 1000
 DEFAULT_NODE_TOOL_CALLS = 256
 DEFAULT_NODE_SEARCH_EVENTS = 128
@@ -260,6 +262,7 @@ class AdaptiveLocalLaunchConfig:
     max_depth: int = DEFAULT_MAX_DEPTH
     max_children_per_node: int = DEFAULT_MAX_CHILDREN
     max_concurrent_nodes: int = DEFAULT_MAX_CONCURRENT_NODES
+    handoff_reserve_nodes: int | None = DEFAULT_HANDOFF_RESERVE_NODES
     node_wall_time_ms: int = DEFAULT_NODE_WALL_TIME_MS
     node_tool_calls: int = DEFAULT_NODE_TOOL_CALLS
     node_search_events: int = DEFAULT_NODE_SEARCH_EVENTS
@@ -298,6 +301,21 @@ class AdaptiveLocalLaunchConfig:
                 )
         if self.max_concurrent_nodes > self.max_nodes:
             raise AdaptiveLocalLaunchError("concurrency exceeds max_nodes")
+        if self.handoff_reserve_nodes is not None:
+            if (
+                type(self.handoff_reserve_nodes) is not int
+                or not 1 <= self.handoff_reserve_nodes < self.max_nodes
+            ):
+                raise AdaptiveLocalLaunchError(
+                    "handoff_reserve_nodes must be in 1..max_nodes-1"
+                )
+            if (
+                self.max_nodes - self.handoff_reserve_nodes
+                < self.max_concurrent_nodes
+            ):
+                raise AdaptiveLocalLaunchError(
+                    "handoff reserve leaves fewer ordinary nodes than concurrency"
+                )
         if self.ui_host != "127.0.0.1":
             raise AdaptiveLocalLaunchError("the POC UI must bind IPv4 loopback")
         if (
@@ -332,6 +350,7 @@ class AdaptiveLocalLaunchConfig:
             max_total_requested_output_bytes=(
                 self.max_nodes * self.node_output_bytes
             ),
+            handoff_reserve_nodes=self.handoff_reserve_nodes,
         )
 
 
@@ -754,30 +773,37 @@ class AdaptiveLocalRuntime:
     def _write_status(self, status: str, *, diagnostic: str = "") -> None:
         state = self.adaptive_journal.resume(self.manifest.exploration_digest)
         broker = self.broker.counts
-        payload = canonical_json_bytes(
-            {
-                "authority_effect": NO_AUTHORITY,
-                "broker": {
-                    "acknowledged": broker.acknowledged,
-                    "completed": broker.completed,
-                    "dead_letter": broker.dead_letter,
-                    "leased": broker.leased,
-                    "pending": broker.pending,
-                },
-                "campaign_count": self.control.snapshot().campaign_count,
-                "closure_created": False,
-                "diagnostic": diagnostic[:4096],
-                "exploration_digest": self.manifest.exploration_digest,
-                "manifest_digest": self.manifest.manifest_digest,
-                "materialized_nodes": len(state.materialized_nodes),
-                "pending_proposals": len(state.pending_proposals),
-                "profile": ADAPTIVE_LOCAL_STATUS_PROFILE,
-                "schema_version": SCHEMA_VERSION,
-                "status": status,
-                "terminal_nodes": len(state.node_terminals),
-                "updated_at_unix_ms": time.time_ns() // 1_000_000,
+        reserve = state.spec.budget.handoff_reserve_nodes or 0
+        status_payload = {
+            "authority_effect": NO_AUTHORITY,
+            "broker": {
+                "acknowledged": broker.acknowledged,
+                "completed": broker.completed,
+                "dead_letter": broker.dead_letter,
+                "leased": broker.leased,
+                "pending": broker.pending,
+            },
+            "campaign_count": self.control.snapshot().campaign_count,
+            "closure_created": False,
+            "diagnostic": diagnostic[:4096],
+            "exploration_digest": self.manifest.exploration_digest,
+            "manifest_digest": self.manifest.manifest_digest,
+            "materialized_nodes": len(state.materialized_nodes),
+            "pending_proposals": len(state.pending_proposals),
+            "profile": ADAPTIVE_LOCAL_STATUS_PROFILE,
+            "schema_version": SCHEMA_VERSION,
+            "status": status,
+            "terminal_nodes": len(state.node_terminals),
+            "updated_at_unix_ms": time.time_ns() // 1_000_000,
+        }
+        if reserve:
+            status_payload["handoff_reserve"] = {
+                "ordinary_node_limit": state.spec.budget.max_nodes - reserve,
+                "remaining": reserve - state.handoff_reserve_used,
+                "reserved_nodes": reserve,
+                "used": state.handoff_reserve_used,
             }
-        )
+        payload = canonical_json_bytes(status_payload)
         if len(payload) > _MAX_STATUS_BYTES:
             raise AdaptiveLocalLaunchError("local status exceeds its byte bound")
         _write_atomic(self.paths.status, payload)
@@ -1111,6 +1137,11 @@ def open_adaptive_local_runtime(
             require_checker_identity=True,
             outcome_projection_identity_digest=(
                 components.outcome_projector.identity_digest
+            ),
+            allocation_profile=(
+                None
+                if config.handoff_reserve_nodes is None
+                else ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE
             ),
         )
         adaptive_coordinator = AdaptiveExplorationCoordinator(
@@ -1515,6 +1546,15 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_MAX_CONCURRENT_NODES,
     )
+    parser.add_argument(
+        "--handoff-reserve-nodes",
+        type=int,
+        default=DEFAULT_HANDOFF_RESERVE_NODES,
+        help=(
+            "reserve the final node slots for join/synthesis handoffs or "
+            "explicit continuations"
+        ),
+    )
     parser.add_argument("--ui-port", type=int, default=8765)
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--codex-home", type=Path)
@@ -1548,6 +1588,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_depth=args.max_depth,
             max_children_per_node=args.max_children,
             max_concurrent_nodes=args.max_concurrent,
+            handoff_reserve_nodes=args.handoff_reserve_nodes,
             ui_port=args.ui_port,
         )
         builder = default_live_component_builder(args)

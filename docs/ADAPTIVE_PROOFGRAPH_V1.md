@@ -106,6 +106,38 @@ The first policy is deliberately small and explicit:
 Semantic-similarity deduplication, learned scheduling, and UI steering are
 later policy layers. They must not become v1 correctness assumptions.
 
+### Optional post-integration handoff reserve
+
+The live V6 allocator can partition the final node slots with
+`handoff_reserve_nodes`. The default is absent and therefore retains the exact
+v1 first-come policy identity and canonical budget bytes. When enabled, the
+coordinator pins
+`proofgraph.research.adaptive.allocation.post-integration-reserve/1` into its
+policy identity and applies one replayable rule:
+
+- the first `max_nodes - handoff_reserve_nodes` materializations form the
+  ordinary pool (and that pool must be at least the configured concurrency);
+- only a successor emitted by an already materialized `join` or `synthesize`
+  node, or an explicit `continue_research` successor, may cross into the
+  reserve;
+- one proposer may consume at most `handoff_reserve_nodes - 1` reserved slots
+  (with a minimum limit of one), keeping a slot available to a second checked
+  integrated source; and
+- the hard node, depth, fanout, and aggregate requested-resource ceilings still
+  apply. There is no eviction, budget refund, or hidden deferral.
+
+Blocked ordinary work is durably decided with
+`handoff_capacity_reserved`; a source that reaches its fair share receives
+`handoff_source_fair_share`. Pending proposals reserve nothing. The pure replay
+reducer reconstructs reserve use per exact proposer digest, so a restart makes
+the same next decision without relying on process state. This is a POC
+allocation policy, not a mathematical value oracle: it protects late causal
+handoffs while leaving proposal order and checker authority unchanged.
+The local launcher gives every node the same envelope and sizes each aggregate
+ceiling as `max_nodes` times that envelope, so a saved node slot also retains
+wall-time, tool, search, and output headroom. Generic callers with heterogeneous
+node envelopes must provision their aggregate ceilings explicitly.
+
 ## Acceptance experiment
 
 Before returning to a theorem-scale campaign, a retained adaptive POC must
@@ -146,7 +178,9 @@ mathematical work is not lost to hand-authored packet boilerplate.
 PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --run-root /absolute/path/to/run \
   --problem /absolute/path/to/problem.txt \
-  --workers 3
+  --workers 3 \
+  --max-nodes 16 \
+  --handoff-reserve-nodes 5
 ```
 
 Resume retains the exact problem, execution identities, node/exploration
@@ -156,14 +190,18 @@ budgets, and original absolute run deadline:
 PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --run-root /absolute/path/to/run \
   --resume \
-  --workers 3
+  --workers 3 \
+  --max-nodes 16 \
+  --handoff-reserve-nodes 5
 ```
 
 `Ctrl-C` stops new claims and enters a durable drain. An already running node
 is allowed to submit or reach its finite node timeout while the broker, fence,
 journals, and ledger remain live; shutdown does not orphan its Codex process.
 The UI URL is printed at launch and exposes both exploration-DAG and evidence
-views.
+views. Its resource panel reports ordinary and reserved node use, each node
+identifies its allocation pool, and rejected proposals retain the exact reserve
+reason code.
 
 The adaptive boundary treats only the exact structured Codex
 `Selected model is at capacity` terminal event as transient. It retries the

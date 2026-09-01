@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -27,6 +28,9 @@ from proofgraph_research.adaptive_local import (
 from proofgraph_research.adaptive_node_campaign import (
     AdaptiveCodexNodeCampaignFactory,
     AdaptivePacketOutcomeProjector,
+)
+from proofgraph_research.adaptive_runtime import (
+    ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
 )
 from proofgraph_research.adaptive_packet import (
     ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
@@ -395,14 +399,74 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             (self.run_root / "launch.json").read_bytes()
         )
         self.assertEqual(manifest.exploration_digest, result.exploration_digest)
+        self.assertNotIn(
+            b'"handoff_reserve_nodes"',
+            (self.run_root / "launch.json").read_bytes(),
+        )
         status = (self.run_root / "status.json").read_text(encoding="utf-8")
         self.assertIn('"status":"settled"', status)
+        self.assertNotIn('"handoff_reserve"', status)
 
         reopened = open_adaptive_local_runtime(self.config(resume=True), builder)
         replayed = reopened.run(install_signal_handlers=False)
         self.assertEqual(replayed.status, "settled")
         self.assertEqual(replayed.exploration_digest, result.exploration_digest)
         self.assertEqual(builder.boundaries[1].executed, [])
+
+    def test_handoff_reserve_cli_manifest_policy_and_resume_are_exact(self) -> None:
+        args = _parser().parse_args(
+            (
+                "--run-root",
+                self.run_root.as_posix(),
+                "--handoff-reserve-nodes",
+                "1",
+            )
+        )
+        self.assertEqual(args.handoff_reserve_nodes, 1)
+
+        reserved = replace(
+            self.config(resume=False),
+            handoff_reserve_nodes=1,
+        )
+        self.assertEqual(reserved.exploration_budget.handoff_reserve_nodes, 1)
+        with self.assertRaisesRegex(AdaptiveLocalLaunchError, "ordinary nodes"):
+            replace(reserved, handoff_reserve_nodes=3)
+
+        builder = _FakeComponentBuilder(self.toolchain)
+        runtime = open_adaptive_local_runtime(reserved, builder)
+        try:
+            self.assertEqual(
+                runtime.fleet.adaptive_coordinator.policy.allocation_profile,
+                ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
+            )
+            self.assertEqual(
+                runtime.manifest.exploration_budget.handoff_reserve_nodes,
+                1,
+            )
+            manifest_payload = (self.run_root / "launch.json").read_bytes()
+            self.assertIn(b'"handoff_reserve_nodes":1', manifest_payload)
+            runtime._write_status("running")
+            status = json.loads((self.run_root / "status.json").read_bytes())
+            self.assertEqual(
+                status["handoff_reserve"],
+                {
+                    "ordinary_node_limit": 3,
+                    "remaining": 1,
+                    "reserved_nodes": 1,
+                    "used": 0,
+                },
+            )
+        finally:
+            runtime.close()
+
+        with self.assertRaisesRegex(
+            AdaptiveLocalLaunchError,
+            "resume configuration differs",
+        ):
+            open_adaptive_local_runtime(
+                self.config(resume=True),
+                builder,
+            )
 
     def test_fresh_refuses_nonempty_root_and_resume_rejects_problem_change(self) -> None:
         builder = _FakeComponentBuilder(self.toolchain)

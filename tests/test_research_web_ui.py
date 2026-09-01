@@ -275,6 +275,12 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet, state.adaptive)",
             script_body,
         )
+        self.assertIn(b'"Post-integration reserve"', script_body)
+        self.assertIn(b"adaptiveCounts.handoff_reserve_used", script_body)
+        self.assertIn(
+            b'["allocation pool", titleCase(value.allocation_pool)]',
+            script_body,
+        )
 
         inventory = _ElementInventory()
         inventory.feed(index_body.decode("utf-8"))

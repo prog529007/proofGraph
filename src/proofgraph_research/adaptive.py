@@ -263,6 +263,7 @@ class AdaptiveExplorationBudget(StrictModel):
     max_total_requested_tool_calls: int
     max_total_requested_search_events: int
     max_total_requested_output_bytes: int
+    handoff_reserve_nodes: int | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -313,6 +314,26 @@ class AdaptiveExplorationBudget(StrictModel):
             MAX_ADAPTIVE_AGGREGATE_OUTPUT_BYTES,
             positive=True,
         )
+        if self.handoff_reserve_nodes is not None:
+            _bounded_int(
+                self.handoff_reserve_nodes,
+                "AdaptiveExplorationBudget.handoff_reserve_nodes",
+                MAX_ADAPTIVE_NODES,
+                positive=True,
+            )
+            if self.handoff_reserve_nodes >= self.max_nodes:
+                _fail(
+                    "AdaptiveExplorationBudget handoff reserve must be smaller "
+                    "than max_nodes"
+                )
+            if (
+                self.max_nodes - self.handoff_reserve_nodes
+                < self.max_concurrent_nodes
+            ):
+                _fail(
+                    "AdaptiveExplorationBudget handoff reserve leaves fewer "
+                    "ordinary nodes than max_concurrent_nodes"
+                )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -818,6 +839,8 @@ class AdaptiveReplayState:
     activations: tuple[AdaptiveNodeActivation, ...]
     node_terminals: tuple[AdaptiveNodeTerminal, ...]
     active_node_digests: tuple[str, ...]
+    handoff_reserve_used: int
+    handoff_reserve_source_counts: tuple[tuple[str, int], ...]
     total_requested_wall_time_ms: int
     total_requested_tool_calls: int
     total_requested_search_events: int
@@ -881,9 +904,11 @@ def _ordered_chain(
 def _budget_violations(
     *,
     spec: AdaptiveExplorationSpec,
+    proposer: AdaptiveNodeSpec,
     proposed: AdaptiveNodeSpec,
     materialized_count: int,
     child_counts: dict[str, int],
+    handoff_reserve_source_counts: dict[str, int],
     requested_wall_time_ms: int,
     requested_tool_calls: int,
     requested_search_events: int,
@@ -891,8 +916,28 @@ def _budget_violations(
 ) -> tuple[str, ...]:
     budget = spec.budget
     result: list[str] = []
-    if materialized_count + 1 > budget.max_nodes:
+    candidate_count = materialized_count + 1
+    if candidate_count > budget.max_nodes:
         result.append("max_nodes")
+    elif (
+        budget.handoff_reserve_nodes is not None
+        and candidate_count
+        > budget.max_nodes - budget.handoff_reserve_nodes
+    ):
+        reserve_eligible = proposer.kind in {
+            AdaptiveNodeKind.JOIN,
+            AdaptiveNodeKind.SYNTHESIZE,
+        } or proposed.kind is AdaptiveNodeKind.CONTINUE_RESEARCH
+        if not reserve_eligible:
+            result.append("handoff_capacity_reserved")
+        elif handoff_reserve_source_counts.get(proposer.node_digest, 0) >= max(
+            1,
+            budget.handoff_reserve_nodes - 1,
+        ):
+            # Keep one slot available to a second integrated source.  This is
+            # deliberately a per-terminal-proposer limit: a checked
+            # continuation may become a new source only after it actually ran.
+            result.append("handoff_source_fair_share")
     if proposed.depth > budget.max_depth:
         result.append("max_depth")
     if any(
@@ -920,7 +965,22 @@ def _budget_violations(
         > budget.max_total_requested_output_bytes
     ):
         result.append("max_total_requested_output_bytes")
-    return tuple(result)
+    return tuple(sorted(result))
+
+
+def _uses_handoff_reserve_slot(
+    budget: AdaptiveExplorationBudget,
+    *,
+    materialized_count: int,
+) -> bool:
+    """Whether the next materialization consumes the optional reserve."""
+
+    reserve = budget.handoff_reserve_nodes
+    return (
+        reserve is not None
+        and materialized_count + 1 > budget.max_nodes - reserve
+        and materialized_count + 1 <= budget.max_nodes
+    )
 
 
 def reduce_adaptive_records(
@@ -1048,6 +1108,7 @@ def reduce_adaptive_records(
     materialized_order: list[AdaptiveNodeSpec] = [root]
     semantic_keys: dict[str, str] = {root.semantic_dedup_key: root.node_digest}
     child_counts: dict[str, int] = {root.node_digest: 0}
+    handoff_reserve_source_counts: dict[str, int] = {}
 
     for ordinal, decision in enumerate(ordered_decisions):
         proposal = ordered_proposals[ordinal]
@@ -1094,9 +1155,11 @@ def reduce_adaptive_records(
         duplicate = semantic_keys.get(proposed.semantic_dedup_key)
         violations = _budget_violations(
             spec=spec,
+            proposer=proposer,
             proposed=proposed,
             materialized_count=len(materialized),
             child_counts=child_counts,
+            handoff_reserve_source_counts=handoff_reserve_source_counts,
             requested_wall_time_ms=requested_wall,
             requested_tool_calls=requested_tools,
             requested_search_events=requested_search,
@@ -1125,6 +1188,10 @@ def reduce_adaptive_records(
                 raise AdaptiveReplayIntegrityError(
                     "materialized decision exceeds adaptive budget"
                 )
+            uses_handoff_reserve = _uses_handoff_reserve_slot(
+                limits,
+                materialized_count=len(materialized),
+            )
             materialized[proposed.node_digest] = proposed
             materialized_order.append(proposed)
             semantic_keys[proposed.semantic_dedup_key] = proposed.node_digest
@@ -1135,10 +1202,25 @@ def reduce_adaptive_records(
             requested_tools += proposed.requested_budget.max_tool_calls
             requested_search += proposed.requested_budget.max_search_events
             requested_output += proposed.requested_budget.max_output_bytes
+            if uses_handoff_reserve:
+                handoff_reserve_source_counts[proposal.proposer_node_digest] = (
+                    handoff_reserve_source_counts.get(
+                        proposal.proposer_node_digest,
+                        0,
+                    )
+                    + 1
+                )
         elif decision.disposition is AdaptiveExpansionDisposition.BUDGET_EXHAUSTED:
             if not violations:
                 raise AdaptiveReplayIntegrityError(
                     "budget-exhausted decision has no exhausted budget"
+                )
+            if (
+                limits.handoff_reserve_nodes is not None
+                and decision.reason_codes != violations
+            ):
+                raise AdaptiveReplayIntegrityError(
+                    "handoff-reserve decision reasons differ from replay"
                 )
         elif decision.disposition is not AdaptiveExpansionDisposition.REJECTED:
             raise AdaptiveReplayIntegrityError("unsupported adaptive disposition")
@@ -1315,6 +1397,20 @@ def reduce_adaptive_records(
             "adaptive active-node count exceeds concurrency budget"
         )
 
+    reserve_used = sum(handoff_reserve_source_counts.values())
+    expected_reserve_used = (
+        0
+        if limits.handoff_reserve_nodes is None
+        else max(
+            0,
+            len(materialized) - (limits.max_nodes - limits.handoff_reserve_nodes),
+        )
+    )
+    if reserve_used != expected_reserve_used:
+        raise AdaptiveReplayIntegrityError(
+            "adaptive handoff-reserve accounting differs from materialization"
+        )
+
     return AdaptiveReplayState(
         spec=spec,
         root_node=root,
@@ -1326,6 +1422,10 @@ def reduce_adaptive_records(
         activations=ordered_activations,
         node_terminals=ordered_terminals,
         active_node_digests=running,
+        handoff_reserve_used=reserve_used,
+        handoff_reserve_source_counts=tuple(
+            sorted(handoff_reserve_source_counts.items())
+        ),
         total_requested_wall_time_ms=requested_wall,
         total_requested_tool_calls=requested_tools,
         total_requested_search_events=requested_search,

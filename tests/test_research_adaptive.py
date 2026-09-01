@@ -5,7 +5,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from proofgraph.canonical import SchemaValidationError, sha256_digest
+from proofgraph.canonical import (
+    SchemaValidationError,
+    canonical_json_bytes,
+    sha256_digest,
+)
 from proofgraph.ledger import SQLiteLedger
 from proofgraph_research.adaptive import (
     AdaptiveExpansionDecision,
@@ -46,6 +50,7 @@ def exploration_budget(
     max_children: int = 3,
     max_concurrent: int = 2,
     wall: int = 20_000,
+    handoff_reserve: int | None = None,
 ) -> AdaptiveExplorationBudget:
     return AdaptiveExplorationBudget(
         max_nodes=max_nodes,
@@ -56,6 +61,7 @@ def exploration_budget(
         max_total_requested_tool_calls=1_000,
         max_total_requested_search_events=100,
         max_total_requested_output_bytes=100_000,
+        handoff_reserve_nodes=handoff_reserve,
     )
 
 
@@ -216,6 +222,44 @@ def decision(
 
 
 class AdaptiveModelTests(unittest.TestCase):
+    def test_optional_handoff_reserve_preserves_legacy_budget_bytes(self) -> None:
+        legacy = exploration_budget()
+        legacy_bytes = (
+            b'{"max_children_per_node":3,"max_concurrent_nodes":2,'
+            b'"max_depth":4,"max_nodes":8,'
+            b'"max_total_requested_output_bytes":100000,'
+            b'"max_total_requested_search_events":100,'
+            b'"max_total_requested_tool_calls":1000,'
+            b'"max_total_requested_wall_time_ms":20000,"schema_version":1}'
+        )
+        self.assertEqual(canonical_json_bytes(legacy.to_dict()), legacy_bytes)
+        self.assertNotIn("handoff_reserve_nodes", legacy.to_dict())
+        self.assertEqual(
+            AdaptiveExplorationBudget.from_dict(legacy.to_dict()).to_dict(),
+            legacy.to_dict(),
+        )
+        self.assertEqual(
+            exploration_spec(budget=legacy).exploration_digest,
+            "sha256:223304bc2c682764eb7031b78570f454b97de2ce796ada3a992591a0c9fae7b9",
+        )
+
+        reserved = exploration_budget(handoff_reserve=3)
+        self.assertEqual(reserved.handoff_reserve_nodes, 3)
+        self.assertEqual(
+            AdaptiveExplorationBudget.from_dict(reserved.to_dict()),
+            reserved,
+        )
+        for invalid in (0, 8):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(SchemaValidationError):
+                    exploration_budget(handoff_reserve=invalid)
+        with self.assertRaisesRegex(SchemaValidationError, "ordinary nodes"):
+            exploration_budget(
+                max_nodes=8,
+                max_concurrent=6,
+                handoff_reserve=3,
+            )
+
     def test_strict_round_trip_and_authority_inert_constants(self) -> None:
         spec = exploration_spec()
         root = root_node(spec)
@@ -492,6 +536,92 @@ class AdaptiveReducerTests(unittest.TestCase):
                 (false_exhaustion,),
                 (roomy_activation,),
                 (roomy_terminal,),
+            )
+
+    def test_replay_rejects_ordinary_materialization_across_handoff_boundary(
+        self,
+    ) -> None:
+        spec = exploration_spec(
+            budget=exploration_budget(
+                max_nodes=4,
+                max_concurrent=1,
+                handoff_reserve=2,
+            ),
+        )
+        root = root_node(spec)
+        root_activation, root_terminal = self.root_run(spec, root)
+        ordinary = child_node(spec, root, label="ordinary")
+        ordinary_proposal = proposal(spec, root, root_terminal, ordinary)
+        ordinary_decision = decision(
+            spec,
+            ordinary_proposal,
+            AdaptiveExpansionDisposition.MATERIALIZED,
+            result=ordinary.node_digest,
+        )
+        blocked = child_node(spec, root, label="blocked ordinary")
+        blocked_proposal = proposal(
+            spec,
+            root,
+            root_terminal,
+            blocked,
+            ordinal=1,
+            previous=ordinary_proposal.proposal_digest,
+        )
+        forged = decision(
+            spec,
+            blocked_proposal,
+            AdaptiveExpansionDisposition.MATERIALIZED,
+            result=blocked.node_digest,
+            ordinal=1,
+            previous=ordinary_decision.decision_digest,
+        )
+        with self.assertRaisesRegex(
+            AdaptiveReplayIntegrityError,
+            "exceeds adaptive budget",
+        ):
+            reduce_adaptive_records(
+                spec,
+                (root, ordinary, blocked),
+                (ordinary_proposal, blocked_proposal),
+                (ordinary_decision, forged),
+                (root_activation,),
+                (root_terminal,),
+            )
+
+        exhausted = replace(
+            forged,
+            decision_digest="",
+            disposition=AdaptiveExpansionDisposition.BUDGET_EXHAUSTED,
+            result_node_digest=None,
+            reason_codes=("handoff_capacity_reserved",),
+        ).with_digest()
+        state = reduce_adaptive_records(
+            spec,
+            (root, ordinary, blocked),
+            (ordinary_proposal, blocked_proposal),
+            (ordinary_decision, exhausted),
+            (root_activation,),
+            (root_terminal,),
+        )
+        self.assertEqual(state.handoff_reserve_used, 0)
+        self.assertEqual(state.handoff_reserve_source_counts, ())
+
+        wrong_reason = replace(
+            exhausted,
+            decision_digest="",
+            reason_codes=("max_nodes",),
+        ).with_digest()
+        with self.assertRaisesRegex(
+            AdaptiveReplayIntegrityError,
+            "reasons differ from replay",
+        ):
+            reduce_adaptive_records(
+                spec,
+                (root, ordinary, blocked),
+                (ordinary_proposal, blocked_proposal),
+                (ordinary_decision, wrong_reason),
+                (root_activation,),
+                (root_terminal,),
             )
 
     def test_depth_policy_and_ordinal_provenance_fail_closed(self) -> None:

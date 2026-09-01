@@ -70,6 +70,9 @@ _EDGE_RELATIONS = frozenset(
 _PROPOSAL_DISPOSITIONS = frozenset(
     {"pending", *(item.value for item in AdaptiveExpansionDisposition)}
 )
+_ALLOCATION_POOLS = frozenset(
+    {"ordinary", "handoff_reserve", "not_materialized"}
+)
 
 
 class AdaptiveObservationError(ValueError):
@@ -144,6 +147,7 @@ class AdaptiveNodeObservation(StrictModel):
     priority: int
     requested_budget: AdaptiveNodeBudget
     materialized: bool
+    allocation_pool: str
     phase: str
     source_proposal_digest: str | None = None
     expansion_decision_digest: str | None = None
@@ -220,8 +224,16 @@ class AdaptiveNodeObservation(StrictModel):
         if type(self.requested_budget) is not AdaptiveNodeBudget:
             raise SchemaValidationError("adaptive observed node budget has wrong type")
         self.requested_budget.__post_init__()
-        if type(self.materialized) is not bool or self.phase not in _NODE_PHASES:
+        if (
+            type(self.materialized) is not bool
+            or self.allocation_pool not in _ALLOCATION_POOLS
+            or self.phase not in _NODE_PHASES
+        ):
             raise SchemaValidationError("adaptive observed node phase is invalid")
+        if self.materialized != (self.allocation_pool != "not_materialized"):
+            raise SchemaValidationError(
+                "adaptive observed allocation pool differs from materialization"
+            )
         for value, label in (
             (self.source_proposal_digest, "source_proposal_digest"),
             (self.expansion_decision_digest, "expansion_decision_digest"),
@@ -377,6 +389,10 @@ class AdaptiveObservationCounts(StrictModel):
     total_nodes: int
     visible_nodes: int
     materialized_nodes: int
+    ordinary_node_limit: int
+    handoff_reserve_nodes: int
+    handoff_reserve_used: int
+    handoff_reserve_remaining: int
     total_edges: int
     visible_edges: int
     proposals: int
@@ -405,6 +421,16 @@ class AdaptiveObservationCounts(StrictModel):
             raise SchemaValidationError("adaptive visible counts exceed totals")
         if self.pending_proposals > self.proposals:
             raise SchemaValidationError("adaptive pending proposals exceed proposals")
+        if (
+            self.handoff_reserve_used + self.handoff_reserve_remaining
+            != self.handoff_reserve_nodes
+            or self.handoff_reserve_used > self.materialized_nodes
+            or self.materialized_nodes
+            > self.ordinary_node_limit + self.handoff_reserve_nodes
+            or self.handoff_reserve_used
+            != max(0, self.materialized_nodes - self.ordinary_node_limit)
+        ):
+            raise SchemaValidationError("adaptive handoff reserve counts differ")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -478,6 +504,15 @@ class AdaptiveExplorationObservation(StrictModel):
         if type(self.exploration_budget) is not AdaptiveExplorationBudget:
             raise SchemaValidationError("adaptive exploration budget has wrong type")
         self.exploration_budget.__post_init__()
+        reserve = self.exploration_budget.handoff_reserve_nodes or 0
+        if (
+            self.counts.ordinary_node_limit + reserve
+            != self.exploration_budget.max_nodes
+            or self.counts.handoff_reserve_nodes != reserve
+        ):
+            raise SchemaValidationError(
+                "adaptive observed reserve differs from exploration budget"
+            )
         for name in (
             "total_requested_wall_time_ms",
             "total_requested_tool_calls",
@@ -585,6 +620,12 @@ def _project(
     activation_by_node = {item.node_digest: item for item in state.activations}
     terminal_by_node = {item.node_digest: item for item in state.node_terminals}
     materialized = {item.node_digest for item in state.materialized_nodes}
+    materialized_rank = {
+        item.node_digest: rank
+        for rank, item in enumerate(state.materialized_nodes)
+    }
+    reserve_nodes = state.spec.budget.handoff_reserve_nodes or 0
+    ordinary_node_limit = state.spec.budget.max_nodes - reserve_nodes
     terminal_nodes = set(terminal_by_node)
 
     rank_by_node = {state.root_node.node_digest: 0}
@@ -654,6 +695,13 @@ def _project(
                 priority=node.priority,
                 requested_budget=node.requested_budget,
                 materialized=node.node_digest in materialized,
+                allocation_pool=(
+                    "not_materialized"
+                    if node.node_digest not in materialized
+                    else "handoff_reserve"
+                    if materialized_rank[node.node_digest] >= ordinary_node_limit
+                    else "ordinary"
+                ),
                 phase=phase,
                 source_proposal_digest=(
                     None if proposal is None else proposal.proposal_digest
@@ -816,6 +864,10 @@ def _project(
         total_nodes=len(node_observations),
         visible_nodes=len(visible_nodes),
         materialized_nodes=len(state.materialized_nodes),
+        ordinary_node_limit=ordinary_node_limit,
+        handoff_reserve_nodes=reserve_nodes,
+        handoff_reserve_used=state.handoff_reserve_used,
+        handoff_reserve_remaining=reserve_nodes - state.handoff_reserve_used,
         total_edges=len(edge_observations),
         visible_edges=len(visible_edges),
         proposals=len(proposal_observations),

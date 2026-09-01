@@ -539,13 +539,55 @@
 
   function renderResources() {
     const resources = state.snapshot.resources;
-    dom["resource-mini"].textContent = `${resources.completed_steps}/${resources.max_steps} steps · ${humanBytes(resources.total_output_bytes)} · ${humanDuration(resources.total_wall_time_ms)}`;
+    const adaptiveCounts = state.adaptive && state.adaptive.state === "ready"
+      && state.adaptive.counts && typeof state.adaptive.counts === "object"
+      ? state.adaptive.counts
+      : null;
+    const adaptiveBudget = state.adaptive && state.adaptive.state === "ready"
+      && state.adaptive.exploration_budget
+      && typeof state.adaptive.exploration_budget === "object"
+      ? state.adaptive.exploration_budget
+      : null;
+    const explorationSummary = adaptiveCounts && adaptiveBudget
+      ? ` · ${adaptiveCounts.materialized_nodes}/${adaptiveBudget.max_nodes}`
+        + " exploration nodes"
+      : "";
+    const reserveSummary = adaptiveCounts && adaptiveCounts.handoff_reserve_nodes
+      ? ` · ${adaptiveCounts.handoff_reserve_used}`
+        + `/${adaptiveCounts.handoff_reserve_nodes} handoff reserve`
+      : "";
+    dom["resource-mini"].textContent = (
+      `${resources.completed_steps}/${resources.max_steps} steps`
+      + ` · ${humanBytes(resources.total_output_bytes)}`
+      + ` · ${humanDuration(resources.total_wall_time_ms)}`
+      + explorationSummary
+      + reserveSummary
+    );
+    const adaptiveMeters = adaptiveCounts && adaptiveBudget
+      ? [
+        meter(
+          "Exploration nodes",
+          adaptiveCounts.materialized_nodes,
+          adaptiveBudget.max_nodes,
+          (value) => String(value)
+        ),
+        ...(adaptiveCounts.handoff_reserve_nodes
+          ? [meter(
+            "Post-integration reserve",
+            adaptiveCounts.handoff_reserve_used,
+            adaptiveCounts.handoff_reserve_nodes,
+            (value) => String(value)
+          )]
+          : [])
+      ]
+      : [];
     replace(
       dom["resource-meters"],
       meter("Steps", resources.completed_steps, resources.max_steps, (value) => String(value)),
       meter("Failures", resources.failed_steps, resources.max_failures || 1, (value) => String(value)),
       meter("Output", resources.total_output_bytes, resources.max_total_output_bytes, humanBytes),
-      meter("Wall time", resources.total_wall_time_ms, resources.max_wall_time_ms, humanDuration)
+      meter("Wall time", resources.total_wall_time_ms, resources.max_wall_time_ms, humanDuration),
+      ...adaptiveMeters
     );
   }
 
@@ -1645,6 +1687,7 @@
         element("h4", "", "Adaptive branch state"),
         keyValueGrid([
           ["phase", titleCase(value.phase)],
+          ["allocation pool", titleCase(value.allocation_pool)],
           ["depth", value.depth],
           ["creation rank", value.creation_rank],
           ["dependencies", `${value.ready_dependency_count}/${value.required_dependency_count} terminal`],

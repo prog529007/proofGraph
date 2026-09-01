@@ -145,6 +145,14 @@ class ResearchWebUIAdaptiveTests(unittest.TestCase):
         self.assertTrue(exploration["configured"])
         self.assertEqual(exploration["authority_effect"], "none")
         self.assertEqual(exploration["counts"]["total_nodes"], 2)
+        self.assertEqual(exploration["counts"]["ordinary_node_limit"], 4)
+        self.assertEqual(exploration["counts"]["handoff_reserve_nodes"], 0)
+        self.assertEqual(exploration["counts"]["handoff_reserve_used"], 0)
+        self.assertEqual(exploration["nodes"][0]["allocation_pool"], "ordinary")
+        self.assertEqual(
+            exploration["nodes"][1]["allocation_pool"],
+            "not_materialized",
+        )
         self.assertEqual(exploration["proposals"][0]["disposition"], "pending")
         self.assertFalse(exploration["polling_complete"])
 

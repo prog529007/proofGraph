@@ -25,6 +25,7 @@ from proofgraph.canonical import (
 from .adaptive import (
     AdaptiveExpansionDecision,
     AdaptiveExpansionDisposition,
+    AdaptiveExplorationBudget,
     AdaptiveExplorationSpec,
     AdaptiveJournal,
     AdaptiveNodeActivation,
@@ -35,6 +36,7 @@ from .adaptive import (
     AdaptivePrerequisiteTerminal,
     AdaptiveReplayState,
     AdaptiveSuccessorProposal,
+    _budget_violations,
 )
 from .campaign import ResearchCampaignResult
 from .distributed_campaign_fleet import DistributedCampaignSlot
@@ -45,6 +47,9 @@ ADAPTIVE_COORDINATOR_POLICY_PROFILE = (
     "proofgraph.research.adaptive.coordinator-policy/1"
 )
 ADAPTIVE_SEMANTIC_KEY_PROFILE = "proofgraph.research.adaptive.semantic-key/1"
+ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE = (
+    "proofgraph.research.adaptive.allocation.post-integration-reserve/1"
+)
 
 
 class AdaptiveRuntimeError(ValueError):
@@ -123,6 +128,7 @@ class AdaptiveExpansionPolicy:
     )
     require_checker_identity: bool = False
     outcome_projection_identity_digest: str | None = None
+    allocation_profile: str | None = None
     profile: str = ADAPTIVE_COORDINATOR_POLICY_PROFILE
 
     def __post_init__(self) -> None:
@@ -149,28 +155,52 @@ class AdaptiveExpansionPolicy:
                 raise AdaptiveRuntimeError(
                     "adaptive outcome-projection identity is invalid"
                 ) from exc
+        if self.allocation_profile not in {
+            None,
+            ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
+        }:
+            raise AdaptiveRuntimeError(
+                "adaptive allocation profile is unsupported"
+            )
         if self.profile != ADAPTIVE_COORDINATOR_POLICY_PROFILE:
             raise AdaptiveRuntimeError("adaptive coordinator policy profile changed")
 
     @property
     def identity_digest(self) -> str:
         self.__post_init__()
+        material = {
+            "allowed_node_kinds": [
+                item.value for item in self.allowed_node_kinds
+            ],
+            "profile": self.profile,
+            "require_checker_identity": self.require_checker_identity,
+            "outcome_projection_identity_digest": (
+                self.outcome_projection_identity_digest
+            ),
+            "schema_version": SCHEMA_VERSION,
+            "semantic_key_profile": ADAPTIVE_SEMANTIC_KEY_PROFILE,
+        }
+        # Absence selects the exact v1 first-come allocator.  Omitting this
+        # key, rather than serializing null, preserves its canonical identity.
+        if self.allocation_profile is not None:
+            material["allocation_profile"] = self.allocation_profile
         return sha256_digest(
-            canonical_json_bytes(
-                {
-                    "allowed_node_kinds": [
-                        item.value for item in self.allowed_node_kinds
-                    ],
-                    "profile": self.profile,
-                    "require_checker_identity": self.require_checker_identity,
-                    "outcome_projection_identity_digest": (
-                        self.outcome_projection_identity_digest
-                    ),
-                    "schema_version": SCHEMA_VERSION,
-                    "semantic_key_profile": ADAPTIVE_SEMANTIC_KEY_PROFILE,
-                }
-            )
+            canonical_json_bytes(material)
         )
+
+    def _require_allocation_budget(
+        self,
+        budget: AdaptiveExplorationBudget,
+    ) -> None:
+        reserve_enabled = budget.handoff_reserve_nodes is not None
+        profile_enabled = (
+            self.allocation_profile
+            == ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE
+        )
+        if reserve_enabled != profile_enabled:
+            raise AdaptiveRuntimeError(
+                "adaptive allocation profile differs from exploration budget"
+            )
 
     def decide(
         self,
@@ -185,6 +215,7 @@ class AdaptiveExpansionPolicy:
             raise AdaptiveRuntimeError("adaptive policy proposal has wrong type")
         if state.spec.coordinator_policy_digest != self.identity_digest:
             raise AdaptiveRuntimeError("adaptive policy identity differs from spec")
+        self._require_allocation_budget(state.spec.budget)
         if (
             not state.pending_proposals
             or state.pending_proposals[0].proposal_digest != proposal.proposal_digest
@@ -230,7 +261,11 @@ class AdaptiveExpansionPolicy:
                 result_node_digest = None
                 reasons = tuple(sorted(rejection_reasons))
             else:
-                budget_reasons = self._budget_reasons(state, proposed)
+                budget_reasons = self._budget_reasons(
+                    state,
+                    proposal,
+                    proposed,
+                )
                 if budget_reasons:
                     disposition = AdaptiveExpansionDisposition.BUDGET_EXHAUSTED
                     result_node_digest = None
@@ -255,45 +290,34 @@ class AdaptiveExpansionPolicy:
     @staticmethod
     def _budget_reasons(
         state: AdaptiveReplayState,
+        proposal: AdaptiveSuccessorProposal,
         proposed: AdaptiveNodeSpec,
     ) -> tuple[str, ...]:
-        limits = state.spec.budget
-        reasons: list[str] = []
-        if len(state.materialized_nodes) + 1 > limits.max_nodes:
-            reasons.append("max_nodes")
-        if proposed.depth > limits.max_depth:
-            reasons.append("max_depth")
+        nodes = {item.node_digest: item for item in state.materialized_nodes}
+        try:
+            proposer = nodes[proposal.proposer_node_digest]
+        except KeyError as exc:
+            raise AdaptiveRuntimeError(
+                "adaptive proposal proposer is not materialized"
+            ) from exc
         child_counts: dict[str, int] = {}
         for item in state.materialized_nodes:
             for parent in item.parent_node_digests:
                 child_counts[parent] = child_counts.get(parent, 0) + 1
-        if any(
-            child_counts.get(parent, 0) + 1 > limits.max_children_per_node
-            for parent in proposed.parent_node_digests
-        ):
-            reasons.append("max_children_per_node")
-        budget = proposed.requested_budget
-        if (
-            state.total_requested_wall_time_ms + budget.max_wall_time_ms
-            > limits.max_total_requested_wall_time_ms
-        ):
-            reasons.append("max_total_requested_wall_time_ms")
-        if (
-            state.total_requested_tool_calls + budget.max_tool_calls
-            > limits.max_total_requested_tool_calls
-        ):
-            reasons.append("max_total_requested_tool_calls")
-        if (
-            state.total_requested_search_events + budget.max_search_events
-            > limits.max_total_requested_search_events
-        ):
-            reasons.append("max_total_requested_search_events")
-        if (
-            state.total_requested_output_bytes + budget.max_output_bytes
-            > limits.max_total_requested_output_bytes
-        ):
-            reasons.append("max_total_requested_output_bytes")
-        return tuple(sorted(reasons))
+        return _budget_violations(
+            spec=state.spec,
+            proposer=proposer,
+            proposed=proposed,
+            materialized_count=len(state.materialized_nodes),
+            child_counts=child_counts,
+            handoff_reserve_source_counts=dict(
+                state.handoff_reserve_source_counts
+            ),
+            requested_wall_time_ms=state.total_requested_wall_time_ms,
+            requested_tool_calls=state.total_requested_tool_calls,
+            requested_search_events=state.total_requested_search_events,
+            requested_output_bytes=state.total_requested_output_bytes,
+        )
 
 
 @runtime_checkable
@@ -364,6 +388,7 @@ class AdaptiveExplorationCoordinator:
             raise AdaptiveRuntimeError("adaptive root has wrong type")
         if spec.coordinator_policy_digest != self.policy.identity_digest:
             raise AdaptiveRuntimeError("adaptive exploration pins another policy")
+        self.policy._require_allocation_budget(spec.budget)
         if (
             root.exploration_digest != spec.exploration_digest
             or root.root_node_digest is not None
@@ -789,6 +814,7 @@ class AdaptiveExplorationCoordinator:
 
 __all__ = [
     "ADAPTIVE_COORDINATOR_POLICY_PROFILE",
+    "ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE",
     "ADAPTIVE_SEMANTIC_KEY_PROFILE",
     "AdaptiveActivatedSlot",
     "AdaptiveExpansionPolicy",

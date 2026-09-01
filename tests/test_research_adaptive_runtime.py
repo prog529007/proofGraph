@@ -9,6 +9,7 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.ledger import SQLiteLedger
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.adaptive import (
+    AdaptiveExpansionDecision,
     AdaptiveExpansionDisposition,
     AdaptiveExplorationBudget,
     AdaptiveExplorationSpec,
@@ -20,6 +21,7 @@ from proofgraph_research.adaptive import (
     AdaptiveNodeTerminalDisposition,
 )
 from proofgraph_research.adaptive_runtime import (
+    ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
     AdaptiveExpansionPolicy,
     AdaptiveExplorationCoordinator,
     AdaptiveRuntimeError,
@@ -122,6 +124,7 @@ class AdaptiveRuntimeTests(unittest.TestCase):
         *,
         max_nodes: int = 10,
         max_concurrent: int = 2,
+        handoff_reserve: int | None = None,
     ) -> AdaptiveExplorationSpec:
         return AdaptiveExplorationSpec(
             root_question_digest=self.root_question_digest,
@@ -135,8 +138,21 @@ class AdaptiveRuntimeTests(unittest.TestCase):
                 max_total_requested_tool_calls=max_nodes * 100,
                 max_total_requested_search_events=max_nodes * 20,
                 max_total_requested_output_bytes=max_nodes * 100_000,
+                handoff_reserve_nodes=handoff_reserve,
             ),
         ).with_digest()
+
+    def use_handoff_reserve_policy(self) -> None:
+        self.policy = AdaptiveExpansionPolicy(
+            allocation_profile=(
+                ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE
+            )
+        )
+        self.coordinator = AdaptiveExplorationCoordinator(
+            self.adaptive_journal,
+            self.research_journal,
+            self.policy,
+        )
 
     def node(
         self,
@@ -238,6 +254,18 @@ class AdaptiveRuntimeTests(unittest.TestCase):
         return root, self.complete(spec, root, label="root")
 
     def test_policy_identity_and_exact_semantic_key_are_pinned(self) -> None:
+        self.assertEqual(
+            self.policy.identity_digest,
+            "sha256:0ac262d1d329f342a00a88d4652bb061d6597145380acbcc1181a13b0981e678",
+        )
+        self.assertNotEqual(
+            AdaptiveExpansionPolicy(
+                allocation_profile=(
+                    ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE
+                )
+            ).identity_digest,
+            self.policy.identity_digest,
+        )
         key = adaptive_semantic_dedup_key(
             kind=AdaptiveNodeKind.DEEPEN,
             objective="Study route A.",
@@ -422,6 +450,347 @@ class AdaptiveRuntimeTests(unittest.TestCase):
             self.coordinator.activate_ready(spec.exploration_digest, self.factory),
             (),
         )
+
+    def test_handoff_reserve_accepts_continuation_after_ordinary_boundary(
+        self,
+    ) -> None:
+        self.use_handoff_reserve_policy()
+        spec = self.exploration(
+            max_nodes=3,
+            max_concurrent=1,
+            handoff_reserve=1,
+        )
+        root, root_terminal = self.seeded_root(spec)
+        ordinary = self.node(
+            spec,
+            kind=AdaptiveNodeKind.DEEPEN,
+            label="Ordinary route",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+        )
+        self.coordinator.append_successor(
+            ordinary,
+            proposer_terminal_digest=root_terminal.terminal_digest,
+            rationale="The checked root packet requests ordinary breadth.",
+        )
+        self.assertEqual(
+            self.coordinator.resolve_pending(spec.exploration_digest)[0].disposition,
+            AdaptiveExpansionDisposition.MATERIALIZED,
+        )
+
+        duplicate = self.node(
+            spec,
+            kind=AdaptiveNodeKind.DEEPEN,
+            label="Duplicate ordinary route",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+            semantic_key=ordinary.semantic_dedup_key,
+        )
+        self.coordinator.append_successor(
+            duplicate,
+            proposer_terminal_digest=root_terminal.terminal_digest,
+            rationale="An exact duplicate must not consume reserved capacity.",
+        )
+        duplicate_decision = self.coordinator.resolve_pending(
+            spec.exploration_digest
+        )[0]
+        self.assertEqual(
+            duplicate_decision.disposition,
+            AdaptiveExpansionDisposition.DEDUPLICATED,
+        )
+        self.assertEqual(
+            self.adaptive_journal.resume(
+                spec.exploration_digest
+            ).handoff_reserve_used,
+            0,
+        )
+
+        blocked = self.node(
+            spec,
+            kind=AdaptiveNodeKind.REPAIR,
+            label="Late ordinary repair",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+        )
+        self.coordinator.append_successor(
+            blocked,
+            proposer_terminal_digest=root_terminal.terminal_digest,
+            rationale="This ordinary route arrived after the general pool filled.",
+        )
+        blocked_decision = self.coordinator.resolve_pending(
+            spec.exploration_digest
+        )[0]
+        self.assertEqual(
+            blocked_decision.disposition,
+            AdaptiveExpansionDisposition.BUDGET_EXHAUSTED,
+        )
+        self.assertEqual(
+            blocked_decision.reason_codes,
+            ("handoff_capacity_reserved",),
+        )
+
+        inert_dependency = self.node(
+            spec,
+            kind=AdaptiveNodeKind.VERIFY,
+            label="Dependent on blocked route",
+            parents=(root.node_digest,),
+            dependencies=(blocked.node_digest,),
+            depth=2,
+            root_digest=root.node_digest,
+        )
+        self.coordinator.append_successor(
+            inert_dependency,
+            proposer_terminal_digest=root_terminal.terminal_digest,
+            rationale="A blocked prerequisite must stay causally inert.",
+        )
+        prerequisite_decision = self.coordinator.resolve_pending(
+            spec.exploration_digest
+        )[0]
+        self.assertEqual(
+            prerequisite_decision.disposition,
+            AdaptiveExpansionDisposition.REJECTED,
+        )
+        self.assertEqual(
+            prerequisite_decision.reason_codes,
+            ("prerequisite_not_materialized",),
+        )
+
+        continuation = self.node(
+            spec,
+            kind=AdaptiveNodeKind.CONTINUE_RESEARCH,
+            label="Explicit root continuation",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+        )
+        self.coordinator.append_successor(
+            continuation,
+            proposer_terminal_digest=root_terminal.terminal_digest,
+            rationale="The checked checkpoint warrants an explicit continuation.",
+        )
+        pending_state = self.adaptive_journal.resume(spec.exploration_digest)
+        expected_after_restart = self.policy.decide(
+            pending_state,
+            pending_state.pending_proposals[0],
+        )
+        self.coordinator = AdaptiveExplorationCoordinator(
+            AdaptiveJournal(self.ledger),
+            ResearchJournal(self.ledger, self.store),
+            self.policy,
+        )
+        continuation_decision = self.coordinator.resolve_pending(
+            spec.exploration_digest
+        )[0]
+        self.assertEqual(continuation_decision, expected_after_restart)
+        self.assertEqual(
+            continuation_decision.disposition,
+            AdaptiveExpansionDisposition.MATERIALIZED,
+        )
+        state = self.adaptive_journal.resume(spec.exploration_digest)
+        self.assertEqual(state.handoff_reserve_used, 1)
+        self.assertEqual(
+            dict(state.handoff_reserve_source_counts),
+            {root.node_digest: 1},
+        )
+
+    def test_post_integration_fair_share_survives_restart_and_saves_late_join(
+        self,
+    ) -> None:
+        self.use_handoff_reserve_policy()
+        spec = self.exploration(
+            max_nodes=7,
+            max_concurrent=2,
+            handoff_reserve=3,
+        )
+        root, root_terminal = self.seeded_root(spec)
+        ordinary = self.node(
+            spec,
+            kind=AdaptiveNodeKind.ALTERNATIVE,
+            label="Early breadth",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+            priority=100,
+        )
+        first_join = self.node(
+            spec,
+            kind=AdaptiveNodeKind.JOIN,
+            label="First integrated source",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+            priority=900,
+        )
+        second_join = self.node(
+            spec,
+            kind=AdaptiveNodeKind.SYNTHESIZE,
+            label="Late integrated source",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+            priority=800,
+        )
+        for node in (ordinary, first_join, second_join):
+            self.coordinator.append_successor(
+                node,
+                proposer_terminal_digest=root_terminal.terminal_digest,
+                rationale=f"The root packet requests {node.display_label}.",
+            )
+            self.assertEqual(
+                self.coordinator.resolve_pending(
+                    spec.exploration_digest
+                )[0].disposition,
+                AdaptiveExpansionDisposition.MATERIALIZED,
+            )
+
+        late_breadth = self.node(
+            spec,
+            kind=AdaptiveNodeKind.GENERALIZE,
+            label="Late breadth",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+        )
+        self.coordinator.append_successor(
+            late_breadth,
+            proposer_terminal_digest=root_terminal.terminal_digest,
+            rationale="First-come breadth must not consume the handoff pool.",
+        )
+        late_breadth_decision = self.coordinator.resolve_pending(
+            spec.exploration_digest
+        )[0]
+        self.assertEqual(
+            late_breadth_decision.reason_codes,
+            ("handoff_capacity_reserved",),
+        )
+
+        activated = self.coordinator.activate_ready(
+            spec.exploration_digest,
+            self.factory,
+        )
+        self.assertEqual(
+            {item.activation.node_digest for item in activated},
+            {first_join.node_digest, second_join.node_digest},
+        )
+        first_terminal = self.complete(spec, first_join, label="first-join")
+        second_terminal = self.complete(spec, second_join, label="second-join")
+
+        def reserve_child(
+            source: AdaptiveNodeSpec,
+            source_terminal: AdaptiveNodeTerminal,
+            label: str,
+        ) -> tuple[AdaptiveNodeSpec, AdaptiveExpansionDecision]:
+            node = self.node(
+                spec,
+                kind=AdaptiveNodeKind.REPAIR,
+                label=label,
+                parents=(source.node_digest,),
+                depth=2,
+                root_digest=root.node_digest,
+            )
+            self.coordinator.append_successor(
+                node,
+                proposer_terminal_digest=source_terminal.terminal_digest,
+                rationale=f"Integrated source requests {label}.",
+            )
+            resolved = self.coordinator.resolve_pending(
+                spec.exploration_digest
+            )[0]
+            return node, resolved
+
+        for label in ("First handoff A", "First handoff B"):
+            _node, resolved = reserve_child(first_join, first_terminal, label)
+            self.assertEqual(
+                resolved.disposition,
+                AdaptiveExpansionDisposition.MATERIALIZED,
+            )
+
+        restarted = AdaptiveExplorationCoordinator(
+            AdaptiveJournal(self.ledger),
+            ResearchJournal(self.ledger, self.store),
+            self.policy,
+        )
+        self.coordinator = restarted
+        _blocked, fair_share = reserve_child(
+            first_join,
+            first_terminal,
+            "First handoff C",
+        )
+        self.assertEqual(
+            fair_share.disposition,
+            AdaptiveExpansionDisposition.BUDGET_EXHAUSTED,
+        )
+        self.assertEqual(
+            fair_share.reason_codes,
+            ("handoff_source_fair_share",),
+        )
+
+        _late, late_decision = reserve_child(
+            second_join,
+            second_terminal,
+            "Late saved handoff",
+        )
+        self.assertEqual(
+            late_decision.disposition,
+            AdaptiveExpansionDisposition.MATERIALIZED,
+        )
+        state = self.adaptive_journal.resume(spec.exploration_digest)
+        self.assertEqual(state.handoff_reserve_used, 3)
+        self.assertEqual(
+            dict(state.handoff_reserve_source_counts),
+            {first_join.node_digest: 2, second_join.node_digest: 1},
+        )
+
+        _full, full_decision = reserve_child(
+            second_join,
+            second_terminal,
+            "Beyond hard maximum",
+        )
+        self.assertEqual(
+            full_decision.disposition,
+            AdaptiveExpansionDisposition.BUDGET_EXHAUSTED,
+        )
+        self.assertIn("max_nodes", full_decision.reason_codes)
+        self.assertNotIn(
+            "handoff_source_fair_share",
+            full_decision.reason_codes,
+        )
+
+    def test_allocation_profile_and_reserve_budget_must_match(self) -> None:
+        reserved_with_legacy_policy = self.exploration(
+            max_nodes=4,
+            max_concurrent=1,
+            handoff_reserve=1,
+        )
+        legacy_root = self.node(
+            reserved_with_legacy_policy,
+            kind=AdaptiveNodeKind.ROOT,
+            label="Legacy root",
+            parents=(),
+            depth=0,
+            root_digest=None,
+        )
+        with self.assertRaisesRegex(AdaptiveRuntimeError, "allocation profile"):
+            self.coordinator.initialize(reserved_with_legacy_policy, legacy_root)
+
+        self.use_handoff_reserve_policy()
+        unreserved_with_profile = self.exploration(
+            max_nodes=4,
+            max_concurrent=1,
+        )
+        profiled_root = self.node(
+            unreserved_with_profile,
+            kind=AdaptiveNodeKind.ROOT,
+            label="Profiled root",
+            parents=(),
+            depth=0,
+            root_digest=None,
+        )
+        with self.assertRaisesRegex(AdaptiveRuntimeError, "allocation profile"):
+            self.coordinator.initialize(unreserved_with_profile, profiled_root)
 
 
 if __name__ == "__main__":

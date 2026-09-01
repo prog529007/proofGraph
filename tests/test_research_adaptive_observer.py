@@ -468,6 +468,142 @@ class AdaptiveExplorationObserverTests(unittest.TestCase):
             )
         )
 
+    def test_projection_marks_post_integration_reserve_allocation(self) -> None:
+        spec = AdaptiveExplorationSpec(
+            root_question_digest=_digest("reserved-observer-question"),
+            coordinator_policy_digest=_digest("reserved-observer-policy"),
+            budget=AdaptiveExplorationBudget(
+                max_nodes=4,
+                max_depth=4,
+                max_children_per_node=8,
+                max_concurrent_nodes=1,
+                max_total_requested_wall_time_ms=40_000,
+                max_total_requested_tool_calls=400,
+                max_total_requested_search_events=80,
+                max_total_requested_output_bytes=400_000,
+                handoff_reserve_nodes=1,
+            ),
+        ).with_digest()
+        journal = AdaptiveJournal(self.ledger)
+        journal.append_exploration(spec)
+        root = _root(spec)
+        journal.append_node(root)
+        root_activation = _activation(spec, root, ordinal=0, previous=None)
+        journal.append_activation(root_activation)
+        root_terminal = _terminal(
+            spec,
+            root,
+            root_activation,
+            ordinal=0,
+            previous=None,
+            disposition=AdaptiveNodeTerminalDisposition.PROGRESS,
+        )
+        journal.append_node_terminal(root_terminal)
+
+        previous_proposal = None
+        previous_decision = None
+        ordinary = _child(spec, root, "Reserved ordinary")
+        integrated = _child(
+            spec,
+            root,
+            "Reserved synthesis",
+            kind=AdaptiveNodeKind.SYNTHESIZE,
+        )
+        for ordinal, node in enumerate((ordinary, integrated)):
+            journal.append_node(node)
+            proposed = _proposal(
+                spec,
+                root,
+                root_terminal,
+                node,
+                ordinal=ordinal,
+                previous=previous_proposal,
+            )
+            journal.append_proposal(proposed)
+            decided = _decision(
+                spec,
+                proposed,
+                AdaptiveExpansionDisposition.MATERIALIZED,
+                ordinal=ordinal,
+                previous=previous_decision,
+                result=node.node_digest,
+            )
+            journal.append_decision(decided)
+            previous_proposal = proposed.proposal_digest
+            previous_decision = decided.decision_digest
+
+        integrated_activation = _activation(
+            spec,
+            integrated,
+            ordinal=1,
+            previous=root_activation.activation_digest,
+            prerequisites=(
+                AdaptivePrerequisiteTerminal(
+                    node_digest=root.node_digest,
+                    campaign_digest=root_terminal.campaign_digest,
+                    campaign_terminal_digest=(
+                        root_terminal.campaign_terminal_digest
+                    ),
+                ),
+            ),
+        )
+        journal.append_activation(integrated_activation)
+        integrated_terminal = _terminal(
+            spec,
+            integrated,
+            integrated_activation,
+            ordinal=1,
+            previous=root_terminal.terminal_digest,
+            disposition=AdaptiveNodeTerminalDisposition.PROGRESS,
+        )
+        journal.append_node_terminal(integrated_terminal)
+
+        reserved = _child(
+            spec,
+            root,
+            "Saved formalization",
+            kind=AdaptiveNodeKind.FORMALIZE,
+            depth=2,
+            parents=(integrated.node_digest,),
+        )
+        journal.append_node(reserved)
+        reserved_proposal = _proposal(
+            spec,
+            integrated,
+            integrated_terminal,
+            reserved,
+            ordinal=2,
+            previous=previous_proposal,
+        )
+        journal.append_proposal(reserved_proposal)
+        journal.append_decision(
+            _decision(
+                spec,
+                reserved_proposal,
+                AdaptiveExpansionDisposition.MATERIALIZED,
+                ordinal=2,
+                previous=previous_decision,
+                result=reserved.node_digest,
+            )
+        )
+
+        snapshot = AdaptiveExplorationObserver(
+            journal,
+            exploration_digest=spec.exploration_digest,
+        ).snapshot()
+        self.assertEqual(snapshot.counts.ordinary_node_limit, 3)
+        self.assertEqual(snapshot.counts.handoff_reserve_nodes, 1)
+        self.assertEqual(snapshot.counts.handoff_reserve_used, 1)
+        self.assertEqual(snapshot.counts.handoff_reserve_remaining, 0)
+        nodes = {item.node_digest: item for item in snapshot.nodes}
+        self.assertEqual(nodes[root.node_digest].allocation_pool, "ordinary")
+        self.assertEqual(nodes[ordinary.node_digest].allocation_pool, "ordinary")
+        self.assertEqual(nodes[integrated.node_digest].allocation_pool, "ordinary")
+        self.assertEqual(
+            nodes[reserved.node_digest].allocation_pool,
+            "handoff_reserve",
+        )
+
     def test_terminal_root_is_quiescent_without_inventing_durable_closure(self) -> None:
         snapshot = AdaptiveExplorationObserver(
             self.journal,
