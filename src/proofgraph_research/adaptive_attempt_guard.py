@@ -1,0 +1,62 @@
+"""Fail-closed live-runtime guard for adaptive research attempts.
+
+The guard deliberately sits outside the Codex executor.  The executor turns
+worker-boundary failures into checked failed attempts, which is appropriate
+for an individual model/process failure but not for drift of an identity-bound
+host runtime.  Runtime drift must instead stop the local worker before Codex
+is launched or before an attempt can cross into completion processing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .adaptive_compiler_runtime import AdaptiveStandardCCxxRuntime
+from .campaign import ResearchAttemptExecutor
+from .models import CheckedResearchAttempt, ProposedResearchAction
+
+
+ADAPTIVE_COMPILER_RUNTIME_ATTEMPT_GUARD_PROFILE = (
+    "proofgraph.research.adaptive-compiler-runtime-attempt-guard/1"
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdaptiveCompilerRuntimeGuardedAttemptExecutor:
+    """Revalidate the exact C/C++ closure around each live node attempt."""
+
+    delegate: ResearchAttemptExecutor
+    runtime: AdaptiveStandardCCxxRuntime
+
+    interface_version = ADAPTIVE_COMPILER_RUNTIME_ATTEMPT_GUARD_PROFILE
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.delegate, ResearchAttemptExecutor):
+            raise TypeError("guarded attempt delegate has another interface")
+        if type(self.runtime) is not AdaptiveStandardCCxxRuntime:
+            raise TypeError("guarded attempt runtime has another type")
+
+    def execute(
+        self,
+        action: ProposedResearchAction,
+        resolved_inputs: dict[str, bytes],
+    ) -> CheckedResearchAttempt:
+        # This exact re-capture covers compiler selection/alternatives, GCC
+        # helpers and headers, startfiles, glibc, libstdc++, and the recursive
+        # dynamic dependency closure.  It intentionally runs outside the
+        # Codex executor so a mismatch propagates to the local supervisor
+        # instead of becoming an ordinary failed-node terminal.
+        self.runtime.require_current_identity()
+        attempt = self.delegate.execute(action, resolved_inputs)
+        # A long-running node can overlap an unattended package update after
+        # its preflight.  Recheck before the attempt crosses this outer seam so
+        # work produced across such drift cannot be bound or spooled under the
+        # old worker identity.
+        self.runtime.require_current_identity()
+        return attempt
+
+
+__all__ = [
+    "ADAPTIVE_COMPILER_RUNTIME_ATTEMPT_GUARD_PROFILE",
+    "AdaptiveCompilerRuntimeGuardedAttemptExecutor",
+]

@@ -60,6 +60,10 @@ from .adaptive import (
     AdaptiveNodeKind,
     AdaptiveNodeSpec,
 )
+from .adaptive_attempt_guard import (
+    ADAPTIVE_COMPILER_RUNTIME_ATTEMPT_GUARD_PROFILE,
+    AdaptiveCompilerRuntimeGuardedAttemptExecutor,
+)
 from .adaptive_compiler_runtime import (
     ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
     AdaptiveCompilerRuntimeError,
@@ -580,6 +584,7 @@ class AdaptiveLocalLiveComponentBuilder:
                     ],
                     "implementation_identity_digest": _source_closure_identity(
                         AdaptiveStandardCCxxRuntime,
+                        AdaptiveCompilerRuntimeGuardedAttemptExecutor,
                         AdaptiveCodexWorkerBoundary,
                         CodexCliResearchWorker,
                         CodexCliResearchExecutor,
@@ -590,6 +595,9 @@ class AdaptiveLocalLiveComponentBuilder:
                         {"profile": profile, "payload_digest": digest}
                         for profile, digest in self.runtime_identities
                     ],
+                    "runtime_guard_profile": (
+                        ADAPTIVE_COMPILER_RUNTIME_ATTEMPT_GUARD_PROFILE
+                    ),
                     "schema_version": SCHEMA_VERSION,
                     "toolchain": self.toolchain.to_dicts(),
                     "worker_profile": CodexCliResearchWorker.interface_version,
@@ -601,6 +609,7 @@ class AdaptiveLocalLiveComponentBuilder:
         )
         execution_implementation = _source_closure_identity(
             AdaptiveCodexNodeCampaignFactory,
+            AdaptiveCompilerRuntimeGuardedAttemptExecutor,
             AdaptiveCodexWorkerBoundary,
             CodexCliResearchExecutor,
         )
@@ -633,11 +642,15 @@ class AdaptiveLocalLiveComponentBuilder:
         )
         base_worker = CodexCliResearchWorker(worker_config, environment={})
         boundary = AdaptiveCodexWorkerBoundary(base_worker)
-        executor = CodexCliResearchExecutor(
+        base_executor = CodexCliResearchExecutor(
             boundary,
             worker_identity_digest=worker_identity,
             store=context.store,
             checkers={factory.checker_identity_digest: factory.checker},
+        )
+        executor = AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+            delegate=base_executor,
+            runtime=self.standard_c_cxx_runtime,
         )
         return AdaptiveLocalComponents(
             campaign_factory=factory,

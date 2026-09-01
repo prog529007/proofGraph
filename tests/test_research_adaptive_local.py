@@ -18,12 +18,17 @@ import urllib.request
 from proofgraph.canonical import sha256_digest
 from proofgraph.research import MAX_TOTAL_OUTPUT_BYTES
 from proofgraph_research.adaptive import AdaptiveJournal, AdaptiveNodeKind
+from proofgraph_research.adaptive_attempt_guard import (
+    AdaptiveCompilerRuntimeGuardedAttemptExecutor,
+)
 from proofgraph_research.adaptive_codex import (
     ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
     AdaptiveCodexToolchain,
 )
 from proofgraph_research.adaptive_compiler_runtime import (
     ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+    AdaptiveCompilerRuntimeError,
+    AdaptiveStandardCCxxRuntime,
 )
 from proofgraph_research.adaptive_local import (
     AdaptiveLocalComponentContext,
@@ -239,6 +244,26 @@ class _FakeComponentBuilder:
             attempt_executor=executor,
             worker_identity_digest=worker_identity,
             checker_identity_digest=factory.checker_identity_digest,
+        )
+
+
+class _CompilerGuardedFakeComponentBuilder(_FakeComponentBuilder):
+    def __init__(
+        self,
+        toolchain: AdaptiveCodexToolchain,
+        runtime: AdaptiveStandardCCxxRuntime,
+    ) -> None:
+        super().__init__(toolchain)
+        self.runtime = runtime
+
+    def __call__(self, context, node_budget):  # type: ignore[no-untyped-def]
+        components = super().__call__(context, node_budget)
+        return replace(
+            components,
+            attempt_executor=AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+                delegate=components.attempt_executor,
+                runtime=self.runtime,
+            ),
         )
 
 
@@ -697,6 +722,47 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         status = json.loads((self.run_root / "status.json").read_bytes())
         self.assertEqual(status["status"], "failed")
         self.assertTrue(status["diagnostic"].startswith("adaptive_node_failures:1:"))
+
+    def test_compiler_runtime_drift_stops_before_worker_and_node_terminal(
+        self,
+    ) -> None:
+        runtime_root = self.root / "synthetic-c-runtime"
+        runtime_root.mkdir()
+        compilers: list[Path] = []
+        for name in ("gcc", "g++"):
+            compiler = runtime_root / name
+            compiler.write_bytes(f"synthetic-{name}".encode("ascii"))
+            compiler.chmod(compiler.stat().st_mode | stat.S_IXUSR)
+            compilers.append(compiler)
+        compiler_runtime = AdaptiveStandardCCxxRuntime(
+            c_compiler=compilers[0],
+            cxx_compiler=compilers[1],
+            model_read_only_roots=(runtime_root,),
+            identity_digest=digest("captured-synthetic-c-runtime"),
+        )
+        builder = _CompilerGuardedFakeComponentBuilder(
+            self.toolchain,
+            compiler_runtime,
+        )
+        runtime = open_adaptive_local_runtime(
+            self.config(resume=False),
+            builder,
+        )
+
+        changed = digest("drifted-synthetic-c-runtime")
+        with patch(
+            "proofgraph_research.adaptive_compiler_runtime._capture",
+            return_value=(compiler_runtime.model_read_only_roots, changed),
+        ):
+            result = runtime.run(install_signal_handlers=False)
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.materialized_nodes, 1)
+        self.assertEqual(result.terminal_nodes, 0)
+        self.assertEqual(builder.boundaries[0].executed, [])
+        status = json.loads((self.run_root / "status.json").read_bytes())
+        self.assertEqual(status["status"], "failed")
+        self.assertEqual(status["diagnostic"], AdaptiveCompilerRuntimeError.__name__)
 
     def test_requested_stop_is_durable_and_resume_completes(self) -> None:
         builder = _FakeComponentBuilder(self.toolchain)
