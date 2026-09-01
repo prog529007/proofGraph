@@ -11,6 +11,7 @@ observer's disposable cursor sidecar remains the only UI-owned writable state.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -18,6 +19,7 @@ from pathlib import Path
 import re
 import sys
 import threading
+import time
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, urlsplit
 
@@ -115,6 +117,69 @@ class ResearchWebUIError(ValueError):
     """The web UI configuration or request is invalid."""
 
 
+@dataclass(frozen=True, slots=True)
+class AdaptiveRunWindow:
+    """Operational wall-clock window for one adaptive launcher lifetime.
+
+    This is deliberately separate from the adaptive journal observation.  The
+    absolute timestamps come from the launch manifest, create no mathematical
+    authority, and may be omitted by standalone read-only UI deployments.
+    """
+
+    created_at_unix_ms: int
+    deadline_unix_ms: int
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.created_at_unix_ms) is not int
+            or type(self.deadline_unix_ms) is not int
+            or self.created_at_unix_ms < 0
+            or self.deadline_unix_ms <= self.created_at_unix_ms
+            or self.deadline_unix_ms > MAX_EVENT_CURSOR
+        ):
+            raise ResearchWebUIError("adaptive run window is invalid")
+
+    def observe(self, *, observed_at_unix_ms: int | None = None) -> dict[str, Any]:
+        """Return one bounded operational projection at server wall time."""
+
+        observed = (
+            time.time_ns() // 1_000_000
+            if observed_at_unix_ms is None
+            else observed_at_unix_ms
+        )
+        if type(observed) is not int or not 0 <= observed <= MAX_EVENT_CURSOR:
+            raise ResearchWebUIError("adaptive run observation time is invalid")
+        total = self.deadline_unix_ms - self.created_at_unix_ms
+        elapsed = min(total, max(0, observed - self.created_at_unix_ms))
+        remaining = max(
+            0,
+            self.deadline_unix_ms - max(observed, self.created_at_unix_ms),
+        )
+        state = (
+            "pending"
+            if observed < self.created_at_unix_ms
+            else "open"
+            if observed < self.deadline_unix_ms
+            else "expired"
+        )
+        return {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "closure_created": False,
+            "configured": True,
+            "created_at_unix_ms": self.created_at_unix_ms,
+            "deadline_unix_ms": self.deadline_unix_ms,
+            "elapsed_wall_time_ms": elapsed,
+            "observed_at_unix_ms": observed,
+            "operational_only": True,
+            "remaining_wall_time_ms": remaining,
+            "schema_version": SCHEMA_VERSION,
+            "state": state,
+            "total_wall_time_ms": total,
+        }
+
+
 class _HTTPError(Exception):
     def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(message)
@@ -140,6 +205,7 @@ class ResearchWebUIApplication:
             ExperimentalSQLiteDistributedActivityObserver | None
         ) = None,
         adaptive_observer: AdaptiveExplorationObserver | None = None,
+        adaptive_run_window: AdaptiveRunWindow | None = None,
         control_plane: ExperimentalDistributedControlPlane | None = None,
     ) -> None:
         if type(observer) is not ResearchObserver:
@@ -242,6 +308,15 @@ class ResearchWebUIApplication:
         ) is not AdaptiveExplorationObserver:
             raise TypeError("adaptive observer has wrong type")
         self.adaptive_observer = adaptive_observer
+        if adaptive_run_window is not None and type(
+            adaptive_run_window
+        ) is not AdaptiveRunWindow:
+            raise TypeError("adaptive run window has wrong type")
+        if adaptive_run_window is not None and adaptive_observer is None:
+            raise ResearchWebUIError(
+                "adaptive run window requires an adaptive exploration"
+            )
+        self.adaptive_run_window = adaptive_run_window
         if control_plane is not None and type(
             control_plane
         ) is not ExperimentalDistributedControlPlane:
@@ -278,6 +353,7 @@ class ResearchWebUIApplication:
                 self.distributed_activity_observer is not None
             ),
             "adaptive_exploration_configured": self.adaptive_observer is not None,
+            "adaptive_run_window_configured": self.adaptive_run_window is not None,
             "distributed_control_configured": self.control_plane is not None,
             "schema_version": SCHEMA_VERSION,
             "service": WEB_UI_SERVICE,
@@ -349,6 +425,7 @@ class ResearchWebUIApplication:
                 observer.campaign_digest
             ].view(snapshot).to_dict(),
             "adaptive": self.adaptive_exploration(),
+            "run_window": self.run_window(),
             "fleet": fleet,
             "control": self.control_snapshot(),
             "portfolio": self.portfolio(),
@@ -387,6 +464,24 @@ class ResearchWebUIApplication:
         return {
             **snapshot.to_dict(),
             "reason_code": "",
+        }
+
+    def run_window(self) -> dict[str, Any]:
+        """Return launcher time remaining without changing adaptive replay."""
+
+        window = self.adaptive_run_window
+        if window is not None:
+            return window.observe()
+        return {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "closure_created": False,
+            "configured": False,
+            "operational_only": True,
+            "reason_code": "adaptive_run_window_not_configured",
+            "schema_version": SCHEMA_VERSION,
+            "state": "unconfigured",
         }
 
     def control_snapshot(self) -> dict[str, Any]:
@@ -1305,6 +1400,7 @@ def create_server(
     distributed_state_path: str | Path | None = None,
     distributed_activity_path: str | Path | None = None,
     adaptive_exploration_digest: str | None = None,
+    adaptive_run_window: AdaptiveRunWindow | None = None,
     control_plane: ExperimentalDistributedControlPlane | None = None,
     static_root: str | Path | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
@@ -1376,6 +1472,7 @@ def create_server(
                     exploration_digest=adaptive_exploration_digest,
                 )
             ),
+            adaptive_run_window=adaptive_run_window,
             control_plane=control_plane,
         )
         return ResearchWebUIServer(
@@ -1401,6 +1498,7 @@ def serve(
     distributed_state_path: str | Path | None = None,
     distributed_activity_path: str | Path | None = None,
     adaptive_exploration_digest: str | None = None,
+    adaptive_run_window: AdaptiveRunWindow | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = DEFAULT_WEB_UI_PORT,
 ) -> None:
@@ -1418,6 +1516,7 @@ def serve(
         distributed_state_path=distributed_state_path,
         distributed_activity_path=distributed_activity_path,
         adaptive_exploration_digest=adaptive_exploration_digest,
+        adaptive_run_window=adaptive_run_window,
         host=host,
         port=port,
     )
@@ -1495,6 +1594,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "AdaptiveRunWindow",
     "DEFAULT_EVENT_PAGE_SIZE",
     "DEFAULT_WEB_UI_HOST",
     "DEFAULT_WEB_UI_PORT",

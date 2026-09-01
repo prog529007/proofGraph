@@ -277,6 +277,18 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         )
         self.assertIn(b'"Post-integration reserve"', script_body)
         self.assertIn(b"adaptiveCounts.handoff_reserve_used", script_body)
+        self.assertIn(b'"Campaign window"', script_body)
+        self.assertIn(b"finiteAdaptiveNodeLimit(adaptiveBudget)", script_body)
+        self.assertIn(
+            b"return limit === null ? String(materialized)",
+            script_body,
+        )
+        self.assertIn(b"state.runWindow = runWindow", script_body)
+        self.assertIn(b"Campaign resources", index_body)
+        self.assertNotIn(
+            b"${adaptiveCounts.materialized_nodes}/${adaptiveBudget.max_nodes}",
+            script_body,
+        )
         self.assertIn(
             b'["allocation pool", titleCase(value.allocation_pool)]',
             script_body,

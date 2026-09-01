@@ -18,7 +18,11 @@ from proofgraph_research.journal import (
     ResearchJournal,
 )
 from proofgraph_research.models import ResearchCampaignLimits
-from proofgraph_research.web_ui import create_server
+from proofgraph_research.web_ui import (
+    AdaptiveRunWindow,
+    ResearchWebUIError,
+    create_server,
+)
 
 from tests.test_research_adaptive_observer import (
     _activation,
@@ -109,11 +113,16 @@ class ResearchWebUIAdaptiveTests(unittest.TestCase):
         ledger.close()
 
         self.before_store = _tree(self.store_path)
+        self.run_window = AdaptiveRunWindow(
+            created_at_unix_ms=1,
+            deadline_unix_ms=2,
+        )
         self.server = create_server(
             ledger_path=self.ledger_path,
             store_path=self.store_path,
             campaign_digest=self.campaign.campaign_digest,
             adaptive_exploration_digest=self.spec.exploration_digest,
+            adaptive_run_window=self.run_window,
             observation_index_path=self.root / "observation.sqlite3",
             port=0,
         )
@@ -161,9 +170,18 @@ class ResearchWebUIAdaptiveTests(unittest.TestCase):
         view = json.loads(payload)
         self.assertEqual(view["snapshot"]["campaign_digest"], self.campaign.campaign_digest)
         self.assertEqual(view["adaptive"], exploration)
+        self.assertTrue(view["run_window"]["configured"])
+        self.assertTrue(view["run_window"]["operational_only"])
+        self.assertEqual(view["run_window"]["authority_effect"], "none")
+        self.assertEqual(view["run_window"]["state"], "expired")
+        self.assertEqual(view["run_window"]["elapsed_wall_time_ms"], 1)
+        self.assertEqual(view["run_window"]["remaining_wall_time_ms"], 0)
+        self.assertEqual(view["run_window"]["total_wall_time_ms"], 1)
         status, payload = self.request("/api/v1/health")
         self.assertEqual(status, 200)
-        self.assertTrue(json.loads(payload)["adaptive_exploration_configured"])
+        health = json.loads(payload)
+        self.assertTrue(health["adaptive_exploration_configured"])
+        self.assertTrue(health["adaptive_run_window_configured"])
         self.assertEqual(
             tuple(self.server.application.observer.journal.ledger.records()),
             before_records,
@@ -200,6 +218,61 @@ class ResearchWebUIAdaptiveTests(unittest.TestCase):
         self.assertEqual(unavailable["state"], "unavailable")
         self.assertFalse(unavailable["polling_complete"])
         self.assertEqual(unavailable["authority_effect"], "none")
+
+    def test_run_window_is_optional_and_has_bounded_clock_semantics(self) -> None:
+        window = AdaptiveRunWindow(
+            created_at_unix_ms=1_000,
+            deadline_unix_ms=2_000,
+        )
+        pending = window.observe(observed_at_unix_ms=500)
+        opened = window.observe(observed_at_unix_ms=1_400)
+        expired = window.observe(observed_at_unix_ms=2_500)
+        self.assertEqual(
+            (
+                pending["state"],
+                pending["elapsed_wall_time_ms"],
+                pending["remaining_wall_time_ms"],
+            ),
+            ("pending", 0, 1_000),
+        )
+        self.assertEqual(
+            (
+                opened["state"],
+                opened["elapsed_wall_time_ms"],
+                opened["remaining_wall_time_ms"],
+            ),
+            ("open", 400, 600),
+        )
+        self.assertEqual(
+            (
+                expired["state"],
+                expired["elapsed_wall_time_ms"],
+                expired["remaining_wall_time_ms"],
+            ),
+            ("expired", 1_000, 0),
+        )
+        self.assertFalse(expired["closure_created"])
+        self.assertFalse(expired["authoritative_status_created"])
+
+        configured = self.server.application.adaptive_run_window
+        self.server.application.adaptive_run_window = None
+        try:
+            status, payload = self.request("/api/v1/live-view")
+        finally:
+            self.server.application.adaptive_run_window = configured
+        self.assertEqual(status, 200)
+        unconfigured = json.loads(payload)["run_window"]
+        self.assertFalse(unconfigured["configured"])
+        self.assertEqual(unconfigured["state"], "unconfigured")
+        self.assertTrue(unconfigured["operational_only"])
+
+        for created, deadline in ((-1, 1), (1, 1), (2, 1), (True, 2)):
+            with self.subTest(created=created, deadline=deadline):
+                with self.assertRaises(ResearchWebUIError):
+                    AdaptiveRunWindow(
+                        created_at_unix_ms=created,
+                        deadline_unix_ms=deadline,
+                    )
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@
   const state = {
     snapshot: null,
     adaptive: null,
+    runWindow: null,
     portfolio: null,
     selectedCampaign: null,
     activity: null,
@@ -355,6 +356,10 @@
         polling_complete: true,
         state: "unconfigured"
       };
+      const runWindow = liveView.run_window || {
+        configured: false,
+        state: "unconfigured"
+      };
       const activity = liveView.activity;
       const fleet = liveView.fleet;
       const control = liveView.control;
@@ -364,6 +369,7 @@
       }
       state.snapshot = snapshot;
       state.adaptive = adaptive;
+      state.runWindow = runWindow;
       state.portfolio = portfolio;
       state.selectedCampaign = snapshot.campaign_digest;
       state.activity = activity;
@@ -537,6 +543,20 @@
     return root;
   }
 
+  function finiteAdaptiveNodeLimit(budget) {
+    if (!budget || typeof budget !== "object") return null;
+    const value = budget.max_nodes;
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+
+  function adaptiveNodeCountLabel(counts, budget) {
+    const materialized = Number.isSafeInteger(counts && counts.materialized_nodes)
+      ? counts.materialized_nodes
+      : 0;
+    const limit = finiteAdaptiveNodeLimit(budget);
+    return limit === null ? String(materialized) : `${materialized}/${limit}`;
+  }
+
   function renderResources() {
     const resources = state.snapshot.resources;
     const adaptiveCounts = state.adaptive && state.adaptive.state === "ready"
@@ -548,13 +568,25 @@
       && typeof state.adaptive.exploration_budget === "object"
       ? state.adaptive.exploration_budget
       : null;
-    const explorationSummary = adaptiveCounts && adaptiveBudget
-      ? ` · ${adaptiveCounts.materialized_nodes}/${adaptiveBudget.max_nodes}`
+    const adaptiveNodeLimit = finiteAdaptiveNodeLimit(adaptiveBudget);
+    const explorationSummary = adaptiveCounts
+      ? ` · ${adaptiveNodeCountLabel(adaptiveCounts, adaptiveBudget)}`
         + " exploration nodes"
       : "";
-    const reserveSummary = adaptiveCounts && adaptiveCounts.handoff_reserve_nodes
+    const reserveSummary = adaptiveNodeLimit !== null
+      && adaptiveCounts && adaptiveCounts.handoff_reserve_nodes
       ? ` · ${adaptiveCounts.handoff_reserve_used}`
         + `/${adaptiveCounts.handoff_reserve_nodes} handoff reserve`
+      : "";
+    const runWindow = state.runWindow && state.runWindow.configured === true
+      && Number.isSafeInteger(state.runWindow.total_wall_time_ms)
+      && state.runWindow.total_wall_time_ms > 0
+      ? state.runWindow
+      : null;
+    const deadlineSummary = runWindow
+      ? runWindow.state === "expired"
+        ? " · campaign deadline reached"
+        : ` · ${humanDuration(runWindow.remaining_wall_time_ms)} remaining`
       : "";
     dom["resource-mini"].textContent = (
       `${resources.completed_steps}/${resources.max_steps} steps`
@@ -562,16 +594,19 @@
       + ` · ${humanDuration(resources.total_wall_time_ms)}`
       + explorationSummary
       + reserveSummary
+      + deadlineSummary
     );
-    const adaptiveMeters = adaptiveCounts && adaptiveBudget
+    const adaptiveMeters = adaptiveCounts
       ? [
-        meter(
-          "Exploration nodes",
-          adaptiveCounts.materialized_nodes,
-          adaptiveBudget.max_nodes,
-          (value) => String(value)
-        ),
-        ...(adaptiveCounts.handoff_reserve_nodes
+        ...(adaptiveNodeLimit === null
+          ? []
+          : [meter(
+            "Exploration nodes",
+            adaptiveCounts.materialized_nodes,
+            adaptiveNodeLimit,
+            (value) => String(value)
+          )]),
+        ...(adaptiveNodeLimit !== null && adaptiveCounts.handoff_reserve_nodes
           ? [meter(
             "Post-integration reserve",
             adaptiveCounts.handoff_reserve_used,
@@ -581,12 +616,21 @@
           : [])
       ]
       : [];
+    const runWindowMeters = runWindow
+      ? [meter(
+        "Campaign window",
+        runWindow.elapsed_wall_time_ms,
+        runWindow.total_wall_time_ms,
+        humanDuration
+      )]
+      : [];
     replace(
       dom["resource-meters"],
       meter("Steps", resources.completed_steps, resources.max_steps, (value) => String(value)),
       meter("Failures", resources.failed_steps, resources.max_failures || 1, (value) => String(value)),
       meter("Output", resources.total_output_bytes, resources.max_total_output_bytes, humanBytes),
       meter("Wall time", resources.total_wall_time_ms, resources.max_wall_time_ms, humanDuration),
+      ...runWindowMeters,
       ...adaptiveMeters
     );
   }
@@ -2025,6 +2069,7 @@
       state.selectedCampaign = selected;
       state.snapshot = null;
       state.adaptive = null;
+      state.runWindow = null;
       state.activity = null;
       state.control = null;
       state.fleet = null;
