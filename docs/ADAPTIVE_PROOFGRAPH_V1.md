@@ -180,7 +180,8 @@ and the adaptive UI. The same suite runs with and without Python assertions.
 
 The live single-host POC uses three worker slots by default on an eight-vCPU
 host. Each slot runs the pinned `gpt-5.6-sol` profile at maximum reasoning with
-live web search and the declared shell, Python, Lean, and CaDiCaL toolchain.
+live web search and the declared shell, Python, Lean, CaDiCaL, and standard
+C/C++ toolchain.
 Every child receives a digest-bound packet contract and standalone emitter so
 mathematical work is not lost to hand-authored packet boilerplate.
 
@@ -227,8 +228,8 @@ window becomes the manifest's absolute deadline. Resume deliberately does not
 adopt new node defaults, so repeat those four values exactly.
 `--run-wall-time-ms` must be `1..2592000000` and cannot reset or extend the
 retained deadline; the same value is shown above only to make the operator
-command explicit. In
-particular, an otherwise identity-compatible retained run made with the former
+command explicit. In particular, an otherwise identity-compatible retained
+run made with the former
 256-tool default must pass `--node-tool-calls 256` when resumed. Runs whose
 worker, checker, runtime, or policy identity predates V6 still require their
 matching source/runtime and remain deliberately non-resumable under V6.
