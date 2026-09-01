@@ -1067,6 +1067,14 @@ class AdaptiveLocalRuntime:
             # of a completion produced during this drain happens on resume.
             self._write_status("draining", diagnostic=diagnostic)
             self._drain_worker_threads()
+            # A postflight identity failure can arrive while an operator or
+            # the wall-time deadline is already draining a finite live node.
+            # Reconcile once more after every worker has stopped so the final
+            # status cannot conceal that fail-closed rejection.
+            with self._worker_error_lock:
+                if self._worker_errors:
+                    status = "failed"
+                    diagnostic = type(self._worker_errors[0]).__name__
             self._write_status(status, diagnostic=diagnostic)
             state = self.adaptive_journal.resume(self.manifest.exploration_digest)
             return AdaptiveLocalRunResult(

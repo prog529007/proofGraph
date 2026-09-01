@@ -82,6 +82,9 @@ PORTABLE_TEST_MODULES := \
 LINUX_TEST_MODULES := \
 	tests.test_executor_sandbox \
 	tests.test_live_runtime_support \
+	tests.test_research_adaptive_attempt_guard \
+	tests.test_research_adaptive_compiler_runtime \
+	tests.test_research_adaptive_local \
 	tests.test_research_codex_worker \
 	tests.test_spider_end_to_end_smoke \
 	tests.test_spider_v5_full \

@@ -33,6 +33,7 @@ from proofgraph_research.adaptive_compiler_runtime import (
 from proofgraph_research.adaptive_local import (
     AdaptiveLocalComponentContext,
     AdaptiveLocalComponents,
+    AdaptiveLocalLiveComponentBuilder,
     AdaptiveLocalLaunchConfig,
     AdaptiveLocalLaunchError,
     AdaptiveLocalRunManifest,
@@ -252,8 +253,15 @@ class _CompilerGuardedFakeComponentBuilder(_FakeComponentBuilder):
         self,
         toolchain: AdaptiveCodexToolchain,
         runtime: AdaptiveStandardCCxxRuntime,
+        *,
+        block_started: threading.Event | None = None,
+        block_release: threading.Event | None = None,
     ) -> None:
-        super().__init__(toolchain)
+        super().__init__(
+            toolchain,
+            block_started=block_started,
+            block_release=block_release,
+        )
         self.runtime = runtime
 
     def __call__(self, context, node_budget):  # type: ignore[no-untyped-def]
@@ -406,6 +414,114 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             "proofgraph.spiders.research.pinned-lean-toolchain-runtime/1",
             profiles,
         )
+
+    def test_real_live_component_builder_wires_outer_runtime_guard(self) -> None:
+        live_root = self.root / "synthetic-live-builder"
+        model_root = live_root / "model-runtime"
+        client_root = live_root / "client-runtime"
+        codex_home = live_root / "codex-home"
+        for directory in (model_root, client_root, codex_home):
+            directory.mkdir(parents=True)
+        (codex_home / "auth.json").write_bytes(b"{}")
+
+        executables: dict[str, Path] = {}
+        for name in (
+            "bubblewrap",
+            "cadical",
+            "codex",
+            "g++",
+            "gcc",
+            "lean",
+            "python",
+            "shell",
+        ):
+            parent = client_root if name in {"bubblewrap", "codex"} else model_root
+            executable = parent / name
+            executable.write_bytes(f"synthetic-{name}".encode("ascii"))
+            executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
+            executables[name] = executable
+        (model_root / "cc").symlink_to("gcc")
+        (model_root / "c++").symlink_to("g++")
+
+        toolchain = AdaptiveCodexToolchain.capture(
+            python_executable=executables["python"],
+            shell_executable=executables["shell"],
+            lean_executable=executables["lean"],
+            cadical_executable=executables["cadical"],
+            read_only_runtime_roots=(model_root,),
+        )
+        compiler_runtime = AdaptiveStandardCCxxRuntime(
+            c_compiler=executables["gcc"],
+            cxx_compiler=executables["g++"],
+            model_read_only_roots=(model_root,),
+            identity_digest=digest("synthetic-live-compiler-runtime"),
+        )
+        lean_toolchain_identity = (
+            "proofgraph.spiders.research.pinned-lean-toolchain-runtime/1",
+            digest("synthetic-live-lean-toolchain"),
+        )
+        lean_launcher_identity = (
+            "proofgraph.spiders.research.lean-role-launcher-runtime/1",
+            digest("synthetic-live-lean-launcher"),
+        )
+        runtime_identities = tuple(
+            sorted(
+                (
+                    lean_toolchain_identity,
+                    lean_launcher_identity,
+                    (
+                        ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+                        compiler_runtime.identity_digest,
+                    ),
+                )
+            )
+        )
+
+        with (
+            patch(
+                "proofgraph_research.adaptive_compiler_runtime._capture",
+                return_value=(
+                    compiler_runtime.model_read_only_roots,
+                    compiler_runtime.identity_digest,
+                ),
+            ),
+            patch(
+                "proofgraph_research.adaptive_local._spider_live."
+                "_lean_toolchain_identity",
+                return_value=lean_toolchain_identity,
+            ),
+            patch(
+                "proofgraph_research.adaptive_local.inspect_lean_role_runtime",
+                return_value=lean_launcher_identity,
+            ),
+        ):
+            builder = AdaptiveLocalLiveComponentBuilder(
+                codex_executable=executables["codex"],
+                bubblewrap_executable=executables["bubblewrap"],
+                codex_home=codex_home,
+                toolchain=toolchain,
+                isolation_read_only_paths=tuple(
+                    sorted((client_root, model_root), key=lambda path: path.as_posix())
+                ),
+                lean_toolchain_root=model_root,
+                lean_launcher_root=model_root,
+                standard_c_cxx_runtime=compiler_runtime,
+                runtime_identities=runtime_identities,
+            )
+            opened = open_adaptive_local_runtime(
+                self.config(resume=False),
+                builder,
+            )
+        try:
+            executor = opened.components.attempt_executor
+            self.assertIs(
+                type(executor),
+                AdaptiveCompilerRuntimeGuardedAttemptExecutor,
+            )
+            self.assertIs(type(executor.delegate), CodexCliResearchExecutor)
+            self.assertIs(executor.runtime, compiler_runtime)
+        finally:
+            opened.close()
 
     def test_resource_cli_defaults_overrides_and_positive_validation(self) -> None:
         parser = _parser()
@@ -763,6 +879,104 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         status = json.loads((self.run_root / "status.json").read_bytes())
         self.assertEqual(status["status"], "failed")
         self.assertEqual(status["diagnostic"], AdaptiveCompilerRuntimeError.__name__)
+
+    def test_postflight_compiler_drift_during_drain_is_failed_without_completion(
+        self,
+    ) -> None:
+        runtime_root = self.root / "postflight-c-runtime"
+        runtime_root.mkdir()
+        compilers: list[Path] = []
+        for name in ("gcc", "g++"):
+            compiler = runtime_root / name
+            compiler.write_bytes(f"synthetic-{name}".encode("ascii"))
+            compiler.chmod(compiler.stat().st_mode | stat.S_IXUSR)
+            compilers.append(compiler)
+        compiler_runtime = AdaptiveStandardCCxxRuntime(
+            c_compiler=compilers[0],
+            cxx_compiler=compilers[1],
+            model_read_only_roots=(runtime_root,),
+            identity_digest=digest("captured-postflight-c-runtime"),
+        )
+        started = threading.Event()
+        release = threading.Event()
+        builder = _CompilerGuardedFakeComponentBuilder(
+            self.toolchain,
+            compiler_runtime,
+            block_started=started,
+            block_release=release,
+        )
+        runtime = open_adaptive_local_runtime(
+            self.config(resume=False),
+            builder,
+        )
+        returned: dict[str, object] = {}
+        capture_count = 0
+        capture_lock = threading.Lock()
+
+        def capture(_c_compiler: Path, _cxx_compiler: Path):
+            nonlocal capture_count
+            with capture_lock:
+                capture_count += 1
+                identity = (
+                    compiler_runtime.identity_digest
+                    if capture_count == 1
+                    else digest("drifted-postflight-c-runtime")
+                )
+            return compiler_runtime.model_read_only_roots, identity
+
+        def run() -> None:
+            try:
+                returned["result"] = runtime.run(install_signal_handlers=False)
+            except BaseException as exc:  # pragma: no cover - assertion reports it
+                returned["error"] = exc
+
+        with patch(
+            "proofgraph_research.adaptive_compiler_runtime._capture",
+            side_effect=capture,
+        ):
+            thread = threading.Thread(target=run, name="adaptive-postflight-drift")
+            thread.start()
+            self.assertTrue(started.wait(timeout=10), "worker never entered boundary")
+            runtime.request_stop()
+
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                status_path = self.run_root / "status.json"
+                if status_path.is_file() and '"status":"draining"' in (
+                    status_path.read_text(encoding="utf-8")
+                ):
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("runtime did not expose its draining state")
+
+            release.set()
+            thread.join(timeout=10)
+
+        self.assertFalse(thread.is_alive(), "postflight drift did not stop runtime")
+        self.assertNotIn("error", returned)
+        result = returned["result"]
+        self.assertEqual(result.status, "failed")  # type: ignore[union-attr]
+        self.assertEqual(result.materialized_nodes, 1)  # type: ignore[union-attr]
+        self.assertEqual(result.terminal_nodes, 0)  # type: ignore[union-attr]
+        self.assertEqual(capture_count, 2)
+        self.assertEqual(len(builder.boundaries[0].executed), 1)
+
+        status = json.loads((self.run_root / "status.json").read_bytes())
+        self.assertEqual(status["status"], "failed")
+        self.assertEqual(status["diagnostic"], AdaptiveCompilerRuntimeError.__name__)
+        self.assertEqual(status["broker"]["completed"], 0)
+        self.assertEqual(status["broker"]["acknowledged"], 0)
+        self.assertEqual(status["broker"]["leased"], 1)
+        spool_directories = tuple(
+            (self.run_root / "workers").glob("worker-*/spool")
+        )
+        self.assertEqual(len(spool_directories), self.config(resume=False).worker_count)
+        for spool_directory in spool_directories:
+            self.assertEqual(
+                tuple(path for path in spool_directory.rglob("*") if path.is_file()),
+                (),
+            )
 
     def test_requested_stop_is_durable_and_resume_completes(self) -> None:
         builder = _FakeComponentBuilder(self.toolchain)

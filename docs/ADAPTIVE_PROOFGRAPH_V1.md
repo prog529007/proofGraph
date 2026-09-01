@@ -101,11 +101,13 @@ immediately before every adaptive Codex node, and again before that node's
 attempt can be submitted. A mismatch in GCC, libc, alternatives, system
 headers, or the captured dependency closure propagates outside the ordinary
 worker-result boundary and stops the local runtime. Existing drift prevents
-Codex from launching; drift during a long node prevents its attempt from being
-bound or spooled under the old identity. Neither case creates a misleading
-failed-node terminal. The startup canary is not repeated per node. A frozen
-runtime image remains the preferred longer-term deployment boundary for
-unattended multi-host operation.
+Codex from launching; drift that remains observable at the postflight check
+prevents that node's attempt from being bound or spooled under the old
+identity. Neither case creates a misleading failed-node terminal. The checks
+cannot detect a transient host change that is completely restored between
+them, and the startup canary is not repeated per node. A frozen runtime image
+is required for that stronger guarantee and remains the preferred longer-term
+deployment boundary for unattended multi-host operation.
 
 ## v1 scheduling policy
 
@@ -239,10 +241,12 @@ adopt new node defaults, so repeat those four values exactly.
 `--run-wall-time-ms` must be `1..2592000000` and cannot reset or extend the
 retained deadline; the same value is shown above only to make the operator
 command explicit. In particular, an otherwise identity-compatible retained
-run made with the former
-256-tool default must pass `--node-tool-calls 256` when resumed. Runs whose
-worker, checker, runtime, or policy identity predates V6 still require their
-matching source/runtime and remain deliberately non-resumable under V6.
+run made with the former 256-tool default must pass `--node-tool-calls 256`
+when resumed. Earlier V6 runs whose live-worker identity predates
+`proofgraph.research.adaptive-compiler-runtime-attempt-guard/1` cannot resume
+under the guarded identity. Runs whose worker, checker, runtime, or policy
+identity predates V6 likewise require their matching source/runtime and remain
+deliberately non-resumable under V6.
 
 `Ctrl-C` stops new claims and enters a durable drain. An already running node
 is allowed to submit or reach its finite node timeout while the broker, fence,
