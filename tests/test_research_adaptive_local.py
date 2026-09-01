@@ -16,8 +16,12 @@ from unittest.mock import patch
 import urllib.request
 
 from proofgraph.canonical import sha256_digest
+from proofgraph.research import MAX_TOTAL_OUTPUT_BYTES
 from proofgraph_research.adaptive import AdaptiveJournal, AdaptiveNodeKind
-from proofgraph_research.adaptive_codex import AdaptiveCodexToolchain
+from proofgraph_research.adaptive_codex import (
+    ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
+    AdaptiveCodexToolchain,
+)
 from proofgraph_research.adaptive_compiler_runtime import (
     ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
 )
@@ -36,6 +40,7 @@ from proofgraph_research.adaptive_local import (
 from proofgraph_research.adaptive_node_campaign import (
     AdaptiveCodexNodeCampaignFactory,
     AdaptivePacketOutcomeProjector,
+    _node_resource_budget,
 )
 from proofgraph_research.adaptive_runtime import (
     ADAPTIVE_POST_INTEGRATION_RESERVE_ALLOCATION_PROFILE,
@@ -391,21 +396,21 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             (
                 *base,
                 "--node-wall-time-ms",
-                "6000000",
+                "5000000",
                 "--node-tool-calls",
                 "640",
                 "--node-search-events",
                 "160",
                 "--node-output-bytes",
-                "8388608",
+                "3145728",
                 "--run-wall-time-ms",
                 "700000000",
             )
         )
-        self.assertEqual(selected.node_wall_time_ms, 6_000_000)
+        self.assertEqual(selected.node_wall_time_ms, 5_000_000)
         self.assertEqual(selected.node_tool_calls, 640)
         self.assertEqual(selected.node_search_events, 160)
-        self.assertEqual(selected.node_output_bytes, 8 * 1024 * 1024)
+        self.assertEqual(selected.node_output_bytes, 3 * 1024 * 1024)
         self.assertEqual(selected.run_wall_time_ms, 700_000_000)
 
         for flag in (
@@ -420,6 +425,36 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                     with redirect_stderr(io.StringIO()):
                         with self.assertRaises(SystemExit):
                             parser.parse_args((*base, flag, value))
+
+    def test_local_resource_bounds_construct_exact_core_node_budget(self) -> None:
+        selected = replace(
+            self.config(resume=False),
+            node_wall_time_ms=ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
+            node_tool_calls=1,
+            node_search_events=1,
+            node_output_bytes=MAX_TOTAL_OUTPUT_BYTES,
+        )
+        resource = _node_resource_budget(selected.node_budget)
+        self.assertEqual(
+            resource.max_wall_time_ms,
+            ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
+        )
+        self.assertEqual(resource.max_tool_calls, 1)
+        self.assertEqual(resource.max_network_requests, 1)
+        self.assertEqual(resource.max_total_output_bytes, MAX_TOTAL_OUTPUT_BYTES)
+
+        for field, value in (
+            ("node_wall_time_ms", ADAPTIVE_CODEX_MAX_WALL_TIME_MS + 1),
+            ("node_tool_calls", 0),
+            ("node_search_events", 0),
+            ("node_output_bytes", MAX_TOTAL_OUTPUT_BYTES + 1),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(
+                    AdaptiveLocalLaunchError,
+                    field,
+                ):
+                    replace(selected, **{field: value})
 
     def test_main_wires_resource_cli_into_manifest_bound_config(self) -> None:
         class _Runtime:
@@ -437,13 +472,13 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             "--problem",
             self.problem.as_posix(),
             "--node-wall-time-ms",
-            "6000000",
+            "5000000",
             "--node-tool-calls",
             "640",
             "--node-search-events",
             "160",
             "--node-output-bytes",
-            "8388608",
+            "3145728",
             "--run-wall-time-ms",
             "700000000",
         )
@@ -460,10 +495,10 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         ):
             self.assertEqual(main(argv), 0)
         config = opened.call_args.args[0]
-        self.assertEqual(config.node_wall_time_ms, 6_000_000)
+        self.assertEqual(config.node_wall_time_ms, 5_000_000)
         self.assertEqual(config.node_tool_calls, 640)
         self.assertEqual(config.node_search_events, 160)
-        self.assertEqual(config.node_output_bytes, 8 * 1024 * 1024)
+        self.assertEqual(config.node_output_bytes, 3 * 1024 * 1024)
         self.assertEqual(config.run_wall_time_ms, 700_000_000)
 
     def config(self, *, resume: bool) -> AdaptiveLocalLaunchConfig:

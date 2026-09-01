@@ -37,7 +37,7 @@ from proofgraph.canonical import (
     validate_digest,
 )
 from proofgraph.ledger import SQLiteLedger
-from proofgraph.research import NO_AUTHORITY
+from proofgraph.research import MAX_TOTAL_OUTPUT_BYTES, NO_AUTHORITY
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_spider_research import end_to_end_live as _spider_live
 from proofgraph_spider_research.lean_role_runtime import (
@@ -67,6 +67,7 @@ from .adaptive_compiler_runtime import (
     verify_nested_standard_c_cxx_runtime,
 )
 from .adaptive_codex import (
+    ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
     AdaptiveCodexToolchain,
     adaptive_codex_worker_config,
 )
@@ -127,10 +128,10 @@ DEFAULT_MAX_DEPTH = 12
 DEFAULT_MAX_CHILDREN = 8
 DEFAULT_MAX_CONCURRENT_NODES = 3
 DEFAULT_HANDOFF_RESERVE_NODES: int | None = None
-DEFAULT_NODE_WALL_TIME_MS = 90 * 60 * 1000
+DEFAULT_NODE_WALL_TIME_MS = ADAPTIVE_CODEX_MAX_WALL_TIME_MS
 DEFAULT_NODE_TOOL_CALLS = 512
 DEFAULT_NODE_SEARCH_EVENTS = 128
-DEFAULT_NODE_OUTPUT_BYTES = 4 * 1024 * 1024
+DEFAULT_NODE_OUTPUT_BYTES = MAX_TOTAL_OUTPUT_BYTES
 DEFAULT_RUN_WALL_TIME_MS = 7 * 24 * 60 * 60 * 1000
 
 _MAX_PROBLEM_BYTES = 8 * 1024 * 1024
@@ -290,10 +291,20 @@ class AdaptiveLocalLaunchConfig:
             (self.max_depth, "max_depth", 0, 128),
             (self.max_children_per_node, "max_children_per_node", 1, 64),
             (self.max_concurrent_nodes, "max_concurrent_nodes", 1, 32),
-            (self.node_wall_time_ms, "node_wall_time_ms", 1, 24 * 60 * 60 * 1000),
-            (self.node_tool_calls, "node_tool_calls", 0, 100_000),
-            (self.node_search_events, "node_search_events", 0, 100_000),
-            (self.node_output_bytes, "node_output_bytes", 1, 1024 * 1024 * 1024),
+            (
+                self.node_wall_time_ms,
+                "node_wall_time_ms",
+                1,
+                ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
+            ),
+            (self.node_tool_calls, "node_tool_calls", 1, 100_000),
+            (self.node_search_events, "node_search_events", 1, 100_000),
+            (
+                self.node_output_bytes,
+                "node_output_bytes",
+                1,
+                MAX_TOTAL_OUTPUT_BYTES,
+            ),
             (self.run_wall_time_ms, "run_wall_time_ms", 1, 30 * 24 * 60 * 60 * 1000),
             (self.ui_port, "ui_port", 0, 65_535),
             (self.maximum_deliveries, "maximum_deliveries", 1, 100),

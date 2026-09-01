@@ -216,12 +216,17 @@ PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
 
 This V6 profile gives each maximum-reasoning node 90 minutes, 512 tool calls,
 128 search/network events, and 4 MiB of output, inside the original seven-day
-run window. The five resource flags are positive integers and enter the frozen
-launch profile: the four node flags determine the frozen node/exploration
-budgets, while the run window becomes the manifest's absolute deadline. Resume
-deliberately does not adopt new node defaults, so repeat those four values
-exactly. `--run-wall-time-ms` cannot reset or extend the retained deadline; the
-same value is shown above only to make the operator command explicit. In
+run window. Node wall time must be `1..5400000` ms, tool calls and search events
+must each be `1..100000`, and node output must be `1..4194304` bytes. These
+local hard bounds keep the frozen envelope consistent with the worker watchdog
+and core output boundary instead of accepting an allocation the live process
+cannot honor. The five resource flags enter the frozen launch profile: the
+four node flags determine the frozen node/exploration budgets, while the run
+window becomes the manifest's absolute deadline. Resume deliberately does not
+adopt new node defaults, so repeat those four values exactly.
+`--run-wall-time-ms` must be `1..2592000000` and cannot reset or extend the
+retained deadline; the same value is shown above only to make the operator
+command explicit. In
 particular, an otherwise identity-compatible retained run made with the former
 256-tool default must pass `--node-tool-calls 256` when resumed. Runs whose
 worker, checker, runtime, or policy identity predates V6 still require their
