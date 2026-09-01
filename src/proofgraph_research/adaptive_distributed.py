@@ -528,8 +528,7 @@ class ExperimentalAdaptiveDistributedFleet:
             campaign_digests = tuple(
                 item.slot.campaign_digest for item in ordered_slots
             )
-            for campaign_digest in campaign_digests:
-                self.control_plane.register_campaign(campaign_digest)
+            self._register_runnable_campaigns(exploration, ordered_slots)
 
             fleet_tick: DistributedCampaignFleetTick | None = None
             if ordered_slots:
@@ -579,7 +578,10 @@ class ExperimentalAdaptiveDistributedFleet:
 
     @staticmethod
     def _require_distributed_bounds(state: AdaptiveReplayState) -> None:
-        if state.spec.budget.max_nodes > MAX_CONTROL_CAMPAIGNS:
+        if (
+            state.spec.budget.max_nodes is not None
+            and state.spec.budget.max_nodes > MAX_CONTROL_CAMPAIGNS
+        ):
             raise AdaptiveDistributedError(
                 "adaptive node budget exceeds durable campaign registration capacity"
             )
@@ -587,6 +589,106 @@ class ExperimentalAdaptiveDistributedFleet:
             raise AdaptiveDistributedError(
                 "adaptive concurrency exceeds distributed fleet capacity"
             )
+
+    def _register_runnable_campaigns(
+        self,
+        exploration_digest: str,
+        slots: tuple,
+    ) -> None:
+        """Register runnable campaigns with coordinator-derived priorities."""
+
+        state = self.adaptive_coordinator.adaptive_journal.resume(
+            exploration_digest
+        )
+        node_by_campaign = {
+            activation.node_campaign_digest: node
+            for activation in state.activations
+            for node in state.materialized_nodes
+            if node.node_digest == activation.node_digest
+        }
+        for activated in slots:
+            campaign_digest = activated.slot.campaign_digest
+            try:
+                node = node_by_campaign[campaign_digest]
+            except KeyError as exc:
+                raise AdaptiveDistributedError(
+                    "runnable campaign has no adaptive node"
+                ) from exc
+            self.control_plane.register_campaign(
+                campaign_digest,
+                priority=(
+                    self.adaptive_coordinator.policy.effective_campaign_priority(
+                        node
+                    )
+                ),
+            )
+
+    def reconcile_completed(
+        self,
+        exploration_digest: str,
+    ) -> tuple[AdaptiveNodeTerminal, ...]:
+        """Import completed work after admission closes, without new work.
+
+        A campaign deadline stops proposal decisions, activations, and broker
+        publication.  Active, deadline-clamped workers may still need bounded
+        cleanup and completion submission.  This pass imports those exact
+        completions, records their adaptive terminals, and retains checked
+        successor proposals as pending research without materializing them.
+        """
+
+        exploration = _digest(exploration_digest, "adaptive exploration")
+        with self.distributed_coordinator.fence.guard():
+            state = self.adaptive_coordinator.adaptive_journal.resume(exploration)
+            self._require_distributed_bounds(state)
+            runnable = self.adaptive_coordinator.runnable_slots(
+                exploration,
+                self.campaign_factory,
+            )
+            ordered_slots = tuple(
+                sorted(runnable, key=lambda item: item.slot.campaign_digest)
+            )
+            self._register_runnable_campaigns(exploration, ordered_slots)
+
+            broker = self.distributed_coordinator.coordinator.broker
+            for activated in ordered_slots:
+                slot = activated.slot
+                completed = broker.completed_work_digests(
+                    slot.campaign_digest,
+                    limit=slot.spec.limits.max_steps,
+                )
+                for work_digest in completed:
+                    self.distributed_coordinator.import_completed_work(
+                        slot.campaign_digest,
+                        slot.adapter,
+                        work_digest,
+                    )
+
+            terminal_results: list[ResearchCampaignResult] = []
+            runner = self.distributed_coordinator.coordinator.runner
+            for activated in ordered_slots:
+                slot = activated.slot
+                opened = runner.advance_to_open_decision(
+                    slot.spec,
+                    slot.initial_graph,
+                    slot.adapter,
+                )
+                if type(opened) is ResearchCampaignResult:
+                    terminal_results.append(opened)
+
+            new_outcomes, recorded = self._record_fleet_results(
+                exploration,
+                tuple(terminal_results),
+            )
+            projected = self._replay_projected_outcomes(
+                exploration,
+                new_outcomes,
+            )
+            self._ensure_successors(
+                exploration,
+                projected,
+                resolve=False,
+            )
+            return recorded
 
     def _record_fleet_results(
         self,
@@ -742,6 +844,8 @@ class ExperimentalAdaptiveDistributedFleet:
         self,
         exploration_digest: str,
         outcomes: tuple[AdaptiveCampaignOutcome, ...],
+        *,
+        resolve: bool = True,
     ) -> tuple[
         tuple[AdaptiveSuccessorProposal, ...],
         tuple[AdaptiveExpansionDecision, ...],
@@ -773,12 +877,13 @@ class ExperimentalAdaptiveDistributedFleet:
                 # A later intent in the same checked packet may depend on this
                 # local sibling. Resolve in declaration order so that such a
                 # dependency names durable graph state, never an inert node.
-                resolved.extend(
-                    self.adaptive_coordinator.resolve_pending(
-                        exploration_digest,
-                        max_decisions=1,
+                if resolve:
+                    resolved.extend(
+                        self.adaptive_coordinator.resolve_pending(
+                            exploration_digest,
+                            max_decisions=1,
+                        )
                     )
-                )
             replayed = self.adaptive_coordinator.adaptive_journal.resume(
                 exploration_digest
             )

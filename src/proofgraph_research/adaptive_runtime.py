@@ -50,6 +50,9 @@ ADAPTIVE_SEMANTIC_KEY_PROFILE = "proofgraph.research.adaptive.semantic-key/1"
 ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE = (
     "proofgraph.research.adaptive.allocation.causal-handoff-reserve/1"
 )
+ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE = (
+    "proofgraph.research.adaptive.scheduling.causal-lane/1"
+)
 
 
 class AdaptiveRuntimeError(ValueError):
@@ -129,6 +132,7 @@ class AdaptiveExpansionPolicy:
     require_checker_identity: bool = False
     outcome_projection_identity_digest: str | None = None
     allocation_profile: str | None = None
+    scheduling_profile: str | None = None
     profile: str = ADAPTIVE_COORDINATOR_POLICY_PROFILE
 
     def __post_init__(self) -> None:
@@ -162,6 +166,13 @@ class AdaptiveExpansionPolicy:
             raise AdaptiveRuntimeError(
                 "adaptive allocation profile is unsupported"
             )
+        if self.scheduling_profile not in {
+            None,
+            ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE,
+        }:
+            raise AdaptiveRuntimeError(
+                "adaptive scheduling profile is unsupported"
+            )
         if self.profile != ADAPTIVE_COORDINATOR_POLICY_PROFILE:
             raise AdaptiveRuntimeError("adaptive coordinator policy profile changed")
 
@@ -184,6 +195,8 @@ class AdaptiveExpansionPolicy:
         # key, rather than serializing null, preserves its canonical identity.
         if self.allocation_profile is not None:
             material["allocation_profile"] = self.allocation_profile
+        if self.scheduling_profile is not None:
+            material["scheduling_profile"] = self.scheduling_profile
         return sha256_digest(
             canonical_json_bytes(material)
         )
@@ -201,6 +214,89 @@ class AdaptiveExpansionPolicy:
             raise AdaptiveRuntimeError(
                 "adaptive allocation profile differs from exploration budget"
             )
+        deadline_governed = budget.max_nodes is None
+        causal_lane = (
+            self.scheduling_profile
+            == ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE
+        )
+        if deadline_governed != causal_lane:
+            raise AdaptiveRuntimeError(
+                "adaptive scheduling profile differs from exploration budget"
+            )
+
+    @staticmethod
+    def is_causal_lane_node(node: AdaptiveNodeSpec) -> bool:
+        """Return the coordinator-derived causal scheduling classification."""
+
+        if type(node) is not AdaptiveNodeSpec:
+            raise AdaptiveRuntimeError("adaptive scheduling node has wrong type")
+        return (
+            node.depth >= 2
+            or node.kind is AdaptiveNodeKind.CONTINUE_RESEARCH
+        )
+
+    @staticmethod
+    def _global_ready_rank(
+        node: AdaptiveNodeSpec,
+        creation_rank: dict[str, int],
+    ) -> tuple[int, int, str]:
+        return (
+            -node.priority,
+            creation_rank[node.node_digest],
+            node.node_digest,
+        )
+
+    def select_ready_node(
+        self,
+        state: AdaptiveReplayState,
+        candidates: tuple[AdaptiveNodeSpec, ...],
+    ) -> AdaptiveNodeSpec:
+        """Select one ready node under the pinned work-conserving scheduler.
+
+        Deadline-governed campaigns maintain one causal lane whenever causal
+        work is ready.  Remaining capacity uses the legacy global priority
+        order, so the lane never idles the machine or statically pins a worker.
+        """
+
+        if type(state) is not AdaptiveReplayState or not candidates:
+            raise AdaptiveRuntimeError("adaptive ready selection is invalid")
+        creation_rank = {
+            item.node_digest: rank
+            for rank, item in enumerate(state.materialized_nodes)
+        }
+        ordered = tuple(
+            sorted(
+                candidates,
+                key=lambda item: self._global_ready_rank(item, creation_rank),
+            )
+        )
+        if self.scheduling_profile is None:
+            return ordered[0]
+        if self.scheduling_profile != ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE:
+            raise AdaptiveRuntimeError("adaptive scheduling profile is unsupported")
+        nodes = {item.node_digest: item for item in state.materialized_nodes}
+        causal_active = any(
+            self.is_causal_lane_node(nodes[item])
+            for item in state.active_node_digests
+        )
+        if not causal_active:
+            causal = tuple(item for item in ordered if self.is_causal_lane_node(item))
+            if causal:
+                return causal[0]
+        return ordered[0]
+
+    def effective_campaign_priority(self, node: AdaptiveNodeSpec) -> int:
+        """Map a model hint and coordinator causal class to control priority."""
+
+        if type(node) is not AdaptiveNodeSpec:
+            raise AdaptiveRuntimeError("adaptive scheduling node has wrong type")
+        if self.scheduling_profile is None:
+            return node.priority
+        if self.scheduling_profile != ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE:
+            raise AdaptiveRuntimeError("adaptive scheduling profile is unsupported")
+        if self.is_causal_lane_node(node):
+            return 500 + (node.priority * 500 // 1_000)
+        return node.priority * 499 // 1_000
 
     def decide(
         self,
@@ -544,10 +640,6 @@ class AdaptiveExplorationCoordinator:
             terminal_by_node = {
                 item.node_digest: item for item in state.node_terminals
             }
-            creation_rank = {
-                item.node_digest: rank
-                for rank, item in enumerate(state.materialized_nodes)
-            }
             candidates = []
             for node in state.materialized_nodes:
                 if node.node_digest in activation_by_node:
@@ -559,16 +651,9 @@ class AdaptiveExplorationCoordinator:
                 if not prerequisite_ids.issubset(terminal_by_node):
                     continue
                 candidates.append(node)
-            candidates.sort(
-                key=lambda item: (
-                    -item.priority,
-                    creation_rank[item.node_digest],
-                    item.node_digest,
-                )
-            )
             if not candidates:
                 break
-            node = candidates[0]
+            node = self.policy.select_ready_node(state, tuple(candidates))
             prerequisites = tuple(
                 AdaptivePrerequisiteTerminal(
                     node_digest=dependency,
@@ -813,6 +898,7 @@ class AdaptiveExplorationCoordinator:
 
 
 __all__ = [
+    "ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE",
     "ADAPTIVE_COORDINATOR_POLICY_PROFILE",
     "ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE",
     "ADAPTIVE_SEMANTIC_KEY_PROFILE",

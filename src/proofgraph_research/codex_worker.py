@@ -1515,6 +1515,7 @@ class CodexCliResearchWorker:
         *,
         environment: Mapping[str, str] | None = None,
         progress_sink: CodexProgressSink | None = None,
+        wall_time_limit_ms: Callable[[], int] | None = None,
     ) -> None:
         if type(config) is not CodexWorkerConfig:
             raise CodexWorkerConfigurationError("config has the wrong type")
@@ -1534,7 +1535,12 @@ class CodexCliResearchWorker:
         self._inherited_environment = inherited
         if progress_sink is not None and not callable(progress_sink):
             raise CodexWorkerConfigurationError("progress_sink must be callable")
+        if wall_time_limit_ms is not None and not callable(wall_time_limit_ms):
+            raise CodexWorkerConfigurationError(
+                "wall_time_limit_ms must be callable"
+            )
         self._progress_sink = progress_sink
+        self._wall_time_limit_ms = wall_time_limit_ms
         if progress_sink is not None:
             # Thread creation happens before ``run`` starts measuring or
             # launching a child.  Failure merely disables disposable progress.
@@ -1652,6 +1658,19 @@ class CodexCliResearchWorker:
         )
         return tuple(argv)
 
+    def _external_wall_time_limit_ms(self) -> int | None:
+        """Return the current outer campaign allowance, if configured."""
+
+        resolver = self._wall_time_limit_ms
+        if resolver is None:
+            return None
+        value = resolver()
+        if type(value) is not int or value < 0:
+            raise CodexWorkerConfigurationError(
+                "wall_time_limit_ms returned an invalid allowance"
+            )
+        return value
+
     def run(
         self,
         envelope: ResearchNodeEnvelope,
@@ -1666,6 +1685,14 @@ class CodexCliResearchWorker:
                 envelope,
                 status="policy_rejected",
                 diagnostic=validation_error,
+                started=started,
+            )
+        initial_external_limit = self._external_wall_time_limit_ms()
+        if initial_external_limit == 0:
+            return self._early_failure(
+                envelope,
+                status="launch_failed",
+                diagnostic="campaign-wall-deadline-before-launch",
                 started=started,
             )
         progress = _ProgressEmitter(self._progress_sink, envelope, started)
@@ -1699,7 +1726,32 @@ class CodexCliResearchWorker:
             return result
 
         assert layout is not None
-        timeout_ms = min(envelope.budget.max_wall_time_ms, self.config.max_wall_time_ms)
+        requested_timeout_ms = min(
+            envelope.budget.max_wall_time_ms,
+            self.config.max_wall_time_ms,
+        )
+        external_limit = self._external_wall_time_limit_ms()
+        if external_limit == 0:
+            if not self.config.retain_scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
+            result = self._early_failure(
+                envelope,
+                status="launch_failed",
+                diagnostic="campaign-wall-deadline-before-launch",
+                started=started,
+                invocation=invocation,
+            )
+            progress.emit("finished", elapsed_ms=result.telemetry.wall_time_ms)
+            return result
+        deadline_limited = (
+            external_limit is not None
+            and external_limit < requested_timeout_ms
+        )
+        timeout_ms = (
+            requested_timeout_ms
+            if external_limit is None
+            else min(requested_timeout_ms, external_limit)
+        )
         process = self._execute_process(
             invocation,
             scratch=scratch,
@@ -1750,7 +1802,11 @@ class CodexCliResearchWorker:
             diagnostic = process.launch_diagnostic
         elif process.timed_out:
             status = "timed_out"
-            diagnostic = "hard-wall-timeout"
+            diagnostic = (
+                "campaign-wall-deadline"
+                if deadline_limited
+                else "hard-wall-timeout"
+            )
         elif observed_limits:
             status = "channel_limit_exceeded"
             diagnostic = "channel-limit-exceeded:" + ",".join(

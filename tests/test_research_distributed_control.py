@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from proofgraph.canonical import SchemaValidationError, sha256_digest
 from proofgraph.research import NO_AUTHORITY
@@ -632,22 +633,32 @@ class DistributedControlTests(unittest.TestCase):
         self.assertEqual(self.control.register_campaign(dynamic_campaign), retained)
         self.assertEqual(self.control.revision, retained_revision)
 
-        bounded = ExperimentalDistributedControlPlane(
-            coordinator_id="coordinator-bounded",
-            fence=self.fence,
-            operator_credentials=(self.full_credential,),
-            static_enrollments=(),
-            static_worker_credentials={},
-            campaign_digests=tuple(
-                sorted(
-                    digest(f"bounded-campaign-{index}")
-                    for index in range(MAX_CONTROL_CAMPAIGNS)
-                )
-            ),
-            clock_ns=self.clock,
-        )
-        with self.assertRaisesRegex(DistributedControlError, "reached its bound"):
-            bounded.register_campaign(digest("one-campaign-too-many"))
+        self.assertGreater(MAX_CONTROL_CAMPAIGNS, 256)
+        historical = tuple(digest(f"historical-{index}") for index in range(300))
+        for campaign_digest in historical:
+            self.control.register_campaign(campaign_digest)
+        self.assertEqual(self.control.snapshot().campaign_count, 302)
+
+        with patch(
+            "proofgraph_research.distributed_control.MAX_CONTROL_CAMPAIGNS",
+            3,
+        ):
+            bounded = ExperimentalDistributedControlPlane(
+                coordinator_id="coordinator-bounded",
+                fence=self.fence,
+                operator_credentials=(self.full_credential,),
+                static_enrollments=(),
+                static_worker_credentials={},
+                campaign_digests=tuple(
+                    sorted(digest(f"bounded-campaign-{index}") for index in range(3))
+                ),
+                clock_ns=self.clock,
+            )
+            with self.assertRaisesRegex(
+                DistributedControlError,
+                "reached its bound",
+            ):
+                bounded.register_campaign(digest("one-campaign-too-many"))
 
     def test_every_public_control_record_is_explicitly_authority_inert(self) -> None:
         request = self._operator_request(

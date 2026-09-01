@@ -252,32 +252,42 @@ class AdaptiveNodeBudget(StrictModel):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AdaptiveExplorationBudget(StrictModel):
-    """Immutable graph-wide ceilings for one adaptive exploration."""
+    """Immutable graph-wide controls for one adaptive exploration.
+
+    The aggregate fields are all present for a legacy finite exploration or
+    all absent for a deadline-governed exploration.  Absence is not an
+    infinite integer encoded on the wire: :class:`StrictModel` omits optional
+    ``None`` fields, preserving the exact bytes and digests of existing finite
+    records while giving new campaigns no configured node/aggregate ceiling.
+    Structural decoder bounds remain independent denial-of-service guards.
+    """
 
     schema_version: int = SCHEMA_VERSION
-    max_nodes: int
-    max_depth: int
+    max_nodes: int | None = None
+    max_depth: int | None = None
     max_children_per_node: int
     max_concurrent_nodes: int
-    max_total_requested_wall_time_ms: int
-    max_total_requested_tool_calls: int
-    max_total_requested_search_events: int
-    max_total_requested_output_bytes: int
+    max_total_requested_wall_time_ms: int | None = None
+    max_total_requested_tool_calls: int | None = None
+    max_total_requested_search_events: int | None = None
+    max_total_requested_output_bytes: int | None = None
     handoff_reserve_nodes: int | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        _bounded_int(
-            self.max_nodes,
-            "AdaptiveExplorationBudget.max_nodes",
-            MAX_ADAPTIVE_NODES,
-            positive=True,
-        )
-        _bounded_int(
-            self.max_depth,
-            "AdaptiveExplorationBudget.max_depth",
-            MAX_ADAPTIVE_DEPTH,
-        )
+        if self.max_nodes is not None:
+            _bounded_int(
+                self.max_nodes,
+                "AdaptiveExplorationBudget.max_nodes",
+                MAX_ADAPTIVE_NODES,
+                positive=True,
+            )
+        if self.max_depth is not None:
+            _bounded_int(
+                self.max_depth,
+                "AdaptiveExplorationBudget.max_depth",
+                MAX_ADAPTIVE_DEPTH,
+            )
         _bounded_int(
             self.max_children_per_node,
             "AdaptiveExplorationBudget.max_children_per_node",
@@ -290,31 +300,59 @@ class AdaptiveExplorationBudget(StrictModel):
             MAX_ADAPTIVE_NODES,
             positive=True,
         )
-        if self.max_concurrent_nodes > self.max_nodes:
+        if (
+            self.max_nodes is not None
+            and self.max_concurrent_nodes > self.max_nodes
+        ):
             _fail("AdaptiveExplorationBudget concurrency exceeds max_nodes")
-        _bounded_int(
-            self.max_total_requested_wall_time_ms,
-            "AdaptiveExplorationBudget.max_total_requested_wall_time_ms",
-            MAX_ADAPTIVE_AGGREGATE_WALL_TIME_MS,
-            positive=True,
+        aggregate_fields = (
+            (
+                self.max_total_requested_wall_time_ms,
+                "AdaptiveExplorationBudget.max_total_requested_wall_time_ms",
+                MAX_ADAPTIVE_AGGREGATE_WALL_TIME_MS,
+                True,
+            ),
+            (
+                self.max_total_requested_tool_calls,
+                "AdaptiveExplorationBudget.max_total_requested_tool_calls",
+                MAX_ADAPTIVE_AGGREGATE_TOOL_CALLS,
+                False,
+            ),
+            (
+                self.max_total_requested_search_events,
+                "AdaptiveExplorationBudget.max_total_requested_search_events",
+                MAX_ADAPTIVE_AGGREGATE_SEARCH_EVENTS,
+                False,
+            ),
+            (
+                self.max_total_requested_output_bytes,
+                "AdaptiveExplorationBudget.max_total_requested_output_bytes",
+                MAX_ADAPTIVE_AGGREGATE_OUTPUT_BYTES,
+                True,
+            ),
         )
-        _bounded_int(
-            self.max_total_requested_tool_calls,
-            "AdaptiveExplorationBudget.max_total_requested_tool_calls",
-            MAX_ADAPTIVE_AGGREGATE_TOOL_CALLS,
+        for value, label, maximum, positive in aggregate_fields:
+            if value is not None:
+                _bounded_int(value, label, maximum, positive=positive)
+        aggregate_presence = tuple(
+            value is not None
+            for value, _label, _maximum, _positive in aggregate_fields
         )
-        _bounded_int(
-            self.max_total_requested_search_events,
-            "AdaptiveExplorationBudget.max_total_requested_search_events",
-            MAX_ADAPTIVE_AGGREGATE_SEARCH_EVENTS,
-        )
-        _bounded_int(
-            self.max_total_requested_output_bytes,
-            "AdaptiveExplorationBudget.max_total_requested_output_bytes",
-            MAX_ADAPTIVE_AGGREGATE_OUTPUT_BYTES,
-            positive=True,
-        )
+        if any(aggregate_presence) != all(aggregate_presence):
+            _fail(
+                "AdaptiveExplorationBudget aggregate ceilings must be all "
+                "present or absent"
+            )
+        if (self.max_nodes is None) != (not any(aggregate_presence)):
+            _fail(
+                "AdaptiveExplorationBudget node and aggregate ceilings must be "
+                "finite together or absent together"
+            )
         if self.handoff_reserve_nodes is not None:
+            if self.max_nodes is None:
+                _fail(
+                    "AdaptiveExplorationBudget handoff reserve requires finite max_nodes"
+                )
             _bounded_int(
                 self.handoff_reserve_nodes,
                 "AdaptiveExplorationBudget.handoff_reserve_nodes",
@@ -917,9 +955,11 @@ def _budget_violations(
     budget = spec.budget
     result: list[str] = []
     candidate_count = materialized_count + 1
-    if candidate_count > budget.max_nodes:
+    if budget.max_nodes is not None and candidate_count > budget.max_nodes:
         result.append("max_nodes")
     elif (
+        budget.max_nodes is not None
+        and
         budget.handoff_reserve_nodes is not None
         and candidate_count
         > budget.max_nodes - budget.handoff_reserve_nodes
@@ -942,7 +982,7 @@ def _budget_violations(
             # deliberately a per-terminal-proposer limit: a checked handoff
             # may become a new source only after it actually ran.
             result.append("handoff_source_fair_share")
-    if proposed.depth > budget.max_depth:
+    if budget.max_depth is not None and proposed.depth > budget.max_depth:
         result.append("max_depth")
     if any(
         child_counts.get(parent, 0) + 1 > budget.max_children_per_node
@@ -950,21 +990,29 @@ def _budget_violations(
     ):
         result.append("max_children_per_node")
     if (
+        budget.max_total_requested_wall_time_ms is not None
+        and
         requested_wall_time_ms + proposed.requested_budget.max_wall_time_ms
         > budget.max_total_requested_wall_time_ms
     ):
         result.append("max_total_requested_wall_time_ms")
     if (
+        budget.max_total_requested_tool_calls is not None
+        and
         requested_tool_calls + proposed.requested_budget.max_tool_calls
         > budget.max_total_requested_tool_calls
     ):
         result.append("max_total_requested_tool_calls")
     if (
+        budget.max_total_requested_search_events is not None
+        and
         requested_search_events + proposed.requested_budget.max_search_events
         > budget.max_total_requested_search_events
     ):
         result.append("max_total_requested_search_events")
     if (
+        budget.max_total_requested_output_bytes is not None
+        and
         requested_output_bytes + proposed.requested_budget.max_output_bytes
         > budget.max_total_requested_output_bytes
     ):
@@ -982,6 +1030,7 @@ def _uses_handoff_reserve_slot(
     reserve = budget.handoff_reserve_nodes
     return (
         reserve is not None
+        and budget.max_nodes is not None
         and materialized_count + 1 > budget.max_nodes - reserve
         and materialized_count + 1 <= budget.max_nodes
     )
@@ -1084,17 +1133,29 @@ def reduce_adaptive_records(
 
     # Root allocation counts toward every aggregate requested budget.
     limits = spec.budget
-    if root.depth > limits.max_depth:
+    if limits.max_depth is not None and root.depth > limits.max_depth:
         raise AdaptiveReplayIntegrityError("adaptive root exceeds max depth")
     requested_wall = root.requested_budget.max_wall_time_ms
     requested_tools = root.requested_budget.max_tool_calls
     requested_search = root.requested_budget.max_search_events
     requested_output = root.requested_budget.max_output_bytes
     if (
-        requested_wall > limits.max_total_requested_wall_time_ms
-        or requested_tools > limits.max_total_requested_tool_calls
-        or requested_search > limits.max_total_requested_search_events
-        or requested_output > limits.max_total_requested_output_bytes
+        (
+            limits.max_total_requested_wall_time_ms is not None
+            and requested_wall > limits.max_total_requested_wall_time_ms
+        )
+        or (
+            limits.max_total_requested_tool_calls is not None
+            and requested_tools > limits.max_total_requested_tool_calls
+        )
+        or (
+            limits.max_total_requested_search_events is not None
+            and requested_search > limits.max_total_requested_search_events
+        )
+        or (
+            limits.max_total_requested_output_bytes is not None
+            and requested_output > limits.max_total_requested_output_bytes
+        )
     ):
         raise AdaptiveReplayIntegrityError("adaptive root exceeds aggregate budget")
 
@@ -1407,6 +1468,7 @@ def reduce_adaptive_records(
         if limits.handoff_reserve_nodes is None
         else max(
             0,
+            # A reserve is valid only for a finite exploration budget.
             len(materialized) - (limits.max_nodes - limits.handoff_reserve_nodes),
         )
     )

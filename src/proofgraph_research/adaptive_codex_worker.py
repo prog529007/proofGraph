@@ -152,6 +152,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             retained_config,
             environment=dict(worker._inherited_environment),
             progress_sink=worker._progress_sink,
+            wall_time_limit_ms=worker._wall_time_limit_ms,
         )
         self._input_checkpoint = input_checkpoint
         self._checkpoint_limits = checkpoint_limits

@@ -260,6 +260,40 @@ class AdaptiveModelTests(unittest.TestCase):
                 handoff_reserve=3,
             )
 
+    def test_deadline_governed_budget_omits_graph_wide_ceilings(self) -> None:
+        unbounded = AdaptiveExplorationBudget(
+            max_children_per_node=8,
+            max_concurrent_nodes=3,
+        )
+        expected = (
+            b'{"max_children_per_node":8,"max_concurrent_nodes":3,'
+            b'"schema_version":1}'
+        )
+        self.assertEqual(canonical_json_bytes(unbounded.to_dict()), expected)
+        self.assertEqual(
+            AdaptiveExplorationBudget.from_dict(unbounded.to_dict()),
+            unbounded,
+        )
+        self.assertIsNone(unbounded.max_nodes)
+        self.assertIsNone(unbounded.max_depth)
+
+        with self.assertRaisesRegex(SchemaValidationError, "omit optional"):
+            AdaptiveExplorationBudget.from_dict(
+                {**unbounded.to_dict(), "max_nodes": None}
+            )
+        with self.assertRaisesRegex(SchemaValidationError, "finite together"):
+            AdaptiveExplorationBudget(
+                max_nodes=8,
+                max_children_per_node=8,
+                max_concurrent_nodes=3,
+            )
+        with self.assertRaisesRegex(SchemaValidationError, "requires finite"):
+            AdaptiveExplorationBudget(
+                max_children_per_node=8,
+                max_concurrent_nodes=3,
+                handoff_reserve_nodes=1,
+            )
+
     def test_strict_round_trip_and_authority_inert_constants(self) -> None:
         spec = exploration_spec()
         root = root_node(spec)

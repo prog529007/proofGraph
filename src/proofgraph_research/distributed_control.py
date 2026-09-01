@@ -110,7 +110,13 @@ CONTROL_SCOPES = frozenset(
 MAX_CONTROL_RECORD_BYTES = 256 * 1024
 MAX_CONTROL_REQUEST_TTL_MS = 10 * 60 * 1000
 MAX_CONTROL_WORKERS = 256
-MAX_CONTROL_CAMPAIGNS = 256
+# This is a structural decoding/storage guard, not a campaign scheduling
+# budget.  The active adaptive fleet retains its separate 256-campaign bound
+# and the local launcher normally exposes only three runnable campaigns.  A
+# deadline-governed run may nevertheless accumulate more than 256 historical
+# one-node campaigns, so durable registration must not recreate a hidden
+# theorem-exploration ceiling.
+MAX_CONTROL_CAMPAIGNS = 100_000
 MAX_CONTROL_AUDITS = 16_384
 MAX_CONTROL_SNAPSHOT_AUDITS = 256
 MAX_CONTROL_PRIORITY = 1_000
@@ -2796,6 +2802,8 @@ class ExperimentalDistributedControlPlane:
     def register_campaign(
         self,
         campaign_digest: str,
+        *,
+        priority: int = 0,
     ) -> DistributedControlCampaignView:
         """Register one active campaign under the current coordinator fence.
 
@@ -2806,10 +2814,13 @@ class ExperimentalDistributedControlPlane:
         """
 
         digest = validate_digest(campaign_digest)
+        selected_priority = _priority(priority)
         with self.fence.guard() as epoch:
             with self._lock:
                 existing = self._campaigns.get(digest)
                 if existing is not None:
+                    # Registration remains idempotent and never overwrites a
+                    # later operator steering decision.
                     return existing.view()
                 if len(self._campaigns) >= MAX_CONTROL_CAMPAIGNS:
                     raise DistributedControlError(
@@ -2817,6 +2828,7 @@ class ExperimentalDistributedControlPlane:
                     )
                 registered = _CampaignState(
                     campaign_digest=digest,
+                    priority=selected_priority,
                     updated_at_unix_ms=_clock_ms(self._clock_ns),
                 )
                 registry = self._registry

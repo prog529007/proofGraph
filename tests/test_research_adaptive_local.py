@@ -37,6 +37,7 @@ from proofgraph_research.adaptive_local import (
     AdaptiveLocalLaunchConfig,
     AdaptiveLocalLaunchError,
     AdaptiveLocalRunManifest,
+    AdaptiveRunDeadline,
     _default_outer_bubblewrap,
     _parser,
     default_live_component_builder,
@@ -531,7 +532,9 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(defaults.node_tool_calls, 512)
         self.assertEqual(defaults.node_search_events, 128)
         self.assertEqual(defaults.node_output_bytes, 4 * 1024 * 1024)
-        self.assertEqual(defaults.run_wall_time_ms, 7 * 24 * 60 * 60 * 1000)
+        self.assertEqual(defaults.run_wall_time_ms, 24 * 60 * 60 * 1000)
+        self.assertIsNone(defaults.max_nodes)
+        self.assertIsNone(defaults.max_depth)
 
         selected = parser.parse_args(
             (
@@ -546,6 +549,10 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 "3145728",
                 "--run-wall-time-ms",
                 "700000000",
+                "--max-nodes",
+                "96",
+                "--max-depth",
+                "unlimited",
             )
         )
         self.assertEqual(selected.node_wall_time_ms, 5_000_000)
@@ -553,6 +560,8 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(selected.node_search_events, 160)
         self.assertEqual(selected.node_output_bytes, 3 * 1024 * 1024)
         self.assertEqual(selected.run_wall_time_ms, 700_000_000)
+        self.assertEqual(selected.max_nodes, 96)
+        self.assertIsNone(selected.max_depth)
 
         for flag in (
             "--node-wall-time-ms",
@@ -596,6 +605,47 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                     field,
                 ):
                     replace(selected, **{field: value})
+
+    def test_unbounded_local_manifest_and_monotonic_deadline_are_exact(self) -> None:
+        wall = [1_000]
+        monotonic = [5_000_000_000]
+        deadline = AdaptiveRunDeadline(
+            1_250,
+            wall_clock_ms=lambda: wall[0],
+            monotonic_ns=lambda: monotonic[0],
+        )
+        self.assertEqual(deadline.remaining_ms(), 250)
+        wall[0] = 9_999
+        monotonic[0] += 100_000_000
+        self.assertEqual(deadline.remaining_ms(), 150)
+
+        builder = _FakeComponentBuilder(self.toolchain)
+        config = replace(
+            self.config(resume=False),
+            max_nodes=None,
+            max_depth=None,
+        )
+        opened = open_adaptive_local_runtime(config, builder)
+        try:
+            budget = opened.manifest.exploration_budget.to_dict()
+            self.assertNotIn("max_nodes", budget)
+            self.assertNotIn("max_depth", budget)
+            self.assertFalse(
+                any(key.startswith("max_total_requested_") for key in budget)
+            )
+            manifest_bytes = opened.manifest.to_bytes()
+            self.assertEqual(
+                AdaptiveLocalRunManifest.from_bytes(manifest_bytes).to_bytes(),
+                manifest_bytes,
+            )
+        finally:
+            opened.close()
+
+        resumed = open_adaptive_local_runtime(
+            replace(config, resume=True),
+            builder,
+        )
+        resumed.close()
 
     def test_main_wires_resource_cli_into_manifest_bound_config(self) -> None:
         class _Runtime:
@@ -1042,7 +1092,9 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         retained_status = json.loads(
             (self.run_root / "status.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(retained_status["broker"]["completed"], 1)
+        self.assertEqual(retained_status["broker"]["completed"], 0)
+        self.assertEqual(retained_status["broker"]["acknowledged"], 1)
+        self.assertEqual(result.terminal_nodes, 1)  # type: ignore[union-attr]
 
         resumed = open_adaptive_local_runtime(self.config(resume=True), builder)
         settled = resumed.run(install_signal_handlers=False)

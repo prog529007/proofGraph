@@ -22,6 +22,7 @@ from proofgraph_research.adaptive import (
 )
 from proofgraph_research.adaptive_runtime import (
     ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
+    ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE,
     AdaptiveExpansionPolicy,
     AdaptiveExplorationCoordinator,
     AdaptiveRuntimeError,
@@ -122,7 +123,7 @@ class AdaptiveRuntimeTests(unittest.TestCase):
     def exploration(
         self,
         *,
-        max_nodes: int = 10,
+        max_nodes: int | None = 10,
         max_concurrent: int = 2,
         handoff_reserve: int | None = None,
     ) -> AdaptiveExplorationSpec:
@@ -134,10 +135,18 @@ class AdaptiveRuntimeTests(unittest.TestCase):
                 max_depth=5,
                 max_children_per_node=8,
                 max_concurrent_nodes=max_concurrent,
-                max_total_requested_wall_time_ms=max_nodes * 10_000,
-                max_total_requested_tool_calls=max_nodes * 100,
-                max_total_requested_search_events=max_nodes * 20,
-                max_total_requested_output_bytes=max_nodes * 100_000,
+                max_total_requested_wall_time_ms=(
+                    None if max_nodes is None else max_nodes * 10_000
+                ),
+                max_total_requested_tool_calls=(
+                    None if max_nodes is None else max_nodes * 100
+                ),
+                max_total_requested_search_events=(
+                    None if max_nodes is None else max_nodes * 20
+                ),
+                max_total_requested_output_bytes=(
+                    None if max_nodes is None else max_nodes * 100_000
+                ),
                 handoff_reserve_nodes=handoff_reserve,
             ),
         ).with_digest()
@@ -147,6 +156,16 @@ class AdaptiveRuntimeTests(unittest.TestCase):
             allocation_profile=(
                 ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE
             )
+        )
+        self.coordinator = AdaptiveExplorationCoordinator(
+            self.adaptive_journal,
+            self.research_journal,
+            self.policy,
+        )
+
+    def use_causal_lane_policy(self) -> None:
+        self.policy = AdaptiveExpansionPolicy(
+            scheduling_profile=ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE,
         )
         self.coordinator = AdaptiveExplorationCoordinator(
             self.adaptive_journal,
@@ -458,6 +477,93 @@ class AdaptiveRuntimeTests(unittest.TestCase):
         self.assertEqual(
             self.coordinator.activate_ready(spec.exploration_digest, self.factory),
             (),
+        )
+
+    def test_deadline_governed_causal_lane_is_unbounded_and_restart_stable(
+        self,
+    ) -> None:
+        self.use_causal_lane_policy()
+        spec = self.exploration(max_nodes=None, max_concurrent=1)
+        root, root_terminal = self.seeded_root(spec)
+        breadth = self.node(
+            spec,
+            kind=AdaptiveNodeKind.ALTERNATIVE,
+            label="High priority breadth",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+            priority=1_000,
+        )
+        continuation = self.node(
+            spec,
+            kind=AdaptiveNodeKind.CONTINUE_RESEARCH,
+            label="Checked root continuation",
+            parents=(root.node_digest,),
+            depth=1,
+            root_digest=root.node_digest,
+            priority=1,
+        )
+        for node in (breadth, continuation):
+            self.coordinator.append_successor(
+                node,
+                proposer_terminal_digest=root_terminal.terminal_digest,
+                rationale=f"The root packet requests {node.display_label}.",
+            )
+            resolved = self.coordinator.resolve_pending(
+                spec.exploration_digest
+            )[0]
+            self.assertEqual(
+                resolved.disposition,
+                AdaptiveExpansionDisposition.MATERIALIZED,
+            )
+
+        first = self.coordinator.activate_ready(
+            spec.exploration_digest,
+            self.factory,
+        )
+        self.assertEqual(first[0].activation.node_digest, continuation.node_digest)
+        continuation_terminal = self.complete(
+            spec,
+            continuation,
+            label="root-continuation",
+        )
+        causal = self.node(
+            spec,
+            kind=AdaptiveNodeKind.REPAIR,
+            label="Low priority causal repair",
+            parents=(continuation.node_digest,),
+            depth=2,
+            root_digest=root.node_digest,
+            priority=0,
+        )
+        self.coordinator.append_successor(
+            causal,
+            proposer_terminal_digest=continuation_terminal.terminal_digest,
+            rationale="The checked continuation exposes a causal repair.",
+        )
+        self.assertEqual(
+            self.coordinator.resolve_pending(
+                spec.exploration_digest
+            )[0].disposition,
+            AdaptiveExpansionDisposition.MATERIALIZED,
+        )
+
+        restarted = AdaptiveExplorationCoordinator(
+            AdaptiveJournal(self.ledger),
+            ResearchJournal(self.ledger, self.store),
+            self.policy,
+        )
+        selected = restarted.activate_ready(
+            spec.exploration_digest,
+            self.factory,
+        )
+        self.assertEqual(selected[0].activation.node_digest, causal.node_digest)
+        state = restarted.adaptive_journal.resume(spec.exploration_digest)
+        self.assertEqual(len(state.materialized_nodes), 4)
+        self.assertIsNone(state.spec.budget.max_nodes)
+        self.assertGreater(
+            self.policy.effective_campaign_priority(causal),
+            self.policy.effective_campaign_priority(breadth),
         )
 
     def test_handoff_reserve_accepts_continuation_after_ordinary_boundary(

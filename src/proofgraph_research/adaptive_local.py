@@ -90,6 +90,7 @@ from .adaptive_packet import (
 )
 from .adaptive_runtime import (
     ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
+    ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE,
     AdaptiveExpansionPolicy,
     AdaptiveExplorationCoordinator,
     AdaptiveNodeCampaignFactory,
@@ -127,8 +128,8 @@ ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE = (
 )
 
 DEFAULT_LOCAL_WORKERS = 3
-DEFAULT_MAX_NODES = 48
-DEFAULT_MAX_DEPTH = 12
+DEFAULT_MAX_NODES: int | None = None
+DEFAULT_MAX_DEPTH: int | None = None
 DEFAULT_MAX_CHILDREN = 8
 DEFAULT_MAX_CONCURRENT_NODES = 3
 DEFAULT_HANDOFF_RESERVE_NODES: int | None = None
@@ -136,7 +137,7 @@ DEFAULT_NODE_WALL_TIME_MS = ADAPTIVE_CODEX_MAX_WALL_TIME_MS
 DEFAULT_NODE_TOOL_CALLS = 512
 DEFAULT_NODE_SEARCH_EVENTS = 128
 DEFAULT_NODE_OUTPUT_BYTES = MAX_TOTAL_OUTPUT_BYTES
-DEFAULT_RUN_WALL_TIME_MS = 7 * 24 * 60 * 60 * 1000
+DEFAULT_RUN_WALL_TIME_MS = 24 * 60 * 60 * 1000
 
 _MAX_PROBLEM_BYTES = 8 * 1024 * 1024
 _MAX_MANIFEST_BYTES = 1024 * 1024
@@ -146,6 +147,46 @@ _TOKEN_BYTES = 48
 
 class AdaptiveLocalLaunchError(RuntimeError):
     """A local adaptive run cannot be created or resumed exactly."""
+
+
+class AdaptiveRunDeadline:
+    """One persisted Unix deadline anchored to a process-local monotonic clock."""
+
+    def __init__(
+        self,
+        deadline_unix_ms: int,
+        *,
+        wall_clock_ms: Callable[[], int] | None = None,
+        monotonic_ns: Callable[[], int] | None = None,
+    ) -> None:
+        if type(deadline_unix_ms) is not int or deadline_unix_ms < 0:
+            raise AdaptiveLocalLaunchError("adaptive deadline is invalid")
+        wall = (
+            (lambda: time.time_ns() // 1_000_000)
+            if wall_clock_ms is None
+            else wall_clock_ms
+        )
+        monotonic = time.monotonic_ns if monotonic_ns is None else monotonic_ns
+        if not callable(wall) or not callable(monotonic):
+            raise AdaptiveLocalLaunchError("adaptive deadline clocks are invalid")
+        observed_wall = wall()
+        observed_monotonic = monotonic()
+        if type(observed_wall) is not int or type(observed_monotonic) is not int:
+            raise AdaptiveLocalLaunchError("adaptive deadline clocks are invalid")
+        remaining_ms = max(0, deadline_unix_ms - observed_wall)
+        self.deadline_unix_ms = deadline_unix_ms
+        self._monotonic_ns = monotonic
+        self._deadline_monotonic_ns = observed_monotonic + remaining_ms * 1_000_000
+
+    def remaining_ms(self) -> int:
+        remaining_ns = self._deadline_monotonic_ns - self._monotonic_ns()
+        if remaining_ns <= 0:
+            return 0
+        return (remaining_ns + 999_999) // 1_000_000
+
+    @property
+    def expired(self) -> bool:
+        return self.remaining_ms() == 0
 
 
 def _strict_object(payload: bytes, *, label: str, maximum: int) -> dict[str, Any]:
@@ -266,8 +307,8 @@ class AdaptiveLocalLaunchConfig:
     problem_path: Path | None
     resume: bool = False
     worker_count: int = DEFAULT_LOCAL_WORKERS
-    max_nodes: int = DEFAULT_MAX_NODES
-    max_depth: int = DEFAULT_MAX_DEPTH
+    max_nodes: int | None = DEFAULT_MAX_NODES
+    max_depth: int | None = DEFAULT_MAX_DEPTH
     max_children_per_node: int = DEFAULT_MAX_CHILDREN
     max_concurrent_nodes: int = DEFAULT_MAX_CONCURRENT_NODES
     handoff_reserve_nodes: int | None = DEFAULT_HANDOFF_RESERVE_NODES
@@ -291,8 +332,6 @@ class AdaptiveLocalLaunchConfig:
         if type(self.worker_count) is not int or not 1 <= self.worker_count <= 4:
             raise AdaptiveLocalLaunchError("worker_count must be in 1..4")
         for value, label, minimum, maximum in (
-            (self.max_nodes, "max_nodes", 1, 256),
-            (self.max_depth, "max_depth", 0, 128),
             (self.max_children_per_node, "max_children_per_node", 1, 64),
             (self.max_concurrent_nodes, "max_concurrent_nodes", 1, 32),
             (
@@ -317,9 +356,28 @@ class AdaptiveLocalLaunchConfig:
                 raise AdaptiveLocalLaunchError(
                     f"{label} must be an integer in {minimum}..{maximum}"
                 )
-        if self.max_concurrent_nodes > self.max_nodes:
+        if self.max_nodes is not None and (
+            type(self.max_nodes) is not int or not 1 <= self.max_nodes <= 100_000
+        ):
+            raise AdaptiveLocalLaunchError(
+                "max_nodes must be absent or an integer in 1..100000"
+            )
+        if self.max_depth is not None and (
+            type(self.max_depth) is not int or not 0 <= self.max_depth <= 1_024
+        ):
+            raise AdaptiveLocalLaunchError(
+                "max_depth must be absent or an integer in 0..1024"
+            )
+        if (
+            self.max_nodes is not None
+            and self.max_concurrent_nodes > self.max_nodes
+        ):
             raise AdaptiveLocalLaunchError("concurrency exceeds max_nodes")
         if self.handoff_reserve_nodes is not None:
+            if self.max_nodes is None:
+                raise AdaptiveLocalLaunchError(
+                    "handoff_reserve_nodes requires finite max_nodes"
+                )
             if (
                 type(self.handoff_reserve_nodes) is not int
                 or not 1 <= self.handoff_reserve_nodes < self.max_nodes
@@ -353,20 +411,31 @@ class AdaptiveLocalLaunchConfig:
 
     @property
     def exploration_budget(self) -> AdaptiveExplorationBudget:
+        finite_nodes = self.max_nodes
         return AdaptiveExplorationBudget(
-            max_nodes=self.max_nodes,
+            max_nodes=finite_nodes,
             max_depth=self.max_depth,
             max_children_per_node=self.max_children_per_node,
             max_concurrent_nodes=self.max_concurrent_nodes,
             max_total_requested_wall_time_ms=(
-                self.max_nodes * self.node_wall_time_ms
+                None
+                if finite_nodes is None
+                else finite_nodes * self.node_wall_time_ms
             ),
-            max_total_requested_tool_calls=self.max_nodes * self.node_tool_calls,
+            max_total_requested_tool_calls=(
+                None
+                if finite_nodes is None
+                else finite_nodes * self.node_tool_calls
+            ),
             max_total_requested_search_events=(
-                self.max_nodes * self.node_search_events
+                None
+                if finite_nodes is None
+                else finite_nodes * self.node_search_events
             ),
             max_total_requested_output_bytes=(
-                self.max_nodes * self.node_output_bytes
+                None
+                if finite_nodes is None
+                else finite_nodes * self.node_output_bytes
             ),
             handoff_reserve_nodes=self.handoff_reserve_nodes,
         )
@@ -378,6 +447,7 @@ class AdaptiveLocalComponentContext:
     research_journal: ResearchJournal
     store: FilesystemContentAddressedStore
     scratch_root: Path
+    run_deadline: AdaptiveRunDeadline | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -557,6 +627,10 @@ class AdaptiveLocalLiveComponentBuilder:
         node_budget: AdaptiveNodeBudget,
     ) -> AdaptiveLocalComponents:
         self.__post_init__()
+        if type(context.run_deadline) is not AdaptiveRunDeadline:
+            raise AdaptiveLocalLaunchError(
+                "live components require the retained campaign deadline"
+            )
         isolation = CodexFilesystemIsolation(
             mode="bubblewrap",
             bubblewrap_executable=self.bubblewrap_executable,
@@ -583,6 +657,7 @@ class AdaptiveLocalLiveComponentBuilder:
                         item.as_posix() for item in self.isolation_read_only_paths
                     ],
                     "implementation_identity_digest": _source_closure_identity(
+                        AdaptiveRunDeadline,
                         AdaptiveStandardCCxxRuntime,
                         AdaptiveCompilerRuntimeGuardedAttemptExecutor,
                         AdaptiveCodexWorkerBoundary,
@@ -608,6 +683,7 @@ class AdaptiveLocalLiveComponentBuilder:
             AdaptiveResearchPacketChecker,
         )
         execution_implementation = _source_closure_identity(
+            AdaptiveRunDeadline,
             AdaptiveCodexNodeCampaignFactory,
             AdaptiveCompilerRuntimeGuardedAttemptExecutor,
             AdaptiveCodexWorkerBoundary,
@@ -640,7 +716,11 @@ class AdaptiveLocalLiveComponentBuilder:
             checker_identity_digest=factory.checker_identity_digest,
             successor_budget=node_budget,
         )
-        base_worker = CodexCliResearchWorker(worker_config, environment={})
+        base_worker = CodexCliResearchWorker(
+            worker_config,
+            environment={},
+            wall_time_limit_ms=context.run_deadline.remaining_ms,
+        )
         boundary = AdaptiveCodexWorkerBoundary(base_worker)
         base_executor = CodexCliResearchExecutor(
             boundary,
@@ -813,6 +893,7 @@ class AdaptiveLocalRuntime:
         adaptive_journal: AdaptiveJournal,
         fleet: ExperimentalAdaptiveDistributedFleet,
         components: AdaptiveLocalComponents,
+        run_deadline: AdaptiveRunDeadline,
         root_campaign_digest: str,
         worker_token: str,
     ) -> None:
@@ -827,6 +908,9 @@ class AdaptiveLocalRuntime:
         self.adaptive_journal = adaptive_journal
         self.fleet = fleet
         self.components = components
+        if type(run_deadline) is not AdaptiveRunDeadline:
+            raise AdaptiveLocalLaunchError("runtime deadline has another type")
+        self.run_deadline = run_deadline
         self.root_campaign_digest = root_campaign_digest
         self.worker_token = worker_token
         self._stop = threading.Event()
@@ -973,6 +1057,9 @@ class AdaptiveLocalRuntime:
             def worker_loop(selected: DistributedWorkerAgent = agent) -> None:
                 try:
                     while not self._stop.is_set():
+                        if self.run_deadline.expired:
+                            self._stop.set()
+                            break
                         result = selected.run_once()
                         if result.status == "idle":
                             self._stop.wait(self.config.coordinator_poll_seconds)
@@ -1024,7 +1111,7 @@ class AdaptiveLocalRuntime:
             status = "interrupted"
             diagnostic = "operator_stop"
             while not self._stop.is_set():
-                if time.time_ns() // 1_000_000 >= self.manifest.deadline_unix_ms:
+                if self.run_deadline.expired:
                     status = "budget_exhausted"
                     diagnostic = "run_wall_time_exhausted"
                     self._stop.set()
@@ -1057,6 +1144,13 @@ class AdaptiveLocalRuntime:
                     break
                 self._write_status("running")
                 self._stop.wait(self.config.coordinator_poll_seconds)
+            if (
+                status == "interrupted"
+                and diagnostic == "operator_stop"
+                and self.run_deadline.expired
+            ):
+                status = "budget_exhausted"
+                diagnostic = "run_wall_time_exhausted"
             with self._worker_error_lock:
                 if self._worker_errors:
                     status = "failed"
@@ -1067,6 +1161,17 @@ class AdaptiveLocalRuntime:
             # of a completion produced during this drain happens on resume.
             self._write_status("draining", diagnostic=diagnostic)
             self._drain_worker_threads()
+            # Workers use the retained deadline as an outer process timeout.
+            # Their bounded cleanup/submission may complete just after the
+            # admission window closes.  Import those exact completions without
+            # resolving, activating, or publishing any successor work.
+            try:
+                self.fleet.reconcile_completed(
+                    self.manifest.exploration_digest
+                )
+            except BaseException as exc:
+                with self._worker_error_lock:
+                    self._worker_errors.append(exc)
             # A postflight identity failure can arrive while an operator or
             # the wall-time deadline is already draining a finite live node.
             # Reconcile once more after every worker has stopped so the final
@@ -1209,12 +1314,28 @@ def open_adaptive_local_runtime(
         ledger = SQLiteLedger(paths.ledger)
         research_journal = ResearchJournal(ledger, store)
         adaptive_journal = AdaptiveJournal(ledger)
+        retained_manifest: AdaptiveLocalRunManifest | None = None
+        if config.resume:
+            retained_manifest = AdaptiveLocalRunManifest.from_bytes(
+                _read_bounded(
+                    paths.manifest,
+                    label="local launch manifest",
+                    maximum=_MAX_MANIFEST_BYTES,
+                )
+            )
+            created_at_unix_ms = retained_manifest.created_at_unix_ms
+            deadline_unix_ms = retained_manifest.deadline_unix_ms
+        else:
+            created_at_unix_ms = time.time_ns() // 1_000_000
+            deadline_unix_ms = created_at_unix_ms + config.run_wall_time_ms
+        run_deadline = AdaptiveRunDeadline(deadline_unix_ms)
         components = component_builder(
             AdaptiveLocalComponentContext(
                 adaptive_journal=adaptive_journal,
                 research_journal=research_journal,
                 store=store,
                 scratch_root=paths.scratch,
+                run_deadline=run_deadline,
             ),
             config.node_budget,
         )
@@ -1229,6 +1350,11 @@ def open_adaptive_local_runtime(
                 if config.handoff_reserve_nodes is None
                 else ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE
             ),
+            scheduling_profile=(
+                ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE
+                if config.max_nodes is None
+                else None
+            ),
         )
         adaptive_coordinator = AdaptiveExplorationCoordinator(
             adaptive_journal,
@@ -1237,13 +1363,8 @@ def open_adaptive_local_runtime(
         )
 
         if config.resume:
-            manifest = AdaptiveLocalRunManifest.from_bytes(
-                _read_bounded(
-                    paths.manifest,
-                    label="local launch manifest",
-                    maximum=_MAX_MANIFEST_BYTES,
-                )
-            )
+            assert retained_manifest is not None
+            manifest = retained_manifest
             if (
                 manifest.worker_identity_digest
                 != components.worker_identity_digest
@@ -1296,7 +1417,6 @@ def open_adaptive_local_runtime(
                 node_budget=config.node_budget,
             )
             adaptive_coordinator.initialize(spec, root)
-            created = time.time_ns() // 1_000_000
             manifest = AdaptiveLocalRunManifest(
                 root_question_digest=root_question_digest,
                 exploration_digest=spec.exploration_digest,
@@ -1306,8 +1426,8 @@ def open_adaptive_local_runtime(
                 checker_identity_digest=components.checker_identity_digest,
                 node_budget=config.node_budget,
                 exploration_budget=config.exploration_budget,
-                created_at_unix_ms=created,
-                deadline_unix_ms=created + config.run_wall_time_ms,
+                created_at_unix_ms=created_at_unix_ms,
+                deadline_unix_ms=deadline_unix_ms,
             )
             _write_atomic(paths.manifest, manifest.to_bytes())
 
@@ -1384,6 +1504,7 @@ def open_adaptive_local_runtime(
             adaptive_journal=adaptive_journal,
             fleet=fleet,
             components=components,
+            run_deadline=run_deadline,
             root_campaign_digest=root_activation.node_campaign_digest,
             worker_token=worker_token,
         )
@@ -1664,6 +1785,28 @@ def _positive_int(value: str) -> int:
     return parsed
 
 
+def _optional_positive_int(value: str) -> int | None:
+    if value in {"none", "unlimited"}:
+        return None
+    return _positive_int(value)
+
+
+def _optional_nonnegative_int(value: str) -> int | None:
+    if value in {"none", "unlimited"}:
+        return None
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "must be a nonnegative integer or 'unlimited'"
+        ) from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(
+            "must be a nonnegative integer or 'unlimited'"
+        )
+    return parsed
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run or resume the local Adaptive ProofGraph v1 POC."
@@ -1676,8 +1819,24 @@ def _parser() -> argparse.ArgumentParser:
         help="resume exact retained state without extending its original deadline",
     )
     parser.add_argument("--workers", type=int, default=DEFAULT_LOCAL_WORKERS)
-    parser.add_argument("--max-nodes", type=int, default=DEFAULT_MAX_NODES)
-    parser.add_argument("--max-depth", type=int, default=DEFAULT_MAX_DEPTH)
+    parser.add_argument(
+        "--max-nodes",
+        type=_optional_positive_int,
+        default=DEFAULT_MAX_NODES,
+        help=(
+            "optional legacy total-node ceiling; default/unlimited leaves "
+            "discovery governed by the campaign deadline"
+        ),
+    )
+    parser.add_argument(
+        "--max-depth",
+        type=_optional_nonnegative_int,
+        default=DEFAULT_MAX_DEPTH,
+        help=(
+            "optional causal-depth ceiling; default/unlimited permits growth "
+            "until the campaign deadline"
+        ),
+    )
     parser.add_argument("--max-children", type=int, default=DEFAULT_MAX_CHILDREN)
     parser.add_argument(
         "--max-concurrent",

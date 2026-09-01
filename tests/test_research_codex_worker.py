@@ -1129,6 +1129,32 @@ class CodexWorkerTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertFalse(running, "grandchild survived process-group timeout")
 
+    def test_outer_campaign_deadline_clamps_the_process_timeout(self) -> None:
+        worker = CodexCliResearchWorker(
+            self.config(max_wall_time_ms=5_000),
+            environment={},
+            wall_time_limit_ms=lambda: 100,
+        )
+        result = worker.run(self.envelope("timeout"), self.inputs)
+        self.assertEqual(result.telemetry.status, "timed_out")
+        self.assertEqual(
+            result.telemetry.diagnostic,
+            "campaign-wall-deadline",
+        )
+        self.assertLessEqual(result.telemetry.wall_time_ms, 100)
+
+        never_launch = CodexCliResearchWorker(
+            self.config(max_wall_time_ms=5_000),
+            environment={},
+            wall_time_limit_ms=lambda: 0,
+        ).run(self.envelope("success"), self.inputs)
+        self.assertEqual(never_launch.telemetry.status, "launch_failed")
+        self.assertEqual(
+            never_launch.telemetry.diagnostic,
+            "campaign-wall-deadline-before-launch",
+        )
+        self.assertEqual(never_launch.telemetry.tool_calls, 0)
+
     def test_stdout_stderr_and_event_caps_fail_gracefully(self) -> None:
         cases = (
             ("stdout_cap", {"max_stdout_bytes": 128}, "stdout"),
