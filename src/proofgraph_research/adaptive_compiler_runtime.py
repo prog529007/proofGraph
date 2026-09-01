@@ -42,6 +42,7 @@ ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE = (
 )
 
 _STANDARD_LINK_INPUTS: tuple[str, ...] = (
+    "Scrt1.o",
     "crt1.o",
     "crtbeginS.o",
     "crtendS.o",
@@ -62,6 +63,9 @@ _STANDARD_LINK_INPUTS: tuple[str, ...] = (
 _MAX_DEPENDENCY_FILES = 256
 _MAX_DEPENDENCY_BYTES = 512 * 1024 * 1024
 _LDD_ABSOLUTE_PATH = re.compile(r"(?P<path>/[^\s(]+)")
+_GCC_DEFAULT_PIE_STARTFILE_PATH = re.compile(
+    r"(?P<path>/[^\s\"']*/Scrt1\.o)(?=[\s\"']|$)"
+)
 
 
 class AdaptiveCompilerRuntimeError(ValueError):
@@ -182,6 +186,40 @@ def _reported_path(
             f"standard compiler path for {option!r} has the wrong type"
         )
     return reported, resolved
+
+
+def _default_pie_startfile(compiler: Path) -> Path:
+    """Resolve the startup object selected by this GCC's default PIE link."""
+
+    completed = _probe(
+        compiler,
+        ("-###", "-x", "c", "-", "-o", os.devnull),
+        input_bytes=b"int main(void) { return 0; }\n",
+    )
+    try:
+        diagnostic = completed.stderr.decode("utf-8", errors="strict")
+    except UnicodeError as exc:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler returned a non-UTF-8 default link trace"
+        ) from exc
+    candidates: set[Path] = set()
+    for match in _GCC_DEFAULT_PIE_STARTFILE_PATH.finditer(diagnostic):
+        try:
+            candidate = Path(match.group("path")).resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise AdaptiveCompilerRuntimeError(
+                "standard compiler default PIE startfile does not resolve"
+            ) from exc
+        if not candidate.is_file():
+            raise AdaptiveCompilerRuntimeError(
+                "standard compiler default PIE startfile is not a file"
+            )
+        candidates.add(candidate)
+    if len(candidates) != 1:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler did not select one Scrt1.o default PIE startfile"
+        )
+    return next(iter(candidates))
 
 
 def _include_search_paths(compiler: Path, language: str) -> tuple[Path, ...]:
@@ -368,6 +406,30 @@ def _aliases(
     return aliases, tuple(sorted(support_roots, key=lambda item: item.as_posix()))
 
 
+def _captured_link_inputs(
+    c_compiler: Path,
+    cxx_compiler: Path,
+) -> tuple[list[dict[str, object]], dict[str, Path]]:
+    """Capture the named standard-link inputs and their canonical paths."""
+
+    identities: list[dict[str, object]] = []
+    paths: dict[str, Path] = {}
+    for name in _STANDARD_LINK_INPUTS:
+        compiler = cxx_compiler if name.startswith("libstdc++") else c_compiler
+        reported, resolved = _reported_path(
+            compiler, f"-print-file-name={name}"
+        )
+        identities.append(
+            {
+                "identity": _file_identity(resolved),
+                "name": name,
+                "reported_path": reported,
+            }
+        )
+        paths[name] = resolved
+    return identities, paths
+
+
 def _capture(
     c_compiler: Path,
     cxx_compiler: Path,
@@ -428,21 +490,16 @@ def _capture(
             "host GCC did not expose its helper and standard include roots"
         )
 
-    link_inputs: list[dict[str, object]] = []
-    link_paths: list[Path] = []
-    for name in _STANDARD_LINK_INPUTS:
-        compiler = canonical_cxx if name.startswith("libstdc++") else canonical_c
-        reported, resolved = _reported_path(
-            compiler, f"-print-file-name={name}"
+    link_inputs, link_input_paths = _captured_link_inputs(
+        canonical_c,
+        canonical_cxx,
+    )
+    default_pie_startfile = _default_pie_startfile(canonical_c)
+    if link_input_paths["Scrt1.o"] != default_pie_startfile:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler default PIE startfile is outside captured link inputs"
         )
-        link_inputs.append(
-            {
-                "identity": _file_identity(resolved),
-                "name": name,
-                "reported_path": reported,
-            }
-        )
-        link_paths.append(resolved)
+    link_paths = list(link_input_paths.values())
 
     dependencies = _dynamic_dependencies((*program_paths, *link_paths))
     try:
@@ -457,6 +514,7 @@ def _capture(
         "aliases": aliases,
         "c_compiler": _file_identity(canonical_c),
         "cxx_compiler": _file_identity(canonical_cxx),
+        "default_pie_startfile": default_pie_startfile.as_posix(),
         "dynamic_dependencies": [_file_identity(path) for path in dependencies],
         "link_inputs": link_inputs,
         "model_read_only_roots": [path.as_posix() for path in roots],

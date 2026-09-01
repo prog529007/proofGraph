@@ -58,6 +58,29 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
             ):
                 runtime.require_current_identity()
 
+    def test_host_gcc_default_pie_startfile_is_a_captured_link_input(self) -> None:
+        self.require_host_gcc()
+        c_compiler = Path(shutil.which("gcc") or "").resolve(strict=True)
+        cxx_compiler = Path(shutil.which("g++") or "").resolve(strict=True)
+
+        default_startfile = compiler_runtime._default_pie_startfile(c_compiler)
+        identities, paths = compiler_runtime._captured_link_inputs(
+            c_compiler,
+            cxx_compiler,
+        )
+
+        self.assertEqual(default_startfile.name, "Scrt1.o")
+        self.assertEqual(paths["Scrt1.o"], default_startfile)
+        captured = next(
+            item for item in identities if item["name"] == "Scrt1.o"
+        )
+        identity = captured["identity"]
+        self.assertIsInstance(identity, dict)
+        self.assertEqual(
+            identity["resolved_path"],
+            default_startfile.as_posix(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
