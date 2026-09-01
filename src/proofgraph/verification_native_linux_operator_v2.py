@@ -116,6 +116,7 @@ _OPERATOR_IMPLEMENTATION_SOURCE_SET_NAMES: Final = (
     "verification_operational_qualification_v2.py",
     "verification_qualification_archive_v2.py",
     "verification_qualification_v2.py",
+    "verification_reproducer_binding_v2.py",
 )
 
 _ARTIFACT_ROLES: Final = frozenset(
@@ -1220,7 +1221,11 @@ def create_native_linux_qualification_request_v2(
     )
     corpus = review_operational_qualification_corpus_v2(corpus_bundle)
     candidate = runtime_closure_review.candidate
-    if corpus.corpus_digest != candidate.operational_corpus_digest:
+    if (
+        corpus.corpus_digest != candidate.operational_corpus_digest
+        or candidate.reproducer_executable_bindings
+        != corpus.reproducer_executable_bindings
+    ):
         raise NativeLinuxQualificationOperatorV2Error(
             "reviewed candidate and operational corpus identities differ"
         )
@@ -1291,6 +1296,8 @@ def _require_review_and_request_match(
         or candidate.operational_corpus_digest != corpus.corpus_digest
         or candidate.validator_registry != corpus.validator_registry
         or candidate.acceptance_policy != corpus.acceptance_policy
+        or candidate.reproducer_executable_bindings
+        != corpus.reproducer_executable_bindings
     ):
         raise NativeLinuxQualificationOperatorV2Error(
             "reviewed candidate and persisted operational corpus are cross-paired"

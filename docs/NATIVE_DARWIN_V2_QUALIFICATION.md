@@ -55,6 +55,23 @@ above is authority-inert. Low-level executor classes also remain
 exact separately reviewed, approved, and currently enabled deployment through
 the coordinator-owned runtime.
 
+## First concrete production-target profile
+
+The first selected target is
+`proofgraph.native-darwin-arm64.gf2-positive-canary`, profile version 1, at the
+baseline assurance tier. The generated-GF(2) positive instance gives two small
+independent checkers and deterministic accepted, ordinary-rejected, and
+malformed/fail-closed cases without introducing a solver or Lean boundary.
+Baseline is intentional: high assurance remains an optional stricter tier, not
+a prerequisite for mathematical authority.
+
+The authority-inert composer and standalone V2 adapter are described in
+[`NATIVE_DARWIN_GF2_POSITIVE_CANARY.md`](NATIVE_DARWIN_GF2_POSITIVE_CANARY.md).
+They author draft successor inputs but do not construct `VerifierProfileV2` or
+`NativeDarwinVerifierCandidateV2`, and do not make a user-writable developer
+Python a production runtime. Candidate capture remains a later live step
+against an exact reviewed, non-writable runtime closure.
+
 ## Qualification sequence
 
 1. Provision a dedicated trusted non-root Mac account whose real/effective UID
@@ -64,7 +81,13 @@ the coordinator-owned runtime.
 2. Build exact native executable bindings, including the complete declared
    runtime read/execute closure. Do not use `PATH` lookup or request-controlled
    startup imports.
-3. Construct the exact architecture executor. Separately declare the current
+3. For the first ARM64 canary, use that selected exact Python to publish the
+   authority-inert generated-GF(2)
+   corpus input with `tools/build_generated_gf2_operational_corpus_v2.py`.
+   Resolve its explicit successor-package, statement-route, V3
+   closure/audit/reproduction, and runtime blockers before candidate capture.
+   Another workload must supply an equivalently reviewed exact corpus.
+4. Construct the exact architecture executor. Separately declare the current
    coordinator Python runtime files, including the exact
    `coordinator.runner-executable` path. The
    `observed_native_darwin_coordinator_runtime_files_v2` helper can produce a
@@ -73,32 +96,32 @@ the coordinator-owned runtime.
    completeness. Pass the reviewed declaration as `coordinator_runtime_files`
    when capturing the candidate with the intended `ValidatorRegistry`,
    `AcceptancePolicy`, and operational corpus.
-4. Before requesting a live run, have a reviewer create and separately persist
+5. Before requesting a live run, have a reviewer create and separately persist
    one exact `NativeDarwinRuntimeClosureReviewV2`. It must bind a nonempty
    declarative exact-file, package-dependency, or reviewed-Apple-build closure
    basis plus distinct corroborating evidence to this candidate. The operator
    validates and copies the typed record; it does not make the reviewer's
    completeness judgment.
-5. Persist the exact operational-corpus input archive. Use the installed
+6. Persist the exact operational-corpus input archive. Use the installed
    operator to create a canonical request, preflight its live candidate and
    inputs, run qualification into a previously absent publication directory,
    and independently replay a reviewer-controlled copy of the completed
    six-member publication. The manifest is the sole completion record and is
    committed last.
-6. Retain distinct external evidence for the exact environment, toolchain
+7. Retain distinct external evidence for the exact environment, toolchain
    closure, containment/custody, runner signing, Seatbelt-policy review,
    operator installation/execution, evidence-store durability/custody,
    lifecycle cleanup/recovery, and operational monitoring plan. Publication
    replay checks internal consistency but cannot prove where the bytes ran or
    authenticate those external facts.
-7. Have an external reviewer consume the complete reviewer-controlled
+8. Have an external reviewer consume the complete reviewer-controlled
    publication and the categorized evidence. The resulting baseline review
    embeds the exact completion manifest; it does not issue approval.
-8. If the owner accepts that exact deployment, issue a fresh
+9. If the owner accepts that exact deployment, issue a fresh
    `VerifierApprovalV3` for one exact run configuration and enable it through
    authenticated V3 authority state. Bootstrap and prepare the native Darwin
    runtime only from that selected chain.
-9. Treat the resulting `darwin-native` execution origin as distinct from
+10. Treat the resulting `darwin-native` execution origin as distinct from
    `linux-native` and `darwin-hosted-linux-vm`. Persist and journal issued
    execution evidence before allowing V2 closure.
 

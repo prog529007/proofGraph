@@ -326,6 +326,14 @@ committed last in an exact six-member publication, and
 `ReviewedNativeDarwinVerifierDeploymentV2` embeds that exact manifest. It does
 not reuse or alter either the native Linux or Mac-hosted Linux-VM record type.
 
+Successor corpus and candidate records also separate a logical
+`ReproducerEntry.runner_digest` from the physical executable alias and digest
+used on one platform. The additive `verification_reproducer_binding_v2.py`
+model preserves that exact projection without changing frozen V1 `models.py`.
+Producer, qualification, and reviewer cross-pair gates compare the complete
+mapping, so two aliases with identical executable bytes are not
+interchangeable unless the qualified corpus explicitly says so.
+
 ## Linux-to-Mac evidence, review, and approval sequence
 
 Linux is the first successor qualification-evidence and review target, not an

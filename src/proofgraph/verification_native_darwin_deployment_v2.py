@@ -51,7 +51,15 @@ from .executor_darwin_v2 import (
     NativeDarwinExecutorV2Policy,
     NativeDarwinExecutorV2X86_64,
 )
-from .models import AcceptancePolicy, StrictModel, ValidatorRegistry
+from .models import (
+    AcceptancePolicy,
+    StrictModel,
+    ValidatorRegistry,
+)
+from .verification_reproducer_binding_v2 import (
+    ReproducerExecutableBindingV2,
+    require_reproducer_executable_bindings_v2,
+)
 from .verification_authority import (
     BASELINE_VERIFIER_CAPABILITIES,
     VerifierAssuranceTier,
@@ -898,6 +906,9 @@ class NativeDarwinVerifierCandidateV2(StrictModel):
     operational_corpus_digest: str
     operational_validator_checker_identity_digests: tuple[str, ...]
     reproduction_only_checker_identity_digests: tuple[str, ...]
+    reproducer_executable_bindings: (
+        tuple[ReproducerExecutableBindingV2, ...] | None
+    ) = None
     core_component_digests: tuple[str, ...]
     domain_component_digests: tuple[str, ...]
     authority_effect: str = NATIVE_DARWIN_DEPLOYMENT_AUTHORITY_EFFECT
@@ -1111,6 +1122,19 @@ class NativeDarwinVerifierCandidateV2(StrictModel):
                 f"{name}.profile.checker_identity_digests",
                 "is not covered by the exact executable bindings",
             )
+        require_reproducer_executable_bindings_v2(
+            registry=self.validator_registry,
+            bindings=self.reproducer_executable_bindings,
+            operational_executable_digests=operational,
+            reproduction_only_executable_digests=reproduction,
+            available_executable_aliases={
+                item["alias"]: item["digest"]
+                for item in configuration.executor_configuration[
+                    "executable_bindings"
+                ]
+            },
+            field=f"{name}.reproducer_executable_bindings",
+        )
         if (
             self.deployment_configuration_record_digest
             != configuration.configuration_record_digest
@@ -2232,6 +2256,7 @@ def capture_native_darwin_verifier_candidate_v2(
         operational_corpus_digest=corpus.corpus_digest,
         operational_validator_checker_identity_digests=operational_checkers,
         reproduction_only_checker_identity_digests=reproduction_checkers,
+        reproducer_executable_bindings=corpus.reproducer_executable_bindings,
         core_component_digests=core,
         domain_component_digests=domain,
     ).with_digest()

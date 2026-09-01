@@ -32,6 +32,11 @@ rather than trusting the package's open-ended lower-bound declaration.
   publication and manifest-bound review handoff, journal-gated durable
   execution-evidence reopen, VM
   image/PID1/protocol/runner contracts, reproduction V3, and closure V2.
+  It also composes and executes the authority-inert generated-GF(2) V2 canary
+  corpus on the portable host, checks both independent validators across
+  accepted/rejected/malformed cases, and verifies the explicit logical-runner
+  to physical-executable mapping. A non-Darwin host must refuse to attach the
+  native-Darwin ARM64 target name.
   It also exercises the native-Darwin deployment-review CLI's portable private
   file-custody boundary, exact external-evidence byte handoff, path
   disjointness, mutation detection, and exclusive authority-inert output.

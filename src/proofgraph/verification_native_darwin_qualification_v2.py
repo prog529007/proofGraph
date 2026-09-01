@@ -136,6 +136,7 @@ _NATIVE_DARWIN_QUALIFICATION_SOURCE_CLOSURE_V2: Final = (
     "verification_operational_qualification_v2.py",
     "verification_qualification_archive_v2.py",
     "verification_qualification_v2.py",
+    "verification_reproducer_binding_v2.py",
     "verification_runtime_v2.py",
     "verification_vm_lifecycle_v2.py",
     "verification_vm_qualification_v2.py",
@@ -1258,6 +1259,8 @@ def review_native_darwin_qualification_bundle_v2(
         or operational_report.capability_report_digest
         != report.capability_report_digest
         or operational_report.corpus_digest != report.operational_corpus_digest
+        or candidate.reproducer_executable_bindings
+        != operational_bundle.corpus.reproducer_executable_bindings
         or operational_report.report_digest
         != report.operational_qualification_report_digest
         or operational_report.operational_validator_checker_identity_digests
@@ -1393,6 +1396,8 @@ def run_native_darwin_qualification_v2(
         corpus.corpus_digest != selected_candidate.operational_corpus_digest
         or corpus.validator_registry != selected_candidate.validator_registry
         or corpus.acceptance_policy != selected_candidate.acceptance_policy
+        or selected_candidate.reproducer_executable_bindings
+        != corpus.reproducer_executable_bindings
     ):
         raise NativeDarwinQualificationV2Error(
             "native Darwin qualification corpus names another candidate"

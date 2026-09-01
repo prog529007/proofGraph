@@ -1022,6 +1022,10 @@ def _require_mac_operational_timeout_binding(
     if (
         reviewed.report_digest != report.operational_qualification_report_digest
         or corpus.corpus_digest != candidate.operational_corpus_digest
+        or corpus.validator_registry != candidate.validator_registry
+        or corpus.acceptance_policy != candidate.acceptance_policy
+        or candidate.reproducer_executable_bindings
+        != corpus.reproducer_executable_bindings
         or corpus.timeout_control_executable_alias
         != candidate.operational_timeout_executable_alias
         or corpus.timeout_control_seconds != candidate.operational_timeout_seconds

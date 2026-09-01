@@ -122,6 +122,7 @@ _OPERATOR_IMPLEMENTATION_SOURCE_SET_NAMES: Final = (
     "verification_macos_vm_operator_v2.py",
     "verification_operational_qualification_v2.py",
     "verification_qualification_archive_v2.py",
+    "verification_reproducer_binding_v2.py",
     "verification_vm_lifecycle_v2.py",
     "verification_vm_qualification_v2.py",
     "verification_vm_runtime_v2.py",
@@ -1675,6 +1676,8 @@ def _require_static_input_links(
         or candidate.operational_corpus_digest != corpus_bundle.corpus.corpus_digest
         or candidate.validator_registry != corpus_bundle.corpus.validator_registry
         or candidate.acceptance_policy != corpus_bundle.corpus.acceptance_policy
+        or candidate.reproducer_executable_bindings
+        != corpus_bundle.corpus.reproducer_executable_bindings
     ):
         raise MacOSVMQualificationOperatorV2Error(
             "candidate and operational corpus input are cross-paired"

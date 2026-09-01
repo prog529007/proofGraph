@@ -51,6 +51,7 @@ from .verification_native_linux_operator_v2 import (
 )
 from .verification_operational_qualification_v2 import (
     OperationalQualificationCorpusInputArchiveV2,
+    import_operational_qualification_corpus_input_archive_v2,
     read_operational_qualification_corpus_input_archive_v2,
 )
 from .verification_qualification_archive_v2 import (
@@ -409,6 +410,14 @@ def _require_acquired_bindings(
     qualification: QualificationBundleArchiveV2,
     report: VerificationQualificationReportV2,
 ) -> None:
+    try:
+        retained_corpus = import_operational_qualification_corpus_input_archive_v2(
+            corpus
+        ).corpus
+    except Exception as exc:
+        raise NativeLinuxDeploymentReviewV2Error(
+            "retained operational corpus input is invalid"
+        ) from exc
     if candidate != closure.candidate:
         raise NativeLinuxDeploymentReviewV2Error(
             "retained candidate differs from the reviewed runtime closure"
@@ -478,6 +487,10 @@ def _require_acquired_bindings(
             )
     if (
         corpus.corpus_digest != candidate.operational_corpus_digest
+        or retained_corpus.validator_registry != candidate.validator_registry
+        or retained_corpus.acceptance_policy != candidate.acceptance_policy
+        or retained_corpus.reproducer_executable_bindings
+        != candidate.reproducer_executable_bindings
         or qualification.bundle_kind != LINUX_QUALIFICATION_BUNDLE_KIND_V2
     ):
         raise NativeLinuxDeploymentReviewV2Error(

@@ -10,6 +10,9 @@ import unittest
 from unittest import mock
 
 from proofgraph.canonical import sha256_digest
+from proofgraph.verification_reproducer_binding_v2 import (
+    ReproducerExecutableBindingV2,
+)
 from proofgraph.verification_native_darwin_deployment_v2 import (
     native_darwin_runtime_closure_review_v2_bytes,
     native_darwin_verifier_candidate_v2_bytes,
@@ -228,6 +231,43 @@ class NativeDarwinQualificationOperatorV2Tests(unittest.TestCase):
             request.operational_corpus_input_archive_digest,
             self.corpus_archive.archive_digest,
         )
+
+    def test_candidate_corpus_pair_rejects_same_bytes_under_another_alias(self) -> None:
+        bindings = self.candidate.reproducer_executable_bindings
+        self.assertIsNotNone(bindings)
+        assert bindings is not None
+        alternate = tuple(
+            ReproducerExecutableBindingV2(
+                runner_digest=item.runner_digest,
+                executable_alias=f"alternate-{item.executable_alias}",
+                executable_digest=item.executable_digest,
+            )
+            for item in bindings
+        )
+        corpus = SimpleNamespace(
+            corpus_digest=self.candidate.operational_corpus_digest,
+            validator_registry=self.candidate.validator_registry,
+            acceptance_policy=self.candidate.acceptance_policy,
+            reproducer_executable_bindings=alternate,
+        )
+        archive = SimpleNamespace(corpus_digest=corpus.corpus_digest)
+        with (
+            mock.patch.object(
+                operator_v2,
+                "review_operational_qualification_corpus_v2",
+                return_value=corpus,
+            ),
+            self.assertRaisesRegex(
+                NativeDarwinQualificationOperatorV2Error,
+                "cross-paired",
+            ),
+        ):
+            operator_v2._require_candidate_corpus_match(
+                self.candidate,
+                self.closure_review,
+                archive,
+                object(),
+            )
 
     def test_preflight_recaptures_rereads_and_does_not_qualify(self) -> None:
         with (

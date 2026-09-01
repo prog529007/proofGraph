@@ -36,6 +36,9 @@ from proofgraph.models import (
     ValidatorResultProtocol,
     ValidatorWorkflowSpec,
 )
+from proofgraph.verification_reproducer_binding_v2 import (
+    ReproducerExecutableBindingV2,
+)
 from proofgraph.reproduction_v2 import (
     BundleCommandV2,
     ReproductionExecutionSnapshotV2,
@@ -128,6 +131,7 @@ class ReproductionImplementationIdentityTests(unittest.TestCase):
             "verification_authority_state_v2.py",
             "verification_deployment_review_v2.py",
             "verification_native_darwin_deployment_v2.py",
+            "verification_reproducer_binding_v2.py",
         ):
             def altered(path: Path, selected: str = target) -> bytes:
                 payload = original_read_bytes(path)
@@ -238,6 +242,7 @@ class ReproductionV3Fixture(unittest.TestCase):
         command_environment: dict[str, str] | None = None,
         provenance_digest: str | None = None,
         output_payload: bytes = SEMANTIC_OUTPUT,
+        logical_runner_digest: str | None = None,
     ) -> dict[str, object]:
         carrier = BundleCommand.create(
             level=ReproductionLevel.BUILD_REPRODUCTION,
@@ -277,7 +282,11 @@ class ReproductionV3Fixture(unittest.TestCase):
         )
         entry = ReproducerEntry(
             level=command.level,
-            runner_digest=self.fixture.checker_digest,
+            runner_digest=(
+                self.fixture.checker_digest
+                if logical_runner_digest is None
+                else logical_runner_digest
+            ),
             allowed_command_digests=(command.command_digest,),
             implementation_digest=reproduction_v3_issuer_implementation_digest(),
             toolchain_digest=(
@@ -462,6 +471,17 @@ class ReproductionV3Fixture(unittest.TestCase):
             workflow_specs=(operational_workflow,),
             command_specs=(operational_command,),
             checker_bindings={"checker": self.fixture.checker_digest},
+            reproducer_executable_bindings=(
+                None
+                if context["entry"].runner_digest == self.fixture.checker_digest
+                else (
+                    ReproducerExecutableBindingV2(
+                        runner_digest=context["entry"].runner_digest,
+                        executable_alias="checker",
+                        executable_digest=self.fixture.checker_digest,
+                    ),
+                )
+            ),
         )
         candidate = compose_review_candidate_for_native_deployment_v2(
             profile=profile,
@@ -665,6 +685,27 @@ class ReproductionV3Fixture(unittest.TestCase):
 
 
 class ReproductionV3Tests(ReproductionV3Fixture):
+    def test_logical_runner_uses_explicit_qualified_executable_binding(self) -> None:
+        logical_runner = digest("logical-reproduction-runner")
+        context = self.context(logical_runner_digest=logical_runner)
+        issuance = self.issue(context)
+        self.assertEqual(issuance.reproduction_record.runner_digest, logical_runner)
+        self.assertEqual(
+            issuance.execution_record.executable_digest,
+            self.fixture.checker_digest,
+        )
+        candidate = issuance.active_verifier.deployment_review.candidate
+        self.assertEqual(
+            candidate.reproducer_executable_bindings,
+            (
+                ReproducerExecutableBindingV2(
+                    runner_digest=logical_runner,
+                    executable_alias="checker",
+                    executable_digest=self.fixture.checker_digest,
+                ),
+            ),
+        )
+
     def test_nonzero_semantic_exit_issues_v3_from_outer_success(self) -> None:
         context = self.context(expected_exit_code=20)
         issuance = self.issue(context)

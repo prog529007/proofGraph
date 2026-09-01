@@ -1477,6 +1477,8 @@ def _require_candidate_corpus_match(
         or candidate.operational_corpus_digest != corpus.corpus_digest
         or candidate.validator_registry != corpus.validator_registry
         or candidate.acceptance_policy != corpus.acceptance_policy
+        or candidate.reproducer_executable_bindings
+        != corpus.reproducer_executable_bindings
     ):
         raise NativeDarwinQualificationOperatorV2Error(
             "native Darwin closure review, candidate, and corpus are cross-paired"

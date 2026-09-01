@@ -158,6 +158,7 @@ class MacVerifierRuntimeImplementationIdentityTests(unittest.TestCase):
             "verification_authority_state_v2.py",
             "verification_deployment_review_v2.py",
             "verification_environment_v2.py",
+            "verification_reproducer_binding_v2.py",
             "verification_runtime_v2.py",
             "verification_vm_runtime_v2.py",
             "verifier_vm.py",

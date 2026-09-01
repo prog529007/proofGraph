@@ -67,6 +67,7 @@ from .models import (
     ValidatorResultProtocol,
     ValidatorWorkflowSpec,
 )
+from .verification_reproducer_binding_v2 import ReproducerExecutableBindingV2
 from .verification_authority import VerifierProfileV2
 from .verification_environment_v2 import (
     VerificationEnvironmentManifestV2,
@@ -591,6 +592,9 @@ class OperationalQualificationCorpusV2(StrictModel):
     workflow_specs: tuple[ValidatorWorkflowSpec, ...]
     command_specs: tuple[ValidatorCommandSpec, ...]
     reproduction_only_checker_bindings: Mapping[str, str]
+    reproducer_executable_bindings: (
+        tuple[ReproducerExecutableBindingV2, ...] | None
+    ) = None
     cases: tuple[OperationalQualificationCaseV2, ...]
     timeout_control_executable_alias: str
     timeout_control_executable_digest: str
@@ -717,15 +721,19 @@ class OperationalQualificationCorpusV2(StrictModel):
             raise OperationalQualificationV2Error(
                 "operational corpus contains an unreferenced command spec"
             )
-        validator_checker_digests = {
-            item.executable_digest for item in self.command_specs
-        }
+        validator_alias_bindings: dict[str, str] = {}
+        for item in self.command_specs:
+            prior = validator_alias_bindings.setdefault(
+                item.executable_alias, item.executable_digest
+            )
+            if prior != item.executable_digest:
+                raise OperationalQualificationV2Error(
+                    "one operational executable alias names multiple identities"
+                )
+        validator_checker_digests = set(validator_alias_bindings.values())
         reproduction_runner_digests = {
             item.runner_digest for item in registry.reproducer_entries
         }
-        reproduction_only_digests = (
-            reproduction_runner_digests - validator_checker_digests
-        )
         bindings = self.reproduction_only_checker_bindings
         if (
             not isinstance(bindings, Mapping)
@@ -747,10 +755,78 @@ class OperationalQualificationCorpusV2(StrictModel):
                 digest,
                 field=f"{name}.reproduction_only_checker_bindings",
             )
-        if set(bindings.values()) != reproduction_only_digests:
+        overlap = set(validator_alias_bindings).intersection(bindings)
+        if overlap:
             raise OperationalQualificationV2Error(
-                "operational corpus does not exactly classify reproduction-only checkers"
+                "operational and reproduction-only executable aliases overlap"
             )
+        available_aliases = {**validator_alias_bindings, **dict(bindings)}
+        explicit_reproducers = self.reproducer_executable_bindings
+        if explicit_reproducers is None:
+            # Compatibility for already-authored V2 fixture/archive bytes.  In
+            # that legacy representation runner_digest was required to equal
+            # executable bytes.  New corpora with reproducers must use the
+            # explicit logical-to-physical binding below.
+            reproduction_only_digests = (
+                reproduction_runner_digests - validator_checker_digests
+            )
+            if set(bindings.values()) != reproduction_only_digests:
+                raise OperationalQualificationV2Error(
+                    "legacy operational corpus cannot resolve every reproducer "
+                    "runner as executable bytes"
+                )
+            for runner_digest in reproduction_runner_digests:
+                if runner_digest not in set(available_aliases.values()):
+                    raise OperationalQualificationV2Error(
+                        "legacy operational corpus omits a reproducer executable alias"
+                    )
+        else:
+            if (
+                type(explicit_reproducers) is not tuple
+                or not explicit_reproducers
+                or any(
+                    type(item) is not ReproducerExecutableBindingV2
+                    for item in explicit_reproducers
+                )
+            ):
+                raise _schema_error(
+                    f"{name}.reproducer_executable_bindings",
+                    "must be a nonempty exact binding array",
+                )
+            runner_order = tuple(
+                item.runner_digest for item in explicit_reproducers
+            )
+            if runner_order != tuple(sorted(set(runner_order))):
+                raise _schema_error(
+                    f"{name}.reproducer_executable_bindings",
+                    "must be runner-digest-sorted without duplicates",
+                )
+            if set(runner_order) != reproduction_runner_digests:
+                raise OperationalQualificationV2Error(
+                    "operational corpus does not bind every logical reproducer runner"
+                )
+            for item in explicit_reproducers:
+                if available_aliases.get(item.executable_alias) != (
+                    item.executable_digest
+                ):
+                    raise OperationalQualificationV2Error(
+                        "reproducer executable binding differs from the exact "
+                        "operational alias identity"
+                    )
+            expected_reproduction_only = {
+                item.executable_alias: item.executable_digest
+                for item in explicit_reproducers
+                if item.executable_digest not in validator_checker_digests
+            }
+            if (
+                len(set(expected_reproduction_only.values()))
+                != len(expected_reproduction_only)
+                or dict(bindings) != dict(sorted(expected_reproduction_only.items()))
+            ):
+                raise OperationalQualificationV2Error(
+                    "operational corpus does not exactly classify physical "
+                    "reproduction-only checkers"
+                )
         expected_kinds = set(OperationalQualificationCaseKindV2)
         for workflow in self.workflow_specs:
             ordered = tuple(commands[digest] for digest in workflow.command_spec_digests)

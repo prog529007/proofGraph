@@ -142,6 +142,7 @@ class ClosureV2ImplementationIdentityTests(unittest.TestCase):
             "verification_authority_state_v2.py",
             "verification_deployment_review_v2.py",
             "verification_native_darwin_deployment_v2.py",
+            "verification_reproducer_binding_v2.py",
         ):
             def altered(path: Path, selected: str = target) -> bytes:
                 payload = original_read_bytes(path)

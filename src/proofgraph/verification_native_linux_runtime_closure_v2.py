@@ -84,6 +84,7 @@ _OPERATOR_IMPLEMENTATION_SOURCE_SET_NAMES: Final = (
     "verification_environment_v2.py",
     "verification_native_linux_runtime_closure_cli_v2.py",
     "verification_native_linux_runtime_closure_v2.py",
+    "verification_reproducer_binding_v2.py",
 )
 
 MAX_NATIVE_LINUX_RUNTIME_TRACE_STREAMS_V2: Final = 512

@@ -46,6 +46,7 @@ from .models import (
     StrictModel,
     ValidatorRegistry,
 )
+from .verification_reproducer_binding_v2 import ReproducerExecutableBindingV2
 from .reproduction_v2 import (
     BundleCommandV2,
     ReproductionOutputSpecV2,
@@ -99,6 +100,7 @@ _ISSUER_SOURCE_NAMES = (
     "verification_authority_state_v2.py",
     "verification_deployment_review_v2.py",
     "verification_native_darwin_deployment_v2.py",
+    "verification_reproducer_binding_v2.py",
     "verification_runtime_v2.py",
     "verification_vm_runtime_v2.py",
 )
@@ -863,12 +865,37 @@ def _require_active_raw_binding(
         )
     if (
         context.entry.implementation_digest != issuer_digest
-        or context.entry.runner_digest != context.command.executable_digest
         or raw.executable_digest != context.command.executable_digest
     ):
         raise ReproductionExecutionErrorV3(
-            "reproducer entry, command, and qualified executable identities differ"
+            "reproducer implementation, command, and qualified executable "
+            "identities differ"
         )
+    candidate = getattr(active.deployment_review, "candidate", None)
+    runner_bindings = getattr(candidate, "reproducer_executable_bindings", None)
+    if runner_bindings is None:
+        # Compatibility for already-authored V2 candidates.  Their historical
+        # contract used runner_digest as executable bytes.
+        if context.entry.runner_digest != context.command.executable_digest:
+            raise ReproductionExecutionErrorV3(
+                "legacy reproducer runner/executable identity differs"
+            )
+    else:
+        matches = tuple(
+            item
+            for item in runner_bindings
+            if type(item) is ReproducerExecutableBindingV2
+            and item.runner_digest == context.entry.runner_digest
+        )
+        if (
+            len(matches) != 1
+            or matches[0].executable_alias != context.command.executable_alias
+            or matches[0].executable_digest != context.command.executable_digest
+        ):
+            raise ReproductionExecutionErrorV3(
+                "logical reproducer runner is not bound to the qualified "
+                "command executable"
+            )
     if not (
         context.entry.toolchain_digest
         == context.bundle.manifest.toolchain_digest

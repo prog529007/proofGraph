@@ -1046,6 +1046,7 @@ def verification_qualification_v2_implementation_digest() -> str:
         for name in (
             "verification_qualification_v2.py",
             "verification_operational_qualification_v2.py",
+            "verification_reproducer_binding_v2.py",
             "verification_authority.py",
             "verification_environment_v2.py",
             "verification_runtime_v2.py",

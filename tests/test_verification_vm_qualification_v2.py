@@ -127,6 +127,7 @@ class MacQualificationImplementationIdentityTests(unittest.TestCase):
             "verification_vm_qualification_v2.py",
             "verification_vm_lifecycle_v2.py",
             "verification_operational_qualification_v2.py",
+            "verification_reproducer_binding_v2.py",
             "verification_runtime_v2.py",
             "verification_vm_runtime_v2.py",
             "verifier_vm_runner.py",

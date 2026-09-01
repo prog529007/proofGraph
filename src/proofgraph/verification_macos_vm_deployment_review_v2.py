@@ -630,6 +630,12 @@ def _require_acquired_candidate_inputs(
     if (
         acquired.operational_corpus_bundle.corpus.corpus_digest
         != candidate.operational_corpus_digest
+        or acquired.operational_corpus_bundle.corpus.validator_registry
+        != candidate.validator_registry
+        or acquired.operational_corpus_bundle.corpus.acceptance_policy
+        != candidate.acceptance_policy
+        or candidate.reproducer_executable_bindings
+        != acquired.operational_corpus_bundle.corpus.reproducer_executable_bindings
         or build.image_manifest_digest != candidate.image_manifest.manifest_digest
         or candidate.build_review_bundle_digest != build.bundle_digest
     ):

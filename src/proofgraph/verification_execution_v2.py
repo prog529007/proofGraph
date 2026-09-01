@@ -83,6 +83,7 @@ _ISSUER_SOURCE_NAMES = (
     "verification_authority_state_v2.py",
     "verification_deployment_review_v2.py",
     "verification_native_darwin_deployment_v2.py",
+    "verification_reproducer_binding_v2.py",
     "verification_execution_v2.py",
     "verification_runtime_v2.py",
 )

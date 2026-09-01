@@ -46,7 +46,15 @@ from .executor_v2 import (
     LocalExecutorV2Arm64,
     LocalExecutorV2Policy,
 )
-from .models import AcceptancePolicy, StrictModel, ValidatorRegistry
+from .models import (
+    AcceptancePolicy,
+    StrictModel,
+    ValidatorRegistry,
+)
+from .verification_reproducer_binding_v2 import (
+    ReproducerExecutableBindingV2,
+    require_reproducer_executable_bindings_v2,
+)
 from .reproduction_v3 import reproduction_v3_issuer_implementation_digest
 from .verification_authority import (
     BASELINE_VERIFIER_CAPABILITIES,
@@ -1101,6 +1109,9 @@ class NativeLinuxVerifierCandidateV2(StrictModel):
     operational_corpus_digest: str
     operational_validator_checker_identity_digests: tuple[str, ...]
     reproduction_only_checker_identity_digests: tuple[str, ...]
+    reproducer_executable_bindings: (
+        tuple[ReproducerExecutableBindingV2, ...] | None
+    ) = None
     checker_executable_aliases: tuple[str, ...]
     qualification_probe_alias: str
     deployment_configuration_digest: str
@@ -1216,6 +1227,16 @@ class NativeLinuxVerifierCandidateV2(StrictModel):
                 f"{name}.profile.checker_identity_digests",
                 "differs from the retained executable bindings",
             )
+        require_reproducer_executable_bindings_v2(
+            registry=self.validator_registry,
+            bindings=self.reproducer_executable_bindings,
+            operational_executable_digests=operational,
+            reproduction_only_executable_digests=reproduction_only,
+            available_executable_aliases={
+                alias: item["declared_digest"] for alias, item in bindings.items()
+            },
+            field=f"{name}.reproducer_executable_bindings",
+        )
         declared_files = {
             item.absolute_path: item for item in self.environment_manifest.critical_files
         }
@@ -1318,6 +1339,9 @@ class MacHostedLinuxVMVerifierCandidateV2(StrictModel):
     operational_corpus_digest: str
     operational_validator_checker_identity_digests: tuple[str, ...]
     reproduction_only_checker_identity_digests: tuple[str, ...]
+    reproducer_executable_bindings: (
+        tuple[ReproducerExecutableBindingV2, ...] | None
+    ) = None
     operational_timeout_command_spec_digest: str
     operational_timeout_executable_alias: str
     operational_timeout_seconds: int
@@ -1575,6 +1599,14 @@ class MacHostedLinuxVMVerifierCandidateV2(StrictModel):
             == self.operational_timeout_command_spec_digest
         )
         bindings = {item.alias: item.digest for item in bootstrap.executable_bindings}
+        require_reproducer_executable_bindings_v2(
+            registry=self.validator_registry,
+            bindings=self.reproducer_executable_bindings,
+            operational_executable_digests=operational,
+            reproduction_only_executable_digests=reproduction_only,
+            available_executable_aliases=bindings,
+            field=f"{name}.reproducer_executable_bindings",
+        )
         if (
             len(timeout_commands) != 1
             or timeout_commands[0].stage
@@ -1901,6 +1933,9 @@ def compose_native_linux_verifier_candidate_v2(
         operational_corpus_digest=operational_corpus.corpus_digest,
         operational_validator_checker_identity_digests=operational_checkers,
         reproduction_only_checker_identity_digests=reproduction_only_checkers,
+        reproducer_executable_bindings=(
+            operational_corpus.reproducer_executable_bindings
+        ),
         checker_executable_aliases=aliases,
         qualification_probe_alias=probe_alias,
         deployment_configuration_digest=selected_executor.configuration_digest,
@@ -2211,6 +2246,9 @@ def compose_mac_hosted_linux_vm_verifier_candidate_v2(
         operational_corpus_digest=operational_corpus.corpus_digest,
         operational_validator_checker_identity_digests=operational_checkers,
         reproduction_only_checker_identity_digests=reproduction_only_checkers,
+        reproducer_executable_bindings=(
+            operational_corpus.reproducer_executable_bindings
+        ),
         operational_timeout_command_spec_digest=(
             timeout_command.command_spec_digest
         ),

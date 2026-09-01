@@ -98,6 +98,16 @@ approved packages.
   acceptance semantics. This is baseline-authority-capable framework work, not
   a live approved deployment or a high-assurance claim; the older shadow lane
   remains unchanged.
+- The first concrete native-Darwin production target is the authority-inert
+  ARM64 generated-GF(2) positive canary at the baseline tier. A standalone V2
+  adapter and six-case corpus author fresh draft successor inputs while leaving
+  the historical PREAPPROVAL package and frozen `models.py` bytes unchanged.
+  Logical reproducer identities map explicitly to platform executable
+  aliases/digests through an additive V2-only module, and every candidate/corpus
+  handoff rejects alias substitution. The remaining package, statement-route,
+  V3 closure/audit/reproduction, immutable-runtime, review, approval, and state
+  gates are recorded in
+  [`NATIVE_DARWIN_GF2_POSITIVE_CANARY.md`](NATIVE_DARWIN_GF2_POSITIVE_CANARY.md).
 - An independent, authority-ineligible Linux V2 executor candidate removes the
   historical launcher's request-working-directory import shape without
   changing its frozen bytes. It descriptor-binds the isolated helper and

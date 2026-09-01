@@ -153,6 +153,7 @@ _VERIFICATION_RUNTIME_V2_IMPLEMENTATION_SOURCES: Final = (
     "verification_authority.py",
     "verification_authority_state_v2.py",
     "verification_deployment_review_v2.py",
+    "verification_reproducer_binding_v2.py",
     "canonical.py",
     "errors.py",
     "interfaces.py",

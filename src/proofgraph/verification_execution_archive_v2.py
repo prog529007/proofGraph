@@ -187,6 +187,7 @@ def verification_execution_archive_v2_implementation_digest() -> str:
         "verification_execution_v2.py",
         "verification_native_darwin_deployment_v2.py",
         "verification_native_darwin_environment_v2.py",
+        "verification_reproducer_binding_v2.py",
         "verification_runtime_v2.py",
         "verification_vm_runtime_v2.py",
     )

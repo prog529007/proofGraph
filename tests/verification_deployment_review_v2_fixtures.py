@@ -30,6 +30,9 @@ from proofgraph.models import (
     ValidatorResultProtocol,
     ValidatorWorkflowSpec,
 )
+from proofgraph.verification_reproducer_binding_v2 import (
+    ReproducerExecutableBindingV2,
+)
 from proofgraph.verification_authority import (
     BASELINE_VERIFIER_CAPABILITIES,
     VerifierProfileV2,
@@ -540,6 +543,9 @@ def make_fixture_operational_corpus_bundle_v2(
     workflow_specs: tuple[ValidatorWorkflowSpec, ...],
     command_specs: tuple[ValidatorCommandSpec, ...],
     checker_bindings: Mapping[str, str],
+    reproducer_executable_bindings: (
+        tuple[ReproducerExecutableBindingV2, ...] | None
+    ) = None,
     fixed_input_payloads: Mapping[str, bytes] | None = None,
     case_namespace: str = "fixture",
 ) -> OperationalQualificationCorpusBundleV2:
@@ -679,9 +685,15 @@ def make_fixture_operational_corpus_bundle_v2(
         )
     )
     operational_digests = {item.executable_digest for item in command_specs}
-    reproduction_only = {
-        item.runner_digest for item in validator_registry.reproducer_entries
-    } - operational_digests
+    reproduction_only = (
+        {
+            item.runner_digest for item in validator_registry.reproducer_entries
+        }
+        if reproducer_executable_bindings is None
+        else {
+            item.executable_digest for item in reproducer_executable_bindings
+        }
+    ) - operational_digests
     reproduction_bindings: dict[str, str] = {}
     for checker_digest in sorted(reproduction_only):
         aliases = tuple(
@@ -705,6 +717,7 @@ def make_fixture_operational_corpus_bundle_v2(
         workflow_specs=tuple(sorted(workflow_specs, key=lambda item: item.digest)),
         command_specs=tuple(sorted(command_specs, key=lambda item: item.digest)),
         reproduction_only_checker_bindings=dict(sorted(reproduction_bindings.items())),
+        reproducer_executable_bindings=reproducer_executable_bindings,
         cases=tuple(cases),
         timeout_control_executable_alias=timeout_alias,
         timeout_control_executable_digest=checker_bindings[timeout_alias],

@@ -163,6 +163,17 @@ while retaining threads. The production runtime gives it coordinator-owned
 staging and the same one-shot approval resolution, evidence issuance,
 archive/journal, and closure lifecycle used by the other V2 paths.
 
+The first concrete production target is the ARM64 baseline profile
+`proofgraph.native-darwin-arm64.gf2-positive-canary` version 1. Baseline is a
+deliberate production-authority tier, not a temporary synonym for high
+assurance: it covers the exact semantic and containment boundary required for
+sound decisions, while measured boot and stronger immutable-host or aggregate
+quota guarantees remain optional high-assurance additions. The current
+generated-GF(2) tool authors qualification inputs only; it does not instantiate
+or approve that profile. Native Darwin ARM64/x86-64, native Linux, and
+Mac-hosted Linux-VM deployments retain separate platform-specific profiles,
+reviews, and approvals even when they share a mathematical corpus.
+
 Its authority-inert live operator requires one committed candidate, one typed
 external runtime-closure review, and one committed corpus input. It recaptures
 the exact live candidate around qualification and emits a six-member private

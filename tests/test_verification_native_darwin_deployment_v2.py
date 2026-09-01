@@ -19,6 +19,9 @@ from proofgraph.models import (
     ValidatorEntry,
     ValidatorRegistry,
 )
+from proofgraph.verification_reproducer_binding_v2 import (
+    ReproducerExecutableBindingV2,
+)
 from proofgraph.verification_authority import (
     BASELINE_VERIFIER_CAPABILITIES,
     VerifierAssuranceTier,
@@ -519,6 +522,13 @@ class NativeDarwinDeploymentV2Tests(unittest.TestCase):
             operational_validator_checker_identity_digests=(cls.checker_digest,),
             reproduction_only_checker_identity_digests=(
                 cls.reproducer_checker_digest,
+            ),
+            reproducer_executable_bindings=(
+                ReproducerExecutableBindingV2(
+                    runner_digest=_digest("darwin-reproducer-runner"),
+                    executable_alias="reproduce",
+                    executable_digest=cls.reproducer_checker_digest,
+                ),
             ),
             core_component_digests=core,
             domain_component_digests=domain,
