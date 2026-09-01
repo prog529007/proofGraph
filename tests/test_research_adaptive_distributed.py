@@ -5,6 +5,7 @@ import unittest
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.ledger import SQLiteLedger
+from proofgraph.research import ResearchNodeTelemetry, wrap_worker_outputs
 from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research._experimental_distributed_runtime import (
     ExperimentalDistributedResearchCoordinator,
@@ -28,6 +29,7 @@ from proofgraph_research.adaptive_distributed import (
 from proofgraph_research.adaptive_runtime import (
     AdaptiveExpansionPolicy,
     AdaptiveExplorationCoordinator,
+    AdaptiveRuntimeError,
     adaptive_semantic_dedup_key,
 )
 from proofgraph_research.campaign import ResearchCampaignRunner
@@ -51,7 +53,13 @@ from proofgraph_research.journal import (
     ResearchInitialGraph,
     ResearchJournal,
 )
-from proofgraph_research.models import ResearchCampaignLimits
+from proofgraph_research.models import (
+    CheckedResearchAttempt,
+    RawResearchCheckOutcome,
+    ResearchCampaignLimits,
+    ResearchCheckVerdict,
+    bind_check_outcome,
+)
 
 from tests import test_research_experimental_sqlite_broker as broker_fixtures
 
@@ -178,6 +186,24 @@ class _SiblingProjector:
             checked_packet_digest=sha256_digest(b"durable-candidate"),
             successors=successors,
         )
+
+
+class _FailureAwareSiblingProjector(_SiblingProjector):
+    identity_digest = digest("adaptive-failure-aware-sibling-projector-v1")
+
+    def project(self, node, result):  # type: ignore[no-untyped-def]
+        if result.journal_state.failed_steps:
+            self.calls.append(node.node_digest)
+            return AdaptiveCampaignOutcome(
+                projector_identity_digest=self.identity_digest,
+                node_digest=node.node_digest,
+                campaign_digest=result.spec.campaign_digest,
+                campaign_terminal_digest=result.terminal.campaign_terminal_digest,
+                disposition=AdaptiveNodeTerminalDisposition.FAILED,
+                checked_packet_digest=None,
+                successors=(),
+            )
+        return super().project(node, result)
 
 
 class _OrderedDependencyProjector:
@@ -484,6 +510,47 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
             index += 1
         return tuple(completed)
 
+    def _unmeasured_tool_limit_attempt(
+        self,
+        action,  # type: ignore[no-untyped-def]
+        *,
+        verdict: ResearchCheckVerdict,
+    ) -> CheckedResearchAttempt:
+        """Reproduce the core attempt retained after a tool-budget overage."""
+
+        submission = wrap_worker_outputs(
+            action.envelope,
+            action.binding.worker_identity_digest,
+            (("application/octet-stream", b"durable-candidate"),),
+        )
+        checked_outputs = (
+            (submission.outputs[0].payload_digest,)
+            if verdict is ResearchCheckVerdict.VALID_CANDIDATE
+            else ()
+        )
+        check = bind_check_outcome(
+            action,
+            submission,
+            RawResearchCheckOutcome(
+                verdict,
+                checked_outputs,
+                ("resource-budget-tool-calls",),
+            ),
+        )
+        telemetry = ResearchNodeTelemetry(
+            action.envelope.payload_digest,
+            action.binding.worker_identity_digest,
+            "submitted",
+            submission.payload_digest,
+            "resource-budget:tool_calls",
+            "unmeasured_external_import",
+            None,
+            None,
+            None,
+            None,
+        )
+        return CheckedResearchAttempt(action, submission, telemetry, check)
+
     def _use_projector(self, projector) -> None:  # type: ignore[no-untyped-def]
         self.control.close()
         self.projector = projector
@@ -640,6 +707,112 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
         self.assertEqual(len(final.proposals), 2)
         self.assertEqual(len(final.decisions), 2)
         self.assertEqual(len(final.activations), 3)
+
+    def test_failed_unmeasured_tool_limit_does_not_block_later_result(self) -> None:
+        projector = _FailureAwareSiblingProjector(self.node_budget)
+        self._use_projector(projector)
+        spec, _root = self._exploration()
+
+        self.dynamic_fleet.tick(spec.exploration_digest)
+        self.assertEqual(len(self._complete_pending()), 1)
+        self.dynamic_fleet.tick(spec.exploration_digest)
+        siblings_opened = self.dynamic_fleet.tick(spec.exploration_digest)
+        self.assertIsNotNone(siblings_opened.fleet_tick)
+        if siblings_opened.fleet_tick is None:  # pragma: no cover
+            self.fail("sibling campaigns were not published")
+        self.assertEqual(len(siblings_opened.fleet_tick.published), 2)
+
+        state = self.adaptive_coordinator.adaptive_journal.resume(
+            spec.exploration_digest
+        )
+        siblings = state.materialized_nodes[1:]
+        self.assertEqual(len(siblings), 2)
+        campaign_by_node = {
+            item.node_digest: item.node_campaign_digest for item in state.activations
+        }
+        failed_campaign = campaign_by_node[siblings[0].node_digest]
+        completed_campaigns: set[str] = set()
+        for index in range(2):
+            lease = self.fixture.broker.claim_durable_controlled(
+                "adaptive-worker",
+                f"adaptive-worker-tool-limit-{index}",
+                self.fixture.action.binding.worker_identity_digest,
+                self.fixture.action.binding.checker_identity_digest,
+                coordinator_id="adaptive-coordinator",
+                coordinator_epoch=self.fence.epoch.epoch,
+            )
+            self.assertIsNotNone(lease)
+            if lease is None:  # pragma: no cover
+                self.fail("sibling work was not claimable")
+            attempt = (
+                self._unmeasured_tool_limit_attempt(
+                    lease.action,
+                    verdict=ResearchCheckVerdict.INVALID_CANDIDATE,
+                )
+                if lease.work.campaign_digest == failed_campaign
+                else self.fixture._attempt(lease.action)
+            )
+            self.fixture.broker.complete(lease, attempt)
+            completed_campaigns.add(lease.work.campaign_digest)
+        self.assertEqual(
+            completed_campaigns,
+            {campaign_by_node[item.node_digest] for item in siblings},
+        )
+
+        closed = self.dynamic_fleet.tick(spec.exploration_digest)
+        self.assertEqual(len(closed.recorded_terminals), 2)
+        failed, later = closed.recorded_terminals
+        self.assertEqual(failed.node_digest, siblings[0].node_digest)
+        self.assertIs(failed.disposition, AdaptiveNodeTerminalDisposition.FAILED)
+        self.assertIsNone(failed.checked_packet_digest)
+        self.assertEqual(
+            (failed.actual_tool_calls, failed.actual_search_events),
+            (
+                siblings[0].requested_budget.max_tool_calls,
+                siblings[0].requested_budget.max_search_events,
+            ),
+        )
+        self.assertEqual(later.node_digest, siblings[1].node_digest)
+        self.assertIs(later.disposition, AdaptiveNodeTerminalDisposition.PROGRESS)
+        self.assertEqual(
+            (later.actual_tool_calls, later.actual_search_events),
+            (0, 0),
+        )
+        replayed = self.adaptive_coordinator.adaptive_journal.resume(
+            spec.exploration_digest
+        )
+        self.assertEqual(
+            tuple(item.node_digest for item in replayed.node_terminals[-2:]),
+            tuple(item.node_digest for item in siblings),
+        )
+
+    def test_progress_still_requires_measured_tool_and_search_telemetry(self) -> None:
+        spec, _root = self._exploration()
+        self.dynamic_fleet.tick(spec.exploration_digest)
+        lease = self.fixture.broker.claim_durable_controlled(
+            "adaptive-worker",
+            "adaptive-worker-unmeasured-progress",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+            coordinator_id="adaptive-coordinator",
+            coordinator_epoch=self.fence.epoch.epoch,
+        )
+        self.assertIsNotNone(lease)
+        if lease is None:  # pragma: no cover
+            self.fail("root work was not claimable")
+        self.fixture.broker.complete(
+            lease,
+            self._unmeasured_tool_limit_attempt(
+                lease.action,
+                verdict=ResearchCheckVerdict.VALID_CANDIDATE,
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            AdaptiveRuntimeError,
+            "adaptive full-research nodes require measured",
+        ):
+            self.dynamic_fleet.tick(spec.exploration_digest)
 
     def test_ordered_local_dependencies_materialize_wait_and_replay(self) -> None:
         projector = _OrderedDependencyProjector(self.node_budget)

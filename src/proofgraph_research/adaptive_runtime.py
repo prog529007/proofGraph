@@ -669,6 +669,7 @@ class AdaptiveExplorationCoordinator:
         checked_output_digests: set[str] = set()
         tool_calls = 0
         search_events = 0
+        conservatively_charged_usage = False
         for step in result.journal_state.step_terminals:
             attempt = self.research_journal.load_checked_attempt(
                 action_digest=step.action_digest,
@@ -676,12 +677,19 @@ class AdaptiveExplorationCoordinator:
                 telemetry_digest=step.telemetry_digest,
                 check_result_digest=step.check_result_digest,
             )
-            if attempt.telemetry.tool_calls is None or attempt.telemetry.network_requests is None:
-                raise AdaptiveRuntimeError(
-                    "adaptive full-research nodes require measured tool/search telemetry"
-                )
-            tool_calls += attempt.telemetry.tool_calls
-            search_events += attempt.telemetry.network_requests
+            if (
+                attempt.telemetry.tool_calls is None
+                or attempt.telemetry.network_requests is None
+            ):
+                if disposition is not AdaptiveNodeTerminalDisposition.FAILED:
+                    raise AdaptiveRuntimeError(
+                        "adaptive full-research nodes require measured "
+                        "tool/search telemetry"
+                    )
+                conservatively_charged_usage = True
+            else:
+                tool_calls += attempt.telemetry.tool_calls
+                search_events += attempt.telemetry.network_requests
             if attempt.submission is not None:
                 output_digests.update(
                     item.payload_digest for item in attempt.submission.outputs
@@ -691,6 +699,29 @@ class AdaptiveExplorationCoordinator:
                 checked_output_digests.update(
                     attempt.check_result.checked_output_digests
                 )
+
+        if conservatively_charged_usage:
+            node = next(
+                (
+                    item
+                    for item in state.materialized_nodes
+                    if item.node_digest == node_id
+                ),
+                None,
+            )
+            if node is None:
+                raise AdaptiveRuntimeError(
+                    "adaptive result names a non-materialized node"
+                )
+            # Resource-policy failures deliberately enter the research journal
+            # with unmeasured core counters: the retained worker observation
+            # carries the over-limit values, while the authority-inert terminal
+            # accounting is bounded by the node allocation.  Charge the full
+            # allocation so a failed node cannot look cheaper than one whose
+            # counters were measured, and so a durable failure cannot wedge
+            # later completed nodes during coordinator replay.
+            tool_calls = node.requested_budget.max_tool_calls
+            search_events = node.requested_budget.max_search_events
 
         if packet is not None and (
             packet not in output_digests or packet not in checked_output_digests
