@@ -71,8 +71,9 @@ chat completion:
 
 - a pinned frontier Codex model with explicitly maximum reasoning effort;
 - live hosted search and command network access;
-- shell, Python, repository-independent mathematical tooling, Lean/Lake, and
-  solver launchers when those declared tool roots are installed;
+- shell, Python, repository-independent mathematical tooling, Lean/Lake,
+  CaDiCaL, and standard C/C++ compilation through the identity-bound host GCC
+  runtime;
 - a typed context index containing the theorem, lineage, dependency results,
   critiques, reusable artifacts, and exact payload digests;
 - one canonical research packet plus bounded auxiliary artifacts;
@@ -87,6 +88,14 @@ than ambient host state. The worker still does not receive credentials,
 unchecked graph-write authority, checker bypass, the ambient host filesystem,
 or an invisible nested-agent scheduler. Parallel delegation is represented as
 ordinary child nodes so it remains inspectable and reusable.
+
+The V6 C/C++ runtime is a direct Linux POC boundary. Startup captures the
+selected `cc`/`c++` drivers, front ends, assembler/linker inputs, standard
+headers, runtime dependencies, and symlink choices into the worker identity,
+then compiles and runs C17 and C++17 canaries through both sandbox layers. The
+canary also verifies that `/proc` remains unreadable. Compiled programs are
+authority-inert research aids: they can produce evidence for a checked packet,
+but successful compilation or execution is never itself a proof claim.
 
 ## v1 scheduling policy
 
