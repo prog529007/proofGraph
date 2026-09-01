@@ -708,6 +708,78 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
         self.assertEqual(len(final.decisions), 2)
         self.assertEqual(len(final.activations), 3)
 
+    def test_admission_closing_during_tick_retains_only_pending_successors(
+        self,
+    ) -> None:
+        spec, root = self._exploration()
+        opened = self.dynamic_fleet.tick(spec.exploration_digest)
+        self.assertIsNotNone(opened.fleet_tick)
+        self.assertEqual(len(self._complete_pending()), 1)
+
+        observed_gate_states: list[bool] = []
+
+        def admission_open() -> bool:
+            # The tick begins inside the admission window. Importing and
+            # recording the completed root flips this exact predicate while
+            # the same tick is still in progress, modeling a wall deadline
+            # crossed between fleet reconciliation and successor scheduling.
+            state = self.adaptive_coordinator.adaptive_journal.resume(
+                spec.exploration_digest
+            )
+            allowed = not state.node_terminals
+            observed_gate_states.append(allowed)
+            return allowed
+
+        closed = self.dynamic_fleet.tick(
+            spec.exploration_digest,
+            admission_open=admission_open,
+        )
+        self.assertEqual(len(closed.recorded_terminals), 1)
+        self.assertEqual(closed.recorded_terminals[0].node_digest, root.node_digest)
+        self.assertEqual(len(closed.ensured_successor_proposals), 2)
+        self.assertEqual(closed.resolved_after_tick, ())
+        self.assertEqual(closed.activated_after_tick, ())
+        self.assertIn(True, observed_gate_states)
+        self.assertIn(False, observed_gate_states)
+
+        retained = self.adaptive_coordinator.adaptive_journal.resume(
+            spec.exploration_digest
+        )
+        self.assertEqual(len(retained.materialized_nodes), 1)
+        self.assertEqual(len(retained.activations), 1)
+        self.assertEqual(len(retained.node_terminals), 1)
+        self.assertEqual(len(retained.pending_proposals), 2)
+        self.assertEqual(retained.decisions, ())
+
+    def test_reconcile_completed_does_not_open_unstarted_campaign_decision(
+        self,
+    ) -> None:
+        spec, root = self._exploration()
+        activated = self.adaptive_coordinator.activate_ready(
+            spec.exploration_digest,
+            self.factory,
+            max_new_activations=1,
+        )
+        self.assertEqual(len(activated), 1)
+        self.assertEqual(activated[0].activation.node_digest, root.node_digest)
+        campaign_digest = activated[0].slot.campaign_digest
+        before = self.factory.journal.resume(campaign_digest)
+        self.assertEqual(before.decisions, ())
+        self.assertIsNone(before.campaign_terminal)
+
+        recorded = self.dynamic_fleet.reconcile_completed(spec.exploration_digest)
+        self.assertEqual(recorded, ())
+
+        after = self.factory.journal.resume(campaign_digest)
+        self.assertEqual(after, before)
+        self.assertEqual(self.control.snapshot().campaign_count, 0)
+        adaptive = self.adaptive_coordinator.adaptive_journal.resume(
+            spec.exploration_digest
+        )
+        self.assertEqual(adaptive.node_terminals, ())
+        self.assertEqual(self.fixture.broker.counts.pending, 0)
+        self.assertEqual(self.fixture.broker.counts.completed, 0)
+
     def test_failed_per_counter_fallback_does_not_block_later_result(self) -> None:
         projector = _FailureAwareSiblingProjector(self.node_budget)
         self._use_projector(projector)
