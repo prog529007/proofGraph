@@ -675,8 +675,13 @@ class ResearchNodeTelemetry:
         if (self.outcome == "submitted") != (self.submission_digest is not None):
             _fail("only submitted telemetry may bind a submission digest")
         _utf8_size(self.diagnostic, "ResearchNodeTelemetry.diagnostic", MAX_DIAGNOSTIC_BYTES)
+        # Budget-exceeded states preserve observed values without making an
+        # ordinary measured record a policy-violation escape hatch.  The exact
+        # envelope-relative classification is checked below in ``require_for``.
         if type(self.measurement_state) is not str or self.measurement_state not in {
             "measured",
+            "measured_budget_exceeded",
+            "partially_measured_budget_exceeded",
             "partially_measured_external_import",
             "unmeasured_external_import",
         }:
@@ -687,10 +692,16 @@ class ResearchNodeTelemetry:
             (self.tool_calls, "telemetry.tool_calls", MAX_TOOL_CALLS),
             (self.network_requests, "telemetry.network_requests", MAX_NETWORK_REQUESTS),
         )
-        if self.measurement_state == "measured":
+        if self.measurement_state in {
+            "measured",
+            "measured_budget_exceeded",
+        }:
             for value, label, maximum in counters:
                 _bounded_int(value, label, maximum)
-        elif self.measurement_state == "partially_measured_external_import":
+        elif self.measurement_state in {
+            "partially_measured_budget_exceeded",
+            "partially_measured_external_import",
+        }:
             present = 0
             for value, label, maximum in counters:
                 if value is not None:
@@ -719,25 +730,34 @@ class ResearchNodeTelemetry:
         self.__post_init__()
         if self.node_envelope_digest != envelope.payload_digest:
             _fail("telemetry is bound to another envelope")
-        if self.measurement_state in {
-            "measured",
-            "partially_measured_external_import",
-        }:
-            if (
-                self.wall_time_ms is not None
-                and self.wall_time_ms > envelope.budget.max_wall_time_ms
-            ) or (
-                self.peak_memory_bytes is not None
-                and self.peak_memory_bytes > envelope.budget.max_peak_memory_bytes
-            ):
+        compute_exceeded = (
+            self.wall_time_ms is not None
+            and self.wall_time_ms > envelope.budget.max_wall_time_ms
+        ) or (
+            self.peak_memory_bytes is not None
+            and self.peak_memory_bytes > envelope.budget.max_peak_memory_bytes
+        )
+        tool_or_network_exceeded = (
+            self.tool_calls is not None
+            and self.tool_calls > envelope.budget.max_tool_calls
+        ) or (
+            self.network_requests is not None
+            and self.network_requests > envelope.budget.max_network_requests
+        )
+        budget_exceeded = compute_exceeded or tool_or_network_exceeded
+        declared_exceeded = self.measurement_state in {
+            "measured_budget_exceeded",
+            "partially_measured_budget_exceeded",
+        }
+        if declared_exceeded and not budget_exceeded:
+            _fail("budget-exceeded telemetry is within the node budget")
+        if (
+            not declared_exceeded
+            and self.measurement_state != "unmeasured_external_import"
+        ):
+            if compute_exceeded:
                 _fail("telemetry exceeds the node compute budget")
-            if (
-                self.tool_calls is not None
-                and self.tool_calls > envelope.budget.max_tool_calls
-            ) or (
-                self.network_requests is not None
-                and self.network_requests > envelope.budget.max_network_requests
-            ):
+            if tool_or_network_exceeded:
                 _fail("telemetry exceeds the node tool/network budget")
         expected = None if submission is None else submission.payload_digest
         if self.submission_digest != expected:

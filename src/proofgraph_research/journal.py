@@ -1326,7 +1326,10 @@ class ResearchJournal:
         expected_wall = (
             action.envelope.budget.max_wall_time_ms
             if telemetry.wall_time_ms is None
-            else telemetry.wall_time_ms
+            else min(
+                telemetry.wall_time_ms,
+                action.envelope.budget.max_wall_time_ms,
+            )
         )
         if terminal.charged_wall_time_ms != expected_wall:
             raise ResearchJournalIntegrityError(

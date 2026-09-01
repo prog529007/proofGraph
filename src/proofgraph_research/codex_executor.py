@@ -838,36 +838,27 @@ class CodexCliResearchExecutor:
         diagnostic: str,
     ) -> ResearchNodeTelemetry:
         budget = action.envelope.budget
-        bounded_known_counters = (
-            result.telemetry.wall_time_ms <= budget.max_wall_time_ms
-            and result.telemetry.tool_calls <= budget.max_tool_calls
-            and result.telemetry.network_requests <= budget.max_network_requests
-        )
-        measured = (
-            bounded_known_counters
-            and peak_memory is not None
-            and peak_memory <= budget.max_peak_memory_bytes
-        )
-        if measured:
-            counters: tuple[int | None, int | None, int | None, int | None] = (
-                result.telemetry.wall_time_ms,
-                peak_memory,
-                result.telemetry.tool_calls,
-                result.telemetry.network_requests,
+        budget_exceeded = (
+            result.telemetry.wall_time_ms > budget.max_wall_time_ms
+            or result.telemetry.tool_calls > budget.max_tool_calls
+            or result.telemetry.network_requests > budget.max_network_requests
+            or (
+                peak_memory is not None
+                and peak_memory > budget.max_peak_memory_bytes
             )
-            measurement_state = "measured"
-        elif bounded_known_counters and peak_memory is None:
-            counters = (
-                result.telemetry.wall_time_ms,
-                None,
-                result.telemetry.tool_calls,
-                result.telemetry.network_requests,
+        )
+        if peak_memory is None:
+            measurement_state = (
+                "partially_measured_budget_exceeded"
+                if budget_exceeded
+                else "partially_measured_external_import"
             )
-            measurement_state = "partially_measured_external_import"
         else:
-            counters = (None, None, None, None)
-            measurement_state = "unmeasured_external_import"
-        wall, peak, tools, network = counters
+            measurement_state = (
+                "measured_budget_exceeded"
+                if budget_exceeded
+                else "measured"
+            )
         return ResearchNodeTelemetry(
             action.envelope.payload_digest,
             self._worker_identity_digest,
@@ -875,10 +866,10 @@ class CodexCliResearchExecutor:
             submission_digest,
             diagnostic,
             measurement_state,
-            wall,
-            peak,
-            tools,
-            network,
+            result.telemetry.wall_time_ms,
+            peak_memory,
+            result.telemetry.tool_calls,
+            result.telemetry.network_requests,
         )
 
     def _result_attempt_without_submission(

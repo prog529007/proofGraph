@@ -529,6 +529,87 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
         self.assertEqual(terminal.actual_tool_calls, 2)
         self.assertEqual(terminal.actual_search_events, 1)
 
+    def test_failed_over_budget_child_retains_actual_usage_and_bounded_charge(
+        self,
+    ) -> None:
+        self.coordinator.activate_ready(
+            self.spec.exploration_digest,
+            self.factory,
+        )
+        material = self.factory.materialize_with_context(self.root_node, ())
+
+        class Boundary:
+            def run(boundary_self, envelope, resolved_inputs):  # type: ignore[no-untyped-def]
+                del boundary_self, envelope, resolved_inputs
+                return CodexWorkerResult(
+                    outputs=(),
+                    retained_artifacts=(),
+                    telemetry=CodexWorkerTelemetry(
+                        status="tool_policy_violated",
+                        diagnostic=(
+                            "observed-tool-or-network-use-differs-from-envelope:"
+                        ),
+                        exit_code=0,
+                        wall_time_ms=60_001,
+                        timed_out=False,
+                        limit_exceeded=None,
+                        stdout_bytes=100,
+                        stderr_bytes=0,
+                        event_count=40,
+                        tool_calls=33,
+                        network_requests=1,
+                        output_files=0,
+                        output_bytes=0,
+                    ),
+                    invocation_argv=("fake-codex",),
+                )
+
+        executor = CodexCliResearchExecutor(
+            Boundary(),
+            worker_identity_digest=self.worker_identity,
+            store=self.store,
+            checkers={self.checker_identity: self.factory.checker},
+            peak_memory_resolver=lambda _result: 1024 * 1024,
+        )
+        result = ResearchCampaignRunner(
+            self.research_journal,
+            executor,
+        ).run(
+            material.slot.spec,
+            material.slot.initial_graph,
+            material.slot.adapter,
+        )
+        self.assertEqual(result.terminal.total_wall_time_ms, 60_000)
+        step = result.journal_state.step_terminals[0]
+        attempt = self.research_journal.load_checked_attempt(
+            action_digest=step.action_digest,
+            submission_digest=step.submission_digest,
+            telemetry_digest=step.telemetry_digest,
+            check_result_digest=step.check_result_digest,
+        )
+        self.assertEqual(
+            attempt.telemetry.measurement_state,
+            "measured_budget_exceeded",
+        )
+        self.assertEqual(attempt.telemetry.wall_time_ms, 60_001)
+        self.assertEqual(attempt.telemetry.tool_calls, 33)
+
+        outcome = self.projector.project(self.root_node, result)
+        self.assertEqual(outcome.disposition.value, "failed")
+        terminal = self.coordinator.record_campaign_result(
+            self.spec.exploration_digest,
+            self.root_node.node_digest,
+            result,
+            disposition=outcome.disposition,
+            checked_packet_digest=outcome.checked_packet_digest,
+        )
+        self.assertEqual(terminal.actual_wall_time_ms, 60_001)
+        self.assertEqual(terminal.actual_tool_calls, 33)
+        self.assertEqual(terminal.actual_search_events, 1)
+        replayed = self.adaptive_journal.resume(self.spec.exploration_digest)
+        self.assertEqual(replayed.total_actual_wall_time_ms, 60_001)
+        self.assertEqual(replayed.total_actual_tool_calls, 33)
+
     def _intent(
         self,
         local_id: str,

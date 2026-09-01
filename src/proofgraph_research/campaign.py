@@ -668,7 +668,10 @@ class ResearchCampaignRunner:
         charged_wall_time_ms = (
             action.envelope.budget.max_wall_time_ms
             if attempt.telemetry.wall_time_ms is None
-            else attempt.telemetry.wall_time_ms
+            else min(
+                attempt.telemetry.wall_time_ms,
+                action.envelope.budget.max_wall_time_ms,
+            )
         )
         terminal = ResearchStepTerminal(
             campaign_digest=decision.campaign_digest,

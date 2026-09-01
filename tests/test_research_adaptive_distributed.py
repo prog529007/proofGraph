@@ -510,13 +510,13 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
             index += 1
         return tuple(completed)
 
-    def _unmeasured_tool_limit_attempt(
+    def _partially_unmeasured_tool_limit_attempt(
         self,
         action,  # type: ignore[no-untyped-def]
         *,
         verdict: ResearchCheckVerdict,
     ) -> CheckedResearchAttempt:
-        """Reproduce the core attempt retained after a tool-budget overage."""
+        """Retain measured wall/search while the tool counter is unavailable."""
 
         submission = wrap_worker_outputs(
             action.envelope,
@@ -543,11 +543,11 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
             "submitted",
             submission.payload_digest,
             "resource-budget:tool_calls",
-            "unmeasured_external_import",
+            "partially_measured_budget_exceeded",
+            5,
             None,
             None,
-            None,
-            None,
+            3,
         )
         return CheckedResearchAttempt(action, submission, telemetry, check)
 
@@ -708,7 +708,7 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
         self.assertEqual(len(final.decisions), 2)
         self.assertEqual(len(final.activations), 3)
 
-    def test_failed_unmeasured_tool_limit_does_not_block_later_result(self) -> None:
+    def test_failed_per_counter_fallback_does_not_block_later_result(self) -> None:
         projector = _FailureAwareSiblingProjector(self.node_budget)
         self._use_projector(projector)
         spec, _root = self._exploration()
@@ -745,7 +745,7 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
             if lease is None:  # pragma: no cover
                 self.fail("sibling work was not claimable")
             attempt = (
-                self._unmeasured_tool_limit_attempt(
+                self._partially_unmeasured_tool_limit_attempt(
                     lease.action,
                     verdict=ResearchCheckVerdict.INVALID_CANDIDATE,
                 )
@@ -766,10 +766,15 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
         self.assertIs(failed.disposition, AdaptiveNodeTerminalDisposition.FAILED)
         self.assertIsNone(failed.checked_packet_digest)
         self.assertEqual(
-            (failed.actual_tool_calls, failed.actual_search_events),
             (
+                failed.actual_wall_time_ms,
+                failed.actual_tool_calls,
+                failed.actual_search_events,
+            ),
+            (
+                5,
                 siblings[0].requested_budget.max_tool_calls,
-                siblings[0].requested_budget.max_search_events,
+                3,
             ),
         )
         self.assertEqual(later.node_digest, siblings[1].node_digest)
@@ -802,7 +807,7 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
             self.fail("root work was not claimable")
         self.fixture.broker.complete(
             lease,
-            self._unmeasured_tool_limit_attempt(
+            self._partially_unmeasured_tool_limit_attempt(
                 lease.action,
                 verdict=ResearchCheckVerdict.VALID_CANDIDATE,
             ),

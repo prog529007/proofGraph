@@ -123,6 +123,7 @@ class ResearchJournalTests(unittest.TestCase):
         append_terminal: bool = True,
         legacy_decision: bool = False,
         partial_telemetry: bool = False,
+        telemetry_wall_time_ms: int = 4,
     ) -> tuple[ResearchStepDecision, ResearchStepTerminal]:
         action = action_for(self.spec.initial_frontier_digest)
         self.journal.persist_proposed_action(action)
@@ -178,18 +179,27 @@ class ResearchJournalTests(unittest.TestCase):
                 ("fixture-valid",),
             ),
         )
+        budget_exceeded = (
+            telemetry_wall_time_ms > action.envelope.budget.max_wall_time_ms
+        )
+        if partial_telemetry:
+            measurement_state = (
+                "partially_measured_budget_exceeded"
+                if budget_exceeded
+                else "partially_measured_external_import"
+            )
+        else:
+            measurement_state = (
+                "measured_budget_exceeded" if budget_exceeded else "measured"
+            )
         telemetry = ResearchNodeTelemetry(
             action.envelope.payload_digest,
             action.binding.worker_identity_digest,
             "submitted",
             submission.payload_digest,
             "",
-            (
-                "partially_measured_external_import"
-                if partial_telemetry
-                else "measured"
-            ),
-            4,
+            measurement_state,
+            telemetry_wall_time_ms,
             None if partial_telemetry else 4096,
             0,
             0,
@@ -235,7 +245,10 @@ class ResearchJournalTests(unittest.TestCase):
             derived_blob_digests=(derived.payload_digest,),
             promoted_blob_digests=promoted,
             charged_output_bytes=len(b"targetcandidate derived".replace(b" ", b"")),
-            charged_wall_time_ms=4,
+            charged_wall_time_ms=min(
+                telemetry_wall_time_ms,
+                action.envelope.budget.max_wall_time_ms,
+            ),
         ).with_digest()
         if append_terminal:
             self.journal.append_step_terminal(terminal)
@@ -288,6 +301,21 @@ class ResearchJournalTests(unittest.TestCase):
         )
         self.assertEqual(telemetry.wall_time_ms, 4)
         self.assertIsNone(telemetry.peak_memory_bytes)
+
+    def test_over_budget_wall_time_is_retained_but_charge_is_bounded(self) -> None:
+        _decision, terminal = self.commit_valid_step(telemetry_wall_time_ms=1001)
+
+        self.assertEqual(terminal.charged_wall_time_ms, 1000)
+        resumed = self.journal.resume(self.spec.campaign_digest)
+        self.assertEqual(resumed.total_wall_time_ms, 1000)
+        telemetry = self.journal.load_checked_attempt(
+            action_digest=terminal.action_digest,
+            submission_digest=terminal.submission_digest,
+            telemetry_digest=terminal.telemetry_digest,
+            check_result_digest=terminal.check_result_digest,
+        ).telemetry
+        self.assertEqual(telemetry.measurement_state, "measured_budget_exceeded")
+        self.assertEqual(telemetry.wall_time_ms, 1001)
 
     def test_resume_reads_each_blob_namespace_once_per_integrity_pass(self) -> None:
         _, terminal = self.commit_valid_step()

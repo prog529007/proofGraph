@@ -1219,14 +1219,18 @@ def reduce_adaptive_records(
                 "adaptive terminal differs from its activation binding"
             )
         node_budget = materialized[terminal.node_digest].requested_budget
-        if (
+        exceeds_requested_budget = (
             terminal.actual_wall_time_ms > node_budget.max_wall_time_ms
             or terminal.actual_tool_calls > node_budget.max_tool_calls
             or terminal.actual_search_events > node_budget.max_search_events
             or terminal.actual_output_bytes > node_budget.max_output_bytes
+        )
+        if (
+            exceeds_requested_budget
+            and terminal.disposition is not AdaptiveNodeTerminalDisposition.FAILED
         ):
             raise AdaptiveReplayIntegrityError(
-                "adaptive terminal exceeds its requested node budget"
+                "non-failed adaptive terminal exceeds its requested node budget"
             )
         terminal_map[terminal.node_digest] = terminal
         terminal_by_digest[terminal.terminal_digest] = terminal

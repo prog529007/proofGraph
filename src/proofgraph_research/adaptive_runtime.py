@@ -646,6 +646,12 @@ class AdaptiveExplorationCoordinator:
             raise AdaptiveRuntimeError("adaptive result terminal projection changed")
         if result.terminal.campaign_digest != activation.node_campaign_digest:
             raise AdaptiveRuntimeError("adaptive campaign terminal binding changed")
+        node = next(
+            (item for item in state.materialized_nodes if item.node_digest == node_id),
+            None,
+        )
+        if node is None:
+            raise AdaptiveRuntimeError("adaptive result names a non-materialized node")
 
         existing = next(
             (item for item in state.node_terminals if item.node_digest == node_id),
@@ -667,9 +673,12 @@ class AdaptiveExplorationCoordinator:
         check_digests: set[str] = set()
         output_digests: set[str] = set()
         checked_output_digests: set[str] = set()
+        wall_time_ms = 0
         tool_calls = 0
         search_events = 0
-        conservatively_charged_usage = False
+        wall_time_unmeasured = False
+        tool_calls_unmeasured = False
+        search_events_unmeasured = False
         for step in result.journal_state.step_terminals:
             attempt = self.research_journal.load_checked_attempt(
                 action_digest=step.action_digest,
@@ -677,19 +686,34 @@ class AdaptiveExplorationCoordinator:
                 telemetry_digest=step.telemetry_digest,
                 check_result_digest=step.check_result_digest,
             )
-            if (
-                attempt.telemetry.tool_calls is None
-                or attempt.telemetry.network_requests is None
-            ):
+            telemetry = attempt.telemetry
+            if telemetry.wall_time_ms is None:
                 if disposition is not AdaptiveNodeTerminalDisposition.FAILED:
                     raise AdaptiveRuntimeError(
-                        "adaptive full-research nodes require measured "
-                        "tool/search telemetry"
+                        "non-failed adaptive full-research nodes require measured "
+                        "wall/tool/search telemetry"
                     )
-                conservatively_charged_usage = True
+                wall_time_unmeasured = True
             else:
-                tool_calls += attempt.telemetry.tool_calls
-                search_events += attempt.telemetry.network_requests
+                wall_time_ms += telemetry.wall_time_ms
+            if telemetry.tool_calls is None:
+                if disposition is not AdaptiveNodeTerminalDisposition.FAILED:
+                    raise AdaptiveRuntimeError(
+                        "non-failed adaptive full-research nodes require measured "
+                        "wall/tool/search telemetry"
+                    )
+                tool_calls_unmeasured = True
+            else:
+                tool_calls += telemetry.tool_calls
+            if telemetry.network_requests is None:
+                if disposition is not AdaptiveNodeTerminalDisposition.FAILED:
+                    raise AdaptiveRuntimeError(
+                        "non-failed adaptive full-research nodes require measured "
+                        "wall/tool/search telemetry"
+                    )
+                search_events_unmeasured = True
+            else:
+                search_events += telemetry.network_requests
             if attempt.submission is not None:
                 output_digests.update(
                     item.payload_digest for item in attempt.submission.outputs
@@ -700,27 +724,11 @@ class AdaptiveExplorationCoordinator:
                     attempt.check_result.checked_output_digests
                 )
 
-        if conservatively_charged_usage:
-            node = next(
-                (
-                    item
-                    for item in state.materialized_nodes
-                    if item.node_digest == node_id
-                ),
-                None,
-            )
-            if node is None:
-                raise AdaptiveRuntimeError(
-                    "adaptive result names a non-materialized node"
-                )
-            # Resource-policy failures deliberately enter the research journal
-            # with unmeasured core counters: the retained worker observation
-            # carries the over-limit values, while the authority-inert terminal
-            # accounting is bounded by the node allocation.  Charge the full
-            # allocation so a failed node cannot look cheaper than one whose
-            # counters were measured, and so a durable failure cannot wedge
-            # later completed nodes during coordinator replay.
+        if wall_time_unmeasured:
+            wall_time_ms = node.requested_budget.max_wall_time_ms
+        if tool_calls_unmeasured:
             tool_calls = node.requested_budget.max_tool_calls
+        if search_events_unmeasured:
             search_events = node.requested_budget.max_search_events
 
         if packet is not None and (
@@ -749,7 +757,7 @@ class AdaptiveExplorationCoordinator:
             check_result_digests=tuple(sorted(check_digests)),
             output_digests=tuple(sorted(output_digests)),
             disposition=disposition,
-            actual_wall_time_ms=result.terminal.total_wall_time_ms,
+            actual_wall_time_ms=wall_time_ms,
             actual_tool_calls=tool_calls,
             actual_search_events=search_events,
             actual_output_bytes=result.terminal.total_output_bytes,

@@ -649,6 +649,23 @@ class AdaptiveReducerTests(unittest.TestCase):
                 (root_activation,),
                 (oversized,),
             )
+        failed_oversized = replace(
+            oversized,
+            terminal_digest="",
+            disposition=AdaptiveNodeTerminalDisposition.FAILED,
+        ).with_digest()
+        failed_state = reduce_adaptive_records(
+            spec,
+            (root,),
+            (),
+            (),
+            (root_activation,),
+            (failed_oversized,),
+        )
+        self.assertEqual(
+            failed_state.total_actual_tool_calls,
+            root.requested_budget.max_tool_calls + 1,
+        )
 
         first_child = child_node(spec, root, label="first")
         second_child = child_node(spec, root, label="second")
