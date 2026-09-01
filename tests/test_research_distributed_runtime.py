@@ -5,6 +5,8 @@ import multiprocessing
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -114,6 +116,61 @@ class CoordinatorFenceTests(unittest.TestCase):
             successor.join(timeout=10)
             self.assertEqual(successor.exitcode, 0)
             self.assertEqual(results.get(timeout=3), {"epoch": 2})
+
+    def test_existing_lease_guard_is_not_starved_by_coordinator_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fence = CoordinatorFence.acquire(Path(temporary))
+            coordinator_entered = threading.Event()
+            coordinator_release = threading.Event()
+
+            def hold_coordinator_guard() -> None:
+                with fence.guard():
+                    coordinator_entered.set()
+                    coordinator_release.wait(timeout=5)
+
+            thread = threading.Thread(target=hold_coordinator_guard)
+            thread.start()
+            self.assertTrue(coordinator_entered.wait(timeout=2))
+
+            started = time.monotonic()
+            with fence.lease_guard() as epoch:
+                self.assertEqual(epoch, fence.epoch)
+            self.assertLess(time.monotonic() - started, 1.0)
+
+            coordinator_release.set()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+            fence.close()
+
+    def test_close_waits_for_an_active_existing_lease_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fence = CoordinatorFence.acquire(Path(temporary))
+            lease_entered = threading.Event()
+            lease_release = threading.Event()
+            close_finished = threading.Event()
+
+            def hold_lease_guard() -> None:
+                with fence.lease_guard():
+                    lease_entered.set()
+                    lease_release.wait(timeout=5)
+
+            lease_thread = threading.Thread(target=hold_lease_guard)
+            lease_thread.start()
+            self.assertTrue(lease_entered.wait(timeout=2))
+            close_thread = threading.Thread(
+                target=lambda: (fence.close(), close_finished.set())
+            )
+            close_thread.start()
+            self.assertFalse(close_finished.wait(timeout=0.1))
+
+            lease_release.set()
+            lease_thread.join(timeout=2)
+            close_thread.join(timeout=2)
+            self.assertFalse(lease_thread.is_alive())
+            self.assertFalse(close_thread.is_alive())
+            self.assertTrue(close_finished.is_set())
+            with self.assertRaises(CoordinatorFenceLost):
+                fence.require_current()
 
 
 if __name__ == "__main__":

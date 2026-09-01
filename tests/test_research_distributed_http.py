@@ -152,6 +152,50 @@ class DistributedHTTPTests(unittest.TestCase):
         self.assertEqual(self.fixture.broker.counts.pending, pending_before)
         self.assertEqual(self.fixture.broker.counts.leased, 0)
 
+    def test_existing_lease_io_bypasses_slow_coordinator_reconciliation(self) -> None:
+        grant = self.client.claim(
+            "worker-slow-reconciliation",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        self.assertIsNotNone(grant)
+        assert grant is not None
+        coordinator_entered = threading.Event()
+        coordinator_release = threading.Event()
+
+        def hold_coordinator_guard() -> None:
+            with self.fence.guard():
+                coordinator_entered.set()
+                coordinator_release.wait(timeout=5)
+
+        thread = threading.Thread(target=hold_coordinator_guard)
+        thread.start()
+        self.assertTrue(coordinator_entered.wait(timeout=2))
+        try:
+            self.fixture.clock.value = grant.lease_expires_ns - 1
+            first_input = grant.work_bundle.input_manifest[0]
+            payload = self.client.input_blob(grant, first_input.payload_digest)
+            first_input.require_payload(payload)
+            renewed = self.client.heartbeat(grant)
+            self.assertGreater(
+                renewed.lease_expires_ns,
+                grant.lease_expires_ns,
+            )
+            # Cross the original deadline while the scheduler is still held.
+            # The independently renewed generation must remain live.
+            self.fixture.clock.value = grant.lease_expires_ns + 1
+            state = self.fixture.broker.state(
+                grant.work_bundle.work_order.work_digest
+            )
+            self.assertEqual(state.status, "leased")
+            self.assertEqual(state.generation, 1)
+            self.assertEqual(state.delivery_count, 1)
+            self.assertEqual(self.fixture.broker.counts.dead_letter, 0)
+        finally:
+            coordinator_release.set()
+            thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+
     def test_authenticated_claim_inputs_heartbeat_and_idempotent_completion(self) -> None:
         with self.assertRaises(DistributedHTTPError) as unauthorized:
             DistributedHTTPClient(self.client.base_url, "B" * 64).claim(

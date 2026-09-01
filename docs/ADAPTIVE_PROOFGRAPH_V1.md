@@ -165,6 +165,24 @@ separate source-closure identity check: a campaign created by older live worker
 code can remain intentionally non-executable under newer source even though
 its journal replays exactly.
 
+### Lease liveness under growing-DAG reconciliation
+
+The coordinator's adaptive mutation guard may cover a nontrivial replay and
+policy pass as the graph grows. Already-issued lease traffic therefore uses a
+separate fence lifetime guard for input retrieval, heartbeat, completion, and
+disposable activity reporting. Fence closure waits for both guards, while the
+broker's SQLite transaction lock serializes lease state changes. A healthy
+worker lease cannot expire merely because mathematical reconciliation is
+holding the scheduler guard; new claims remain scheduler-serialized.
+
+Each coordinator process performs one full historical outcome replay before
+switching to incremental projection of newly recorded terminals. The full
+pass repairs a crash between terminal recording and successor creation. A
+fresh process arms that repair again, and an exception during record/project/
+ensure rearms it for a same-process retry. Deadline drain uses the same rule.
+This preserves the durable crash seam without re-projecting the complete
+history on every 200 ms polling tick.
+
 ## Acceptance experiment
 
 Before returning to a theorem-scale campaign, a retained adaptive POC must

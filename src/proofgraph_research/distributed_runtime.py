@@ -98,6 +98,11 @@ class CoordinatorFence:
         self._token_digest = token_digest
         self._owner_pid = os.getpid()
         self._lock = threading.RLock()
+        # Existing lease traffic must not wait behind a potentially expensive
+        # coordinator reconciliation.  The broker has its own transactional
+        # lock, while this second guard keeps close/failover serialized with
+        # input, heartbeat, completion, and activity requests.
+        self._lease_lock = threading.RLock()
         self._closed = False
 
     @classmethod
@@ -292,17 +297,33 @@ class CoordinatorFence:
         with self._lock:
             yield self._require_current_locked()
 
+    @contextmanager
+    def lease_guard(self) -> Iterator[CoordinatorEpoch]:
+        """Fence traffic for an already-issued lease without scheduler delay.
+
+        Adaptive reconciliation may replay a growing mathematical DAG while it
+        holds ``guard``.  A heartbeat queued behind that work can otherwise
+        expire a healthy lease.  Existing-lease operations are independently
+        serialized with ``close`` and rely on the broker's transaction lock
+        for their own state changes, so they need not contend with the broader
+        coordinator mutation lock.
+        """
+
+        with self._lease_lock:
+            yield self._require_current_locked()
+
     def close(self) -> None:
         with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            fd = self._lock_fd
-            self._lock_fd = -1
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
+            with self._lease_lock:
+                if self._closed:
+                    return
+                self._closed = True
+                fd = self._lock_fd
+                self._lock_fd = -1
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
 
     def __enter__(self) -> "CoordinatorFence":
         self.require_current()

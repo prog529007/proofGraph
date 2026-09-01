@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.ledger import SQLiteLedger
@@ -638,6 +639,9 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
             exact_retry.fleet_tick.published,
             siblings_opened.fleet_tick.published,
         )
+        # Historical terminals are replayed once per coordinator process to
+        # repair crash seams, not on every hot polling tick.
+        self.assertEqual(self.projector.calls, [root.node_digest])
         state_before_restart = self.adaptive_coordinator.adaptive_journal.resume(
             spec.exploration_digest
         )
@@ -707,6 +711,39 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
         self.assertEqual(len(final.proposals), 2)
         self.assertEqual(len(final.decisions), 2)
         self.assertEqual(len(final.activations), 3)
+
+    def test_same_process_retry_repairs_successor_ensure_failure(self) -> None:
+        spec, root = self._exploration()
+        self.dynamic_fleet.tick(spec.exploration_digest)
+        self.assertEqual(len(self._complete_pending()), 1)
+
+        with mock.patch.object(
+            self.dynamic_fleet,
+            "_ensure_successors",
+            side_effect=AdaptiveDistributedError("synthetic ensure interruption"),
+        ):
+            with self.assertRaisesRegex(
+                AdaptiveDistributedError,
+                "synthetic ensure interruption",
+            ):
+                self.dynamic_fleet.tick(spec.exploration_digest)
+
+        interrupted = self.adaptive_coordinator.adaptive_journal.resume(
+            spec.exploration_digest
+        )
+        self.assertEqual(
+            tuple(item.node_digest for item in interrupted.node_terminals),
+            (root.node_digest,),
+        )
+        self.assertEqual(interrupted.proposals, ())
+
+        repaired = self.dynamic_fleet.tick(spec.exploration_digest)
+        self.assertEqual(len(repaired.projected_outcomes), 1)
+        self.assertEqual(len(repaired.ensured_successor_proposals), 2)
+        final = self.adaptive_coordinator.adaptive_journal.resume(
+            spec.exploration_digest
+        )
+        self.assertEqual(len(final.proposals), 2)
 
     def test_admission_closing_during_tick_retains_only_pending_successors(
         self,

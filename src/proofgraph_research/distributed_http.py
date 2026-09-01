@@ -620,11 +620,11 @@ class FencedBrokerService:
     def _resume(
         self,
         credential: DistributedLeaseCredential,
+        coordinator_epoch: int,
         *,
         allow_completed: bool = False,
     ):
-        epoch = self._fence.require_current()
-        if credential.coordinator_epoch != epoch.epoch:
+        if credential.coordinator_epoch != coordinator_epoch:
             raise CoordinatorFenceLost("worker lease belongs to another epoch")
         return self._broker.resume_lease(
             credential.consumer_id,
@@ -641,8 +641,8 @@ class FencedBrokerService:
         payload_digest: str,
     ) -> bytes:
         digest = _digest(payload_digest, "payload_digest")
-        with self._fence.guard():
-            lease = self._resume(credential)
+        with self._fence.lease_guard() as epoch:
+            lease = self._resume(credential, epoch.epoch)
             if not lease.consumer_id.startswith(
                 f"{principal.principal_id}:"
             ) or not principal.permits(
@@ -662,8 +662,8 @@ class FencedBrokerService:
         principal: DistributedWorkerPrincipal,
         credential: DistributedLeaseCredential,
     ) -> int:
-        with self._fence.guard():
-            lease = self._resume(credential)
+        with self._fence.lease_guard() as epoch:
+            lease = self._resume(credential, epoch.epoch)
             if not lease.consumer_id.startswith(
                 f"{principal.principal_id}:"
             ) or not principal.permits(
@@ -679,8 +679,12 @@ class FencedBrokerService:
         credential: DistributedLeaseCredential,
         completion_payload: bytes,
     ) -> tuple[str, str]:
-        with self._fence.guard():
-            lease = self._resume(credential, allow_completed=True)
+        with self._fence.lease_guard() as epoch:
+            lease = self._resume(
+                credential,
+                epoch.epoch,
+                allow_completed=True,
+            )
             if not lease.consumer_id.startswith(
                 f"{principal.principal_id}:"
             ) or not principal.permits(
@@ -716,8 +720,12 @@ class FencedBrokerService:
         if type(activity) is not ResearchRuntimeActivityRecord:
             raise DistributedHTTPError(400, "invalid_activity")
         activity.__post_init__()
-        with self._fence.guard():
-            lease = self._resume(credential, allow_completed=True)
+        with self._fence.lease_guard() as epoch:
+            lease = self._resume(
+                credential,
+                epoch.epoch,
+                allow_completed=True,
+            )
             if not lease.consumer_id.startswith(
                 f"{principal.principal_id}:"
             ) or not principal.permits(

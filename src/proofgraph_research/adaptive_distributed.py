@@ -508,6 +508,12 @@ class ExperimentalAdaptiveDistributedFleet:
         self.outcome_projector = outcome_projector
         self.projector_identity_digest = projector_identity
         self.max_deliveries = max_deliveries
+        # One full replay repairs a crash between recording a child terminal
+        # and ensuring its successor proposals.  After that seam is repaired,
+        # this process only projects newly recorded outcomes.  A new process
+        # constructs a new fleet and therefore performs the repair replay
+        # again, preserving restart safety without quadratic live polling.
+        self._repair_replay_pending = True
 
     def tick(
         self,
@@ -569,19 +575,30 @@ class ExperimentalAdaptiveDistributedFleet:
                     max_deliveries=self.max_deliveries,
                 ).tick(admission_open=admission_open)
 
-            new_outcomes, recorded_terminals = self._record_fleet_results(
-                exploration,
-                () if fleet_tick is None else fleet_tick.terminal_results,
-            )
-            projected_outcomes = self._replay_projected_outcomes(
-                exploration,
-                new_outcomes,
-            )
-            ensured, successor_decisions = self._ensure_successors(
-                exploration,
-                projected_outcomes,
-                admission_open=admission_open,
-            )
+            repair_replay = self._repair_replay_pending
+            try:
+                new_outcomes, recorded_terminals = self._record_fleet_results(
+                    exploration,
+                    () if fleet_tick is None else fleet_tick.terminal_results,
+                )
+                projected_outcomes = (
+                    self._replay_projected_outcomes(exploration, new_outcomes)
+                    if repair_replay
+                    else tuple(new_outcomes.values())
+                )
+                ensured, successor_decisions = self._ensure_successors(
+                    exploration,
+                    projected_outcomes,
+                    admission_open=admission_open,
+                )
+            except BaseException:
+                # ``_record_fleet_results`` may already have durably recorded
+                # a terminal.  Arm a full repair even if a caller catches the
+                # error and reuses this fleet object instead of restarting.
+                self._repair_replay_pending = True
+                raise
+            else:
+                self._repair_replay_pending = False
             resolved_after = (
                 *successor_decisions,
                 *self.adaptive_coordinator.resolve_pending(
@@ -719,19 +736,27 @@ class ExperimentalAdaptiveDistributedFleet:
                 if type(opened) is ResearchCampaignResult:
                     terminal_results.append(opened)
 
-            new_outcomes, recorded = self._record_fleet_results(
-                exploration,
-                tuple(terminal_results),
-            )
-            projected = self._replay_projected_outcomes(
-                exploration,
-                new_outcomes,
-            )
-            self._ensure_successors(
-                exploration,
-                projected,
-                resolve=False,
-            )
+            repair_replay = self._repair_replay_pending
+            try:
+                new_outcomes, recorded = self._record_fleet_results(
+                    exploration,
+                    tuple(terminal_results),
+                )
+                projected = (
+                    self._replay_projected_outcomes(exploration, new_outcomes)
+                    if repair_replay
+                    else tuple(new_outcomes.values())
+                )
+                self._ensure_successors(
+                    exploration,
+                    projected,
+                    resolve=False,
+                )
+            except BaseException:
+                self._repair_replay_pending = True
+                raise
+            else:
+                self._repair_replay_pending = False
             return recorded
 
     def _record_fleet_results(

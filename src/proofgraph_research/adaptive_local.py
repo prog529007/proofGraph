@@ -1179,6 +1179,14 @@ class AdaptiveLocalRuntime:
                     diagnostic = "run_wall_time_exhausted"
                     self._stop.set()
                     break
+                # A retained dead letter is already fatal for this process
+                # lifetime.  Do not enter a growing-DAG repair replay before
+                # reporting it, especially during an operator resume.
+                if self.broker.counts.dead_letter:
+                    status = "failed"
+                    diagnostic = "broker_dead_letter"
+                    self._stop.set()
+                    break
                 self.fleet.tick(
                     self.manifest.exploration_digest,
                     admission_open=lambda: (
