@@ -18,12 +18,15 @@ from proofgraph.research import (
     ResearchSubmission,
     ResearchToolPolicy,
 )
+from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.adaptive_codex import (
     AdaptiveCheckpointLimits,
     AdaptiveWorkspaceCheckpoint,
     AdaptiveWorkspaceCheckpointManifest,
 )
 from proofgraph_research.adaptive_codex_worker import (
+    ADAPTIVE_ATTEMPT_WORKSPACE_BLOB_MEDIA_TYPE,
+    ADAPTIVE_ATTEMPT_WORKSPACE_MANIFEST_MEDIA_TYPE,
     AdaptiveCodexWorkerBoundary,
 )
 from proofgraph_research.adaptive_packet import (
@@ -44,7 +47,15 @@ from proofgraph_research.codex_worker import (
     CodexWorkerConfig,
     _ProcessCapture,
 )
-from proofgraph_research.models import ResearchCheckVerdict
+from proofgraph_research.codex_executor import (
+    CODEX_RUN_OBSERVATION_MEDIA_TYPE,
+    CodexCliResearchExecutor,
+)
+from proofgraph_research.models import (
+    ProposedResearchAction,
+    ResearchActionBinding,
+    ResearchCheckVerdict,
+)
 
 
 def digest(label: str) -> str:
@@ -418,6 +429,31 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
 
     def assert_scratch_removed(self) -> None:
         self.assertEqual(tuple(self.scratch_root.iterdir()), ())
+
+    def restore_recovery_workspace(
+        self,
+        result,
+        destination_name: str,
+    ) -> Path:
+        manifests = tuple(
+            artifact
+            for artifact in result.retained_artifacts
+            if artifact.media_type
+            == ADAPTIVE_ATTEMPT_WORKSPACE_MANIFEST_MEDIA_TYPE
+        )
+        self.assertEqual(len(manifests), 1)
+        blobs = {
+            artifact.payload_digest: artifact.payload
+            for artifact in result.retained_artifacts
+            if artifact.media_type == ADAPTIVE_ATTEMPT_WORKSPACE_BLOB_MEDIA_TYPE
+        }
+        checkpoint = AdaptiveWorkspaceCheckpoint.from_manifest_bytes(
+            manifests[0].payload,
+            blobs,
+        )
+        destination = self.root / destination_name
+        checkpoint.restore_into(destination)
+        return destination
 
     def action_with_checkpoint(
         self,
@@ -923,6 +959,15 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
             result.telemetry.diagnostic,
             "campaign-wall-deadline",
         )
+        restored = self.restore_recovery_workspace(
+            result,
+            "deadline-recovery",
+        )
+        self.assertEqual(
+            (restored / "partial.txt").read_bytes(),
+            b"progress from attempt 1",
+        )
+        self.assertEqual(result.outputs, ())
         self.assert_scratch_removed()
 
     def test_capacity_retries_are_bounded_and_failure_is_retained(self) -> None:
@@ -1090,6 +1135,123 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
                 for artifact in result.retained_artifacts
             )
         )
+        restored = self.restore_recovery_workspace(
+            result,
+            "process-failure-recovery",
+        )
+        self.assertEqual((restored / "partial.txt").read_bytes(), b"partial work")
+        recovery_manifest = next(
+            artifact
+            for artifact in result.retained_artifacts
+            if artifact.media_type
+            == ADAPTIVE_ATTEMPT_WORKSPACE_MANIFEST_MEDIA_TYPE
+        )
+        self.assertEqual(
+            AdaptiveWorkspaceCheckpointManifest.from_bytes(
+                recovery_manifest.payload
+            ).authority,
+            "none",
+        )
+        self.assertEqual(result.outputs, ())
+
+        class StaticBoundary:
+            def run(boundary_self, envelope, resolved_inputs):  # type: ignore[no-untyped-def]
+                del boundary_self, envelope, resolved_inputs
+                return result
+
+        worker_identity = digest("failed-adaptive-worker")
+        checker = AdaptiveResearchPacketChecker(
+            expected_worker_identity_digest=worker_identity,
+            implementation_identity_digest=digest("failed-adaptive-checker"),
+        )
+        action = ProposedResearchAction(
+            ResearchActionBinding(
+                node_envelope_digest=self.envelope.payload_digest,
+                adapter_id="adaptive-node-v1",
+                action_kind="adaptive-research",
+                strategy_id="adaptive-codex-v1",
+                worker_identity_digest=worker_identity,
+                checker_capability=checker.capability,
+                checker_identity_digest=checker.checker_identity_digest,
+            ).with_digest(),
+            self.envelope,
+        )
+        store = FilesystemContentAddressedStore(self.root / "failed-store")
+        attempt = CodexCliResearchExecutor(
+            StaticBoundary(),
+            worker_identity_digest=worker_identity,
+            store=store,
+            checkers={checker.checker_identity_digest: checker},
+        ).execute(action, self.inputs)
+        self.assertIsNotNone(attempt.submission)
+        assert attempt.submission is not None
+        self.assertFalse(attempt.submission.authority)
+        self.assertEqual(len(attempt.submission.outputs), 1)
+        self.assertEqual(
+            attempt.submission.outputs[0].media_type,
+            CODEX_RUN_OBSERVATION_MEDIA_TYPE,
+        )
+        for artifact in result.retained_artifacts:
+            if artifact.path.startswith("recovery/workspace/"):
+                self.assertTrue(store.contains_quarantined(artifact.payload_digest))
+                self.assertFalse(store.contains(artifact.payload_digest))
+        self.assert_scratch_removed()
+
+    def test_failed_workspace_capacity_or_unsafe_shape_preserves_original_failure(
+        self,
+    ) -> None:
+        def oversized(work: Path) -> None:
+            (work / "oversized.txt").write_bytes(b"12345")
+
+        oversized_boundary = _FakeAdaptiveCodexBoundary(
+            self.base_worker,
+            checkpoint_limits=AdaptiveCheckpointLimits(
+                max_files=1,
+                max_directories=1,
+                max_file_bytes=4,
+                max_total_bytes=4,
+            ),
+            workspace_writer=oversized,
+            exit_code=3,
+        )
+        oversized_result = self.run_boundary(oversized_boundary)
+        self.assertFalse(oversized_result.succeeded)
+        self.assertEqual(oversized_result.telemetry.status, "process_failed")
+        self.assertIn("codex-exit:3", oversized_result.telemetry.diagnostic)
+        self.assertIn(
+            "adaptive-attempt-workspace-omitted:AdaptiveCheckpointCapacityError",
+            oversized_result.telemetry.diagnostic,
+        )
+        self.assertFalse(
+            any(
+                artifact.media_type
+                in {
+                    ADAPTIVE_ATTEMPT_WORKSPACE_MANIFEST_MEDIA_TYPE,
+                    ADAPTIVE_ATTEMPT_WORKSPACE_BLOB_MEDIA_TYPE,
+                }
+                for artifact in oversized_result.retained_artifacts
+            )
+        )
+        self.assertEqual(oversized_result.outputs, ())
+        self.assert_scratch_removed()
+
+        def unsafe(work: Path) -> None:
+            os.symlink("missing", work / "unsafe-link")
+
+        unsafe_boundary = _FakeAdaptiveCodexBoundary(
+            self.base_worker,
+            workspace_writer=unsafe,
+            exit_code=7,
+        )
+        unsafe_result = self.run_boundary(unsafe_boundary)
+        self.assertFalse(unsafe_result.succeeded)
+        self.assertEqual(unsafe_result.telemetry.status, "process_failed")
+        self.assertIn("codex-exit:7", unsafe_result.telemetry.diagnostic)
+        self.assertIn(
+            "adaptive-attempt-workspace-omitted:AdaptiveCodexError",
+            unsafe_result.telemetry.diagnostic,
+        )
+        self.assertEqual(unsafe_result.outputs, ())
         self.assert_scratch_removed()
 
 

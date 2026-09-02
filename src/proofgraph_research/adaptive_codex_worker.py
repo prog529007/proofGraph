@@ -11,12 +11,13 @@ the base worker is still materializing its scratch tree, before process launch.
 After a successful process run, ``work/`` is captured under independent bounds.
 The runner then patches the sole ``AdaptiveResearchPacket`` with the manifest
 digest and appends the manifest and duplicate-free content blobs as declared
-outputs.  These records remain authority-inert research data.  Any ambiguity,
-tampering, or unsafe workspace shape suppresses submission and keeps only
-forensic run artifacts.  If the otherwise safe checkpoint exceeds only its
-continuation or output-capacity bounds, the optional checkpoint is omitted
-while the model's original packet and declared outputs remain eligible for
-checking.
+outputs.  These records remain authority-inert research data.  A failed or
+timed-out process gets no declared outputs, but its bounded ``work/`` tree is
+retained as a forensic recovery checkpoint before scratch is erased.  Any
+ambiguity, tampering, or unsafe workspace shape suppresses submission.  If the
+otherwise safe checkpoint exceeds only its continuation or output-capacity
+bounds, the optional checkpoint is omitted while the model's original packet
+and declared outputs remain eligible for checking.
 """
 
 from __future__ import annotations
@@ -76,6 +77,14 @@ _CHECKPOINT_MANIFEST_ARTIFACT_PATH = "runner/checkpoint/manifest.json"
 _CHECKPOINT_BLOB_ARTIFACT_PREFIX = "runner/checkpoint/blobs"
 _CHECKPOINT_PACKET_ARTIFACT_PATH = "runner/checkpoint/patched-packet.json"
 _TELEMETRY_ARTIFACT_PATH = "raw/telemetry.json"
+_RECOVERY_MANIFEST_ARTIFACT_PATH = "recovery/workspace/manifest.json"
+_RECOVERY_BLOB_ARTIFACT_PREFIX = "recovery/workspace/blobs"
+ADAPTIVE_ATTEMPT_WORKSPACE_MANIFEST_MEDIA_TYPE = (
+    "application/vnd.proofgraph.adaptive-attempt-workspace+json;version=1"
+)
+ADAPTIVE_ATTEMPT_WORKSPACE_BLOB_MEDIA_TYPE = (
+    "application/vnd.proofgraph.adaptive-attempt-workspace-blob;version=1"
+)
 
 
 class AdaptiveCodexWorkerBoundaryError(ValueError):
@@ -96,9 +105,11 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
     The supplied worker is a configuration template.  Its scratch-retention
     setting is overridden internally so post-processing can inspect ``work/``;
     the returned result never contains a scratch path, and the directory is
-    removed after every success or failure.  One boundary may safely serve
-    concurrent actions because run-local scratch facts live in thread-local
-    state.
+    removed after every success or failure.  Failed attempts retain at most the
+    same small file/byte envelope used for live continuation, but only in the
+    executor's authority-inert forensic channels.  One boundary may safely
+    serve concurrent actions because run-local scratch facts live in
+    thread-local state.
     """
 
     interface_version = ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE
@@ -366,7 +377,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         envelope: ResearchNodeEnvelope,
         resolved_inputs: Mapping[str, bytes],
     ) -> CodexWorkerResult:
-        """Execute, attach a checkpoint on success, and always erase scratch."""
+        """Execute, retain bounded work, and always erase scratch."""
 
         self._clear_run_state()
         result: CodexWorkerResult | None = None
@@ -375,7 +386,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             result = super().run(envelope, resolved_inputs)
             scratch = self._scratch_from_result_or_state(result)
             if not result.succeeded:
-                return replace(result, scratch_directory=None)
+                return self._retain_failed_workspace(result, scratch)
             if scratch is None:
                 return self._postprocess_failure(
                     result,
@@ -388,10 +399,11 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     scratch=scratch,
                 )
             except Exception as exc:
-                return self._postprocess_failure(
+                failed = self._postprocess_failure(
                     result,
                     f"{type(exc).__name__}",
                 )
+                return self._retain_failed_workspace(failed, scratch)
             return attached
         finally:
             if scratch is None:
@@ -766,6 +778,108 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             scratch_directory=None,
         )
 
+    def _retain_failed_workspace(
+        self,
+        result: CodexWorkerResult,
+        scratch: Path | None,
+    ) -> CodexWorkerResult:
+        """Keep one bounded, authority-inert recovery checkpoint on failure.
+
+        The checkpoint is deliberately retained metadata, not a declared node
+        output and not a child continuation.  Consequently a timeout cannot
+        accidentally promote partial mathematics, while operators can recover
+        exact source/progress bytes from the ordinary Codex run observation.
+        """
+
+        if result.succeeded or scratch is None:
+            return replace(result, scratch_directory=None)
+        source_node_digest = getattr(
+            self._adaptive_local,
+            "source_node_digest",
+            None,
+        )
+        try:
+            validate_digest(source_node_digest)
+        except (TypeError, ValueError):
+            return replace(result, scratch_directory=None)
+        work = scratch / "work"
+        try:
+            checkpoint = AdaptiveWorkspaceCheckpoint.capture(
+                work,
+                source_node_digest=source_node_digest,
+                parent_checkpoint_digest=(
+                    None
+                    if getattr(self._adaptive_local, "input_checkpoint", None) is None
+                    else self._adaptive_local.input_checkpoint.manifest_digest
+                ),
+                limits=self._checkpoint_limits,
+            )
+        except Exception as exc:
+            return self._failed_workspace_omitted(result, type(exc).__name__)
+        if not checkpoint.manifest.files:
+            return replace(result, scratch_directory=None)
+
+        retained = list(result.retained_artifacts)
+        retained.append(
+            CodexRetainedArtifact.capture(
+                _RECOVERY_MANIFEST_ARTIFACT_PATH,
+                "attempt_workspace_manifest",
+                ADAPTIVE_ATTEMPT_WORKSPACE_MANIFEST_MEDIA_TYPE,
+                checkpoint.manifest_bytes,
+            )
+        )
+        retained.extend(
+            CodexRetainedArtifact.capture(
+                (
+                    f"{_RECOVERY_BLOB_ARTIFACT_PREFIX}/"
+                    f"{blob.payload_digest.removeprefix('sha256:')}.bin"
+                ),
+                "attempt_workspace_blob",
+                ADAPTIVE_ATTEMPT_WORKSPACE_BLOB_MEDIA_TYPE,
+                blob.payload,
+            )
+            for blob in checkpoint.blobs
+        )
+        retained.sort(key=lambda item: item.path)
+        paths = tuple(item.path for item in retained)
+        if len(paths) != len(set(paths)):
+            return self._failed_workspace_omitted(
+                result,
+                "retained-path-collision",
+            )
+        return CodexWorkerResult(
+            outputs=(),
+            retained_artifacts=tuple(retained),
+            telemetry=result.telemetry,
+            invocation_argv=result.invocation_argv,
+            scratch_directory=None,
+        )
+
+    def _failed_workspace_omitted(
+        self,
+        result: CodexWorkerResult,
+        reason: str,
+    ) -> CodexWorkerResult:
+        """Record why partial work could not be retained without hiding failure."""
+
+        note = f"adaptive-attempt-workspace-omitted:{reason}"
+        diagnostic = (
+            note
+            if not result.telemetry.diagnostic
+            else f"{result.telemetry.diagnostic};{note}"
+        )[:65536]
+        telemetry = replace(result.telemetry, diagnostic=diagnostic)
+        return CodexWorkerResult(
+            outputs=(),
+            retained_artifacts=self._replace_telemetry_artifact(
+                result.retained_artifacts,
+                telemetry,
+            ),
+            telemetry=telemetry,
+            invocation_argv=result.invocation_argv,
+            scratch_directory=None,
+        )
+
     def _scratch_from_result_or_state(
         self,
         result: CodexWorkerResult,
@@ -815,6 +929,8 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
 
 
 __all__ = [
+    "ADAPTIVE_ATTEMPT_WORKSPACE_BLOB_MEDIA_TYPE",
+    "ADAPTIVE_ATTEMPT_WORKSPACE_MANIFEST_MEDIA_TYPE",
     "ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE",
     "ADAPTIVE_MODEL_CAPACITY_RETRY_DELAYS_MS",
     "ADAPTIVE_RUNNER_CHECKPOINT_LIMITS",

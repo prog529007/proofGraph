@@ -18,8 +18,14 @@ from proofgraph_research.adaptive import (
     AdaptiveNodeBudget,
     AdaptiveNodeKind,
     AdaptiveNodeSpec,
+    AdaptivePrerequisiteTerminal,
 )
-from proofgraph_research.adaptive_codex import AdaptiveCodexToolchain
+from proofgraph_research.adaptive_codex import (
+    AdaptiveCheckpointFile,
+    AdaptiveCheckpointLimits,
+    AdaptiveCodexToolchain,
+    AdaptiveWorkspaceCheckpointManifest,
+)
 from proofgraph_research.adaptive_node_campaign import (
     ADAPTIVE_PACKET_CONTRACT_MEDIA_TYPE,
     ADAPTIVE_PACKET_EMITTER_MEDIA_TYPE,
@@ -31,6 +37,8 @@ from proofgraph_research.adaptive_packet import (
     ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
     ADAPTIVE_EXECUTION_BINDING_PROFILE,
     ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
+    ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+    ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
     AdaptiveBlocker,
     AdaptiveCitation,
     AdaptiveExecutionBinding,
@@ -437,6 +445,27 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
                 if len(bindings) != 1:
                     raise AssertionError("fake boundary lost its execution binding")
                 binding = bindings[0]
+                checkpoint_blob = b"exact parent checkpoint source"
+                checkpoint_manifest = AdaptiveWorkspaceCheckpointManifest(
+                    source_node_digest=binding.node_digest,
+                    files=(
+                        AdaptiveCheckpointFile(
+                            path="checkpoint-source.lean",
+                            payload_digest=sha256_digest(checkpoint_blob),
+                            size_bytes=len(checkpoint_blob),
+                            executable=False,
+                        ),
+                    ),
+                    limits=AdaptiveCheckpointLimits(
+                        max_files=4,
+                        max_directories=4,
+                        max_file_bytes=1024,
+                        max_total_bytes=4096,
+                    ),
+                    directory_count=0,
+                    total_size_bytes=len(checkpoint_blob),
+                )
+                checkpoint_manifest_payload = checkpoint_manifest.to_bytes()
                 packet = AdaptiveResearchPacket(
                     exploration_digest=binding.exploration_digest,
                     node_digest=binding.node_digest,
@@ -456,7 +485,9 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
                     ),
                     blockers=(),
                     citations=(),
-                    workspace_checkpoint_output_digest=None,
+                    workspace_checkpoint_output_digest=sha256_digest(
+                        checkpoint_manifest_payload
+                    ),
                     successor_intents=(
                         boundary_self.outer._intent(
                             "deepen_lane",
@@ -465,6 +496,9 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
                     ),
                 )
                 payload = packet.to_bytes()
+                auxiliary_lean = (
+                    b"import Mathlib\n theorem handedOff : True := by trivial\n"
+                )
                 telemetry = CodexWorkerTelemetry(
                     status="succeeded",
                     diagnostic="",
@@ -477,16 +511,35 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
                     event_count=4,
                     tool_calls=2,
                     network_requests=1,
-                    output_files=2,
-                    output_bytes=2 * len(payload),
+                    output_files=5,
+                    output_bytes=sum(
+                        map(
+                            len,
+                            (
+                                payload,
+                                checkpoint_manifest_payload,
+                                checkpoint_blob,
+                                auxiliary_lean,
+                                payload,
+                            ),
+                        )
+                    ),
                 )
                 return CodexWorkerResult(
-                    # A declared artifact may contain the same bytes as a
-                    # checkpoint blob. Submission records preserve both
-                    # roles, while the graph delta must reference the shared
-                    # payload digest only once.
+                    # A declared auxiliary may duplicate another output's
+                    # exact bytes. The submission preserves both roles while
+                    # graph/context material remains digest-deduplicated.
                     outputs=(
                         (ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, payload),
+                        (
+                            ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
+                            checkpoint_manifest_payload,
+                        ),
+                        (
+                            ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+                            checkpoint_blob,
+                        ),
+                        ("text/x-lean; charset=utf-8", auxiliary_lean),
                         ("application/octet-stream", payload),
                     ),
                     retained_artifacts=(),
@@ -511,14 +564,14 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
         )
         self.assertEqual(
             len(result.state.opaque_observation_digests),
-            len(material.slot.initial_graph.opaque_observation_digests) + 2,
+            len(material.slot.initial_graph.opaque_observation_digests) + 5,
         )
         observed = ResearchObserver(
             self.research_journal,
             campaign_digest=material.slot.campaign_digest,
         ).snapshot()
         self.assertEqual(len(observed.attempts), 1)
-        self.assertEqual(len(observed.attempts[0].output_blob_digests), 2)
+        self.assertEqual(len(observed.attempts[0].output_blob_digests), 5)
         outcome = self.projector.project(self.root_node, result)
         self.assertEqual(
             outcome.disposition.value,
@@ -536,6 +589,88 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
         )
         self.assertEqual(terminal.actual_tool_calls, 2)
         self.assertEqual(terminal.actual_search_events, 1)
+
+        successor = outcome.successors[0]
+        prerequisite_digests = (self.root_node.node_digest,)
+        child = AdaptiveNodeSpec(
+            exploration_digest=self.spec.exploration_digest,
+            root_node_digest=self.root_node.node_digest,
+            parent_node_digests=prerequisite_digests,
+            dependency_node_digests=successor.dependency_node_digests,
+            depth=1,
+            semantic_dedup_key=adaptive_semantic_dedup_key(
+                kind=successor.kind,
+                objective=successor.objective,
+                expected_output=successor.expected_output,
+                prerequisite_node_digests=prerequisite_digests,
+                checker_capability=successor.checker_capability,
+                checker_identity_digest=successor.checker_identity_digest,
+                coordinator_policy_digest=self.policy.identity_digest,
+            ),
+            objective=successor.objective,
+            display_label=successor.display_label,
+            kind=successor.kind,
+            expected_output=successor.expected_output,
+            checker_capability=successor.checker_capability,
+            checker_identity_digest=successor.checker_identity_digest,
+            priority=successor.priority,
+            requested_budget=successor.requested_budget,
+        ).with_digest()
+        self.coordinator.append_successor(
+            child,
+            proposer_terminal_digest=terminal.terminal_digest,
+            rationale=successor.rationale,
+        )
+        decisions = self.coordinator.resolve_pending(self.spec.exploration_digest)
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(decisions[0].disposition.value, "materialized")
+        child_material = self.factory.materialize_with_context(
+            child,
+            (
+                AdaptivePrerequisiteTerminal(
+                    node_digest=self.root_node.node_digest,
+                    campaign_digest=terminal.campaign_digest,
+                    campaign_terminal_digest=terminal.campaign_terminal_digest,
+                ),
+            ),
+        )
+        auxiliary = tuple(
+            binding
+            for binding in child_material.context_manifest.contexts
+            if binding.semantic_role == "prerequisite_auxiliary_output"
+        )
+        self.assertEqual(len(auxiliary), 1)
+        self.assertEqual(auxiliary[0].media_type, "text/x-lean; charset=utf-8")
+        self.assertEqual(
+            self.store.get(auxiliary[0].payload_digest),
+            b"import Mathlib\n theorem handedOff : True := by trivial\n",
+        )
+        self.assertEqual(auxiliary[0].source_node_digest, self.root_node.node_digest)
+        self.assertEqual(auxiliary[0].result_digest, terminal.terminal_digest)
+        self.assertTrue(
+            {
+                "checked_parent_packet",
+                "workspace_checkpoint",
+                "checkpoint_blob",
+            }.issubset(
+                {
+                    binding.semantic_role
+                    for binding in child_material.context_manifest.contexts
+                }
+            )
+        )
+        self.assertFalse(
+            any(
+                binding.media_type
+                in {
+                    ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+                    ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
+                    ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+                    "application/vnd.proofgraph.codex-run-observation+json",
+                }
+                for binding in auxiliary
+            )
+        )
 
     def test_failed_over_budget_child_retains_actual_usage_and_bounded_charge(
         self,

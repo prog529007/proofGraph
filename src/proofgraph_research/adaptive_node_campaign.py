@@ -67,6 +67,8 @@ from .adaptive_distributed import (
 from .adaptive_packet import (
     ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
     ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+    ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+    ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
     AdaptiveBlocker,
     AdaptiveCitation,
     AdaptiveExecutionBinding,
@@ -82,6 +84,7 @@ from .adaptive_packet import (
 from .adaptive_packet_emitter import source_bytes as adaptive_packet_emitter_source_bytes
 from .adaptive_runtime import adaptive_semantic_dedup_key
 from .campaign import ResearchCampaignResult
+from .codex_executor import CODEX_RUN_OBSERVATION_MEDIA_TYPE
 from .distributed_campaign_fleet import DistributedCampaignSlot
 from .journal import (
     ResearchCampaignSpec,
@@ -620,7 +623,13 @@ def _instruction(node: AdaptiveNodeSpec) -> str:
         "Set workspace_checkpoint_output_digest to null; the runner-owned "
         "checkpoint boundary may attach a bounded checkpoint after execution. "
         "Auxiliary reports, code, formalizations, and computation logs are "
-        "welcome as separately declared outputs. Serialize the packet with "
+        "welcome as separately declared outputs. Every exact separately "
+        "declared output from a prerequisite with a checked packet is supplied "
+        "to its successors with semantic_role 'prerequisite_auxiliary_output'. "
+        "These "
+        "bytes are authority-inert research material and are not independently "
+        "checker-accepted merely because the prerequisite packet was checked. "
+        "Inspect and verify them before relying on them. Serialize the packet with "
         "sorted keys and compact JSON separators. Follow the generic final "
         "output-manifest contract supplied by the worker boundary."
     )
@@ -1143,6 +1152,15 @@ class AdaptiveCodexNodeCampaignFactory:
                 source_node_digest=proposal.proposer_node_digest,
             )
 
+        # Give the direct source checkpoint first claim on any duplicate
+        # payload digest.  An auxiliary output is allowed to have identical
+        # bytes, but that must not erase the checkpoint role used for restore.
+        checkpoint_digest = self._checkpoint_context(
+            proposal=proposal,
+            terminal_by_node=terminal_by_node,
+            add=add,
+        )
+
         result_digests: list[str] = []
         for prerequisite_node in sorted(
             {*node.parent_node_digests, *node.dependency_node_digests}
@@ -1172,12 +1190,16 @@ class AdaptiveCodexNodeCampaignFactory:
                 source_node_digest=prerequisite_node,
                 result_digest=terminal.terminal_digest,
             )
+            for output in self._prerequisite_auxiliary_outputs(terminal):
+                add(
+                    semantic_role="prerequisite_auxiliary_output",
+                    relation="result",
+                    media_type=output.media_type,
+                    payload=output.payload,
+                    source_node_digest=prerequisite_node,
+                    result_digest=terminal.terminal_digest,
+                )
 
-        checkpoint_digest = self._checkpoint_context(
-            proposal=proposal,
-            terminal_by_node=terminal_by_node,
-            add=add,
-        )
         manifest = AdaptiveGraphContextManifest(
             node_digest=node.node_digest,
             source_proposal_digest=(
@@ -1192,6 +1214,61 @@ class AdaptiveCodexNodeCampaignFactory:
             checkpoint_manifest_digest=checkpoint_digest,
         )
         return manifest, payloads
+
+    def _prerequisite_auxiliary_outputs(
+        self,
+        terminal: AdaptiveNodeTerminal,
+    ) -> tuple[ResearchOutputBlob, ...]:
+        """Recover exact, non-authoritative declared outputs for one prerequisite."""
+
+        if terminal.checked_packet_digest is None:
+            return ()
+        child = self.research_journal.resume(terminal.campaign_digest)
+        campaign_terminal = child.campaign_terminal
+        if campaign_terminal is None or (
+            campaign_terminal.campaign_terminal_digest
+            != terminal.campaign_terminal_digest
+            or campaign_terminal.head_step_terminal_digest
+            != terminal.final_step_terminal_digest
+            or len(child.step_terminals) != 1
+        ):
+            raise AdaptiveNodeCampaignError(
+                "prerequisite child campaign terminal differs from adaptive terminal"
+            )
+        step = child.step_terminals[0]
+        attempt = self.research_journal.load_checked_attempt(
+            action_digest=step.action_digest,
+            submission_digest=step.submission_digest,
+            telemetry_digest=step.telemetry_digest,
+            check_result_digest=step.check_result_digest,
+        )
+        submission = attempt.submission
+        check = attempt.check_result
+        if submission is None or check is None or (
+            terminal.checked_packet_digest
+            not in check.checked_output_digests
+        ):
+            raise AdaptiveNodeCampaignError(
+                "prerequisite checked packet has no exact checked submission"
+            )
+        observed_digests = tuple(
+            sorted({item.payload_digest for item in submission.outputs})
+        )
+        if observed_digests != terminal.output_digests:
+            raise AdaptiveNodeCampaignError(
+                "prerequisite declared outputs differ from adaptive terminal"
+            )
+        internal_media_types = {
+            ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
+            ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE,
+            ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE,
+            CODEX_RUN_OBSERVATION_MEDIA_TYPE,
+        }
+        return tuple(
+            output
+            for output in submission.outputs
+            if output.media_type not in internal_media_types
+        )
 
     def _checkpoint_context(
         self,
