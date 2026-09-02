@@ -129,11 +129,11 @@ later policy layers. They must not become v1 correctness assumptions.
 
 ### Deadline-governed causal scheduling
 
-The live V6 default omits `max_nodes`, `max_depth`, and all four aggregate
+The live default omits `max_nodes`, `max_depth`, and all four aggregate
 requested-resource ceilings from the canonical exploration budget. Discovery
 can therefore keep materializing checked successors to arbitrary practical
 depth until the immutable run deadline. The remaining structural bounds
-(schema decoding, eight successor intents per packet, three concurrent live
+(schema decoding, eight successor intents per packet, one concurrent live
 nodes, each node's own envelope, and a 100,000-entry historical control-registry
 safety guard) prevent one malformed record or packet from exploding the
 process. A serious 24-hour Codex campaign is compute-limited far before that
@@ -149,16 +149,19 @@ work-conserving, so no worker is statically pinned and unused causal capacity
 immediately becomes ordinary exploration capacity. Control registrations put
 ordinary and causal work into disjoint priority bands and use a bounded
 quantization of the model's `0..1000` hint within each band. Equal effective
-priorities are broken deterministically by campaign digest. The single-host
-default has one worker for each of its three active slots, so the causal
-guarantee is enforced primarily at activation; the registered priority is also
-available to controlled-claim distributed transport.
+priorities are broken deterministically by campaign digest. The 32 GiB
+single-host profile has one worker and one active slot. The registered
+priority remains available to controlled-claim distributed transport and to
+future profiles with more independently contained capacity.
 
 Legacy finite journals remain replayable and inspectable with their exact
 canonical bytes. A live launcher resume must repeat `--max-nodes`, optional
 `--max-depth`, `--handoff-reserve-nodes` when used, and any nondefault
-`--max-children` or `--max-concurrent`, in addition to the four per-node
-resource values. Their aggregate ceilings are still derived exactly as before.
+`--max-children` or `--max-concurrent`, in addition to core-node and
+containment values. Their aggregate ceilings are still derived exactly as
+before. Worker count and the host reserve are operational admission choices
+made again on each process launch; they do not alter retained mathematics or
+worker behavior.
 Existing finite exploration digests, reserve decisions, and policy identities
 are unchanged. This record compatibility does not override the launcher's
 separate source-closure identity check: a campaign created by older live worker
@@ -213,10 +216,10 @@ critic-to-repair handoff, continuation checkpoint restoration, a waiting join,
 coordinator restart, archive projection, distributed campaign registration,
 and the adaptive UI. The same suite runs with and without Python assertions.
 
-The live single-host POC uses three worker slots by default on an eight-vCPU
-host. Each slot runs the pinned `gpt-5.6-sol` profile at maximum reasoning with
-live web search and the declared shell, Python, Lean, CaDiCaL, and standard
-C/C++ toolchain.
+The live single-host POC uses one worker slot by default on the 32 GiB
+eight-vCPU host. The slot runs the pinned `gpt-5.6-sol` profile at maximum
+reasoning with live web search and the declared shell, Python, Lean, CaDiCaL,
+and standard C/C++ toolchain.
 Every child receives a digest-bound packet contract and standalone emitter so
 mathematical work is not lost to hand-authored packet boilerplate.
 
@@ -224,11 +227,17 @@ mathematical work is not lost to hand-authored packet boilerplate.
 PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --run-root /absolute/path/to/run \
   --problem /absolute/path/to/problem.txt \
-  --workers 3 \
+  --workers 1 \
+  --max-concurrent 1 \
   --node-wall-time-ms 5400000 \
   --node-tool-calls 512 \
   --node-search-events 128 \
   --node-output-bytes 4194304 \
+  --node-memory-high-bytes 21474836480 \
+  --node-memory-bytes 25769803776 \
+  --node-swap-bytes 8589934592 \
+  --node-processes 512 \
+  --host-memory-reserve-bytes 4294967296 \
   --run-wall-time-ms 86400000
 ```
 
@@ -239,23 +248,29 @@ budgets, and original absolute run deadline:
 PYTHONPATH=src python3 -m proofgraph_research.adaptive_local \
   --run-root /absolute/path/to/run \
   --resume \
-  --workers 3 \
+  --workers 1 \
+  --max-concurrent 1 \
   --node-wall-time-ms 5400000 \
   --node-tool-calls 512 \
   --node-search-events 128 \
   --node-output-bytes 4194304 \
+  --node-memory-high-bytes 21474836480 \
+  --node-memory-bytes 25769803776 \
+  --node-swap-bytes 8589934592 \
+  --node-processes 512 \
+  --host-memory-reserve-bytes 4294967296 \
   --run-wall-time-ms 86400000
 ```
 
-This V6 profile gives each maximum-reasoning node 90 minutes, 512 tool calls,
+This profile gives each maximum-reasoning node 90 minutes, 512 tool calls,
 128 search/network events, and 4 MiB of output, inside the original 24-hour
 run window. Node wall time must be `1..5400000` ms, tool calls and search events
 must each be `1..100000`, and node output must be `1..4194304` bytes. These
 local hard bounds keep the frozen envelope consistent with the worker watchdog
 and core output boundary instead of accepting an allocation the live process
-cannot honor. The five resource flags enter the frozen launch profile: the
-four node flags determine the frozen node envelope, while the run window
-becomes the manifest's absolute deadline. At each Codex process launch the
+cannot honor. The four core node flags determine the frozen node envelope,
+while the run window becomes the manifest's absolute deadline. At each Codex
+process launch the
 watchdog clamps the node timeout to the campaign time remaining. Capacity
 retry delays consume that same allowance. Admission stops at the deadline;
 bounded cleanup and submission may follow, after which a reconciliation-only
@@ -264,8 +279,33 @@ work. The absolute Unix deadline and process-local monotonic deadline are both
 checked, so VM suspend cannot extend the window. Coordinator admission,
 server-side lease mutation, child decision publication, and every capacity
 retry process launch recheck the same deadline. Resume deliberately does not
-adopt new defaults, so repeat all four node values and every finite exploration
-flag described above.
+adopt new defaults, so repeat all core-node, containment, and finite
+exploration values shown above. The host reserve is rechecked from the current
+launch value and may be raised conservatively without changing worker
+identity.
+
+This POC profile runs on root-owned Linux through the system systemd manager;
+startup rejects non-root launchers rather than allowing every node scope to
+fail later. User-manager and non-systemd containment are deliberately not
+implemented here. Every live Codex invocation starts in its own transient
+systemd cgroup-v2 scope before Codex or bubblewrap can fork. `MemoryHigh=20 GiB`,
+`MemoryMax=24 GiB`, `MemorySwapMax=8 GiB`, and `TasksMax=512` apply to the
+aggregate Codex/bubblewrap/Lean descendant tree, rather than independently to
+each Lean process. `OOMPolicy=continue` deliberately lets the kernel kill the
+allocating child: Codex can observe a failed Lean invocation and retry a less
+memory-intensive strategy inside the same mathematical node. A wall-time,
+output-channel, event, or process-count breach kills every process in the
+scope. Aggregate memory and swap peaks and local cgroup OOM/process events are
+retained as telemetry. The coordinator and UI remain outside node scopes.
+
+Startup refuses new claims unless cgroup-v2 memory and pids controllers are
+available and current `MemAvailable` can cover every admitted `MemoryMax` plus
+the 4 GiB host reserve. Both total and currently free swap must cover every
+admitted `MemorySwapMax`. On this host that intentionally means one 24 GiB
+node, not two smaller nodes that would prevent a theorem-scale formalization
+from adapting after a large Lean child fails. Do not put an additional tight
+memory limit around the launcher service; per-node scopes are the containment
+boundary.
 
 `--run-wall-time-ms` must be `1..2592000000` and cannot reset or extend the
 retained deadline; the same value is shown above only to make the operator
@@ -276,6 +316,11 @@ when resumed. Earlier V6 runs whose live-worker identity predates
 under the guarded identity. Runs whose worker, checker, runtime, or policy
 identity predates V6 likewise require their matching source/runtime and remain
 deliberately non-resumable under V6.
+The systemd controller executable bytes and all containment values are also
+bound into the live-worker identity. Consequently a run made before descendant
+containment cannot be exactly resumed with this source, and changing a
+containment value requires a fresh run (or the exact older source, executable
+identities, absolute worktree, and values).
 
 `Ctrl-C` stops new claims and enters a durable drain. An already running node
 is allowed to submit or reach its finite node timeout while the broker, fence,

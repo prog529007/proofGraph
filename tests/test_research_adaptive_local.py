@@ -40,6 +40,7 @@ from proofgraph_research.adaptive_local import (
     AdaptiveRunDeadline,
     _default_outer_bubblewrap,
     _parser,
+    _require_scope_host_capacity,
     default_live_component_builder,
     main,
     open_adaptive_local_runtime,
@@ -63,7 +64,11 @@ from proofgraph_research.adaptive_packet import (
     AdaptiveSuccessorIntentKind,
 )
 from proofgraph_research.codex_executor import CodexCliResearchExecutor
-from proofgraph_research.codex_worker import CodexWorkerResult, CodexWorkerTelemetry
+from proofgraph_research.codex_worker import (
+    CodexSystemdScopeConfig,
+    CodexWorkerResult,
+    CodexWorkerTelemetry,
+)
 from proofgraph_research.distributed_http import (
     DistributedHTTPClient,
     DistributedHTTPError,
@@ -324,6 +329,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         helper.chmod(0o644)
         with self.assertRaisesRegex(AdaptiveLocalLaunchError, "bundled outer"):
             _default_outer_bubblewrap(codex)
+
         helper.unlink()
         helper.mkdir()
         with self.assertRaisesRegex(AdaptiveLocalLaunchError, "bundled outer"):
@@ -335,6 +341,80 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         helper.symlink_to(target)
         with self.assertRaisesRegex(AdaptiveLocalLaunchError, "bundled outer"):
             _default_outer_bubblewrap(codex)
+
+    def test_scope_admission_multiplies_ram_and_swap_by_parallel_nodes(self) -> None:
+        systemd_run = shutil.which("systemd-run")
+        systemctl = shutil.which("systemctl")
+        controllers_path = Path("/sys/fs/cgroup/cgroup.controllers")
+        if (
+            systemd_run is None
+            or systemctl is None
+            or not Path("/run/systemd/system").is_dir()
+            or not controllers_path.is_file()
+            or not {"memory", "pids"}.issubset(
+                controllers_path.read_text(encoding="ascii").split()
+            )
+        ):
+            self.skipTest("systemd cgroup-v2 admission boundary is unavailable")
+        gib = 1024**3
+        scope = CodexSystemdScopeConfig(
+            systemd_run_executable=Path(systemd_run).resolve(strict=True),
+            systemctl_executable=Path(systemctl).resolve(strict=True),
+            memory_high_bytes=3 * gib,
+            memory_max_bytes=4 * gib,
+            memory_swap_max_bytes=2 * gib,
+            tasks_max=64,
+        )
+        with (
+            patch("proofgraph_research.adaptive_local.os.geteuid", return_value=1000),
+            self.assertRaisesRegex(AdaptiveLocalLaunchError, "root system manager"),
+        ):
+            _require_scope_host_capacity(
+                scope,
+                maximum_parallel_nodes=2,
+                host_memory_reserve_bytes=gib,
+            )
+        root_euid = patch(
+            "proofgraph_research.adaptive_local.os.geteuid",
+            return_value=0,
+        )
+        root_euid.start()
+        self.addCleanup(root_euid.stop)
+        exact = {
+            "MemTotal": 9 * gib,
+            "MemAvailable": 9 * gib,
+            "SwapTotal": 4 * gib,
+            "SwapFree": 4 * gib,
+        }
+        with patch(
+            "proofgraph_research.adaptive_local._linux_memory_info",
+            return_value=exact,
+        ):
+            _require_scope_host_capacity(
+                scope,
+                maximum_parallel_nodes=2,
+                host_memory_reserve_bytes=gib,
+            )
+        for field, message in (
+            ("MemAvailable", "MemAvailable"),
+            ("SwapTotal", "host swap"),
+            ("SwapFree", "SwapFree"),
+        ):
+            insufficient = dict(exact)
+            insufficient[field] -= 1
+            with self.subTest(field=field):
+                with (
+                    patch(
+                        "proofgraph_research.adaptive_local._linux_memory_info",
+                        return_value=insufficient,
+                    ),
+                    self.assertRaisesRegex(AdaptiveLocalLaunchError, message),
+                ):
+                    _require_scope_host_capacity(
+                        scope,
+                        maximum_parallel_nodes=2,
+                        host_memory_reserve_bytes=gib,
+                    )
 
     def test_host_default_builder_binds_safe_nested_sandbox_and_lean_launcher(
         self,
@@ -439,8 +519,14 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             "lean",
             "python",
             "shell",
+            "systemctl",
+            "systemd-run",
         ):
-            parent = client_root if name in {"bubblewrap", "codex"} else model_root
+            parent = (
+                client_root
+                if name in {"bubblewrap", "codex", "systemctl", "systemd-run"}
+                else model_root
+            )
             executable = parent / name
             executable.write_bytes(f"synthetic-{name}".encode("ascii"))
             executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
@@ -499,6 +585,9 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 "proofgraph_research.adaptive_local.inspect_lean_role_runtime",
                 return_value=lean_launcher_identity,
             ),
+            patch(
+                "proofgraph_research.adaptive_local._require_scope_host_capacity"
+            ),
         ):
             builder = AdaptiveLocalLiveComponentBuilder(
                 codex_executable=executables["codex"],
@@ -512,6 +601,16 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 lean_launcher_root=model_root,
                 standard_c_cxx_runtime=compiler_runtime,
                 runtime_identities=runtime_identities,
+                process_scope=CodexSystemdScopeConfig(
+                    systemd_run_executable=executables["systemd-run"],
+                    systemctl_executable=executables["systemctl"],
+                    memory_high_bytes=64 * 1024 * 1024,
+                    memory_max_bytes=128 * 1024 * 1024,
+                    memory_swap_max_bytes=0,
+                    tasks_max=64,
+                ),
+                maximum_parallel_nodes=2,
+                host_memory_reserve_bytes=512 * 1024 * 1024,
             )
             opened = open_adaptive_local_runtime(
                 self.config(resume=False),
@@ -539,6 +638,13 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(defaults.node_tool_calls, 512)
         self.assertEqual(defaults.node_search_events, 128)
         self.assertEqual(defaults.node_output_bytes, 4 * 1024 * 1024)
+        self.assertEqual(defaults.node_memory_high_bytes, 20 * 1024**3)
+        self.assertEqual(defaults.node_memory_bytes, 24 * 1024**3)
+        self.assertEqual(defaults.node_swap_bytes, 8 * 1024**3)
+        self.assertEqual(defaults.node_processes, 512)
+        self.assertEqual(defaults.host_memory_reserve_bytes, 4 * 1024**3)
+        self.assertEqual(defaults.workers, 1)
+        self.assertEqual(defaults.max_concurrent, 1)
         self.assertEqual(defaults.run_wall_time_ms, 24 * 60 * 60 * 1000)
         self.assertIsNone(defaults.max_nodes)
         self.assertIsNone(defaults.max_depth)
@@ -554,6 +660,16 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 "160",
                 "--node-output-bytes",
                 "3145728",
+                "--node-memory-high-bytes",
+                "10737418240",
+                "--node-memory-bytes",
+                "12884901888",
+                "--node-swap-bytes",
+                "2147483648",
+                "--node-processes",
+                "256",
+                "--host-memory-reserve-bytes",
+                "3221225472",
                 "--run-wall-time-ms",
                 "700000000",
                 "--max-nodes",
@@ -566,6 +682,11 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(selected.node_tool_calls, 640)
         self.assertEqual(selected.node_search_events, 160)
         self.assertEqual(selected.node_output_bytes, 3 * 1024 * 1024)
+        self.assertEqual(selected.node_memory_high_bytes, 10 * 1024**3)
+        self.assertEqual(selected.node_memory_bytes, 12 * 1024**3)
+        self.assertEqual(selected.node_swap_bytes, 2 * 1024**3)
+        self.assertEqual(selected.node_processes, 256)
+        self.assertEqual(selected.host_memory_reserve_bytes, 3 * 1024**3)
         self.assertEqual(selected.run_wall_time_ms, 700_000_000)
         self.assertEqual(selected.max_nodes, 96)
         self.assertIsNone(selected.max_depth)
@@ -575,6 +696,10 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             "--node-tool-calls",
             "--node-search-events",
             "--node-output-bytes",
+            "--node-memory-high-bytes",
+            "--node-memory-bytes",
+            "--node-processes",
+            "--host-memory-reserve-bytes",
             "--run-wall-time-ms",
         ):
             for value in ("0", "-1", "not-an-integer"):
@@ -582,6 +707,11 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                     with redirect_stderr(io.StringIO()):
                         with self.assertRaises(SystemExit):
                             parser.parse_args((*base, flag, value))
+        for value in ("-1", "not-an-integer"):
+            with self.subTest(flag="--node-swap-bytes", value=value):
+                with redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        parser.parse_args((*base, "--node-swap-bytes", value))
 
     def test_local_resource_bounds_construct_exact_core_node_budget(self) -> None:
         selected = replace(

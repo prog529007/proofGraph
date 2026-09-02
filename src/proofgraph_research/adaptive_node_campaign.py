@@ -273,7 +273,11 @@ def _canonical_record_bytes(record: object, *, label: str) -> bytes:
         ) from exc
 
 
-def _node_resource_budget(node_budget: AdaptiveNodeBudget) -> ResearchResourceBudget:
+def _node_resource_budget(
+    node_budget: AdaptiveNodeBudget,
+    *,
+    max_peak_memory_bytes: int = ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
+) -> ResearchResourceBudget:
     """Translate a graph allocation into the exact live Codex envelope."""
 
     if type(node_budget) is not AdaptiveNodeBudget:
@@ -283,12 +287,19 @@ def _node_resource_budget(node_budget: AdaptiveNodeBudget) -> ResearchResourceBu
         raise AdaptiveNodeCampaignError(
             "full adaptive Codex nodes require positive tool and internet budgets"
         )
+    if (
+        type(max_peak_memory_bytes) is not int
+        or not 64 * 1024 * 1024 <= max_peak_memory_bytes <= 1 << 40
+    ):
+        raise AdaptiveNodeCampaignError(
+            "adaptive max_peak_memory_bytes is outside its hard bounds"
+        )
     return ResearchResourceBudget(
         max_output_blobs=64,
         max_output_blob_bytes=min(1024 * 1024, node_budget.max_output_bytes),
         max_total_output_bytes=node_budget.max_output_bytes,
         max_wall_time_ms=node_budget.max_wall_time_ms,
-        max_peak_memory_bytes=ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
+        max_peak_memory_bytes=max_peak_memory_bytes,
         max_tool_calls=node_budget.max_tool_calls,
         max_network_requests=node_budget.max_search_events,
     )
@@ -764,6 +775,7 @@ class AdaptiveCodexNodeCampaignFactory:
         checker_implementation_identity_digest: str,
         sandbox_policy_digest: str,
         execution_implementation_identity_digest: str,
+        max_peak_memory_bytes: int = ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
     ) -> None:
         if type(adaptive_journal) is not AdaptiveJournal:
             raise AdaptiveNodeCampaignError("factory requires an adaptive journal")
@@ -796,6 +808,14 @@ class AdaptiveCodexNodeCampaignFactory:
             execution_implementation_identity_digest,
             "adaptive execution implementation identity",
         )
+        if (
+            type(max_peak_memory_bytes) is not int
+            or not 64 * 1024 * 1024 <= max_peak_memory_bytes <= 1 << 40
+        ):
+            raise AdaptiveNodeCampaignError(
+                "adaptive max_peak_memory_bytes is outside its hard bounds"
+            )
+        self.max_peak_memory_bytes = max_peak_memory_bytes
         self.checker = AdaptiveResearchPacketChecker(
             expected_worker_identity_digest=self.worker_identity_digest,
             implementation_identity_digest=(
@@ -970,7 +990,10 @@ class AdaptiveCodexNodeCampaignFactory:
             target_digest=target_digest,
             context_digests=context_digests,
             instruction=_instruction(node),
-            budget=_node_resource_budget(node.requested_budget),
+            budget=_node_resource_budget(
+                node.requested_budget,
+                max_peak_memory_bytes=self.max_peak_memory_bytes,
+            ),
             tool_policy=adaptive_codex_tool_policy(self.sandbox_policy_digest),
             network_policy=adaptive_codex_network_policy(),
         )

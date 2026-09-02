@@ -767,7 +767,10 @@ class CodexCliResearchExecutor:
         result: CodexWorkerResult,
     ) -> tuple[int | None, str]:
         if self._peak_memory_resolver is None:
-            return None, "partial-telemetry:peak-memory-unmeasured"
+            value = result.telemetry.peak_memory_bytes
+            if value is None:
+                return None, "partial-telemetry:peak-memory-unmeasured"
+            return value, ""
         try:
             value = self._peak_memory_resolver(result)
         except Exception as exc:

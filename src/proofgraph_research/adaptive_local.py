@@ -71,7 +71,11 @@ from .adaptive_compiler_runtime import (
     verify_nested_standard_c_cxx_runtime,
 )
 from .adaptive_codex import (
+    ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
+    ADAPTIVE_CODEX_MAX_PROCESSES,
+    ADAPTIVE_CODEX_MAX_SWAP_BYTES,
     ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
+    ADAPTIVE_CODEX_MEMORY_HIGH_BYTES,
     AdaptiveCodexToolchain,
     adaptive_codex_worker_config,
 )
@@ -98,7 +102,11 @@ from .adaptive_runtime import (
 )
 from .campaign import ResearchAttemptExecutor, ResearchCampaignRunner
 from .codex_executor import CodexCliResearchExecutor
-from .codex_worker import CodexCliResearchWorker, CodexFilesystemIsolation
+from .codex_worker import (
+    CodexCliResearchWorker,
+    CodexFilesystemIsolation,
+    CodexSystemdScopeConfig,
+)
 from .distributed_control import (
     CONTROL_SCOPES,
     DistributedControlOperator,
@@ -134,17 +142,18 @@ ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE = (
     "proofgraph.research.adaptive-local-live-components/1"
 )
 
-DEFAULT_LOCAL_WORKERS = 3
+DEFAULT_LOCAL_WORKERS = 1
 DEFAULT_MAX_NODES: int | None = None
 DEFAULT_MAX_DEPTH: int | None = None
 DEFAULT_MAX_CHILDREN = 8
-DEFAULT_MAX_CONCURRENT_NODES = 3
+DEFAULT_MAX_CONCURRENT_NODES = 1
 DEFAULT_HANDOFF_RESERVE_NODES: int | None = None
 DEFAULT_NODE_WALL_TIME_MS = ADAPTIVE_CODEX_MAX_WALL_TIME_MS
 DEFAULT_NODE_TOOL_CALLS = 512
 DEFAULT_NODE_SEARCH_EVENTS = 128
 DEFAULT_NODE_OUTPUT_BYTES = MAX_TOTAL_OUTPUT_BYTES
 DEFAULT_RUN_WALL_TIME_MS = 24 * 60 * 60 * 1000
+DEFAULT_HOST_MEMORY_RESERVE_BYTES = 4 * 1024 * 1024 * 1024
 
 _MAX_PROBLEM_BYTES = 8 * 1024 * 1024
 _MAX_MANIFEST_BYTES = 1024 * 1024
@@ -528,6 +537,90 @@ def _source_closure_identity(*objects: object) -> str:
     )
 
 
+def _linux_memory_info() -> dict[str, int]:
+    """Read the four admission facts needed by the managed-VM profile."""
+
+    try:
+        lines = Path("/proc/meminfo").read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise AdaptiveLocalLaunchError("Linux memory admission facts are unavailable") from exc
+    selected: dict[str, int] = {}
+    for line in lines:
+        name, separator, tail = line.partition(":")
+        if name not in {"MemTotal", "MemAvailable", "SwapTotal", "SwapFree"}:
+            continue
+        parts = tail.split()
+        if not separator or len(parts) != 2 or parts[1] != "kB" or name in selected:
+            raise AdaptiveLocalLaunchError("Linux memory admission facts are malformed")
+        try:
+            kibibytes = int(parts[0])
+        except ValueError as exc:
+            raise AdaptiveLocalLaunchError(
+                "Linux memory admission facts are malformed"
+            ) from exc
+        if kibibytes < 0:
+            raise AdaptiveLocalLaunchError("Linux memory admission facts are malformed")
+        selected[name] = kibibytes * 1024
+    if set(selected) != {"MemTotal", "MemAvailable", "SwapTotal", "SwapFree"}:
+        raise AdaptiveLocalLaunchError("Linux memory admission facts are incomplete")
+    return selected
+
+
+def _require_scope_host_capacity(
+    scope: CodexSystemdScopeConfig,
+    *,
+    maximum_parallel_nodes: int,
+    host_memory_reserve_bytes: int,
+) -> None:
+    """Fail before claims if this host cannot safely honor the frozen profile."""
+
+    scope.__post_init__()
+    if os.geteuid() != 0:
+        raise AdaptiveLocalLaunchError(
+            "live Codex containment currently requires the root system manager"
+        )
+    if not Path("/run/systemd/system").is_dir():
+        raise AdaptiveLocalLaunchError(
+            "live Codex containment requires a running systemd manager"
+        )
+    try:
+        controllers = set(
+            Path("/sys/fs/cgroup/cgroup.controllers")
+            .read_text(encoding="ascii")
+            .split()
+        )
+    except (OSError, UnicodeError) as exc:
+        raise AdaptiveLocalLaunchError(
+            "live Codex containment requires cgroup v2"
+        ) from exc
+    if not {"memory", "pids"}.issubset(controllers):
+        raise AdaptiveLocalLaunchError(
+            "live Codex containment requires memory and pids controllers"
+        )
+    memory = _linux_memory_info()
+    required_total = (
+        maximum_parallel_nodes * scope.memory_max_bytes
+        + host_memory_reserve_bytes
+    )
+    if memory["MemTotal"] < required_total:
+        raise AdaptiveLocalLaunchError(
+            "host RAM cannot honor all admitted Codex scopes plus the reserve"
+        )
+    if memory["MemAvailable"] < required_total:
+        raise AdaptiveLocalLaunchError(
+            "host MemAvailable cannot honor all admitted Codex scopes plus the reserve"
+        )
+    required_swap = maximum_parallel_nodes * scope.memory_swap_max_bytes
+    if memory["SwapTotal"] < required_swap:
+        raise AdaptiveLocalLaunchError(
+            "host swap cannot honor all admitted Codex scope ceilings"
+        )
+    if memory["SwapFree"] < required_swap:
+        raise AdaptiveLocalLaunchError(
+            "host SwapFree cannot honor all admitted Codex scope ceilings"
+        )
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AdaptiveLocalLiveComponentBuilder:
     """Construct the full frontier-model/maximum-reasoning/live-web boundary."""
@@ -541,8 +634,32 @@ class AdaptiveLocalLiveComponentBuilder:
     lean_launcher_root: Path
     standard_c_cxx_runtime: AdaptiveStandardCCxxRuntime
     runtime_identities: tuple[tuple[str, str], ...]
+    process_scope: CodexSystemdScopeConfig
+    maximum_parallel_nodes: int
+    host_memory_reserve_bytes: int
 
     def __post_init__(self) -> None:
+        if type(self.process_scope) is not CodexSystemdScopeConfig:
+            raise AdaptiveLocalLaunchError(
+                "live components require exact systemd scope containment"
+            )
+        self.process_scope.__post_init__()
+        if (
+            type(self.maximum_parallel_nodes) is not int
+            or not 1 <= self.maximum_parallel_nodes <= 4
+        ):
+            raise AdaptiveLocalLaunchError(
+                "maximum_parallel_nodes must be in 1..4"
+            )
+        if (
+            type(self.host_memory_reserve_bytes) is not int
+            or not 512 * 1024 * 1024
+            <= self.host_memory_reserve_bytes
+            <= 1 << 40
+        ):
+            raise AdaptiveLocalLaunchError(
+                "host_memory_reserve_bytes is outside its hard bounds"
+            )
         if (
             type(self.runtime_identities) is not tuple
             or self.runtime_identities
@@ -662,6 +779,7 @@ class AdaptiveLocalLiveComponentBuilder:
             scratch_root=context.scratch_root,
             filesystem_isolation=isolation,
             toolchain=self.toolchain,
+            process_scope=self.process_scope,
         )
         worker_identity = sha256_digest(
             canonical_json_bytes(
@@ -686,6 +804,7 @@ class AdaptiveLocalLiveComponentBuilder:
                         verify_nested_standard_c_cxx_runtime,
                     ),
                     "profile": ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE,
+                    "process_scope": self.process_scope.identity_dict(),
                     "runtime_identities": [
                         {"profile": profile, "payload_digest": digest}
                         for profile, digest in self.runtime_identities
@@ -716,6 +835,7 @@ class AdaptiveLocalLiveComponentBuilder:
                         list(item) for item in worker_config.effective_config
                     ],
                     "isolation": "bubblewrap",
+                    "process_scope": self.process_scope.identity_dict(),
                     "profile": "proofgraph.research.adaptive-local-sandbox/1",
                     "schema_version": SCHEMA_VERSION,
                 }
@@ -729,6 +849,7 @@ class AdaptiveLocalLiveComponentBuilder:
             checker_implementation_identity_digest=checker_implementation,
             sandbox_policy_digest=sandbox_policy,
             execution_implementation_identity_digest=execution_implementation,
+            max_peak_memory_bytes=self.process_scope.memory_max_bytes,
         )
         projector = AdaptivePacketOutcomeProjector(
             adaptive_journal=context.adaptive_journal,
@@ -1393,6 +1514,14 @@ def open_adaptive_local_runtime(
     config.__post_init__()
     if not isinstance(component_builder, AdaptiveLocalComponentBuilder):
         raise AdaptiveLocalLaunchError("component builder has another interface")
+    if type(component_builder) is AdaptiveLocalLiveComponentBuilder:
+        _require_scope_host_capacity(
+            component_builder.process_scope,
+            maximum_parallel_nodes=component_builder.maximum_parallel_nodes,
+            host_memory_reserve_bytes=(
+                component_builder.host_memory_reserve_bytes
+            ),
+        )
     paths = AdaptiveLocalPaths.under(config.run_root)
     if paths.run_root.exists() and paths.run_root.is_symlink():
         raise AdaptiveLocalLaunchError("run root must not be a symbolic link")
@@ -1787,6 +1916,19 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         if args.codex_home is None
         else args.codex_home
     ).expanduser().resolve(strict=True)
+    process_scope = CodexSystemdScopeConfig(
+        systemd_run_executable=_which("systemd-run"),
+        systemctl_executable=_which("systemctl"),
+        memory_high_bytes=args.node_memory_high_bytes,
+        memory_max_bytes=args.node_memory_bytes,
+        memory_swap_max_bytes=args.node_swap_bytes,
+        tasks_max=args.node_processes,
+    )
+    _require_scope_host_capacity(
+        process_scope,
+        maximum_parallel_nodes=min(args.workers, args.max_concurrent),
+        host_memory_reserve_bytes=args.host_memory_reserve_bytes,
+    )
 
     lean_launcher, lean_root, lean_launcher_root, lean_runtime_identities = (
         _prepare_lean_runtime(lean)
@@ -1877,6 +2019,9 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         lean_launcher_root=lean_launcher_root,
         standard_c_cxx_runtime=standard_c_cxx_runtime,
         runtime_identities=runtime_identities,
+        process_scope=process_scope,
+        maximum_parallel_nodes=min(args.workers, args.max_concurrent),
+        host_memory_reserve_bytes=args.host_memory_reserve_bytes,
     )
     try:
         verify_nested_standard_c_cxx_runtime(
@@ -1901,6 +2046,16 @@ def _positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError("must be a positive integer") from exc
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
+def _nonnegative_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a nonnegative integer") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be a nonnegative integer")
     return parsed
 
 
@@ -1994,6 +2149,36 @@ def _parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=DEFAULT_NODE_OUTPUT_BYTES,
         help="per-node output allocation in bytes",
+    )
+    parser.add_argument(
+        "--node-memory-high-bytes",
+        type=_positive_int,
+        default=ADAPTIVE_CODEX_MEMORY_HIGH_BYTES,
+        help="per-node aggregate cgroup MemoryHigh in bytes",
+    )
+    parser.add_argument(
+        "--node-memory-bytes",
+        type=_positive_int,
+        default=ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
+        help="per-node aggregate cgroup MemoryMax and advertised peak budget",
+    )
+    parser.add_argument(
+        "--node-swap-bytes",
+        type=_nonnegative_int,
+        default=ADAPTIVE_CODEX_MAX_SWAP_BYTES,
+        help="per-node aggregate cgroup MemorySwapMax in bytes",
+    )
+    parser.add_argument(
+        "--node-processes",
+        type=_positive_int,
+        default=ADAPTIVE_CODEX_MAX_PROCESSES,
+        help="per-node aggregate cgroup TasksMax",
+    )
+    parser.add_argument(
+        "--host-memory-reserve-bytes",
+        type=_positive_int,
+        default=DEFAULT_HOST_MEMORY_RESERVE_BYTES,
+        help="RAM kept outside all admitted Codex scopes for the host and coordinator",
     )
     parser.add_argument(
         "--run-wall-time-ms",

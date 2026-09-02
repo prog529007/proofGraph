@@ -161,7 +161,7 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
         budget = adaptive_codex_resource_budget()
         self.assertEqual(budget.max_tool_calls, 256)
         self.assertEqual(budget.max_network_requests, 128)
-        self.assertEqual(budget.max_peak_memory_bytes, 4 * 1024 * 1024 * 1024)
+        self.assertEqual(budget.max_peak_memory_bytes, 24 * 1024 * 1024 * 1024)
         self.assertEqual(adaptive_codex_network_policy().mode, "unrestricted")
         policy = adaptive_codex_tool_policy(digest("adaptive-sandbox"))
         self.assertEqual(policy.allowed_tool_ids, ADAPTIVE_CODEX_ALLOWED_TOOL_IDS)

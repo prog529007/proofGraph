@@ -41,6 +41,7 @@ from .codex_worker import (
     CODEX_WEB_SEARCH_TOOL,
     CodexFilesystemIsolation,
     CodexOutputRoleSpec,
+    CodexSystemdScopeConfig,
     CodexWorkerConfig,
     CodexWorkerConfigurationError,
 )
@@ -100,7 +101,15 @@ ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS: tuple[CodexOutputRoleSpec, ...] = (
 # These defaults are intentionally large enough for an actual mathematical
 # research turn while remaining below the hard authority-inert envelope caps.
 ADAPTIVE_CODEX_MAX_WALL_TIME_MS = 90 * 60 * 1000
-ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
+# The live local launcher enforces these over Codex, bubblewrap, and every
+# overlapping Lean/compiler descendant.  Its managed 32 GiB profile admits one
+# such node at a time, leaving explicit coordinator/OS headroom.  MemoryHigh
+# starts reclaim before MemoryMax; OOMPolicy=continue lets Codex observe and
+# adapt when one oversized Lean descendant is killed at the hard ceiling.
+ADAPTIVE_CODEX_MEMORY_HIGH_BYTES = 20 * 1024 * 1024 * 1024
+ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES = 24 * 1024 * 1024 * 1024
+ADAPTIVE_CODEX_MAX_SWAP_BYTES = 8 * 1024 * 1024 * 1024
+ADAPTIVE_CODEX_MAX_PROCESSES = 512
 ADAPTIVE_CODEX_MAX_TOOL_CALLS = 256
 ADAPTIVE_CODEX_MAX_NETWORK_REQUESTS = 128
 
@@ -473,6 +482,7 @@ def adaptive_codex_worker_config(
     scratch_root: Path,
     filesystem_isolation: CodexFilesystemIsolation,
     toolchain: AdaptiveCodexToolchain,
+    process_scope: CodexSystemdScopeConfig | None = None,
     output_role_specs: tuple[CodexOutputRoleSpec, ...] = (
         ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS
     ),
@@ -510,6 +520,7 @@ def adaptive_codex_worker_config(
             scratch_root=scratch_root,
             output_role_specs=output_role_specs,
             filesystem_isolation=filesystem_isolation,
+            process_scope=process_scope,
             command_search_paths=toolchain.command_search_paths,
             model_read_only_paths=toolchain.read_only_runtime_roots,
             config_overrides=ADAPTIVE_CODEX_CONFIG_OVERRIDES,
@@ -1344,6 +1355,10 @@ __all__ = [
     "ADAPTIVE_CODEX_ALLOWED_TOOL_IDS",
     "ADAPTIVE_CODEX_CONFIG_OVERRIDES",
     "ADAPTIVE_CODEX_FRONTIER_MODEL",
+    "ADAPTIVE_CODEX_MEMORY_HIGH_BYTES",
+    "ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES",
+    "ADAPTIVE_CODEX_MAX_PROCESSES",
+    "ADAPTIVE_CODEX_MAX_SWAP_BYTES",
     "ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS",
     "ADAPTIVE_CODEX_PROFILE",
     "ADAPTIVE_GRAPH_CONTEXT_PROFILE",
