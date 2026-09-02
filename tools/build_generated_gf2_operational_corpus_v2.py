@@ -25,12 +25,23 @@ for _path in (DEFAULT_ROOT, DEFAULT_ROOT / "src"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from proofgraph.canonical import canonical_json_bytes, sha256_digest  # noqa: E402
+from proofgraph.bundle import BundleCommand  # noqa: E402
+from proofgraph.canonical import (  # noqa: E402
+    canonical_json_bytes,
+    sha256_digest,
+    validate_digest,
+)
+from proofgraph.closure_v2 import closure_v2_implementation_digest  # noqa: E402
+from proofgraph.graph import ClaimGraph, DependencyClosure  # noqa: E402
 from proofgraph.manifest import load_problem_package  # noqa: E402
 from proofgraph.models import (  # noqa: E402
     AcceptancePolicy,
     Artifact,
+    ArtifactValidationRequirement,
+    Claim,
+    EvidenceEdge,
     ProblemManifest,
+    ReproducerEntry,
     ScopeRef,
     ValidatorCommandSpec,
     ValidatorEntry,
@@ -38,6 +49,10 @@ from proofgraph.models import (  # noqa: E402
     ValidatorResultChannel,
     ValidatorResultProtocol,
     ValidatorWorkflowSpec,
+)
+from proofgraph.reproduction_v2 import BundleCommandV2  # noqa: E402
+from proofgraph.reproduction_v3 import (  # noqa: E402
+    reproduction_v3_issuer_implementation_digest,
 )
 from proofgraph.verification_reproducer_binding_v2 import (  # noqa: E402
     ReproducerExecutableBindingV2,
@@ -74,6 +89,13 @@ from tools.lock_generated_gf2_package import (  # noqa: E402
     PRIMARY_CAPABILITY,
     STATEMENT_KIND,
 )
+from tools.run_generated_gf2_reproduction_v3 import (  # noqa: E402
+    RUNNER_EXECUTABLE_ALIAS,
+    compose_generated_gf2_reproduction_carriers_v3,
+    compose_generated_gf2_reproduction_commands_v3,
+    generated_gf2_reproduction_v3_launcher_bytes,
+    generated_gf2_reproduction_v3_runner_digest,
+)
 
 
 NATIVE_DARWIN_ARM64_PROFILE_ID: Final = (
@@ -82,15 +104,17 @@ NATIVE_DARWIN_ARM64_PROFILE_ID: Final = (
 PROFILE_VERSION: Final = 1
 CASE: Final = "positive"
 ADAPTER_RELATIVE_PATH: Final = "tools/validate_generated_gf2_artifact_v2.py"
+AUDIT_ADAPTER_RELATIVE_PATH: Final = (
+    "tools/audit_generated_gf2_dependency_v2.py"
+)
 ACCEPTED_SOLUTION_BITS: Final = "0100001101010111"
 REJECTED_SOLUTION_BITS: Final = "1100001101010111"
 _MEMORY_BYTES: Final = 256 * 1024 * 1024
 _TIMEOUT_SECONDS: Final = 10
 QUALIFICATION_INPUT_STATUS: Final = "qualification-input-only"
 APPROVAL_BLOCKERS: Final = (
-    "successor-package-publication-and-semantic-review",
-    "v3-closure-audit-reproduction-contracts",
-    "statement-route-operational-qualification",
+    "successor-review-input-publication",
+    "external-semantic-review",
     "non-writable-darwin-runtime-closure",
     "native-darwin-arm64-candidate-capture",
     "external-runtime-closure-review",
@@ -98,6 +122,12 @@ APPROVAL_BLOCKERS: Final = (
     "deployment-review",
     "owner-approval",
     "authenticated-authority-state-enablement",
+)
+STATEMENT_PRIMARY_CAPABILITY: Final = (
+    "proofgraph.gf2.generated.statement.primary"
+)
+STATEMENT_INDEPENDENT_CAPABILITY: Final = (
+    "proofgraph.gf2.generated.statement.independent"
 )
 
 
@@ -122,6 +152,13 @@ class GeneratedGF2PositiveCanaryInputsV2:
     validator_registry: ValidatorRegistry
     acceptance_policy: AcceptancePolicy
     statement_artifact: Artifact
+    reproduction_runner_digest: str
+    reproduction_runner_executable_alias: str
+    reproduction_runner_executable_digest: str
+    reproduction_runner_executable_payload: bytes
+    reproduction_toolchain_digest: str
+    reproduction_carriers: tuple[BundleCommand, ...]
+    reproduction_commands: tuple[BundleCommandV2, ...]
     corpus_bundle: OperationalQualificationCorpusBundleV2
     target_profile_id: str | None = None
     target_profile_version: int | None = None
@@ -347,6 +384,7 @@ def compose_generated_gf2_positive_operational_inputs_v2(
     *,
     repository_root: Path = DEFAULT_ROOT,
     python_executable: Path = Path(sys.executable),
+    reproduction_toolchain_digest: str | None = None,
 ) -> GeneratedGF2PositiveCanaryInputsV2:
     root = _root(repository_root)
     package_root = root / PACKAGE_RELATIVE / CASE
@@ -363,6 +401,7 @@ def compose_generated_gf2_positive_operational_inputs_v2(
         python_machine,
     ) = _python(python_executable)
     adapter_payload = _read(root, ADAPTER_RELATIVE_PATH)
+    audit_adapter_payload = _read(root, AUDIT_ADAPTER_RELATIVE_PATH)
     instance_payload = _read(
         root, f"{PACKAGE_RELATIVE.as_posix()}/{CASE}/instance.json"
     )
@@ -379,6 +418,28 @@ def compose_generated_gf2_positive_operational_inputs_v2(
     checker_payloads = {
         capability: _read(root, path) for capability, path in checker_paths.items()
     }
+    capability_contracts = (
+        (
+            STATEMENT_PRIMARY_CAPABILITY,
+            PRIMARY_CAPABILITY,
+            STATEMENT_KIND,
+        ),
+        (
+            STATEMENT_INDEPENDENT_CAPABILITY,
+            INDEPENDENT_CAPABILITY,
+            STATEMENT_KIND,
+        ),
+        (
+            PRIMARY_CAPABILITY,
+            PRIMARY_CAPABILITY,
+            SOLUTION_ARTIFACT_KIND,
+        ),
+        (
+            INDEPENDENT_CAPABILITY,
+            INDEPENDENT_CAPABILITY,
+            SOLUTION_ARTIFACT_KIND,
+        ),
+    )
     toolchain_digest = _logical_digest(
         "proofgraph.generated-gf2-v2-python-toolchain/1",
         python_executable_digest=python_digest,
@@ -389,14 +450,41 @@ def compose_generated_gf2_positive_operational_inputs_v2(
         python_minimum="3.14",
         result_protocol="canonical-json-accepted/1",
     )
+    selected_reproduction_toolchain_digest = (
+        toolchain_digest
+        if reproduction_toolchain_digest is None
+        else validate_digest(reproduction_toolchain_digest)
+    )
+    reproduction_runner_payload = (
+        generated_gf2_reproduction_v3_launcher_bytes(python_path)
+    )
+    reproduction_runner_executable_digest = sha256_digest(
+        reproduction_runner_payload
+    )
+    reproduction_runner_digest = _logical_digest(
+        "proofgraph.generated-gf2-reproduction-v3-runner/1",
+        source_digest=generated_gf2_reproduction_v3_runner_digest(),
+        executable_digest=reproduction_runner_executable_digest,
+        python_executable_digest=python_digest,
+    )
+    reproduction_carriers = (
+        compose_generated_gf2_reproduction_carriers_v3(
+            executable_digest=reproduction_runner_executable_digest,
+            toolchain_digest=selected_reproduction_toolchain_digest,
+        )
+    )
+    reproduction_commands = compose_generated_gf2_reproduction_commands_v3(
+        executable_digest=reproduction_runner_executable_digest,
+        toolchain_digest=selected_reproduction_toolchain_digest,
+    )
     commands: dict[str, ValidatorCommandSpec] = {}
     workflows: dict[str, ValidatorWorkflowSpec] = {}
     entries: dict[str, ValidatorEntry] = {}
     source_entries = {
         item.capability: item for item in source.validator_registry.validator_entries
     }
-    for capability in (PRIMARY_CAPABILITY, INDEPENDENT_CAPABILITY):
-        checker_payload = checker_payloads[capability]
+    for capability, checker_capability, expected_kind in capability_contracts:
+        checker_payload = checker_payloads[checker_capability]
         command = ValidatorCommandSpec(
             stage="artifact_binding",
             stage_implementation_digest=sha256_digest(adapter_payload),
@@ -414,12 +502,14 @@ def compose_generated_gf2_positive_operational_inputs_v2(
                 "{statement_envelope}",
                 "{artifact_envelope}",
                 "{artifact_payload}",
-                SOLUTION_ARTIFACT_KIND,
+                expected_kind,
             ),
             input_layout={
                 "artifact_envelope": "candidate-artifact.json",
                 "artifact_payload": "candidate.json",
-                "certificate_checker": Path(checker_paths[capability]).name,
+                "certificate_checker": Path(
+                    checker_paths[checker_capability]
+                ).name,
                 "problem_input": "instance.json",
                 "statement_envelope": "statement-artifact.json",
                 "validator_program": "validator-v2.py",
@@ -447,10 +537,12 @@ def compose_generated_gf2_positive_operational_inputs_v2(
             },
             network_policy={"mode": "disabled"},
         ).with_digest()
-        source_entry = source_entries[capability]
+        source_entry = source_entries[checker_capability]
         validator_digest = _logical_digest(
             "proofgraph.generated-gf2-v2-validator/1",
             capability=capability,
+            source_capability=checker_capability,
+            artifact_kind=expected_kind,
             source_validator_digest=source_entry.validator_digest,
             adapter_digest=sha256_digest(adapter_payload),
             checker_digest=sha256_digest(checker_payload),
@@ -472,20 +564,127 @@ def compose_generated_gf2_positive_operational_inputs_v2(
                 source_entry.supported_trust_classification
             ),
         )
-    for capability in (CLOSURE_CAPABILITY, AUDIT_CAPABILITY):
-        entries[capability] = source_entries[capability]
-    registry = ValidatorRegistry(
-        validator_entries=tuple(
-            entries[item.capability]
-            for item in source.validator_registry.validator_entries
+    audit_command = ValidatorCommandSpec(
+        stage="dependency_audit",
+        stage_implementation_digest=sha256_digest(audit_adapter_payload),
+        stage_toolchain_digest=toolchain_digest,
+        executable_alias="python3",
+        executable_digest=python_digest,
+        argv_template=(
+            "python3",
+            "-I",
+            "-S",
+            "-B",
+            "{audit_program}",
+            "{audit_subject_envelope}",
+            "{audit_root_claim_envelope}",
+            "{audit_supporting_edge_envelope}",
         ),
-        reproducer_entries=source.validator_registry.reproducer_entries,
+        input_layout={
+            "audit_program": "dependency-audit-v2.py",
+            "audit_root_claim_envelope": "root-claim.json",
+            "audit_subject_envelope": "dependency-closure.json",
+            "audit_supporting_edge_envelope": "supporting-edge.json",
+        },
+        fixed_input_digests={
+            "audit_program": sha256_digest(audit_adapter_payload),
+        },
+        dynamic_input_roles=(
+            "audit_root_claim_envelope",
+            "audit_subject_envelope",
+            "audit_supporting_edge_envelope",
+        ),
+        required_upstream_bindings={},
+        passive_input_roles=(),
+        result_channel=ValidatorResultChannel.STDOUT,
+        result_protocol=ValidatorResultProtocol.CANONICAL_JSON_INLINE,
+        expected_exit_code=0,
+        environment={},
+        resource_limits={
+            "timeout_seconds": _TIMEOUT_SECONDS,
+            "memory_bytes": _MEMORY_BYTES,
+            "process_limit": 1,
+        },
+        network_policy={"mode": "disabled"},
+    ).with_digest()
+    source_audit = source_entries[AUDIT_CAPABILITY]
+    audit_validator_digest = _logical_digest(
+        "proofgraph.generated-gf2-v2-dependency-auditor/1",
+        source_validator_digest=source_audit.validator_digest,
+        adapter_digest=sha256_digest(audit_adapter_payload),
+        toolchain_digest=toolchain_digest,
+    )
+    audit_workflow = ValidatorWorkflowSpec(
+        validator_digest=audit_validator_digest,
+        toolchain_digest=toolchain_digest,
+        command_spec_digests=(audit_command.digest,),
+    ).with_digest()
+    commands[AUDIT_CAPABILITY] = audit_command
+    workflows[AUDIT_CAPABILITY] = audit_workflow
+    entries[AUDIT_CAPABILITY] = ValidatorEntry(
+        capability=AUDIT_CAPABILITY,
+        validator_digest=audit_validator_digest,
+        implementation_digest=audit_workflow.digest,
+        toolchain_digest=toolchain_digest,
+        supported_trust_classification=(
+            source_audit.supported_trust_classification
+        ),
+    )
+    source_closure = source_entries[CLOSURE_CAPABILITY]
+    closure_implementation_digest = closure_v2_implementation_digest()
+    entries[CLOSURE_CAPABILITY] = ValidatorEntry(
+        capability=CLOSURE_CAPABILITY,
+        validator_digest=_logical_digest(
+            "proofgraph.generated-gf2-v2-closure-validator/1",
+            source_validator_digest=source_closure.validator_digest,
+            implementation_digest=closure_implementation_digest,
+            toolchain_digest=toolchain_digest,
+        ),
+        implementation_digest=closure_implementation_digest,
+        toolchain_digest=toolchain_digest,
+        supported_trust_classification=(
+            source_closure.supported_trust_classification
+        ),
+    )
+    reproduction_issuer_digest = reproduction_v3_issuer_implementation_digest()
+    reproducer_entries = tuple(
+        ReproducerEntry(
+            level=command.level,
+            runner_digest=reproduction_runner_digest,
+            allowed_command_digests=(command.command_digest,),
+            implementation_digest=reproduction_issuer_digest,
+            toolchain_digest=selected_reproduction_toolchain_digest,
+        )
+        for command in reproduction_commands
+    )
+    registry = ValidatorRegistry(
+        validator_entries=tuple(entries[capability] for capability in sorted(entries)),
+        reproducer_entries=reproducer_entries,
     ).with_digest()
     policy = replace(
         source.acceptance_policy,
         digest="",
         version="generated-gf2-positive-v2-canary-policy-v1",
         validator_registry_digest=registry.digest,
+        artifact_validation_requirements=(
+            ArtifactValidationRequirement(
+                artifact_kind=STATEMENT_KIND,
+                required_capabilities=tuple(
+                    sorted(
+                        (
+                            STATEMENT_PRIMARY_CAPABILITY,
+                            STATEMENT_INDEPENDENT_CAPABILITY,
+                        )
+                    )
+                ),
+            ),
+            ArtifactValidationRequirement(
+                artifact_kind=SOLUTION_ARTIFACT_KIND,
+                required_capabilities=tuple(
+                    sorted((PRIMARY_CAPABILITY, INDEPENDENT_CAPABILITY))
+                ),
+            ),
+        ),
     ).with_digest()
     problem_manifest = replace(
         source.manifest,
@@ -503,6 +702,18 @@ def compose_generated_gf2_positive_operational_inputs_v2(
         instance=instance,
         instance_payload=instance_payload,
     )
+    alternate_instance = replace(
+        instance,
+        rhs=("0" if instance.rhs[0] == "1" else "1") + instance.rhs[1:],
+    )
+    alternate_instance_payload = alternate_instance.to_bytes()
+    alternate_statement = _statement(
+        manifest=problem_manifest,
+        semantic_fingerprint=source.semantic_fingerprint,
+        policy=policy,
+        instance=alternate_instance,
+        instance_payload=alternate_instance_payload,
+    )
 
     accepted_payload = GF2SolutionCertificate(
         instance_payload_digest=sha256_digest(instance_payload),
@@ -512,7 +723,7 @@ def compose_generated_gf2_positive_operational_inputs_v2(
         instance_payload_digest=sha256_digest(instance_payload),
         solution_bits=REJECTED_SOLUTION_BITS,
     ).to_bytes()
-    payloads = {
+    solution_payloads = {
         OperationalQualificationCaseKindV2.ACCEPTED: accepted_payload,
         OperationalQualificationCaseKindV2.ORDINARY_REJECTED: rejected_payload,
         OperationalQualificationCaseKindV2.MALFORMED_FAIL_CLOSED: b"{",
@@ -528,13 +739,14 @@ def compose_generated_gf2_positive_operational_inputs_v2(
     instance_digest = capture(instance_payload)
     statement_bytes = canonical_json_bytes(statement.to_dict())
     statement_digest = capture(statement_bytes)
+    alternate_statement_bytes = canonical_json_bytes(alternate_statement.to_dict())
     semantic_true = capture(canonical_json_bytes(True))
     semantic_false = capture(canonical_json_bytes(False))
     cases: list[OperationalQualificationCaseV2] = []
-    for capability in (PRIMARY_CAPABILITY, INDEPENDENT_CAPABILITY):
+    for capability, checker_capability, expected_kind in capability_contracts:
         command = commands[capability]
         workflow = workflows[capability]
-        checker_payload = checker_payloads[capability]
+        checker_payload = checker_payloads[checker_capability]
         checker_digest = capture(checker_payload)
         if (
             command.fixed_input_digests["validator_program"] != adapter_digest
@@ -543,15 +755,39 @@ def compose_generated_gf2_positive_operational_inputs_v2(
             raise GeneratedGF2OperationalCorpusV2Error(
                 "fixed validator bytes changed during corpus composition"
             )
-        label = "primary" if capability == PRIMARY_CAPABILITY else "independent"
+        checker_label = (
+            "primary"
+            if checker_capability == PRIMARY_CAPABILITY
+            else "independent"
+        )
+        route_label = (
+            "statement" if expected_kind == STATEMENT_KIND else "solution"
+        )
         for kind in OperationalQualificationCaseKindV2:
-            payload = payloads[kind]
-            candidate = _candidate(
-                statement=statement,
-                payload=payload,
-                case_kind=kind,
-            )
-            candidate_envelope = canonical_json_bytes(candidate.to_dict())
+            if expected_kind == STATEMENT_KIND:
+                if kind is OperationalQualificationCaseKindV2.ACCEPTED:
+                    payload = instance_payload
+                    candidate = statement
+                    candidate_envelope = statement_bytes
+                elif (
+                    kind
+                    is OperationalQualificationCaseKindV2.ORDINARY_REJECTED
+                ):
+                    payload = alternate_instance_payload
+                    candidate = alternate_statement
+                    candidate_envelope = alternate_statement_bytes
+                else:
+                    payload = b"{"
+                    candidate = statement
+                    candidate_envelope = statement_bytes
+            else:
+                payload = solution_payloads[kind]
+                candidate = _candidate(
+                    statement=statement,
+                    payload=payload,
+                    case_kind=kind,
+                )
+                candidate_envelope = canonical_json_bytes(candidate.to_dict())
             inputs = tuple(
                 sorted(
                     (
@@ -571,7 +807,9 @@ def compose_generated_gf2_positive_operational_inputs_v2(
                         ),
                         OperationalQualificationInputV2(
                             role="certificate_checker",
-                            relative_path=Path(checker_paths[capability]).name,
+                            relative_path=Path(
+                                checker_paths[checker_capability]
+                            ).name,
                             source=OperationalInputSourceV2.FIXED,
                             payload_digest=checker_digest,
                             size_bytes=len(checker_payload),
@@ -609,7 +847,9 @@ def compose_generated_gf2_positive_operational_inputs_v2(
             )
             cases.append(
                 OperationalQualificationCaseV2(
-                    case_id=f"gf2-positive.{label}.{kind.value}",
+                    case_id=(
+                        f"gf2-positive.{route_label}.{checker_label}.{kind.value}"
+                    ),
                     case_kind=kind,
                     workflow_spec_digest=workflow.digest,
                     command_spec_digest=command.digest,
@@ -635,18 +875,135 @@ def compose_generated_gf2_positive_operational_inputs_v2(
                     ),
                 ).with_digest()
             )
-    runner_bindings = tuple(
-        sorted(
-            (
-                ReproducerExecutableBindingV2(
-                    runner_digest=entry.runner_digest,
-                    executable_alias="python3",
-                    executable_digest=python_digest,
-                )
-                for entry in registry.reproducer_entries
-            ),
-            key=lambda item: item.runner_digest,
+    audit_adapter_digest = capture(audit_adapter_payload)
+    if audit_command.fixed_input_digests["audit_program"] != audit_adapter_digest:
+        raise GeneratedGF2OperationalCorpusV2Error(
+            "fixed audit adapter bytes changed during corpus composition"
         )
+    if statement.logical_scope is None:
+        raise GeneratedGF2OperationalCorpusV2Error(
+            "statement has no logical scope for its audit Claim"
+        )
+    audit_root_claim = Claim(
+        problem_version=problem_manifest.version,
+        kind="existence",
+        statement_artifact_digest=statement.artifact_digest,
+        logical_scope=statement.logical_scope,
+    ).with_digest()
+    audit_evidence_artifact = _candidate(
+        statement=statement,
+        payload=accepted_payload,
+        case_kind=OperationalQualificationCaseKindV2.ACCEPTED,
+    )
+    audit_supporting_edge = EvidenceEdge(
+        kind="verified_by",
+        parent_claim_digest=audit_root_claim.claim_digest,
+        child_claim_digests=(),
+        evidence_artifact_digests=(
+            audit_evidence_artifact.artifact_digest,
+        ),
+    ).with_digest()
+    accepted_audit_subject = ClaimGraph(
+        (audit_root_claim,),
+        (audit_supporting_edge,),
+    ).dependency_closure(
+        root_claim_digest=audit_root_claim.claim_digest,
+        selected_edges={
+            audit_root_claim.claim_digest: audit_supporting_edge.edge_digest,
+        },
+    )
+    rejected_audit_subject = DependencyClosure(
+        root_claim_digest=audit_root_claim.claim_digest,
+        claim_digests=(audit_root_claim.claim_digest,),
+        edge_digests=(audit_supporting_edge.edge_digest,),
+        artifact_digests=(statement.artifact_digest,),
+        child_closure_digests=(),
+    ).with_digest()
+    audit_root_claim_payload = canonical_json_bytes(audit_root_claim.to_dict())
+    audit_supporting_edge_payload = canonical_json_bytes(
+        audit_supporting_edge.to_dict()
+    )
+    for kind in OperationalQualificationCaseKindV2:
+        if kind is OperationalQualificationCaseKindV2.ACCEPTED:
+            audit_subject = accepted_audit_subject
+            audit_subject_payload = canonical_json_bytes(audit_subject.to_dict())
+        elif kind is OperationalQualificationCaseKindV2.ORDINARY_REJECTED:
+            audit_subject = rejected_audit_subject
+            audit_subject_payload = canonical_json_bytes(audit_subject.to_dict())
+        else:
+            audit_subject = accepted_audit_subject
+            audit_subject_payload = b"{"
+        malformed = kind is OperationalQualificationCaseKindV2.MALFORMED_FAIL_CLOSED
+        rejected = kind is OperationalQualificationCaseKindV2.ORDINARY_REJECTED
+        audit_inputs = tuple(
+            sorted(
+                (
+                    OperationalQualificationInputV2(
+                        role="audit_program",
+                        relative_path="dependency-audit-v2.py",
+                        source=OperationalInputSourceV2.FIXED,
+                        payload_digest=audit_adapter_digest,
+                        size_bytes=len(audit_adapter_payload),
+                    ),
+                    OperationalQualificationInputV2(
+                        role="audit_root_claim_envelope",
+                        relative_path="root-claim.json",
+                        source=OperationalInputSourceV2.DYNAMIC,
+                        payload_digest=capture(audit_root_claim_payload),
+                        size_bytes=len(audit_root_claim_payload),
+                    ),
+                    OperationalQualificationInputV2(
+                        role="audit_subject_envelope",
+                        relative_path="dependency-closure.json",
+                        source=OperationalInputSourceV2.DYNAMIC,
+                        payload_digest=capture(audit_subject_payload),
+                        size_bytes=len(audit_subject_payload),
+                    ),
+                    OperationalQualificationInputV2(
+                        role="audit_supporting_edge_envelope",
+                        relative_path="supporting-edge.json",
+                        source=OperationalInputSourceV2.DYNAMIC,
+                        payload_digest=capture(audit_supporting_edge_payload),
+                        size_bytes=len(audit_supporting_edge_payload),
+                    ),
+                ),
+                key=lambda item: item.role,
+            )
+        )
+        cases.append(
+            OperationalQualificationCaseV2(
+                case_id=f"gf2-positive.dependency-audit.{kind.value}",
+                case_kind=kind,
+                workflow_spec_digest=audit_workflow.digest,
+                command_spec_digest=audit_command.digest,
+                subject_digest=audit_subject.digest,
+                inputs=audit_inputs,
+                result_relative_path=None,
+                expected_exit_code=2 if malformed else 0,
+                expected_exit_status="failed" if malformed else "succeeded",
+                expected_timed_out=False,
+                expected_semantic_outcome=(
+                    OperationalSemanticOutcomeV2.PROCESS_REJECTED
+                    if malformed
+                    else OperationalSemanticOutcomeV2.REJECTED_FALSE
+                    if rejected
+                    else OperationalSemanticOutcomeV2.ACCEPTED_TRUE
+                ),
+                expected_semantic_result_blob_digest=(
+                    None
+                    if malformed
+                    else semantic_false
+                    if rejected
+                    else semantic_true
+                ),
+            ).with_digest()
+        )
+    runner_bindings = (
+        ReproducerExecutableBindingV2(
+            runner_digest=reproduction_runner_digest,
+            executable_alias=RUNNER_EXECUTABLE_ALIAS,
+            executable_digest=reproduction_runner_executable_digest,
+        ),
     )
     corpus = OperationalQualificationCorpusV2(
         validator_registry=registry,
@@ -655,7 +1012,9 @@ def compose_generated_gf2_positive_operational_inputs_v2(
             sorted(workflows.values(), key=lambda item: item.digest)
         ),
         command_specs=tuple(sorted(commands.values(), key=lambda item: item.digest)),
-        reproduction_only_checker_bindings={},
+        reproduction_only_checker_bindings={
+            RUNNER_EXECUTABLE_ALIAS: reproduction_runner_executable_digest,
+        },
         reproducer_executable_bindings=runner_bindings,
         cases=tuple(
             sorted(
@@ -679,12 +1038,7 @@ def compose_generated_gf2_positive_operational_inputs_v2(
         timeout_control_seconds=1,
         timeout_control_memory_bytes=64 * 1024 * 1024,
         authority_internal_validator_implementation_digests=tuple(
-            sorted(
-                {
-                    entries[CLOSURE_CAPABILITY].implementation_digest,
-                    entries[AUDIT_CAPABILITY].implementation_digest,
-                }
-            )
+            (entries[CLOSURE_CAPABILITY].implementation_digest,)
         ),
     ).with_digest()
     bundle = OperationalQualificationCorpusBundleV2(
@@ -710,6 +1064,15 @@ def compose_generated_gf2_positive_operational_inputs_v2(
         validator_registry=registry,
         acceptance_policy=policy,
         statement_artifact=statement,
+        reproduction_runner_digest=reproduction_runner_digest,
+        reproduction_runner_executable_alias=RUNNER_EXECUTABLE_ALIAS,
+        reproduction_runner_executable_digest=(
+            reproduction_runner_executable_digest
+        ),
+        reproduction_runner_executable_payload=reproduction_runner_payload,
+        reproduction_toolchain_digest=selected_reproduction_toolchain_digest,
+        reproduction_carriers=reproduction_carriers,
+        reproduction_commands=reproduction_commands,
         corpus_bundle=bundle,
     )
 
@@ -718,6 +1081,7 @@ def build_native_darwin_arm64_generated_gf2_positive_canary_inputs_v2(
     *,
     repository_root: Path = DEFAULT_ROOT,
     python_executable: Path = Path(sys.executable),
+    reproduction_toolchain_digest: str,
 ) -> GeneratedGF2PositiveCanaryInputsV2:
     """Bind portable GF(2) qualification inputs to the chosen Darwin target.
 
@@ -729,6 +1093,7 @@ def build_native_darwin_arm64_generated_gf2_positive_canary_inputs_v2(
     result = compose_generated_gf2_positive_operational_inputs_v2(
         repository_root=repository_root,
         python_executable=python_executable,
+        reproduction_toolchain_digest=reproduction_toolchain_digest,
     )
     if result.python_system != "Darwin" or result.python_machine != "arm64":
         raise GeneratedGF2OperationalCorpusV2Error(
@@ -755,8 +1120,20 @@ def main(arguments: list[str] | None = None) -> int:
             "archive at this absent path"
         ),
     )
+    parser.add_argument(
+        "--runtime-toolchain-manifest-digest",
+        required=True,
+        help=(
+            "exact pre-captured native-Darwin environment toolchain manifest "
+            "digest to bind into reproduction V3"
+        ),
+    )
     options = parser.parse_args(arguments)
-    result = build_native_darwin_arm64_generated_gf2_positive_canary_inputs_v2()
+    result = build_native_darwin_arm64_generated_gf2_positive_canary_inputs_v2(
+        reproduction_toolchain_digest=(
+            options.runtime_toolchain_manifest_digest
+        )
+    )
     archive = export_operational_qualification_corpus_input_archive_v2(
         result.corpus_bundle
     )
@@ -777,6 +1154,17 @@ def main(arguments: list[str] | None = None) -> int:
         "python_system": result.python_system,
         "python_machine": result.python_machine,
         "toolchain_digest": result.toolchain_digest,
+        "reproduction_toolchain_digest": result.reproduction_toolchain_digest,
+        "reproduction_runner_digest": result.reproduction_runner_digest,
+        "reproduction_runner_executable_alias": (
+            result.reproduction_runner_executable_alias
+        ),
+        "reproduction_runner_executable_digest": (
+            result.reproduction_runner_executable_digest
+        ),
+        "reproduction_command_digests": [
+            item.command_digest for item in result.reproduction_commands
+        ],
         "source_problem_manifest_digest": result.source_problem_manifest_digest,
         "source_validator_registry_digest": result.source_validator_registry_digest,
         "source_acceptance_policy_digest": result.source_acceptance_policy_digest,

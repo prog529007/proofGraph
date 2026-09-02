@@ -41,7 +41,7 @@ The concrete implementation is called a Mac-hosted Linux verifier VM.
 | Linux ARM64 V2 candidate | distinct `LocalExecutorV2Arm64` implementation/configuration/backend identities and native AArch64 ELF/seccomp behavior under the same runtime, qualification, evidence, and closure contract | same not-enabled status as x86-64; native ARM64 CI is regression and prospective qualification evidence, not approval |
 | Darwin ARM64/x86-64 portable lane | imports, assets, research contracts, and native/non-Rosetta process checks | development capability only |
 | Legacy native Darwin shadow executor | research-only filesystem/network/process/signal probes and differential records in `proofgraph_research` | permanently authority-ineligible; unchanged by the native Darwin V2 work |
-| Native Darwin V2 candidate | architecture-specific ARM64/x86-64 executors; exact launcher, worker, executable, runtime, Seatbelt-policy, environment, stable unprivileged/untainted process, and capability identities; coordinator-owned staging; typed external runtime-closure review; fresh pre/post recapture; explicit per-capability evidence indexing with direct environment/input/output/open-file/CPU/memory/wall controls and live IPv4/Unix connect denial; exact manifest-last qualification publication; manifest-bound external review; the same approval/state/runtime/evidence closure integration; and authority-inert inputs for the selected ARM64 generated-GF(2) positive canary | structurally eligible for the portable baseline authority chain only; the canary composer does not create a profile or candidate, and no exact Mac deployment has received a live review, owner approval, or authenticated state enablement |
+| Native Darwin V2 candidate | architecture-specific ARM64/x86-64 executors; exact launcher, worker, executable, runtime, Seatbelt-policy, environment, stable unprivileged/untainted process, and capability identities; coordinator-owned staging; typed external runtime-closure review; fresh pre/post recapture; explicit per-capability evidence indexing with direct environment/input/output/open-file/CPU/memory/wall controls and live IPv4/Unix connect denial; exact manifest-last qualification publication; manifest-bound external review; the same approval/state/runtime/evidence closure integration; and a five-workflow/15-case generated-GF(2) ARM64 corpus with exact successor-review-input and candidate-capture bridges | structurally eligible for the portable baseline authority chain only; the composer/review publisher remain authority-inert, the bridge can create only an authority-inert exact candidate, and no exact Mac deployment has completed live candidate capture, review, owner approval, or authenticated state enablement |
 | Mac-hosted Linux verifier VM | canonical image/request/receipt contracts; digest-bound Virtualization.framework launcher with an explicit discarded virtio console; read-only root plus newly formatted disposable scratch; no network/share devices; bounded one-shot virtio-socket transport; explicit private temporary-parent and ACL-free launch-artifact parent-chain custody; same-UID process exclusion plus child no-fork enforcement; deterministic image-build contract; authority-inert qualification harness; manifest-last evidence publication; and V4 deployment review with typed containment/signing plus categorized operational evidence | structurally eligible for the same V2 baseline authority chain as native Linux, but no actual guest artifact/host has yet completed a live reviewed-deployment, owner-approval, and authenticated-state selection |
 
 The Darwin CI matrix exercises the native Darwin V2 implementation and the
@@ -132,14 +132,19 @@ execution to the initial command and its exact ELF loader. Factory-sealed V2
 validator and audit evidence, V4 reproduction execution evidence, and the
 generation-3 closure wire now bind those runs to an enabled approval chain.
 
-The remaining baseline deployment work includes both package and operational
-steps. For the first native-Darwin canary, publish and semantically review the
-fresh successor package, replace the inherited closure/audit/reproduction
-contracts with V3-compatible ones, and qualify the statement route. Then
-freeze one candidate artifact, run and retain the full qualification corpus on
-each intended host, obtain the exact platform-specific reviewed deployment,
-have the owner issue one `VerifierApprovalV3`, enable it in authenticated V3 state, and install
-its newest checkpoint through a rollback-independent coordinator channel.
+The first native-Darwin canary's former framework gaps are now implemented: its
+five workflows cover primary/independent statement and solution validation plus
+an exact three-record dependency audit; its registry binds current closure V2
+and reproduction V3; and its review-input publisher and candidate bridge
+cross-pair the exact corpus, materialized launcher, runtime-toolchain identity,
+and ARM64 deployment configuration. These are authority-inert mechanisms, not
+a completed deployment. The remaining baseline work is live and external:
+publish and independently review the exact successor inputs, provision the
+non-writable runner/toolchain configuration, capture the live candidate, retain
+the full qualification corpus on the intended host, complete runtime-closure
+and platform deployment review, have the owner issue one
+`VerifierApprovalV3`, enable it in authenticated V3 state, and install its
+newest checkpoint through a rollback-independent coordinator channel.
 The approval lifecycle is `[enabled_at, disabled_at)`; closing it is terminal
 for that digest, and later authorization requires a fresh approval.
 Post-execution aggregate-output accounting, same-user mutable

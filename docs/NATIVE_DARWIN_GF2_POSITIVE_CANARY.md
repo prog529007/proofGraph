@@ -1,9 +1,11 @@
 # Native Darwin generated-GF(2) positive canary
 
-Status: experimental qualification-input authoring on
-`dev/framework-performance`. Nothing in this document or the associated tool
-creates a `VerifierProfileV2`, deployment candidate, review, approval,
-authority-state entry, execution evidence, or claim authority.
+Status: experimental qualification and review-input workflow on
+`dev/framework-performance`. The implementation is authority-capable only
+after the normal external review, approval, and authenticated-state chain. No
+live native-Mac candidate, qualification publication, reviewed deployment,
+approval, authority-state entry, execution evidence, or claim authority is
+asserted here.
 
 ## Decision
 
@@ -19,82 +21,141 @@ controls that affect mathematical decisions and containment, while leaving
 measured boot, immutable-host attestation, and kernel-atomic aggregate quotas
 to the optional high-assurance tier. Native Darwin's monitored final peak-RSS
 ceiling, residual local socket capability, and private/deprecated Seatbelt
-interface must remain declared baseline semantics; they are not silently
-represented as Linux controls.
+interface remain declared baseline semantics; they are not represented as
+Linux controls.
 
-The positive GF(2) instance is the smallest useful first canary. Two
-independent, dependency-free checkers give deterministic accepted and ordinary
-rejected decisions plus malformed-input fail-closed behavior without adding a
-solver, Lean kernel, or package-manager boundary. The negative GF(2) package
-should be the next profile. C5/Lean should follow only after its larger kernel
-and toolchain closure has an equally exact operational corpus.
+The positive GF(2) instance is the smallest useful first canary. Independent
+primary and secondary checkers give deterministic statement and solution
+decisions without adding a solver, Lean kernel, or package-manager boundary.
+The negative GF(2) package should be the next profile. C5/Lean should follow
+only after its larger kernel and toolchain closure has an equally exact
+operational corpus.
 
 ARM64, x86-64, native Linux, and Mac-hosted Linux-VM deployments remain
 separate profile/review/approval chains. Matching mathematical decisions do not
-make their platform or containment identities interchangeable.
+make their platform or containment identities interchangeable. This document
+does not claim a live approved Linux or Linux-VM deployment either.
 
-## Implemented qualification inputs
+## Implemented successor inputs
 
-`tools/build_generated_gf2_operational_corpus_v2.py` composes an authority-inert
-draft successor manifest, registry, policy, statement Artifact, and exact
-operational-corpus archive input. The historical PREAPPROVAL generated-GF(2)
-package is only read and remains byte-for-byte unchanged.
+`tools/build_generated_gf2_operational_corpus_v2.py` composes a fresh,
+authority-inert successor problem manifest, registry, policy, statement
+Artifact, current closure/reproduction bindings, and operational-corpus input.
+It reads the historical PREAPPROVAL generated-GF(2) package as source material
+but does not modify or relock it.
 
-The corpus contains two independent one-stage solution-validator workflows.
-Each runs:
+The corpus has five one-stage workflows, five command specifications, and 15
+cases:
 
-1. a known accepted certificate;
-2. a well-formed but mathematically rejected certificate; and
-3. a malformed payload that must fail at the process boundary.
+| Route | Implementations | Cases per workflow |
+| --- | --- | --- |
+| statement Artifact | primary and independent | accepted, ordinary rejected, malformed/fail closed |
+| solution Artifact | primary and independent | accepted, ordinary rejected, malformed/fail closed |
+| dependency audit | one independently bound adapter | audited, audit failed, malformed/fail closed |
 
-`tools/validate_generated_gf2_artifact_v2.py` is a standalone successor adapter.
-It emits the nonce-, subject-, and stage-bound canonical V2 result envelope.
-Mathematical rejection returns `accepted=false` with the expected process exit;
-structural failure emits no stdout and exits nonzero. It does not modify the
-historical calibration validator.
+`tools/validate_generated_gf2_artifact_v2.py` handles both Artifact routes. It
+checks the exact statement/payload/instance relationship before dispatching to
+the selected independent GF(2) checker. It emits a nonce-, subject-, and
+stage-bound canonical V2 result envelope. Mathematical rejection is
+`accepted=false` with the expected process exit; malformed input emits no
+stdout and exits nonzero.
 
-The corpus also retains an explicit mapping from each logical
-`ReproducerEntry.runner_digest` to the exact physical Python alias and binary
-digest. Multiple logical contracts may intentionally share that interpreter.
-Candidate/corpus pairing now requires the complete mapping to match, including
-the alias; equal binary bytes under another path or alias are not accepted as
-qualified.
+`tools/audit_generated_gf2_dependency_v2.py` does not accept a closure merely
+because that closure is internally well formed. It independently parses and
+digest-checks the exact `DependencyClosure`, root `Claim`, and supporting
+`EvidenceEdge`, then recomputes the expected positive leaf closure from the
+claim's statement-Artifact digest, the edge's evidence-Artifact digests, and
+their exact relationship. Mathematical Artifact validation remains a separate
+route. A well-formed mismatch is `audit_failed`; malformed input fails at the
+process boundary.
 
-Portable tests may compose the corpus with any Python satisfying the project
-3.14 floor. The target-binding function and command-line tool attach the Darwin
-ARM64 profile name only when the selected interpreter itself reports Darwin
-and `arm64`. This is still input authoring: platform eligibility for a real
-candidate is established only by live candidate capture.
+The registry binds the current closure V2 implementation and reproduction V3
+issuer. `tools/run_generated_gf2_reproduction_v3.py` supplies the exact V3
+runner and paired carrier/V2 commands. Its materialized launcher binds the
+selected Python path and bytes, and its commands bind the caller-supplied exact
+runtime-toolchain manifest digest. The corpus maps the logical reproducer
+identity to the launcher's exact executable alias and digest; candidate pairing
+rejects alias, launcher, interpreter, or toolchain substitution.
+
+The target corpus must therefore be authored with a previously captured exact
+runtime-toolchain identity:
 
 ```sh
-PYTHONPATH=src python3.14 \
+/secure/proofgraph-runtime/bin/python3.14 -I \
   tools/build_generated_gf2_operational_corpus_v2.py \
-  --output /secure/native-darwin/gf2-positive-corpus-input-v2.json
+  --runtime-toolchain-manifest-digest sha256:REPLACE_WITH_EXACT_DIGEST \
+  --output /secure/native-darwin/operational-corpus-input-v2.json
 ```
 
-The canonical summary always reports `authority_effect: none`, status
-`qualification-input-only`, and the outstanding blockers. It writes no package
-or authority state.
+The selected interpreter itself must report Darwin `arm64`; a portable caller
+may compose unlabelled development inputs through the Python API, but the
+target-building command fails rather than attaching the native-Darwin profile
+to another platform.
 
-## Authorization blockers
+## Review and candidate bridge
 
-The draft is deliberately not approval-ready. Before this target can authorize
-a run, ProofGraph still needs:
+`tools/publish_generated_gf2_successor_review_input_v2.py` recomposes the
+current inputs, requires byte-for-byte equality with the separately committed
+mode-`0400` corpus archive, and exclusively publishes a mode-`0400` successor
+review manifest. That manifest binds the exact semantic records and statement,
+the five-workflow corpus, audit adapter, closure V2 identity, reproduction V3
+issuer/runner source, materialized launcher bytes, paired reproduction
+commands, and runtime-toolchain digest.
 
-- publication and independent semantic review of the fresh successor package;
-- fresh V3-compatible closure, dependency-audit, and reproduction contracts
-  and commands—the draft registry temporarily retains the historical entries;
-- an operationally qualified statement-Artifact route in addition to the
-  implemented six-case solution route;
-- an exact admin/root-owned, non-writable Darwin Python and runtime closure;
-- live ARM64 candidate capture from those exact inputs;
-- an external runtime-closure review and retained live qualification
+```sh
+/secure/proofgraph-runtime/bin/python3.14 -I \
+  tools/publish_generated_gf2_successor_review_input_v2.py \
+  --corpus-input /secure/native-darwin/operational-corpus-input-v2.json \
+  --runtime-toolchain-manifest-digest sha256:REPLACE_WITH_EXACT_DIGEST \
+  --output /secure/native-darwin/gf2-successor-review-input-v2.json
+```
+
+Publication makes the inputs reviewable; it is not the independent semantic
+review itself. A reviewer must inspect the exact committed manifest and its
+digest-bound corpus companion in separate custody.
+
+After the reviewed launcher and runtime closure have been installed
+non-writable and an exact ARM64
+`NativeDarwinExecutorDeploymentConfigurationV2` binds them,
+`tools/capture_generated_gf2_native_darwin_candidate_v2.py` provides the exact
+workload-to-platform bridge. It requires the committed review input, companion
+corpus, and deployment configuration; reauthors and cross-pairs the current
+GF(2) inputs; reconstructs the executor; captures and exclusively publishes the
+candidate; reopens it; and recaptures the live boundary to detect drift.
+
+```sh
+/secure/proofgraph-runtime/bin/python3.14 -I \
+  tools/capture_generated_gf2_native_darwin_candidate_v2.py \
+  --deployment-configuration /secure/native-darwin/deployment-configuration.json \
+  --corpus-input-archive /secure/native-darwin/operational-corpus-input-v2.json \
+  --successor-review-input /secure/native-darwin/gf2-successor-review-input-v2.json \
+  --candidate-output /secure/native-darwin/candidate.json
+```
+
+The bridge creates no qualification, closure review, deployment review,
+approval, activation, allowlist change, claim transition, or research-journal
+write. Its candidate binds the successor-review manifest digest as an
+additional domain component.
+
+## Remaining live and external gates
+
+The earlier statement-route and closure/audit/reproduction code gaps are now
+implemented. Production authority is still absent until an operator and owner
+complete these deployment-specific steps:
+
+- publish the exact corpus/review inputs and complete an independent semantic
+  review of them;
+- provision an exact non-writable Python, materialized reproduction launcher,
+  checker/runtime closure, and deployment configuration;
+- perform live ARM64 candidate capture on that unchanged boundary;
+- complete and retain the external runtime-closure review;
+- run and independently replay the live manifest-last qualification
   publication;
-- an exact deployment review;
-- a separately issued owner approval; and
-- authenticated authority-state enablement.
+- complete the exact deployment review;
+- issue a separate owner approval; and
+- enable that approval through authenticated authority state.
 
-The current developer host's user-writable Homebrew Python can exercise the
-framework and author inputs, but it is not the immutable production runtime
-required by that list. No historical package is relocked, and no blocker may
-be discharged by editing the composer's status summary.
+A user-writable Homebrew or development Python may exercise portable tests and
+author draft inputs, but it is not the immutable production runtime required
+by this sequence. Neither a green CI run nor editing a status/blocker list can
+discharge any of these live or external gates.

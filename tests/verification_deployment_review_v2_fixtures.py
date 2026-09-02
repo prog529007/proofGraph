@@ -104,6 +104,7 @@ from proofgraph.verification_runtime_v2 import (
     verification_runtime_v2_implementation_digest,
 )
 from proofgraph.verification_execution_v2 import (
+    AUDIT_RESULT_RECORD_V2,
     VALIDATOR_RESULT_RECORD_V2,
     VERIFICATION_EXECUTION_GENERATION_V2,
 )
@@ -414,6 +415,12 @@ def _register_fixture_operational_archive_v2(
     for case in corpus.cases:
         cases_by_command.setdefault(case.command_spec_digest, []).append(case)
     commands = {item.digest: item for item in corpus.command_specs}
+    workflows = {item.digest: item for item in corpus.workflow_specs}
+    audit_entries = tuple(
+        item
+        for item in corpus.validator_registry.validator_entries
+        if item.capability == "core.audit.dependency"
+    )
 
     def execute(request: ExecutionRequest) -> ExecutionResult:
         if request.node_spec_digest == corpus.corpus_digest:
@@ -441,19 +448,47 @@ def _register_fixture_operational_archive_v2(
             OperationalSemanticOutcomeV2.ACCEPTED_TRUE,
             OperationalSemanticOutcomeV2.REJECTED_FALSE,
         }:
-            payload = canonical_json_bytes(
-                {
-                    "schema_version": 1,
-                    "record_type": VALIDATOR_RESULT_RECORD_V2,
-                    "generation": VERIFICATION_EXECUTION_GENERATION_V2,
-                    "subject_digest": case.subject_digest,
-                    "stage": spec.stage,
-                    "run_nonce": request.attempt_id,
-                    "accepted": (
-                        outcome is OperationalSemanticOutcomeV2.ACCEPTED_TRUE
-                    ),
-                }
-            ) + b"\n"
+            passed = outcome is OperationalSemanticOutcomeV2.ACCEPTED_TRUE
+            workflow = workflows[case.workflow_spec_digest]
+            audit_result = (
+                len(audit_entries) == 1
+                and audit_entries[0].implementation_digest == workflow.digest
+                and workflow.command_spec_digests == (spec.digest,)
+                and spec.result_protocol
+                is ValidatorResultProtocol.CANONICAL_JSON_INLINE
+            )
+            if audit_result:
+                payload = canonical_json_bytes(
+                    {
+                        "schema_version": 1,
+                        "record_type": AUDIT_RESULT_RECORD_V2,
+                        "generation": VERIFICATION_EXECUTION_GENERATION_V2,
+                        "subject_digest": case.subject_digest,
+                        "stage": spec.stage,
+                        "run_nonce": request.attempt_id,
+                        "result": "audited" if passed else "audit_failed",
+                        "check_results": [
+                            {"check": "fixture-audit", "passed": passed}
+                        ],
+                        "findings": (
+                            []
+                            if passed
+                            else [{"code": "fixture", "severity": "error"}]
+                        ),
+                    }
+                ) + b"\n"
+            else:
+                payload = canonical_json_bytes(
+                    {
+                        "schema_version": 1,
+                        "record_type": VALIDATOR_RESULT_RECORD_V2,
+                        "generation": VERIFICATION_EXECUTION_GENERATION_V2,
+                        "subject_digest": case.subject_digest,
+                        "stage": spec.stage,
+                        "run_nonce": request.attempt_id,
+                        "accepted": passed,
+                    }
+                ) + b"\n"
         elif outcome is OperationalSemanticOutcomeV2.ACCEPTED_INLINE:
             payload = canonical_json_bytes(
                 {
@@ -563,6 +598,11 @@ def make_fixture_operational_corpus_bundle_v2(
         **({} if fixed_input_payloads is None else dict(fixed_input_payloads)),
     }
     command_by_digest = {item.digest: item for item in command_specs}
+    audit_entries = tuple(
+        item
+        for item in validator_registry.validator_entries
+        if item.capability == "core.audit.dependency"
+    )
     cases: list[OperationalQualificationCaseV2] = []
     for workflow in workflow_specs:
         ordered = tuple(
@@ -570,6 +610,13 @@ def make_fixture_operational_corpus_bundle_v2(
         )
         for index, spec in enumerate(ordered):
             final_stage = index == len(ordered) - 1
+            audit_result = (
+                len(audit_entries) == 1
+                and audit_entries[0].implementation_digest == workflow.digest
+                and len(ordered) == 1
+                and spec.result_protocol
+                is ValidatorResultProtocol.CANONICAL_JSON_INLINE
+            )
             for kind in OperationalQualificationCaseKindV2:
                 inputs: list[OperationalQualificationInputV2] = []
                 for role in sorted(spec.input_layout):
@@ -612,17 +659,21 @@ def make_fixture_operational_corpus_bundle_v2(
                 expected_exit = spec.expected_exit_code
                 expected_status = "succeeded"
                 if kind is OperationalQualificationCaseKindV2.ACCEPTED:
-                    outcome = {
-                        ValidatorResultProtocol.CANONICAL_JSON_ACCEPTED: (
-                            OperationalSemanticOutcomeV2.ACCEPTED_TRUE
-                        ),
-                        ValidatorResultProtocol.CANONICAL_JSON_INLINE: (
-                            OperationalSemanticOutcomeV2.ACCEPTED_INLINE
-                        ),
-                        ValidatorResultProtocol.OPAQUE_SUCCESS: (
-                            OperationalSemanticOutcomeV2.OPAQUE_SUCCESS
-                        ),
-                    }[spec.result_protocol]
+                    outcome = (
+                        OperationalSemanticOutcomeV2.ACCEPTED_TRUE
+                        if audit_result
+                        else {
+                            ValidatorResultProtocol.CANONICAL_JSON_ACCEPTED: (
+                                OperationalSemanticOutcomeV2.ACCEPTED_TRUE
+                            ),
+                            ValidatorResultProtocol.CANONICAL_JSON_INLINE: (
+                                OperationalSemanticOutcomeV2.ACCEPTED_INLINE
+                            ),
+                            ValidatorResultProtocol.OPAQUE_SUCCESS: (
+                                OperationalSemanticOutcomeV2.OPAQUE_SUCCESS
+                            ),
+                        }[spec.result_protocol]
+                    )
                     if outcome is OperationalSemanticOutcomeV2.ACCEPTED_TRUE:
                         semantic_digest = capture(canonical_json_bytes(True))
                     elif outcome is OperationalSemanticOutcomeV2.ACCEPTED_INLINE:
@@ -633,8 +684,11 @@ def make_fixture_operational_corpus_bundle_v2(
                     kind
                     is OperationalQualificationCaseKindV2.ORDINARY_REJECTED
                     and final_stage
-                    and spec.result_protocol
-                    is ValidatorResultProtocol.CANONICAL_JSON_ACCEPTED
+                    and (
+                        spec.result_protocol
+                        is ValidatorResultProtocol.CANONICAL_JSON_ACCEPTED
+                        or audit_result
+                    )
                 ):
                     outcome = OperationalSemanticOutcomeV2.REJECTED_FALSE
                     semantic_digest = capture(canonical_json_bytes(False))

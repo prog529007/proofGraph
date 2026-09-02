@@ -79,6 +79,7 @@ from .verification_native_darwin_environment_v2 import (
 )
 from .verification_execution_v2 import (
     VerificationExecutionV2Error,
+    review_audit_result_bytes_v2,
     review_validator_result_bytes_v2,
 )
 from .verification_qualification_v2 import QualificationEvidenceBlobV2
@@ -476,6 +477,7 @@ def _require_case_for_spec(
     workflow: ValidatorWorkflowSpec,
     spec: ValidatorCommandSpec,
     final_stage: bool,
+    audit_result: bool,
 ) -> None:
     if (
         case.workflow_spec_digest != workflow.digest
@@ -513,6 +515,10 @@ def _require_case_for_spec(
         )
     outcome = case.expected_semantic_outcome
     has_expected_result = case.expected_semantic_result_blob_digest is not None
+    if type(audit_result) is not bool:
+        raise OperationalQualificationV2Error(
+            "operational audit-result discriminator must be exact"
+        )
     if case.expected_timed_out:
         raise OperationalQualificationV2Error(
             "semantic cases cannot substitute for the mandatory timeout control"
@@ -529,10 +535,15 @@ def _require_case_for_spec(
                 OperationalSemanticOutcomeV2.OPAQUE_SUCCESS
             ),
         }[spec.result_protocol]
+        accepted_outcome = (
+            outcome is OperationalSemanticOutcomeV2.ACCEPTED_TRUE
+            if audit_result
+            else outcome is required
+        )
         if (
             case.expected_exit_code != spec.expected_exit_code
             or case.expected_exit_status != "succeeded"
-            or outcome is not required
+            or not accepted_outcome
             or has_expected_result
             != (required is not OperationalSemanticOutcomeV2.OPAQUE_SUCCESS)
         ):
@@ -542,7 +553,11 @@ def _require_case_for_spec(
     elif case.case_kind is OperationalQualificationCaseKindV2.ORDINARY_REJECTED:
         semantic_rejection = (
             final_stage
-            and spec.result_protocol is ValidatorResultProtocol.CANONICAL_JSON_ACCEPTED
+            and (
+                spec.result_protocol
+                is ValidatorResultProtocol.CANONICAL_JSON_ACCEPTED
+                or audit_result
+            )
             and outcome is OperationalSemanticOutcomeV2.REJECTED_FALSE
             and case.expected_exit_code == spec.expected_exit_code
             and case.expected_exit_status == "succeeded"
@@ -858,6 +873,9 @@ class OperationalQualificationCorpusV2(StrictModel):
                         workflow=workflow,
                         spec=spec,
                         final_stage=index == len(ordered) - 1,
+                        audit_result=_uses_audit_result_envelope(
+                            self, workflow, spec
+                        ),
                     )
                 paths = {item.result_relative_path for item in selected}
                 if len(paths) != 1:
@@ -1687,6 +1705,96 @@ def _semantic_bytes(value: bool | str | None) -> bytes:
     raise OperationalQualificationV2Error("shared decoder returned an unsupported type")
 
 
+def _uses_audit_result_envelope(
+    corpus: OperationalQualificationCorpusV2,
+    workflow: ValidatorWorkflowSpec,
+    spec: ValidatorCommandSpec,
+) -> bool:
+    """Select audit semantics from the exact registry capability binding.
+
+    Stage names are intentionally not authority-bearing.  A command is an
+    audit only when the registry's unique ``core.audit.dependency`` entry binds
+    this exact workflow, and that workflow has the single-stage envelope shape
+    required by audit issuance.
+    """
+
+    if type(corpus) is not OperationalQualificationCorpusV2:
+        raise OperationalQualificationV2Error(
+            "audit-result selection requires an exact operational corpus"
+        )
+    matches = tuple(
+        item
+        for item in corpus.validator_registry.validator_entries
+        if item.capability == "core.audit.dependency"
+    )
+    if not matches:
+        return False
+    if len(matches) != 1:
+        raise OperationalQualificationV2Error(
+            "operational registry has an ambiguous dependency-audit capability"
+        )
+    entry = matches[0]
+    if workflow.digest != entry.implementation_digest:
+        return False
+    bound = tuple(
+        item
+        for item in corpus.validator_registry.validator_entries
+        if item.implementation_digest == workflow.digest
+    )
+    if bound != (entry,):
+        raise OperationalQualificationV2Error(
+            "dependency-audit workflow identity is shared by another capability"
+        )
+    if (
+        workflow.validator_digest != entry.validator_digest
+        or workflow.toolchain_digest != entry.toolchain_digest
+        or workflow.command_spec_digests != (spec.digest,)
+        or spec.result_protocol
+        is not ValidatorResultProtocol.CANONICAL_JSON_INLINE
+        or "audit_subject_envelope" not in spec.dynamic_input_roles
+        or "audit_subject_envelope" not in spec.input_layout
+    ):
+        raise OperationalQualificationV2Error(
+            "dependency-audit capability has an inexact operational contract"
+        )
+    return True
+
+
+def _review_operational_result_bytes_v2(
+    payload: bytes,
+    *,
+    subject_digest: str,
+    workflow: ValidatorWorkflowSpec,
+    spec: ValidatorCommandSpec,
+    run_nonce: str,
+    final_stage: bool,
+    audit_result: bool,
+) -> bool | str | None:
+    if type(audit_result) is not bool:
+        raise VerificationExecutionV2Error(
+            "operational audit-result discriminator is not exact"
+        )
+    if audit_result:
+        if final_stage is not True:
+            raise VerificationExecutionV2Error(
+                "single-stage dependency audit must be the final stage"
+            )
+        return review_audit_result_bytes_v2(
+            payload,
+            subject_digest=subject_digest,
+            stage=spec.stage,
+            run_nonce=run_nonce,
+        )
+    return review_validator_result_bytes_v2(
+        payload,
+        subject_digest=subject_digest,
+        stage=spec.stage,
+        run_nonce=run_nonce,
+        final_stage=final_stage,
+        protocol=spec.result_protocol,
+    )
+
+
 def _retained_json_object(
     payload: bytes,
     *,
@@ -1896,13 +2004,16 @@ def _run_case(
         if outcome not in {OperationalSemanticOutcomeV2.PROCESS_REJECTED}:
             result_payload = _result_payload(spec, case, result, outputs)
             try:
-                semantic = review_validator_result_bytes_v2(
+                semantic = _review_operational_result_bytes_v2(
                     result_payload,
                     subject_digest=case.subject_digest,
-                    stage=spec.stage,
+                    workflow=workflow,
+                    spec=spec,
                     run_nonce=nonce,
                     final_stage=final_stage,
-                    protocol=spec.result_protocol,
+                    audit_result=_uses_audit_result_envelope(
+                        corpus, workflow, spec
+                    ),
                 )
             except VerificationExecutionV2Error as exc:
                 if outcome is not OperationalSemanticOutcomeV2.DECODER_REJECTED:
@@ -2712,15 +2823,17 @@ def _decode_operational_semantics(
     spec: ValidatorCommandSpec,
     nonce: str,
     result_payload: bytes,
+    audit_result: bool,
 ) -> tuple[bool | str | None, bytes | None]:
     try:
-        semantic = review_validator_result_bytes_v2(
+        semantic = _review_operational_result_bytes_v2(
             result_payload,
             subject_digest=case.subject_digest,
-            stage=spec.stage,
+            workflow=workflow,
+            spec=spec,
             run_nonce=nonce,
             final_stage=(workflow.command_spec_digests[-1] == spec.digest),
-            protocol=spec.result_protocol,
+            audit_result=audit_result,
         )
     except VerificationExecutionV2Error as exc:
         if (
@@ -2872,6 +2985,9 @@ def _run_vm_operational_case(
             spec=spec,
             nonce=nonce,
             result_payload=result_payload,
+            audit_result=_uses_audit_result_envelope(
+                corpus, workflow, spec
+            ),
         )
     request_blob = _blob(envelope_bytes, evidence_blobs)
     response_blob = _blob(response_bytes, evidence_blobs)
@@ -3298,6 +3414,7 @@ def _review_vm_transport_records(
 
 def _review_vm_semantic_payload(
     *,
+    corpus: OperationalQualificationCorpusV2,
     case: OperationalQualificationCaseV2,
     workflow: ValidatorWorkflowSpec,
     spec: ValidatorCommandSpec,
@@ -3313,13 +3430,16 @@ def _review_vm_semantic_payload(
     semantic_digest: str | None = None
     rejection_digest: str | None = None
     try:
-        semantic = review_validator_result_bytes_v2(
+        semantic = _review_operational_result_bytes_v2(
             result_payload,
             subject_digest=case.subject_digest,
-            stage=spec.stage,
+            workflow=workflow,
+            spec=spec,
             run_nonce=nonce,
             final_stage=(workflow.command_spec_digests[-1] == spec.digest),
-            protocol=spec.result_protocol,
+            audit_result=_uses_audit_result_envelope(
+                corpus, workflow, spec
+            ),
         )
     except VerificationExecutionV2Error as exc:
         if (
@@ -3537,6 +3657,7 @@ def _review_vm_case_transcript(
                 )
             payload = matches[0]["payload"]  # type: ignore[assignment]
         semantic_digest, rejection_digest = _review_vm_semantic_payload(
+            corpus=corpus,
             case=case,
             workflow=workflow,
             spec=spec,
@@ -3869,13 +3990,16 @@ def _review_operational_case_transcript(
                 "operational result payload digest differs from its selected channel"
             )
         try:
-            semantic = review_validator_result_bytes_v2(
+            semantic = _review_operational_result_bytes_v2(
                 result_payload,
                 subject_digest=case.subject_digest,
-                stage=spec.stage,
+                workflow=workflow,
+                spec=spec,
                 run_nonce=nonce,
                 final_stage=(workflow.command_spec_digests[-1] == spec.digest),
-                protocol=spec.result_protocol,
+                audit_result=_uses_audit_result_envelope(
+                    corpus, workflow, spec
+                ),
             )
         except VerificationExecutionV2Error as exc:
             if outcome is not OperationalSemanticOutcomeV2.DECODER_REJECTED:

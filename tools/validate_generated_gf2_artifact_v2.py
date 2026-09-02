@@ -190,7 +190,7 @@ def check_binding(
     candidate_payload: bytes,
     expected_kind: str,
 ) -> tuple[str, bool]:
-    if expected_kind not in {SOLUTION_KIND, INCONSISTENCY_KIND}:
+    if expected_kind not in {STATEMENT_KIND, SOLUTION_KIND, INCONSISTENCY_KIND}:
         raise ValidationError("expected candidate kind is unsupported")
     instance = _object(instance_payload, label="instance")
     statement = _artifact(statement_envelope, label="statement Artifact")
@@ -211,11 +211,33 @@ def check_binding(
     ):
         raise ValidationError("statement Artifact differs from the exact instance")
     checker = _load_checker(checker_path)
+    if expected_kind == STATEMENT_KIND:
+        if candidate["kind"] != STATEMENT_KIND:
+            raise ValidationError("statement validator received another Artifact kind")
+        candidate_instance = _object(candidate_payload, label="candidate statement")
+        candidate_payload_digest = _digest(candidate_payload)
+        candidate_scope = {
+            "schema_version": 1,
+            "domain_pack_and_version": DOMAIN,
+            "normalized_scope_digest": candidate_payload_digest,
+            "scope_payload": candidate_instance,
+        }
+        if (
+            candidate["domain_pack_and_version"] != DOMAIN
+            or candidate["problem_version"] != statement["problem_version"]
+            or candidate["payload_digest"] != candidate_payload_digest
+            or candidate["logical_scope"] != candidate_scope
+            or candidate["parent_artifact_digests"] != []
+        ):
+            raise ValidationError("candidate statement Artifact is structurally rebound")
+        _check_instance_with_checker(checker, candidate_payload)
+        return (
+            candidate["artifact_digest"],
+            candidate_envelope == statement_envelope
+            and candidate_payload == instance_payload,
+        )
     if candidate["kind"] == STATEMENT_KIND:
-        if candidate_envelope != statement_envelope or candidate_payload != instance_payload:
-            raise ValidationError("statement validation inputs are not byte-identical")
-        _check_instance_with_checker(checker, instance_payload)
-        return candidate["artifact_digest"], True
+        raise ValidationError("certificate validator received a statement Artifact")
     if (
         candidate["kind"] != expected_kind
         or candidate["domain_pack_and_version"] != DOMAIN

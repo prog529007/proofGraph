@@ -1431,10 +1431,27 @@ def _require_audit_semantics(
         )
 
 
-def _audit_semantics(
+def _decode_audit_result_bytes_v2(
     payload: bytes,
-    raw: RawVerifierExecutionV2,
+    *,
+    subject_digest: str,
+    stage: str,
+    run_nonce: str,
 ) -> tuple[AuditStatus, tuple[Any, ...], tuple[Any, ...]]:
+    if type(payload) is not bytes:
+        raise VerificationExecutionV2Error(
+            "audit semantic result must be exact bytes"
+        )
+    _require_digest(subject_digest, field="audit semantic subject_digest")
+    _require_stage(stage, field="audit semantic stage")
+    if (
+        type(run_nonce) is not str
+        or _RUN_NONCE_RE.fullmatch(run_nonce) is None
+        or run_nonce == "0" * 64
+    ):
+        raise VerificationExecutionV2Error(
+            "audit semantic run_nonce is not a fresh canonical nonce"
+        )
     decoded = _exact_json_object(payload, label="audit semantic result")
     expected_keys = {
         "schema_version",
@@ -1455,9 +1472,9 @@ def _audit_semantics(
         "schema_version": SCHEMA_VERSION,
         "record_type": AUDIT_RESULT_RECORD_V2,
         "generation": VERIFICATION_EXECUTION_GENERATION_V2,
-        "subject_digest": raw.subject_digest,
-        "stage": raw.stage,
-        "run_nonce": raw.nonce,
+        "subject_digest": subject_digest,
+        "stage": stage,
+        "run_nonce": run_nonce,
     }
     for field, value in expected.items():
         if type(decoded[field]) is not type(value) or decoded[field] != value:
@@ -1476,6 +1493,42 @@ def _audit_semantics(
     findings = tuple(decoded["findings"])
     _require_audit_semantics(status, checks, findings)
     return status, checks, findings
+
+
+def review_audit_result_bytes_v2(
+    payload: bytes,
+    *,
+    subject_digest: str,
+    stage: str,
+    run_nonce: str,
+) -> bool:
+    """Review one exact audit result envelope without creating authority.
+
+    The returned boolean is the envelope's fail-closed semantic result:
+    ``audited`` is true and ``audit_failed`` is false.  The byte envelope is
+    bound to the supplied subject, stage, and fresh run nonce and is checked by
+    the same decoder used by V2 audit issuance.
+    """
+
+    status, _, _ = _decode_audit_result_bytes_v2(
+        payload,
+        subject_digest=subject_digest,
+        stage=stage,
+        run_nonce=run_nonce,
+    )
+    return status is AuditStatus.AUDITED
+
+
+def _audit_semantics(
+    payload: bytes,
+    raw: RawVerifierExecutionV2,
+) -> tuple[AuditStatus, tuple[Any, ...], tuple[Any, ...]]:
+    return _decode_audit_result_bytes_v2(
+        payload,
+        subject_digest=raw.subject_digest,
+        stage=raw.stage,
+        run_nonce=raw.nonce,
+    )
 
 
 def _require_scope(scope: object) -> ScopeRef:
@@ -2968,6 +3021,7 @@ __all__ = [
     "VerificationExecutionV2Error",
     "issue_audit_execution_v2",
     "issue_validation_execution_v2",
+    "review_audit_result_bytes_v2",
     "review_validator_result_bytes_v2",
     "require_audit_execution_v2",
     "require_validation_execution_v2",

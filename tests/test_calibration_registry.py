@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 
 # Match the checker CLI's source-only import boundary for repository modules.
@@ -30,6 +29,9 @@ from tools.check_calibration_registry import (  # noqa: E402
     CalibrationRegistryEnvironmentError,
     check_calibration_registry,
     render_registry_report,
+)
+from tools.check_historical_calibration_packages import (  # noqa: E402
+    historical_calibration_specs,
 )
 
 
@@ -87,7 +89,11 @@ class CalibrationRegistryTests(unittest.TestCase):
             paths.extend(
                 package / item.relative_path for item in entry.package_binding.files
             )
-        cls.bound_paths = tuple(paths)
+        for spec in historical_calibration_specs().values():
+            package = ROOT / spec.package_path
+            paths.extend(package / relative for relative in spec.expected_files)
+            paths.extend((ROOT / spec.locker_path, ROOT / spec.verifier_path))
+        cls.bound_paths = tuple(sorted(set(paths)))
         before = {path: sha256_digest(path.read_bytes()) for path in cls.bound_paths}
         cls.report = check_calibration_registry(ROOT, REGISTRY)
         after = {path: sha256_digest(path.read_bytes()) for path in cls.bound_paths}
@@ -150,6 +156,19 @@ class CalibrationRegistryTests(unittest.TestCase):
         self.assertTrue(
             all(not item.package_eligible_for_search for item in self.report.entries)
         )
+        for item in self.report.entries:
+            self.assertIn(
+                "historical_package_tree_bytes", item.mechanically_verified
+            )
+            self.assertIn(
+                "historical_replay_verifier_bytes", item.mechanically_verified
+            )
+            self.assertIn(
+                "historical_producer_boundary_declarations",
+                item.mechanically_verified,
+            )
+            self.assertNotIn("official_locker_current", item.mechanically_verified)
+            self.assertNotIn("producer_command_boundary", item.mechanically_verified)
         self.assertIn(
             "producer_context_declarations",
             self.report.declarations_not_mechanically_inferred,
@@ -480,7 +499,7 @@ class CalibrationRegistryTests(unittest.TestCase):
             by_id["generated-gf2-positive"].errors,
         )
         self.assertNotIn(
-            "producer_command_boundary",
+            "historical_producer_boundary_declarations",
             by_id["generated-gf2-negative"].mechanically_verified,
         )
         self.assertIn(
@@ -488,7 +507,7 @@ class CalibrationRegistryTests(unittest.TestCase):
             by_id["php54-negative"].errors,
         )
 
-    def test_unbound_locker_source_is_not_imported(self) -> None:
+    def test_redigested_historical_locker_binding_drift_is_reported(self) -> None:
         value = _baseline()
         entries = value["entries"]
         assert isinstance(entries, list)
@@ -506,16 +525,15 @@ class CalibrationRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "registry.json"
             path.write_bytes(_wire(value))
-            with patch(
-                "tools.check_calibration_registry.importlib.import_module",
-                side_effect=AssertionError("locker import attempted before binding"),
-            ):
-                report = check_calibration_registry(ROOT, path)
+            report = check_calibration_registry(ROOT, path)
         self.assertFalse(report.valid)
         php = next(
             item for item in report.entries if item.calibration_id == "php54-negative"
         )
-        self.assertIn("php54-negative locker payload drift; import refused", php.errors)
+        self.assertIn(
+            "historical auxiliary binding declaration drift", php.errors
+        )
+        self.assertIn("historical_locker_payload_bytes", php.mechanically_verified)
 
     def test_registry_path_symlink_is_rejected_before_following(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -611,6 +629,11 @@ class CalibrationRegistryTests(unittest.TestCase):
             self.assertTrue(forbidden_modules.isdisjoint(imported))
         checker_source = CHECKER.read_text(encoding="utf-8")
         for forbidden in (
+            "official_locker_current",
+            "importlib.import_module",
+            "_derived_auxiliary",
+            "discovery_command_spec",
+            "production_profile(",
             "load_campaign_package",
             "publish_campaign_package",
             "SemanticLockApproval",

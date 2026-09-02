@@ -142,7 +142,11 @@ kept only if it exercises a new framework boundary.
 The authority-inert machine-readable projection of this ladder is
 [`calibrations/registry.json`](../calibrations/registry.json). Run
 `make calibration-registry` to check its self-digests and closed package
-bindings without supplying approval or activation authority.
+bindings without supplying approval or activation authority. The check treats
+the five v1 packages as history: it verifies each complete package tree, exact
+locker source, exact standalone replay verifier, and any embedded historical
+executor-authority digest. It deliberately does not import a frozen locker or
+ask current framework/runtime bytes to regenerate an old host-bound identity.
 
 ## Current calibration matrix
 

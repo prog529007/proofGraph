@@ -78,17 +78,24 @@ well.
 The first selected target is
 `proofgraph.native-darwin-arm64.gf2-positive-canary`, profile version 1, at the
 baseline assurance tier. The generated-GF(2) positive instance gives two small
-independent checkers and deterministic accepted, ordinary-rejected, and
-malformed/fail-closed cases without introducing a solver or Lean boundary.
-Baseline is intentional: high assurance remains an optional stricter tier, not
-a prerequisite for mathematical authority.
+independent checkers and deterministic statement, solution, and dependency-
+audit coverage without introducing a solver or Lean boundary. Its exact
+operational corpus now contains five workflows, five command specifications,
+and 15 accepted, ordinary-rejected, and malformed/fail-closed cases. Baseline
+is intentional: high assurance remains an optional stricter tier, not a
+prerequisite for mathematical authority.
 
-The authority-inert composer and standalone V2 adapter are described in
+The authority-inert composer, validation and audit adapters, reproduction V3
+runner, successor-review-input publisher, and candidate bridge are described in
 [`NATIVE_DARWIN_GF2_POSITIVE_CANARY.md`](NATIVE_DARWIN_GF2_POSITIVE_CANARY.md).
-They author draft successor inputs but do not construct `VerifierProfileV2` or
-`NativeDarwinVerifierCandidateV2`, and do not make a user-writable developer
-Python a production runtime. Candidate capture remains a later live step
-against an exact reviewed, non-writable runtime closure.
+The composer binds current closure V2, a three-record independently recomputed
+dependency audit, reproduction V3, the exact materialized launcher, and an
+explicit runtime-toolchain manifest digest. The review publisher cross-binds
+those bytes to the separately committed corpus. The bridge can capture an
+exact `NativeDarwinVerifierCandidateV2` only from that pair and an exact ARM64
+deployment configuration, but it remains authority-inert. None of these tools
+makes a user-writable developer Python a production runtime or represents a
+portable fixture as live candidate capture.
 
 ## Qualification sequence
 
@@ -99,47 +106,73 @@ against an exact reviewed, non-writable runtime closure.
 2. Build exact native executable bindings, including the complete declared
    runtime read/execute closure. Do not use `PATH` lookup or request-controlled
    startup imports.
-3. For the first ARM64 canary, use that selected exact Python to publish the
-   authority-inert generated-GF(2)
-   corpus input with `tools/build_generated_gf2_operational_corpus_v2.py`.
-   Resolve its explicit successor-package, statement-route, V3
-   closure/audit/reproduction, and runtime blockers before candidate capture.
-   Another workload must supply an equivalently reviewed exact corpus.
-4. Construct the exact architecture executor. Separately declare the current
+3. For the first ARM64 canary, capture the exact runtime-toolchain manifest
+   digest and use the selected exact Python to publish the authority-inert
+   generated-GF(2) corpus input:
+
+   ```sh
+   /secure/proofgraph-runtime/bin/python3.14 -I \
+     tools/build_generated_gf2_operational_corpus_v2.py \
+     --runtime-toolchain-manifest-digest sha256:REPLACE_WITH_EXACT_DIGEST \
+     --output /secure/native-darwin/operational-corpus-input-v2.json
+   ```
+
+   The result binds all five workflows and 15 cases, closure V2, the exact
+   three-record dependency-audit route, and reproduction V3. Another workload
+   must supply an equivalently exact corpus.
+4. Publish the successor review input from that committed corpus with
+   `tools/publish_generated_gf2_successor_review_input_v2.py`, passing the same
+   runtime-toolchain digest. Transfer the manifest and its digest-bound corpus
+   companion to independent custody and complete semantic review of the exact
+   problem, registry, policy, statement, case matrix, audit, closure, runner,
+   launcher, commands, and toolchain identities. The publisher supplies a
+   reviewable record; it does not authenticate a reviewer or approve it.
+5. Materialize the exact embedded reproduction launcher as a non-writable
+   executable and construct the exact architecture executor. Separately declare
+   the current
    coordinator Python runtime files, including the exact
    `coordinator.runner-executable` path. The
    `observed_native_darwin_coordinator_runtime_files_v2` helper can produce a
    bounded starting inventory of the interpreter, framework binary, and loaded
    base-prefix modules, but it is observation rather than proof of closure
-   completeness. Pass the reviewed declaration as `coordinator_runtime_files`
-   when capturing the candidate with the intended `ValidatorRegistry`,
-   `AcceptancePolicy`, and operational corpus.
-5. Before requesting a live run, have a reviewer create and separately persist
+   completeness.
+6. For the ARM64 GF(2) target, persist an exact
+   `NativeDarwinExecutorDeploymentConfigurationV2` that binds the immutable
+   interpreter, materialized reproduction launcher, executor policy, roots,
+   and runtime inventories; the companion corpus separately binds the exact
+   checker and audit-adapter inputs. Run
+   `tools/capture_generated_gf2_native_darwin_candidate_v2.py` with that
+   configuration, the successor review input, and the corpus archive. The
+   bridge reauthors the current inputs, reconstructs the executor, publishes
+   and reopens the candidate, and recaptures the live environment after
+   publication. The resulting candidate remains authority-inert. Another
+   workload must use the generic capture API with equivalent exact bindings.
+7. Before requesting a live run, have a reviewer create and separately persist
    one exact `NativeDarwinRuntimeClosureReviewV2`. It must bind a nonempty
    declarative exact-file, package-dependency, or reviewed-Apple-build closure
    basis plus distinct corroborating evidence to this candidate. The operator
    validates and copies the typed record; it does not make the reviewer's
    completeness judgment.
-6. Persist the exact operational-corpus input archive. Use the installed
+8. Use the installed
    operator to create a canonical request, preflight its live candidate and
    inputs, run qualification into a previously absent publication directory,
    and independently replay a reviewer-controlled copy of the completed
    six-member publication. The manifest is the sole completion record and is
    committed last.
-7. Retain distinct external evidence for the exact environment, toolchain
+9. Retain distinct external evidence for the exact environment, toolchain
    closure, containment/custody, runner signing, Seatbelt-policy review,
    operator installation/execution, evidence-store durability/custody,
    lifecycle cleanup/recovery, and operational monitoring plan. Publication
    replay checks internal consistency but cannot prove where the bytes ran or
    authenticate those external facts.
-8. Have an external reviewer consume the complete reviewer-controlled
+10. Have an external reviewer consume the complete reviewer-controlled
    publication and the categorized evidence. The resulting baseline review
    embeds the exact completion manifest; it does not issue approval.
-9. If the owner accepts that exact deployment, issue a fresh
+11. If the owner accepts that exact deployment, issue a fresh
    `VerifierApprovalV3` for one exact run configuration and enable it through
    authenticated V3 authority state. Bootstrap and prepare the native Darwin
    runtime only from that selected chain.
-10. Treat the resulting `darwin-native` execution origin as distinct from
+12. Treat the resulting `darwin-native` execution origin as distinct from
    `linux-native` and `darwin-hosted-linux-vm`. Persist and journal issued
    execution evidence before allowing V2 closure.
 
@@ -285,6 +318,14 @@ supported Apple isolation API, kernel-atomic quotas, total socket denial, or
 host attestation needs a separately versioned implementation and fresh review.
 
 ## CI meaning
+
+`make check-portable` exercises the generated-GF(2) five-workflow/15-case
+corpus, independent three-record audit, materialized reproduction V3 runner,
+successor-manifest cross-pairing, and candidate-bridge failure boundaries. It
+does not perform live ARM64 candidate capture. The native lane below exercises
+the generic native-Darwin V2 qualification framework with its selected CI
+fixture; it does not provision or approve the canary's immutable production
+runner/toolchain configuration.
 
 Run the architecture-native regression lane with:
 

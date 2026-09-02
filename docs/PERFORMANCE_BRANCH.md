@@ -99,14 +99,21 @@ approved packages.
   a live approved deployment or a high-assurance claim; the older shadow lane
   remains unchanged.
 - The first concrete native-Darwin production target is the authority-inert
-  ARM64 generated-GF(2) positive canary at the baseline tier. A standalone V2
-  adapter and six-case corpus author fresh draft successor inputs while leaving
-  the historical PREAPPROVAL package and frozen `models.py` bytes unchanged.
-  Logical reproducer identities map explicitly to platform executable
-  aliases/digests through an additive V2-only module, and every candidate/corpus
-  handoff rejects alias substitution. The remaining package, statement-route,
-  V3 closure/audit/reproduction, immutable-runtime, review, approval, and state
-  gates are recorded in
+  ARM64 generated-GF(2) positive canary at the baseline tier. Its fresh
+  successor corpus has five workflows, five commands, and 15 cases: primary
+  and independent statement validation, primary and independent solution
+  validation, and dependency audit, each with accepted, ordinary-rejected, and
+  malformed/fail-closed coverage. The audit adapter independently recomputes
+  the exact `DependencyClosure` from its root `Claim` and supporting
+  `EvidenceEdge`; the registry binds current closure V2 and reproduction V3,
+  including a materialized exact launcher and caller-supplied runtime-toolchain
+  identity. The review-input publisher cross-binds those bytes and the corpus,
+  and the native-Darwin candidate bridge reauthors, reconstructs, publishes,
+  reopens, and recaptures the exact candidate. All of this remains
+  authority-inert and leaves the historical PREAPPROVAL package and frozen
+  `models.py` bytes unchanged. Immutable deployment configuration, independent
+  semantic/runtime review, live candidate capture and qualification, deployment
+  review, owner approval, and authenticated state remain external gates in
   [`NATIVE_DARWIN_GF2_POSITIVE_CANARY.md`](NATIVE_DARWIN_GF2_POSITIVE_CANARY.md).
 - An independent, authority-ineligible Linux V2 executor candidate removes the
   historical launcher's request-working-directory import shape without
@@ -246,13 +253,15 @@ not be hidden by relocking approved packages.
    and authorization. Coordinator fencing and failover are not implemented.
 3. Qualify each versioned verifier deployment independently. Linux V1 remains
    the historical locked reference; the additive Linux V2 executor, authority
-   runtime, evidence generations, and closure successor now provide the
-   isolated path to qualify. The older native Darwin research executor remains
-   a Seatbelt differential shadow, while the separate native Darwin V2
-   baseline candidate now has its own qualification/review/runtime path. The
-   independently qualified Mac-hosted Linux verifier VM remains an intact
-   alternative with exact image/toolchain identities and its own adversarial
-   and resource-budget gates. “Appliance” is not a ProofGraph role or authority
+   runtime, evidence generations, and closure successor provide an isolated
+   qualification path but do not themselves assert a live approved deployment.
+   The older native Darwin research executor remains a Seatbelt differential
+   shadow, while the separate native Darwin V2 baseline candidate has its own
+   qualification/review/runtime path. The Mac-hosted Linux verifier-VM
+   framework remains an intact alternative with exact image/toolchain
+   identities and its own adversarial and resource-budget gates; it likewise
+   requires live qualification, review, owner approval, and authenticated state
+   for production authority. “Appliance” is not a ProofGraph role or authority
    term.
 4. Version action-wave identities before parallelizing independent exploration
    or Lean leaves.  Keep the skeptic, final audit, and independent Lean replay

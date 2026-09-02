@@ -142,10 +142,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -B \
   --registry calibrations/registry.json
 ```
 
-It also runs all applicable package lockers in `--check` mode, its focused
+It also runs the read-only historical package checker, its focused
 unit/adversarial suite, a no-write repository snapshot check, and an authority
 boundary check forbidding approval, activation, campaign execution, lock
-writes, closure issuance, and runtime registration.
+writes, closure issuance, and runtime registration. Frozen lockers are retained
+as exact provenance bytes; they are not imported or asked to rederive their
+host-bound identities under the current framework.
 
 The batch-report branch additionally checks canonical parsing bounds and
 duplicate keys, self-digests, swapped case/result rejection, repeated semantic
@@ -157,10 +159,11 @@ The import-audit branch additionally checks ordinary and relative imports,
 cycles, missing core/domain/locker imports, unresolved imports, deterministic
 sorted output, path/symlink escape rejection, and zero writes.
 
-The integration branch runs `make calibration-registry`, all six package-lock
-checks, both new suites, the existing GF(2)/PHP/R33/spider calibration suites,
-and finally `make check`. Environment-specific skips or host-toolchain drift
-must be reported explicitly rather than described as green.
+The integration branch runs `make calibration-registry`, the historical-byte
+and registry suites, the current successor suites, and the applicable
+environment-specific checks. Direct historical locker regeneration is only
+meaningful in its original bound runtime; host/toolchain mismatch must be
+reported explicitly rather than described as package drift or as green.
 
 ## Later waves
 

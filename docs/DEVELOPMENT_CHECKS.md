@@ -25,6 +25,12 @@ rather than trusting the package's open-ended lower-bound declaration.
   -I -m ...` startup required by the production operator runbooks.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
   compiles Python sources, and runs the platform-independent research suite.
+  Frozen v1 calibration coverage is byte-historical: it checks the complete
+  five-package inventories and payloads, the exact locker and standalone
+  replay-verifier sources, and the recorded verifier executor authorities
+  without importing or re-running those host-bound lockers with today's
+  framework. This preserves the old records on Linux and macOS without
+  pretending either host can regenerate a historical execution identity.
   The suite includes the current experimental V2 verifier unit boundary:
   authority/environment records, native-executor models, Linux and Mac-hosted
   Linux runtime and qualification harnesses, durable qualification archives,
@@ -33,10 +39,18 @@ rather than trusting the package's open-ended lower-bound declaration.
   execution-evidence reopen, VM
   image/PID1/protocol/runner contracts, reproduction V3, and closure V2.
   It also composes and executes the authority-inert generated-GF(2) V2 canary
-  corpus on the portable host, checks both independent validators across
-  accepted/rejected/malformed cases, and verifies the explicit logical-runner
-  to physical-executable mapping. A non-Darwin host must refuse to attach the
-  native-Darwin ARM64 target name.
+  corpus on the portable host: five workflows, five commands, and 15 cases
+  covering primary/independent statement and solution validation plus exact
+  dependency audit across accepted, ordinary-rejected, and malformed paths.
+  The audit tests require independent recomputation of the retained
+  `DependencyClosure` from its digest-valid root `Claim` and supporting
+  `EvidenceEdge`; a merely self-consistent substituted closure is not enough.
+  The suite exercises the materialized reproduction V3 launcher and exact
+  logical-runner-to-physical-executable mapping, the successor review
+  manifest/corpus cross-pairing boundary, and the fail-closed native-Darwin
+  candidate bridge. A non-Darwin host must refuse to attach the native-Darwin
+  ARM64 target name. These portable tests do not constitute live candidate
+  capture or production qualification.
   It also exercises the native-Darwin deployment-review CLI's portable private
   file-custody boundary, exact external-evidence byte handoff, path
   disjointness, mutation detection, and exclusive authority-inert output.
@@ -202,6 +216,11 @@ laptop's lifecycle, or certify any deployment. “Appliance” is not a ProofGra
 role or authority term; neither an ordinary Docker/Colima container nor these
 runtime checks review or approve a Mac-hosted Linux verifier VM. See
 [`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md).
+
+No green development lane is a production approval for native Darwin, native
+Linux V2, or Mac-hosted Linux VM. Each exact live deployment still needs its
+retained qualification, external deployment review, owner approval, and
+authenticated authority-state enablement.
 
 The performance branch's pinned-Lean lane runs all Ramsey wire, semantic, CNF,
 canonicalization-differential, coverage, and boundary tests. It deliberately

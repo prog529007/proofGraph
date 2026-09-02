@@ -26,8 +26,13 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_verification_execution_archive_v2 \
 	tests.test_verification_execution_journal_v2 \
 	tests.test_verification_production_coordinator_v2 \
+	tests.test_verification_operational_audit_v2 \
 	tests.test_verification_operational_qualification_v2 \
+	tests.test_generated_gf2_dependency_audit_v2 \
 	tests.test_generated_gf2_operational_corpus_v2 \
+	tests.test_generated_gf2_reproduction_runner_v3 \
+	tests.test_generated_gf2_successor_review_input_v2 \
+	tests.test_generated_gf2_native_darwin_candidate_v2 \
 	tests.test_verification_live_linux_qualification_v2 \
 	tests.test_verification_native_linux_deployment_review_v2 \
 	tests.test_verification_native_linux_operator_v2 \
@@ -91,6 +96,8 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_web_ui \
 	tests.test_research_web_ui_backend \
 	tests.test_development_doctor \
+	tests.test_historical_calibration_packages \
+	tests.test_calibration_registry \
 	tests.test_future_round_replay \
 	tests.test_cubic3dc_domain \
 	tests.test_cubic3dc_experiment \

@@ -4,9 +4,10 @@
 This command never supplies an approval, runs a producer, imports evidence,
 or writes to a ProofGraph workspace.  It checks a closed set of reviewed
 package adapters and reports whether the descriptive registry still matches
-their package and lock identities.  The exact locker source is checked before
-import, but this remains reviewed-checkout tooling rather than a sandbox for
-hostile repository code.
+their package and lock identities.  Frozen package trees, locker sources, and
+standalone replay verifiers are checked as historical bytes without importing
+or re-running a locker.  This remains reviewed-checkout tooling rather than a
+sandbox for hostile repository code.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ sys.pycache_prefix = "/dev/null/proofgraph-calibration-registry"
 
 import argparse
 from dataclasses import dataclass
-import importlib
 import json
 from pathlib import Path
 import stat
@@ -48,6 +48,11 @@ from proofgraph.canonical import (  # noqa: E402
     sha256_digest,
 )
 from proofgraph.manifest import load_problem_package  # noqa: E402
+from tools.check_historical_calibration_packages import (  # noqa: E402
+    HistoricalCalibrationCheck,
+    check_historical_calibration_package,
+    historical_calibration_specs,
+)
 
 
 DEFAULT_REGISTRY = Path("calibrations/registry.json")
@@ -69,15 +74,13 @@ class _Adapter:
     family_id: str
     calibration_level: int
     package_path: str
-    locker_module: str
-    locker_path: str
-    locker_digest: str
-    case: str | None
     receipt_protocol: str
     route_polarity: str
     non_authorizing_levels: tuple[str, ...]
     declared_artifact_input_count: int
     expected_process_result: str
+    network_mode: str
+    process_limit: int
     visible_context: tuple[str, ...]
     withheld_context: tuple[str, ...]
     failure_controls: tuple[tuple[str, str], ...]
@@ -89,17 +92,13 @@ _ADAPTERS: Final[Mapping[str, _Adapter]] = {
         family_id="generated-gf2",
         calibration_level=4,
         package_path="problems/generated_gf2_campaign_calibration/negative",
-        locker_module="tools.lock_generated_gf2_package",
-        locker_path="tools/lock_generated_gf2_package.py",
-        locker_digest=(
-            "sha256:ddc621ca37f9371d2117dc09cbabb1fa80c3bd29512f2f5e89e93b9740d29389"
-        ),
-        case="negative",
         receipt_protocol="producer_isolation_v2",
         route_polarity="refutes",
         non_authorizing_levels=(),
         declared_artifact_input_count=1,
         expected_process_result="succeeded/0",
+        network_mode="disabled",
+        process_limit=1,
         visible_context=(
             "canonical 478-byte statement Artifact",
             "embedded generic Gaussian elimination",
@@ -126,17 +125,13 @@ _ADAPTERS: Final[Mapping[str, _Adapter]] = {
         family_id="generated-gf2",
         calibration_level=4,
         package_path="problems/generated_gf2_campaign_calibration/positive",
-        locker_module="tools.lock_generated_gf2_package",
-        locker_path="tools/lock_generated_gf2_package.py",
-        locker_digest=(
-            "sha256:ddc621ca37f9371d2117dc09cbabb1fa80c3bd29512f2f5e89e93b9740d29389"
-        ),
-        case="positive",
         receipt_protocol="producer_isolation_v2",
         route_polarity="verified_by",
         non_authorizing_levels=(),
         declared_artifact_input_count=1,
         expected_process_result="succeeded/0",
+        network_mode="disabled",
+        process_limit=1,
         visible_context=(
             "canonical 478-byte statement Artifact",
             "embedded generic Gaussian elimination",
@@ -163,17 +158,13 @@ _ADAPTERS: Final[Mapping[str, _Adapter]] = {
         family_id="php54",
         calibration_level=3,
         package_path="problems/php54_sat_lrat_campaign_calibration",
-        locker_module="tools.lock_php54_sat_lrat_package",
-        locker_path="tools/lock_php54_sat_lrat_package.py",
-        locker_digest=(
-            "sha256:935526569aa6c837d299efc3ff233055494e226e18a8a318b3a96598848ec290"
-        ),
-        case=None,
         receipt_protocol="producer_isolation_v2",
         route_polarity="refutes",
         non_authorizing_levels=("post_discovery_exact_output_v2",),
         declared_artifact_input_count=1,
         expected_process_result="failed/20",
+        network_mode="disabled",
+        process_limit=1,
         visible_context=(
             "canonical 437-byte CNF Artifact",
             "output path",
@@ -196,17 +187,13 @@ _ADAPTERS: Final[Mapping[str, _Adapter]] = {
         family_id="ramsey-r33",
         calibration_level=1,
         package_path="problems/ramsey_r33_calibration",
-        locker_module="tools.lock_ramsey_r33_package",
-        locker_path="tools/lock_ramsey_r33_package.py",
-        locker_digest=(
-            "sha256:c36cc9e007541deceeb89e77df309c4256fca0026b874ea3bfcd249237511c09"
-        ),
-        case=None,
         receipt_protocol="none",
         route_polarity="compound",
         non_authorizing_levels=(),
         declared_artifact_input_count=0,
         expected_process_result="stage-specific",
+        network_mode="disabled",
+        process_limit=1,
         visible_context=(
             "known-answer producer programs",
             "published calibration package",
@@ -221,17 +208,13 @@ _ADAPTERS: Final[Mapping[str, _Adapter]] = {
         family_id="spider-s2x6",
         calibration_level=2,
         package_path="problems/spider_s2x6_discovery_calibration",
-        locker_module="tools.lock_spider_s2x6_package",
-        locker_path="tools/lock_spider_s2x6_package.py",
-        locker_digest=(
-            "sha256:be7f04604d0dbeba111a5b4db0d29399befe630d65b12345ea904529e9698c4b"
-        ),
-        case=None,
         receipt_protocol="producer_isolation_v1",
         route_polarity="verified_by",
         non_authorizing_levels=(),
         declared_artifact_input_count=0,
         expected_process_result="succeeded/0",
+        network_mode="disabled",
+        process_limit=1,
         visible_context=(
             "embedded exact singleton instance",
             "embedded reviewed DFS program",
@@ -429,103 +412,11 @@ def _strict_canonical_object(payload: bytes, *, label: str) -> dict[str, Any]:
     return value
 
 
-def _locker_result(module: Any, repository: Path) -> tuple[str, ...]:
-    checker = getattr(module, "check_outputs", None)
-    if not callable(checker):
-        return (f"{module.__name__} exposes no callable check_outputs",)
-    result = checker(repository)
-    if not isinstance(result, tuple) or any(not isinstance(item, str) for item in result):
-        return (f"{module.__name__}.check_outputs returned an invalid result",)
-    return result
-
-
-def _payload_digest(repository: Path, declaration: str) -> str:
-    return sha256_digest(
-        _read_regular(repository / declaration, label=f"bound file {declaration}")
-    )
-
-
-def _derived_auxiliary(
-    repository: Path, adapter: _Adapter, locker: Any
-) -> tuple[tuple[str, str], ...]:
-    locker_path = Path(locker.__file__).resolve(strict=True)
-    try:
-        locker_declaration = locker_path.relative_to(DEFAULT_ROOT.resolve(strict=True))
-    except ValueError as exc:  # pragma: no cover - closed imports live in this checkout
-        raise CalibrationRegistryEnvironmentError(
-            f"locker module is outside the reviewed checkout: {locker_path}"
-        ) from exc
-    result: dict[str, str] = {
-        "locker_payload": sha256_digest(
-            _read_regular(
-                repository / locker_declaration,
-                label=f"{adapter.calibration_id} locker",
-            )
-        )
-    }
-    if adapter.calibration_id == "ramsey-r33":
-        result.update(
-            {
-                "lower_producer_source": _payload_digest(
-                    repository, locker.DISCOVER_LOWER_PATH
-                ),
-                "upper_producer_source": _payload_digest(
-                    repository, locker.DISCOVER_UPPER_PATH
-                ),
-            }
-        )
-    elif adapter.calibration_id == "spider-s2x6":
-        command = locker.discovery_command_spec(repository)
-        profile = locker.production_profile(repository)
-        result.update(
-            {
-                "embedded_instance_payload": sha256_digest(
-                    canonical_json_bytes(locker.INSTANCE)
-                ),
-                "producer_command": command.digest,
-                "producer_source_payload": _payload_digest(
-                    repository, locker.DISCOVER_PATH
-                ),
-                "production_profile": profile.digest,
-            }
-        )
-    elif adapter.calibration_id.startswith("generated-gf2-"):
-        assert adapter.case is not None
-        statement = locker.statement_artifact(repository, adapter.case)
-        command = locker.discovery_command_spec(repository, adapter.case, statement)
-        profile = locker.production_profile(repository, adapter.case, statement)
-        result.update(
-            {
-                "declared_input_artifact": statement.artifact_digest,
-                "declared_input_payload": statement.payload_digest,
-                "producer_command": command.digest,
-                "production_profile": profile.digest,
-            }
-        )
-    elif adapter.calibration_id == "php54-negative":
-        statement = locker.statement_artifact(repository)
-        command = locker.discovery_command_spec(repository, statement)
-        profile = locker.production_profile(repository, statement)
-        result.update(
-            {
-                "declared_input_artifact": statement.artifact_digest,
-                "declared_input_payload": statement.payload_digest,
-                "producer_command": command.digest,
-                "production_profile": profile.digest,
-                "sealed_executable": locker.CADICAL_EXECUTABLE_DIGEST,
-            }
-        )
-    else:  # pragma: no cover - guarded by the closed adapter table
-        raise AssertionError(adapter.calibration_id)
-    return tuple(sorted(result.items()))
-
-
-def _command_boundary_errors(
-    entry: CalibrationEntry,
-    adapter: _Adapter,
-    locker: Any,
-    repository: Path,
+def _historical_boundary_declaration_errors(
+    entry: CalibrationEntry, adapter: _Adapter
 ) -> list[str]:
+    """Compare declarations with closed history; do not rebuild a command."""
+
     errors: list[str] = []
     if entry.producer_boundary.receipt_protocol.value != adapter.receipt_protocol:
         errors.append("receipt protocol differs from the closed adapter")
@@ -547,35 +438,11 @@ def _command_boundary_errors(
         errors.append("visible producer context differs from the closed adapter")
     if entry.producer_boundary.withheld_context != adapter.withheld_context:
         errors.append("withheld producer context differs from the closed adapter")
-    if adapter.calibration_id == "ramsey-r33":
-        return errors
-    if adapter.calibration_id == "spider-s2x6":
-        command = locker.discovery_command_spec(repository)
-        input_count = 0
-        exit_code = 0
-    elif adapter.calibration_id.startswith("generated-gf2-"):
-        assert adapter.case is not None
-        statement = locker.statement_artifact(repository, adapter.case)
-        command = locker.discovery_command_spec(repository, adapter.case, statement)
-        input_count = len(command.declared_problem_inputs)
-        exit_code = command.expected_exit_code
-    else:
-        statement = locker.statement_artifact(repository)
-        command = locker.discovery_command_spec(repository, statement)
-        input_count = len(command.declared_problem_inputs)
-        exit_code = command.expected_exit_code
     declared = entry.producer_boundary
-    if declared.declared_artifact_input_count != input_count:
-        errors.append("declared Artifact input count differs from producer command")
-    expected_result = "succeeded/0" if exit_code == 0 else f"failed/{exit_code}"
-    if declared.expected_process_result != expected_result:
-        errors.append("expected process result differs from producer command")
-    network_mode = command.node_spec.network_policy["mode"]
-    if declared.network_mode != network_mode:
-        errors.append("network mode differs from producer command")
-    process_limit = command.node_spec.resource_limits["process_limit"]
-    if declared.process_limit != process_limit:
-        errors.append("process limit differs from producer command")
+    if declared.network_mode != adapter.network_mode:
+        errors.append("network mode differs from the closed adapter")
+    if declared.process_limit != adapter.process_limit:
+        errors.append("process limit differs from the closed adapter")
     return errors
 
 
@@ -583,8 +450,7 @@ def _check_entry(
     repository: Path,
     entry: CalibrationEntry,
     adapter: _Adapter,
-    locker: Any,
-    locker_failures: tuple[str, ...],
+    historical: HistoricalCalibrationCheck,
 ) -> CalibrationEntryReport:
     errors: list[str] = []
     verified: list[str] = []
@@ -608,10 +474,20 @@ def _check_entry(
     if controls != adapter.failure_controls:
         errors.append("failure controls differ from the closed adapter")
     package_root = _package_root(repository, adapter.package_path)
-    if locker_failures:
-        errors.extend(f"official locker: {failure}" for failure in locker_failures)
+    if historical.errors:
+        errors.extend(
+            f"historical artifact bytes: {failure}" for failure in historical.errors
+        )
     else:
-        verified.append("official_locker_current")
+        verified.extend(
+            (
+                "historical_locker_payload_bytes",
+                "historical_package_tree_bytes",
+                "historical_replay_verifier_bytes",
+            )
+        )
+        if historical.executor_authority_digest is not None:
+            verified.append("historical_replay_executor_authority")
 
     try:
         loaded = load_problem_package(package_root)
@@ -726,18 +602,19 @@ def _check_entry(
     if not any("projection drift" in item or "policy drift" in item for item in errors):
         verified.append("policy_capability_and_reproduction_projection")
 
-    actual_auxiliary = _derived_auxiliary(repository, adapter, locker)
+    historical_spec = historical_calibration_specs()[adapter.calibration_id]
+    actual_auxiliary = historical_spec.auxiliary_bindings
     declared_auxiliary = tuple(
         (item.name, item.digest) for item in binding.auxiliary_bindings
     )
     if actual_auxiliary != declared_auxiliary:
-        errors.append("auxiliary command/profile/input/tool binding drift")
+        errors.append("historical auxiliary binding declaration drift")
     else:
-        verified.append("auxiliary_producer_bindings")
-    boundary_errors = _command_boundary_errors(entry, adapter, locker, repository)
+        verified.append("historical_auxiliary_binding_declarations")
+    boundary_errors = _historical_boundary_declaration_errors(entry, adapter)
     errors.extend(boundary_errors)
-    if adapter.calibration_id != "ramsey-r33" and not boundary_errors:
-        verified.append("producer_command_boundary")
+    if not boundary_errors:
+        verified.append("historical_producer_boundary_declarations")
 
     return CalibrationEntryReport(
         calibration_id=entry.calibration_id,
@@ -769,33 +646,17 @@ def check_calibration_registry(
     for extra in sorted(actual_ids - expected_ids):
         errors.append(f"no closed calibration adapter exists for {extra}")
     reports: list[CalibrationEntryReport] = []
-    locker_preflight: dict[str, list[str]] = {}
-    for entry in registry.entries:
-        adapter = _ADAPTERS.get(entry.calibration_id)
-        if adapter is None:
-            continue
-        declared = {
-            item.name: item.digest
-            for item in entry.package_binding.auxiliary_bindings
-        }.get("locker_payload")
-        try:
-            actual = _payload_digest(repository, adapter.locker_path)
-        except CalibrationRegistryEnvironmentError:
-            raise
-        module_errors = locker_preflight.setdefault(adapter.locker_module, [])
-        if actual != adapter.locker_digest:
-            module_errors.append(
-                f"{entry.calibration_id} closed-adapter locker digest drift; import refused"
-            )
-        if declared is None:
-            module_errors.append(
-                f"{entry.calibration_id} has no declared locker payload binding"
-            )
-        elif declared != adapter.locker_digest:
-            module_errors.append(
-                f"{entry.calibration_id} locker payload drift; import refused"
-            )
-    locker_context: dict[str, tuple[Any, tuple[str, ...]]] = {}
+    historical_specs = historical_calibration_specs()
+    if set(historical_specs) != expected_ids:
+        raise CalibrationRegistryCheckError(
+            "closed adapters differ from the historical byte-check specifications"
+        )
+    historical_checks = {
+        calibration_id: check_historical_calibration_package(
+            repository, calibration_id
+        )
+        for calibration_id in sorted(expected_ids)
+    }
     for entry in registry.entries:
         adapter = _ADAPTERS.get(entry.calibration_id)
         if adapter is None:
@@ -810,39 +671,12 @@ def check_calibration_registry(
             )
             continue
         try:
-            preflight_errors = locker_preflight.get(adapter.locker_module, [])
-            if preflight_errors:
-                reports.append(
-                    CalibrationEntryReport(
-                        calibration_id=entry.calibration_id,
-                        drift_status="drift",
-                        errors=tuple(sorted(set(preflight_errors))),
-                        package_eligible_for_search=False,
-                        mechanically_verified=(),
-                    )
-                )
-                continue
-            context = locker_context.get(adapter.locker_module)
-            if context is None:
-                locker = importlib.import_module(adapter.locker_module)
-                # The CLI enters through a fresh ``-B`` process, while API
-                # callers may already hold public classes and helpers from a
-                # locker module.  Reloading in place replaces those classes
-                # but leaves existing function objects bound to the mutated
-                # module globals, splitting exception/type identity across
-                # the process.  The source digest was checked above before
-                # this import; an in-process reload is not an isolation
-                # boundary and must not mutate unrelated callers.
-                context = (locker, _locker_result(locker, repository))
-                locker_context[adapter.locker_module] = context
-            locker, locker_failures = context
             reports.append(
                 _check_entry(
                     repository,
                     entry,
                     adapter,
-                    locker,
-                    locker_failures,
+                    historical_checks[entry.calibration_id],
                 )
             )
         except CalibrationRegistryEnvironmentError:

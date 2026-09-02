@@ -16,11 +16,16 @@ for _path in (ROOT, ROOT / "src"):
         sys.path.insert(0, str(_path))
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest  # noqa: E402
+from proofgraph.closure_v2 import closure_v2_implementation_digest  # noqa: E402
 from proofgraph.models import ScopeRef  # noqa: E402
+from proofgraph.reproduction_v3 import (  # noqa: E402
+    reproduction_v3_issuer_implementation_digest,
+)
 from proofgraph.verification_reproducer_binding_v2 import (  # noqa: E402
     ReproducerExecutableBindingV2,
 )
 from proofgraph.verification_execution_v2 import (  # noqa: E402
+    review_audit_result_bytes_v2,
     review_validator_result_bytes_v2,
 )
 from proofgraph.verification_operational_qualification_v2 import (  # noqa: E402
@@ -37,11 +42,20 @@ from tools.build_generated_gf2_operational_corpus_v2 import (  # noqa: E402
     GeneratedGF2OperationalCorpusV2Error,
     NATIVE_DARWIN_ARM64_PROFILE_ID,
     QUALIFICATION_INPUT_STATUS,
+    STATEMENT_INDEPENDENT_CAPABILITY,
+    STATEMENT_PRIMARY_CAPABILITY,
     build_native_darwin_arm64_generated_gf2_positive_canary_inputs_v2,
     compose_generated_gf2_positive_operational_inputs_v2,
 )
+from tools.lock_generated_gf2_package import (  # noqa: E402
+    AUDIT_CAPABILITY,
+    CLOSURE_CAPABILITY,
+    INDEPENDENT_CAPABILITY,
+    PRIMARY_CAPABILITY,
+)
 from tools.validate_generated_gf2_artifact_v2 import (  # noqa: E402
     SOLUTION_KIND,
+    STATEMENT_KIND,
     ValidationError,
     check_binding,
 )
@@ -109,9 +123,9 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
             self.inputs.python_version,
             ".".join(str(item) for item in sys.version_info[:3]),
         )
-        self.assertEqual(len(self.corpus.workflow_specs), 2)
-        self.assertEqual(len(self.corpus.command_specs), 2)
-        self.assertEqual(len(self.corpus.cases), 6)
+        self.assertEqual(len(self.corpus.workflow_specs), 5)
+        self.assertEqual(len(self.corpus.command_specs), 5)
+        self.assertEqual(len(self.corpus.cases), 15)
 
     def test_darwin_arm64_target_name_is_attached_only_on_that_platform(self) -> None:
         if (
@@ -121,6 +135,9 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
             target = build_native_darwin_arm64_generated_gf2_positive_canary_inputs_v2(
                 repository_root=ROOT,
                 python_executable=Path(sys.executable),
+                reproduction_toolchain_digest=(
+                    self.inputs.reproduction_toolchain_digest
+                ),
             )
             self.assertEqual(
                 target.target_profile_id,
@@ -132,6 +149,9 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
                 build_native_darwin_arm64_generated_gf2_positive_canary_inputs_v2(
                     repository_root=ROOT,
                     python_executable=Path(sys.executable),
+                    reproduction_toolchain_digest=(
+                        self.inputs.reproduction_toolchain_digest
+                    ),
                 )
 
     def test_cli_exclusively_publishes_the_inert_corpus_on_its_target(self) -> None:
@@ -143,6 +163,8 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
                     (ROOT / "tools/build_generated_gf2_operational_corpus_v2.py").as_posix(),
                     "--output",
                     output.as_posix(),
+                    "--runtime-toolchain-manifest-digest",
+                    self.inputs.reproduction_toolchain_digest,
                 ),
                 cwd=ROOT,
                 env={
@@ -190,21 +212,33 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
                 diagnostic = json.loads(completed.stderr)
                 self.assertEqual(
                     diagnostic["record_type"],
-                    "proofgraph.validator-process-rejection/1",
+                    (
+                        "proofgraph.audit-process-rejection/1"
+                        if spec.stage == "dependency_audit"
+                        else "proofgraph.validator-process-rejection/1"
+                    ),
                 )
                 self.assertIs(
                     case.expected_semantic_outcome,
                     OperationalSemanticOutcomeV2.PROCESS_REJECTED,
                 )
                 continue
-            semantic = review_validator_result_bytes_v2(
-                completed.stdout,
-                subject_digest=case.subject_digest,
-                stage=spec.stage,
-                run_nonce=nonce,
-                final_stage=True,
-                protocol=spec.result_protocol,
-            )
+            if spec.stage == "dependency_audit":
+                semantic = review_audit_result_bytes_v2(
+                    completed.stdout,
+                    subject_digest=case.subject_digest,
+                    stage=spec.stage,
+                    run_nonce=nonce,
+                )
+            else:
+                semantic = review_validator_result_bytes_v2(
+                    completed.stdout,
+                    subject_digest=case.subject_digest,
+                    stage=spec.stage,
+                    run_nonce=nonce,
+                    final_stage=True,
+                    protocol=spec.result_protocol,
+                )
             expected = (
                 case.case_kind is OperationalQualificationCaseKindV2.ACCEPTED
             )
@@ -216,7 +250,10 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
         accepted = next(
             item
             for item in self.corpus.cases
-            if item.case_kind is OperationalQualificationCaseKindV2.ACCEPTED
+            if (
+                item.case_kind is OperationalQualificationCaseKindV2.ACCEPTED
+                and ".statement.primary." in item.case_id
+            )
         )
         spec = self.commands[accepted.command_spec_digest]
         with tempfile.TemporaryDirectory(prefix="gf2-v2-no-nonce-") as raw:
@@ -260,7 +297,7 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
                 statement_bytes,
                 statement_bytes,
                 retained["problem_input"],
-                SOLUTION_KIND,
+                STATEMENT_KIND,
             )
             self.assertEqual(subject, statement.artifact_digest)
             self.assertTrue(accepted_result)
@@ -282,7 +319,7 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
                     statement_bytes,
                     canonical_json_bytes(rebound.to_dict()),
                     retained["problem_input"],
-                    SOLUTION_KIND,
+                    STATEMENT_KIND,
                 )
             with self.assertRaises(ValidationError):
                 check_binding(
@@ -291,28 +328,98 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
                     statement_bytes + b"\n",
                     statement_bytes,
                     retained["problem_input"],
-                    SOLUTION_KIND,
+                    STATEMENT_KIND,
                 )
 
-    def test_logical_runners_share_one_separate_physical_python_identity(self) -> None:
+    def test_logical_runner_has_one_separate_exact_launcher_identity(self) -> None:
         bindings = self.corpus.reproducer_executable_bindings
         self.assertIsNotNone(bindings)
         assert bindings is not None
-        self.assertEqual(len(bindings), 2)
+        self.assertEqual(len(bindings), 1)
         self.assertEqual(
             {item.runner_digest for item in bindings},
             {item.runner_digest for item in self.corpus.validator_registry.reproducer_entries},
         )
-        self.assertEqual({item.executable_alias for item in bindings}, {"python3"})
+        self.assertEqual(
+            {item.runner_digest for item in bindings},
+            {self.inputs.reproduction_runner_digest},
+        )
+        self.assertEqual(
+            {item.executable_alias for item in bindings},
+            {self.inputs.reproduction_runner_executable_alias},
+        )
         self.assertEqual(
             {item.executable_digest for item in bindings},
-            {self.inputs.python_executable_digest},
+            {self.inputs.reproduction_runner_executable_digest},
+        )
+        self.assertEqual(
+            sha256_digest(self.inputs.reproduction_runner_executable_payload),
+            self.inputs.reproduction_runner_executable_digest,
+        )
+        self.assertEqual(
+            dict(self.corpus.reproduction_only_checker_bindings),
+            {
+                self.inputs.reproduction_runner_executable_alias:
+                    self.inputs.reproduction_runner_executable_digest
+            },
+        )
+
+    def test_successor_policy_closure_audit_and_reproduction_are_current(self) -> None:
+        requirements = {
+            item.artifact_kind: set(item.required_capabilities)
+            for item in self.inputs.acceptance_policy.artifact_validation_requirements
+        }
+        self.assertEqual(
+            requirements[STATEMENT_KIND],
+            {STATEMENT_PRIMARY_CAPABILITY, STATEMENT_INDEPENDENT_CAPABILITY},
+        )
+        self.assertEqual(
+            requirements[SOLUTION_KIND],
+            {PRIMARY_CAPABILITY, INDEPENDENT_CAPABILITY},
+        )
+        entries = {
+            item.capability: item
+            for item in self.inputs.validator_registry.validator_entries
+        }
+        self.assertEqual(
+            entries[CLOSURE_CAPABILITY].implementation_digest,
+            closure_v2_implementation_digest(),
+        )
+        audit_workflow = next(
+            item
+            for item in self.corpus.workflow_specs
+            if item.validator_digest == entries[AUDIT_CAPABILITY].validator_digest
+        )
+        self.assertEqual(
+            audit_workflow.command_spec_digests,
+            tuple(
+                item.digest
+                for item in self.corpus.command_specs
+                if item.stage == "dependency_audit"
+            ),
         )
         self.assertNotIn(
-            self.inputs.python_executable_digest,
-            {item.runner_digest for item in bindings},
+            entries[AUDIT_CAPABILITY].implementation_digest,
+            self.corpus.authority_internal_validator_implementation_digests,
         )
-        self.assertEqual(dict(self.corpus.reproduction_only_checker_bindings), {})
+        expected_commands = {
+            item.level: item.command_digest
+            for item in self.inputs.reproduction_commands
+        }
+        self.assertEqual(len(expected_commands), 2)
+        for entry in self.inputs.validator_registry.reproducer_entries:
+            self.assertEqual(
+                entry.implementation_digest,
+                reproduction_v3_issuer_implementation_digest(),
+            )
+            self.assertEqual(
+                entry.toolchain_digest,
+                self.inputs.reproduction_toolchain_digest,
+            )
+            self.assertEqual(
+                entry.allowed_command_digests,
+                (expected_commands[entry.level],),
+            )
 
     def test_explicit_runner_binding_is_archive_stable_and_fail_closed(self) -> None:
         archive = export_operational_qualification_corpus_input_archive_v2(
