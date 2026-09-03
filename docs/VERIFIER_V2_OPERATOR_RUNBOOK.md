@@ -218,8 +218,17 @@ contract.
    untainted Darwin `issetugid()` history. Select an exact native Python/checker
    runtime and construct `NativeDarwinExecutableBindingV2` records containing
    its complete declared read/execute closure.
-2. For the selected first ARM64 target, capture the exact runtime-toolchain
-   manifest digest, then use
+2. In a separate reviewed provisioning step, materialize
+   `generated_gf2_reproduction_v3_launcher_bytes(exact_python)` and install
+   those exact, toolchain-digest-independent bytes under non-writable custody.
+   Run `tools/build_generated_gf2_native_darwin_configuration_v2.py` under that
+   exact Python with the installed launcher, launcher Python, execution roots,
+   complete Python/launcher runtime paths, and explicit coordinator runtime
+   files. Retain its mode-`0400` executor configuration and reported
+   `runtime_toolchain_manifest_digest`; the tool does not install files, assert
+   closure completeness, or create authority.
+3. For the selected first ARM64 target, use that exact runtime-toolchain
+   manifest digest with
    `tools/build_generated_gf2_operational_corpus_v2.py
    --runtime-toolchain-manifest-digest DIGEST --output ABSENT_PATH` to publish
    the generated-GF(2) positive corpus input. It contains five workflows, five
@@ -229,37 +238,40 @@ contract.
    reproduction V3, including the exact materialized launcher. The tool
    attaches the Darwin ARM64 target only on that platform and creates no
    profile, candidate, review, or authority.
-3. Use `tools/publish_generated_gf2_successor_review_input_v2.py` with that
+4. Use `tools/publish_generated_gf2_successor_review_input_v2.py` with that
    committed corpus and the same runtime-toolchain digest. Independently review
    the resulting committed successor manifest and its corpus companion. The
    manifest cross-binds the semantic records, statement, exact case matrix,
    three-record dependency-audit adapter, closure V2 identity, reproduction V3
    issuer/runner/commands, launcher bytes, and runtime toolchain. Publication is
    a review input, not a semantic approval.
-4. Materialize that exact reproduction launcher under non-writable custody and
-   construct the exact architecture-specific
-   `NativeDarwinExecutorV2Arm64`/`NativeDarwinExecutorV2X86_64` and run its
-   fresh capability report. A passing report establishes only the declared
-   baseline controls on that host; it is not approval or attestation.
-5. Keep the sandbox child launcher's exact path/content identity separate from
+5. Reopen and reconstruct the retained configuration, then run the exact
+   architecture-specific `NativeDarwinExecutorV2Arm64` capability report.
+   Ambient `env`/`PATH` shebangs, additional shebang arguments, symlinked
+   interpreters, and missing or extra execute paths fail closed. A passing
+   report establishes only the declared baseline controls on that host; it is
+   not approval or attestation.
+6. Keep the sandbox child launcher's exact path/content identity separate from
    the Python interpreter running the authority coordinator. Declare the
    coordinator executable and its runtime files explicitly through
    `coordinator_runtime_files`; the observed-runtime helper is only a starting
-   inventory, not a completeness claim. For the ARM64 GF(2) target, create an
-   exact `NativeDarwinExecutorDeploymentConfigurationV2` and invoke
+   inventory, not a completeness claim. For the ARM64 GF(2) target, use the
+   exact retained `NativeDarwinExecutorDeploymentConfigurationV2` and invoke
    `tools/capture_generated_gf2_native_darwin_candidate_v2.py` with it, the
-   committed successor review input, and its corpus companion. The bridge
+   committed successor review input, its corpus companion, and the exact same
+   repeated `--coordinator-runtime-file` declaration used during configuration
+   authoring. The bridge
    reauthors and cross-pairs the inputs, reconstructs the executor, publishes
    and reopens the candidate, and performs a post-publication recapture. It
    rejects substituted aliases, executables, launcher bytes, interpreter,
    toolchain, semantic records, or corpus. Another workload must perform an
    equivalently exact capture with the generic API.
-6. Before the producer request exists, author and persist one exact
+7. Before the producer request exists, author and persist one exact
    `NativeDarwinRuntimeClosureReviewV2`. It binds the candidate's environment
    and configured runtime inventories, at least one declarative closure basis,
    distinct corroborating evidence, and an explicit external baseline
    conclusion. Trace-only discovery cannot satisfy this record.
-7. Use `proofgraph-native-darwin-qualification-v2 create-request` to bind the
+8. Use `proofgraph-native-darwin-qualification-v2 create-request` to bind the
    candidate, typed closure review, corpus input, exact persistent roots, and
    operator source-set identity. Run `preflight REQUEST`, then `run REQUEST`.
    The latter recaptures the live candidate before and after qualification,
@@ -267,7 +279,7 @@ contract.
    `manifest.json` last in an exact six-member private publication. Transfer
    the completed directory into independent custody and run
    `verify-output PUBLICATION_DIRECTORY` there.
-8. Independently retain the exact environment, toolchain closure,
+9. Independently retain the exact environment, toolchain closure,
    containment/custody, runner signing, Seatbelt-policy review, operator
    installation/execution, evidence-store durability/custody, lifecycle
    cleanup/recovery, and operational monitoring-plan artifacts. A separate
@@ -277,7 +289,7 @@ contract.
    publication and bind its exact completion manifest into one
    `ReviewedNativeDarwinVerifierDeploymentV2` with conclusion
    `complete-for-baseline`. This record remains authority-inert.
-9. Only a later owner-issued `VerifierApprovalV3` plus authenticated state
+10. Only a later owner-issued `VerifierApprovalV3` plus authenticated state
    enablement can authorize an exact run configuration. Prepare native Darwin
    execution through the production bootstrap and retain its distinct
    `darwin-native` execution origin; never substitute it for a Linux or VM

@@ -27,6 +27,7 @@ from proofgraph.executor_darwin_v2 import (
     _PROBE_PROGRAM,
     _anonymous_verified_payload_file,
     _file_identity,
+    _isolated_script_interpreter,
     _open_live_loopback_probe_listener,
     _open_live_unix_probe_listener,
     _require_acl_free_directory,
@@ -104,6 +105,57 @@ def _capability_report(**overrides: object) -> NativeDarwinCapabilityReportV2:
 
 
 class NativeDarwinV2PortableSchemaTests(unittest.TestCase):
+    def test_isolated_script_shebang_is_exact_and_ambient_forms_fail_closed(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="pg-darwin-script-binding-") as raw:
+            root = Path(raw).resolve(strict=True)
+            interpreter = root / "python"
+            interpreter.write_bytes(b"native interpreter placeholder")
+            interpreter.chmod(0o555)
+
+            valid = root / "valid"
+            valid.write_bytes(
+                f"#!{interpreter.as_posix()} -I\nprint('ok')\n".encode("utf-8")
+            )
+            valid.chmod(0o555)
+            self.assertEqual(
+                _isolated_script_interpreter(
+                    _file_identity(valid, label="valid script"),
+                    label="valid script",
+                ),
+                interpreter,
+            )
+
+            for name, shebang in (
+                ("ambient", b"#!/usr/bin/env python3\n"),
+                ("missing-isolation", f"#!{interpreter}\n".encode("utf-8")),
+                ("extra-argument", f"#!{interpreter} -I -S\n".encode("utf-8")),
+                ("relative", b"#!python3 -I\n"),
+                ("unterminated", b"#!/exact/python -I"),
+            ):
+                script = root / name
+                script.write_bytes(shebang + b"print('unsafe')\n")
+                script.chmod(0o555)
+                with self.subTest(name=name), self.assertRaises(IsolationError):
+                    _isolated_script_interpreter(
+                        _file_identity(script, label=name),
+                        label=name,
+                    )
+
+            alias = root / "python-alias"
+            alias.symlink_to(interpreter)
+            linked = root / "linked"
+            linked.write_bytes(
+                f"#!{alias.as_posix()} -I\nprint('unsafe')\n".encode("utf-8")
+            )
+            linked.chmod(0o555)
+            with self.assertRaisesRegex(IsolationError, "canonical executable file"):
+                _isolated_script_interpreter(
+                    _file_identity(linked, label="linked script"),
+                    label="linked script",
+                )
+
     def test_implementation_digest_changes_for_every_declared_source(self) -> None:
         expected = {
             "_verification_filesystem_safety_v2.py",
@@ -592,6 +644,73 @@ class NativeDarwinV2IntegrationTests(unittest.TestCase):
         self.assertEqual((output / "value").read_text(), "proofgraph")
         self.assertEqual(result.output_paths, (output / "value",))
         self.assertIsNotNone(result.peak_memory_bytes)
+
+    def test_exact_isolated_script_binding_executes_and_reconstructs(self) -> None:
+        from proofgraph.verification_native_darwin_deployment_v2 import (
+            native_darwin_executor_deployment_configuration_v2,
+            reconstruct_native_darwin_executor_v2,
+        )
+
+        script = self.root / "exact-isolated-script"
+        script.write_bytes(
+            (
+                f"#!{_XCODE_PYTHON.as_posix()} -I\n"
+                "import os, pathlib, sys\n"
+                "pathlib.Path(os.environ['PROOFGRAPH_OUTPUT_DIR'], 'result')."
+                "write_text(str(sys.flags.isolated) + ':' + sys.argv[1])\n"
+            ).encode("utf-8")
+        )
+        script.chmod(0o555)
+        binding = NativeDarwinExecutableBindingV2(
+            script,
+            sha256_digest(script.read_bytes()),
+            (_XCODE_RUNTIME,),
+            (_XCODE_PYTHON,),
+        )
+        executor = type(self.executor)(
+            executable_bindings={"isolated-script": binding},
+            execution_roots=(self.root,),
+            launcher_python=_XCODE_PYTHON,
+            launcher_runtime_read_paths=(_XCODE_RUNTIME,),
+        )
+        retained = native_darwin_executor_deployment_configuration_v2(executor)
+        reconstructed = reconstruct_native_darwin_executor_v2(retained)
+        working, _inputs, output = self._directories("isolated-script")
+        result = reconstructed.execute(
+            ExecutionRequest(
+                attempt_id="4" * 64,
+                node_spec_digest=_DIGEST,
+                command=("isolated-script", "proofgraph"),
+                input_paths=(),
+                output_directory=output,
+                working_directory=working,
+                timeout_seconds=5,
+                memory_bytes=256 * 1024 * 1024,
+                process_limit=1,
+            )
+        )
+        self.assertEqual(result.exit_status, "succeeded", result.stderr)
+        self.assertEqual((output / "result").read_text(), "1:proofgraph")
+
+    def test_isolated_script_binding_requires_exact_shebang_interpreter(self) -> None:
+        script = self.root / "missing-interpreter-binding"
+        script.write_bytes(
+            f"#!{_XCODE_PYTHON.as_posix()} -I\nprint('never')\n".encode("utf-8")
+        )
+        script.chmod(0o555)
+        binding = NativeDarwinExecutableBindingV2(
+            script,
+            sha256_digest(script.read_bytes()),
+            (_XCODE_RUNTIME,),
+            (),
+        )
+        with self.assertRaisesRegex(IsolationError, "exact shebang interpreter"):
+            type(self.executor)(
+                executable_bindings={"isolated-script": binding},
+                execution_roots=(self.root,),
+                launcher_python=_XCODE_PYTHON,
+                launcher_runtime_read_paths=(_XCODE_RUNTIME,),
+            )
 
     def test_output_symlink_is_rejected_descriptor_relatively(self) -> None:
         working, _inputs, output = self._directories("symlink")

@@ -148,6 +148,18 @@ locker source, exact standalone replay verifier, and any embedded historical
 executor-authority digest. It deliberately does not import a frozen locker or
 ask current framework/runtime bytes to regenerate an old host-bound identity.
 
+Successor branches therefore exercise two separate test surfaces. Ordinary
+test discovery runs the authority-inert historical checker and asserts that a
+current locker fails closed when its executor authority differs from the
+frozen value. Legacy preparation, campaign, failure-control, and offline-replay
+tests that first regenerate those V1 locks are skipped because they require the
+exact historical executor implementation. On a checkout providing that exact
+implementation, they can be requested explicitly with
+`PROOFGRAPH_RUN_HISTORICAL_V1_CAMPAIGNS=1`. The guard also compares the live
+executor authority with the frozen authority, so the opt-in cannot accidentally
+run against a successor implementation. A successor-branch mismatch is not
+evidence that the frozen package should be relocked.
+
 ## Current calibration matrix
 
 The current technical rehearsals deliberately cover different framework

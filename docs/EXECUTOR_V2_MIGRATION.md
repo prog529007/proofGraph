@@ -141,8 +141,11 @@ deliberately ineligible by itself. `ProductionVerifierRuntimeV2` supplies the
 missing trust boundary: it creates private coordinator-owned job roots, stages
 only digest-verified inputs, binds an exact environment/toolchain manifest,
 and rechecks critical bytes before and after execution. The executor now grants
-Landlock execute permission only to the exact initial command and its ELF
-loader; declared working/input trees are readable but not generally executable.
+Landlock execute permission only to the exact initial command and its native
+runtime chain. A command is native ELF or the narrow digest-bound
+`#!ABSOLUTE_INTERPRETER -I` form, in which case the exact native interpreter
+and its ELF loader are also bound; declared working/input trees are readable
+but not generally executable.
 It also uses the ABI 6 abstract-UNIX-socket and signal scopes. This is an
 enforced policy difference, not a proxy for a preferred distribution or one
 frozen machine: ABI 5 and older cannot express the signal-domain boundary.

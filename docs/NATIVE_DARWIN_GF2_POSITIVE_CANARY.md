@@ -77,8 +77,38 @@ runtime-toolchain manifest digest. The corpus maps the logical reproducer
 identity to the launcher's exact executable alias and digest; candidate pairing
 rejects alias, launcher, interpreter, or toolchain substitution.
 
-The target corpus must therefore be authored with a previously captured exact
-runtime-toolchain identity:
+The launcher bytes do not depend on the later toolchain digest. First have the
+provisioning boundary materialize
+`generated_gf2_reproduction_v3_launcher_bytes(exact_python)`, install those
+exact bytes under non-writable custody, and review the declared Python,
+launcher, coordinator, and runtime closures. There is deliberately no generic
+executable-install command in this repository.
+
+Then author the authority-inert deployment configuration and prospective
+runtime-toolchain identity before composing the corpus:
+
+```sh
+/secure/proofgraph-runtime/bin/python3.14 -I \
+  tools/build_generated_gf2_native_darwin_configuration_v2.py \
+  --output /secure/native-darwin/deployment-configuration.json \
+  --python-executable /secure/proofgraph-runtime/bin/python3.14 \
+  --reproduction-launcher /secure/proofgraph-runtime/bin/generated-gf2-reproduction-v3 \
+  --launcher-python /secure/proofgraph-runtime/bin/python3.14 \
+  --execution-root /secure/native-darwin/jobs \
+  --python-runtime-read-path /secure/proofgraph-runtime/lib/python3.14 \
+  --launcher-runtime-read-path /secure/proofgraph-runtime/lib/python3.14 \
+  --coordinator-runtime-file /secure/proofgraph-runtime/lib/python3.14/os.py \
+  --coordinator-runtime-file /secure/proofgraph-runtime/lib/python3.14/pathlib.py
+```
+
+The two runtime-file flags above are illustrative, not a completeness claim;
+repeat them for every regular file in the reviewed coordinator declaration.
+Supply `--launcher-runtime-execute-path` when the launcher Python requires an
+additional exact executable. The command publishes only a mode-`0400`
+configuration and reports `runtime_toolchain_manifest_digest`; it neither
+installs files nor creates authority.
+
+Use that reported digest to author the target corpus:
 
 ```sh
 /secure/proofgraph-runtime/bin/python3.14 -I \
@@ -129,8 +159,16 @@ candidate; reopens it; and recaptures the live boundary to detect drift.
   --deployment-configuration /secure/native-darwin/deployment-configuration.json \
   --corpus-input-archive /secure/native-darwin/operational-corpus-input-v2.json \
   --successor-review-input /secure/native-darwin/gf2-successor-review-input-v2.json \
+  --coordinator-runtime-file /secure/proofgraph-runtime/lib/python3.14/os.py \
+  --coordinator-runtime-file /secure/proofgraph-runtime/lib/python3.14/pathlib.py \
   --candidate-output /secure/native-darwin/candidate.json
 ```
+
+Repeat `--coordinator-runtime-file` for the complete reviewed declaration used
+when the configuration/toolchain identity was authored. The exact current
+Python is added under `coordinator.runner-executable`; do not list it twice.
+The CLI deliberately does not infer a production closure from whichever
+modules happen to be loaded in that process.
 
 The bridge creates no qualification, closure review, deployment review,
 approval, activation, allowlist change, claim transition, or research-journal
@@ -145,8 +183,9 @@ complete these deployment-specific steps:
 
 - publish the exact corpus/review inputs and complete an independent semantic
   review of them;
-- provision an exact non-writable Python, materialized reproduction launcher,
-  checker/runtime closure, and deployment configuration;
+- provision an exact non-writable Python, materialized reproduction launcher
+  whose exact shebang Python is its sole runtime execute path, checker/runtime
+  closure, and deployment configuration;
 - perform live ARM64 candidate capture on that unchanged boundary;
 - complete and retain the external runtime-closure review;
 - run and independently replay the live manifest-last qualification

@@ -45,7 +45,9 @@ rather than trusting the package's open-ended lower-bound declaration.
   The audit tests require independent recomputation of the retained
   `DependencyClosure` from its digest-valid root `Claim` and supporting
   `EvidenceEdge`; a merely self-consistent substituted closure is not enough.
-  The suite exercises the materialized reproduction V3 launcher and exact
+  The suite exercises the authority-inert Darwin configuration author,
+  materialized reproduction V3 launcher, its exact isolated-shebang
+  interpreter execute binding, and the exact
   logical-runner-to-physical-executable mapping, the successor review
   manifest/corpus cross-pairing boundary, and the fail-closed native-Darwin
   candidate bridge. A non-Darwin host must refuse to attach the native-Darwin

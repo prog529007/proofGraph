@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 import stat
+import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import (
     SCHEMA_VERSION,
@@ -36,6 +39,10 @@ from proofgraph.verification_environment_v2 import (
 from proofgraph.verification_execution_v2 import (
     verification_execution_v2_implementation_digest,
 )
+from proofgraph.executor_darwin_v2 import (
+    NativeDarwinCriticalFileV2,
+    NativeDarwinExecutorV2Arm64,
+)
 from proofgraph.verification_native_darwin_deployment_v2 import (
     MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES,
     NATIVE_DARWIN_DESCRIPTOR_CLOSURE_V2,
@@ -54,6 +61,7 @@ from proofgraph.verification_native_darwin_deployment_v2 import (
     _native_darwin_runtime_closure_digest_v2,
     native_darwin_deployment_record_bytes,
     native_darwin_executor_deployment_configuration_v2_bytes,
+    native_darwin_verification_critical_file_sources_v2,
     native_darwin_runtime_closure_review_v2_bytes,
     native_darwin_verifier_candidate_v2_bytes,
     parse_native_darwin_deployment_record,
@@ -218,6 +226,141 @@ def _policy_digest(policy: dict[str, int]) -> str:
 
 
 class NativeDarwinDeploymentV2Tests(unittest.TestCase):
+    def test_executor_closure_roles_are_path_independent(self) -> None:
+        with tempfile.TemporaryDirectory(
+            prefix="pg-darwin-content-stable-roles-"
+        ) as raw:
+            root = Path(raw).resolve(strict=True)
+            coordinator = root / "coordinator"
+            coordinator.write_bytes(b"coordinator")
+            coordinator.chmod(0o555)
+            runtime = root / "runtime"
+            runtime.write_bytes(b"runtime")
+            runtime.chmod(0o444)
+            configuration = replace(
+                self.configuration,
+                configuration_record_digest="",
+                runner_executable_path=coordinator.as_posix(),
+                runner_executable_digest=sha256_digest(
+                    coordinator.read_bytes()
+                ),
+            ).with_digest()
+            executor = object.__new__(NativeDarwinExecutorV2Arm64)
+
+            def source_roles(
+                directory: Path,
+                payloads: tuple[tuple[str, bytes], ...],
+            ) -> tuple[tuple[str, str], ...]:
+                directory.mkdir()
+                inventory = []
+                for name, payload in payloads:
+                    path = directory / name
+                    path.write_bytes(payload)
+                    path.chmod(0o444)
+                    inventory.append(
+                        NativeDarwinCriticalFileV2(
+                            path=path.as_posix(),
+                            digest=sha256_digest(payload),
+                            size=len(payload),
+                            mode=stat.S_IFREG | 0o444,
+                            execute_permitted=False,
+                        )
+                    )
+                with mock.patch.object(
+                    NativeDarwinExecutorV2Arm64,
+                    "deployment_critical_file_inventory",
+                    return_value=tuple(inventory),
+                ), mock.patch(
+                    "proofgraph.verification_native_darwin_deployment_v2."
+                    "native_darwin_executor_deployment_configuration_v2",
+                    return_value=configuration,
+                ):
+                    sources = native_darwin_verification_critical_file_sources_v2(
+                        executor=executor,
+                        coordinator_runtime_files=(
+                            ("coordinator.runner-executable", coordinator),
+                            ("coordinator.runtime.0001", runtime),
+                        ),
+                    )
+                return tuple(
+                    (role, sha256_digest(path.read_bytes()))
+                    for role, path in sources
+                    if role.startswith("executor-closure-")
+                )
+
+            first = source_roles(
+                root / "first",
+                (("a", b"later-content"), ("z", b"earlier-content")),
+            )
+            relocated = source_roles(
+                root / "relocated",
+                (("a", b"earlier-content"), ("z", b"later-content")),
+            )
+            self.assertEqual(first, relocated)
+
+    def test_shared_executor_and_coordinator_file_has_one_exact_role(self) -> None:
+        with tempfile.TemporaryDirectory(
+            prefix="pg-darwin-shared-critical-file-"
+        ) as raw:
+            root = Path(raw).resolve(strict=True)
+            shared_python = root / "python3.14"
+            shared_python.write_bytes(b"shared exact Python")
+            shared_python.chmod(0o555)
+            runtime = root / "runtime"
+            runtime.write_bytes(b"coordinator runtime")
+            runtime.chmod(0o444)
+            other = root / "other"
+            other.write_bytes(b"executor closure")
+            other.chmod(0o444)
+            configuration = replace(
+                self.configuration,
+                configuration_record_digest="",
+                runner_executable_path=shared_python.as_posix(),
+                runner_executable_digest=sha256_digest(shared_python.read_bytes()),
+            ).with_digest()
+            executor = object.__new__(NativeDarwinExecutorV2Arm64)
+            inventory = (
+                NativeDarwinCriticalFileV2(
+                    path=shared_python.as_posix(),
+                    digest=sha256_digest(shared_python.read_bytes()),
+                    size=shared_python.stat().st_size,
+                    mode=shared_python.stat().st_mode,
+                    execute_permitted=True,
+                ),
+                NativeDarwinCriticalFileV2(
+                    path=other.as_posix(),
+                    digest=sha256_digest(other.read_bytes()),
+                    size=other.stat().st_size,
+                    mode=other.stat().st_mode,
+                    execute_permitted=False,
+                ),
+            )
+            coordinator = (
+                ("coordinator.runner-executable", shared_python),
+                ("coordinator.runtime.0001", runtime),
+            )
+            with mock.patch.object(
+                NativeDarwinExecutorV2Arm64,
+                "deployment_critical_file_inventory",
+                return_value=inventory,
+            ), mock.patch(
+                "proofgraph.verification_native_darwin_deployment_v2."
+                "native_darwin_executor_deployment_configuration_v2",
+                return_value=configuration,
+            ):
+                sources = native_darwin_verification_critical_file_sources_v2(
+                    executor=executor,
+                    coordinator_runtime_files=coordinator,
+                )
+            by_path = {path: role for role, path in sources}
+            self.assertEqual(len(by_path), 3)
+            self.assertEqual(
+                by_path[shared_python],
+                "coordinator.runner-executable",
+            )
+            self.assertEqual(by_path[runtime], "coordinator.runtime.0001")
+            self.assertTrue(by_path[other].startswith("executor-closure-"))
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.checker_digest = _digest("darwin-operational-checker")

@@ -128,7 +128,8 @@ authority. The low-level executor remains deliberately authority-ineligible on
 its own. The production runtime confines authority-path inputs and outputs to
 coordinator-owned private staging, requires exact regular critical-runtime
 files, rechecks their byte identities around each run, and limits Landlock
-execution to the initial command and its exact ELF loader. Factory-sealed V2
+execution to the initial native ELF command and loader, or to an exact
+isolated-shebang command plus its native interpreter/loader chain. Factory-sealed V2
 validator and audit evidence, V4 reproduction execution evidence, and the
 generation-3 closure wire now bind those runs to an enabled approval chain.
 

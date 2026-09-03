@@ -27,6 +27,9 @@ from tools.run_php54_sat_lrat_campaign import (  # noqa: E402
     prepare_php54_sat_lrat_campaign,
     run_php54_sat_lrat_campaign,
 )
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 
 
 VERIFIER_PATH = ROOT / "tools" / "verify_php54_sat_lrat_result.py"
@@ -60,6 +63,7 @@ def _write_object(path: Path, value: dict[str, object]) -> bytes:
     return payload
 
 
+@requires_historical_v1_campaign_runtime
 class PHP54SATLRATOfflineVerifierTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

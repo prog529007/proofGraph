@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -26,6 +27,7 @@ from tools.build_generated_gf2_operational_corpus_v2 import (
 from tools.capture_generated_gf2_native_darwin_candidate_v2 import (
     CapturedGeneratedGF2NativeDarwinCandidateV2,
     GeneratedGF2NativeDarwinCandidateV2Error,
+    _explicit_coordinator_runtime_files,
     _capture_prepared,
     _require_captured_candidate,
     capture_and_publish_generated_gf2_native_darwin_candidate_v2,
@@ -43,6 +45,46 @@ def _digest(label: str) -> str:
 
 
 class GeneratedGF2NativeDarwinCandidateV2Tests(unittest.TestCase):
+    def test_cli_coordinator_inventory_is_explicit_sorted_and_nonambient(
+        self,
+    ) -> None:
+        first = self.root / "coordinator-runtime-a"
+        second = self.root / "coordinator-runtime-b"
+        first.write_bytes(b"a")
+        second.write_bytes(b"b")
+        first.chmod(0o444)
+        second.chmod(0o444)
+        observed = _explicit_coordinator_runtime_files([second, first])
+        self.assertEqual(
+            observed,
+            (
+                (
+                    "coordinator.runner-executable",
+                    Path(sys.executable).resolve(strict=True),
+                ),
+                ("coordinator.runtime.0001", first),
+                ("coordinator.runtime.0002", second),
+            ),
+        )
+        with self.assertRaisesRegex(
+            GeneratedGF2NativeDarwinCandidateV2Error,
+            "omit the separately bound executable",
+        ):
+            _explicit_coordinator_runtime_files(
+                [Path(sys.executable).resolve(strict=True)]
+            )
+        with self.assertRaisesRegex(
+            GeneratedGF2NativeDarwinCandidateV2Error,
+            "must not contain duplicates",
+        ):
+            _explicit_coordinator_runtime_files([first, first])
+        first.chmod(0o644)
+        with self.assertRaisesRegex(
+            GeneratedGF2NativeDarwinCandidateV2Error,
+            "must not be writable",
+        ):
+            _explicit_coordinator_runtime_files([first])
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.temporary = tempfile.TemporaryDirectory(prefix="pg-gf2-bridge-v2-")
@@ -122,6 +164,17 @@ class GeneratedGF2NativeDarwinCandidateV2Tests(unittest.TestCase):
             else runner_payload
         )
         runner.chmod(0o555)
+        python_metadata = self.inputs.python_executable_path.stat(
+            follow_symlinks=False
+        )
+        python_identity = {
+            "path": self.inputs.python_executable_path.as_posix(),
+            "digest": self.inputs.python_executable_digest,
+            "size": python_metadata.st_size,
+            "mode": python_metadata.st_mode,
+            "device": python_metadata.st_dev,
+            "inode": python_metadata.st_ino,
+        }
         configuration_object = dict(
             self.base_configuration.executor_configuration
         )
@@ -142,7 +195,7 @@ class GeneratedGF2NativeDarwinCandidateV2Tests(unittest.TestCase):
                     else configured_runner_digest
                 ),
                 "runtime_read_paths": (),
-                "runtime_execute_paths": (),
+                "runtime_execute_paths": (python_identity,),
             },
         ), key=lambda item: item["alias"]))
         configuration_digest = sha256_digest(
@@ -265,6 +318,44 @@ class GeneratedGF2NativeDarwinCandidateV2Tests(unittest.TestCase):
             self.assertRaisesRegex(
                 GeneratedGF2NativeDarwinCandidateV2Error,
                 "launcher digest differs",
+            ),
+        ):
+            prepare_generated_gf2_native_darwin_candidate_v2(
+                successor_review_input=self.successor_review_input,
+                corpus_archive=self.archive,
+                deployment_configuration=configuration,
+                coordinator_runtime_files=(),
+            )
+
+    def test_prepare_rejects_runner_without_exact_python_execute_binding(
+        self,
+    ) -> None:
+        configuration = self._configuration()
+        raw = dict(configuration.executor_configuration)
+        raw["executable_bindings"] = tuple(
+            {
+                **item,
+                "runtime_execute_paths": (),
+            }
+            if item["alias"] == self.inputs.reproduction_runner_executable_alias
+            else item
+            for item in raw["executable_bindings"]
+        )
+        configuration = replace(
+            configuration,
+            configuration_record_digest="",
+            executor_configuration=raw,
+            executor_configuration_digest=sha256_digest(canonical_json_bytes(raw)),
+        ).with_digest()
+        with (
+            mock.patch(
+                "tools.capture_generated_gf2_native_darwin_candidate_v2."
+                "build_native_darwin_arm64_generated_gf2_positive_canary_inputs_v2",
+                return_value=self.inputs,
+            ),
+            self.assertRaisesRegex(
+                GeneratedGF2NativeDarwinCandidateV2Error,
+                "execute only its exact authored Python",
             ),
         ):
             prepare_generated_gf2_native_darwin_candidate_v2(

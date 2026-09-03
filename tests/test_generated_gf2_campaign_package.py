@@ -37,6 +37,12 @@ from tools.lock_generated_gf2_package import (  # noqa: E402
 from tools.run_generated_gf2_campaign import (  # noqa: E402
     prepare_generated_gf2_campaign,
 )
+from tools.check_historical_calibration_packages import (  # noqa: E402
+    check_historical_calibration_package,
+)
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 
 
 EXPECTED_INPUTS = {
@@ -52,7 +58,13 @@ EXPECTED_SOURCES = {
 
 class GeneratedGF2CampaignPackageTests(unittest.TestCase):
     def test_locks_and_exact_phase1_assets_are_frozen(self) -> None:
-        self.assertEqual(check_outputs(ROOT), ())
+        for calibration_id in (
+            "generated-gf2-negative",
+            "generated-gf2-positive",
+        ):
+            check = check_historical_calibration_package(ROOT, calibration_id)
+            self.assertTrue(check.valid, check.errors)
+            self.assertEqual(check.authority_effect, "none")
         observed_discoveries = set()
         for case in sorted(CASES):
             package = ROOT / PACKAGE_RELATIVE / case
@@ -147,6 +159,7 @@ class GeneratedGF2CampaignPackageTests(unittest.TestCase):
                 r"generated_gf2_calibration|oracle|commitment|urllib|requests|socket",
             )
 
+    @requires_historical_v1_campaign_runtime
     def test_preparation_is_semantically_valid_but_authority_inert(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gf2-package-preparation-") as raw:
             root = Path(raw)
@@ -169,7 +182,14 @@ class GeneratedGF2CampaignPackageTests(unittest.TestCase):
                 self.assertIsNone(loaded.preflight)
                 self.assertIsNone(loaded.activation)
 
-    def test_locker_cli_and_contract_version(self) -> None:
+    def test_current_locker_fails_closed_after_executor_authority_rotation(
+        self,
+    ) -> None:
+        expected = (
+            "lock derivation failed: offline verifier executor authority is "
+            "stale or ambiguous"
+        )
+        self.assertEqual(check_outputs(ROOT), (expected,))
         completed = subprocess.run(
             [sys.executable, "tools/lock_generated_gf2_package.py", "--check"],
             cwd=ROOT,
@@ -178,7 +198,9 @@ class GeneratedGF2CampaignPackageTests(unittest.TestCase):
             stderr=subprocess.PIPE,
             check=False,
         )
-        self.assertEqual(completed.returncode, 0, completed.stderr.decode())
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(completed.stdout, b"")
+        self.assertEqual(completed.stderr.decode().strip(), expected)
         self.assertEqual(LOCK_INTERFACE_VERSION, "proofgraph.package-lock/2")
 
     def test_recursive_import_guard_detects_an_unlocked_scheduler(self) -> None:

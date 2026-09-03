@@ -47,6 +47,9 @@ from tools.run_generated_gf2_campaign import (  # noqa: E402
     prepare_generated_gf2_campaign,
     run_generated_gf2_campaign,
 )
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 
 
 def explicit_authority(preparation):
@@ -129,6 +132,7 @@ def explicit_authority(preparation):
     return legacy, review, preflight, activation
 
 
+@requires_historical_v1_campaign_runtime
 class GeneratedGF2CampaignEndToEndTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

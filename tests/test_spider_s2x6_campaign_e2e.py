@@ -56,6 +56,9 @@ from tools.run_spider_s2x6_campaign import (  # noqa: E402
     run_spider_s2x6_campaign,
 )
 from tools.campaign_runtime_support import make_execution_request  # noqa: E402
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 
 
 PACKAGE = ROOT / "problems" / PACKAGE_DIRECTORY
@@ -141,6 +144,7 @@ def _explicit_authority(preparation):
     return legacy, review, preflight, activation
 
 
+@requires_historical_v1_campaign_runtime
 class SpiderS2X6ProductionCampaignTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

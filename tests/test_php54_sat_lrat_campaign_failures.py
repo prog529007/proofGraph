@@ -42,8 +42,12 @@ from tools.run_php54_sat_lrat_campaign import (
     prepare_php54_sat_lrat_campaign,
     run_php54_sat_lrat_campaign,
 )
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 
 
+@requires_historical_v1_campaign_runtime
 class PHP54SATLRATCampaignFailureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

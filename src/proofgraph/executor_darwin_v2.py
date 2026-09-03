@@ -99,6 +99,10 @@ _FORBIDDEN_ROOTS = frozenset(
 _MAX_IDENTITY_FILE_BYTES: Final = 512 * 1024 * 1024
 _MAX_IDENTITY_TOTAL_BYTES: Final = 4 * 1024 * 1024 * 1024
 _MAX_CONFIG_BYTES: Final = 256 * 1024
+# Darwin's kernel accepts the longer immutable Xcode interpreter path used by
+# the live lane.  Authored cross-platform launchers remain conservatively
+# capped at 127 bytes by their own contract.
+_MAX_ISOLATED_SCRIPT_SHEBANG_BYTES: Final = 255
 _FIXED_DEVICE_PATHS: Final = (Path("/dev/null"), Path("/dev/urandom"), Path("/dev/zero"))
 DARWIN_V2_MEMORY_SEMANTICS: Final = (
     "parent-monitored-and-wait4-final-peak-rss-acceptance-ceiling/1"
@@ -279,7 +283,15 @@ class NativeDarwinExecutorV2Policy:
 
 @dataclass(frozen=True, slots=True)
 class NativeDarwinExecutableBindingV2:
-    """An alias binding to exact Mach-O bytes and a declared runtime closure."""
+    """An alias binding to an exact Darwin executable and runtime closure.
+
+    The executable is either native Mach-O or one executable, immutable script
+    whose shebang names a canonical absolute native interpreter with the sole
+    argument ``-I``.  A script binding must name that interpreter exactly in
+    ``runtime_execute_paths``.  This narrow form supports reviewed Python
+    reproduction launchers without granting ambient ``env``/``PATH`` lookup or
+    general interpreter arguments.
+    """
 
     path: Path
     digest: str
@@ -882,6 +894,133 @@ def _macho_architectures(path: Path) -> frozenset[str]:
     return frozenset(result)
 
 
+def _isolated_script_interpreter(
+    identity: _FileIdentity,
+    *,
+    label: str,
+) -> Path | None:
+    """Return the sole interpreter of an exact ``#!ABSOLUTE -I`` script.
+
+    ``None`` means that the file is not a script and must pass native Mach-O
+    admission instead.  A file beginning with ``#!`` is never allowed to fall
+    back: every malformed, ambient, or multi-argument shebang fails closed.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(identity.path, flags)
+    except OSError as exc:
+        raise IsolationError(f"{label} cannot be opened for shebang inspection") from exc
+    try:
+        before = os.fstat(descriptor)
+        retained = (
+            identity.device,
+            identity.inode,
+            identity.mode,
+            identity.size,
+        )
+        observed_retained = (
+            before.st_dev,
+            before.st_ino,
+            before.st_mode,
+            before.st_size,
+        )
+        if observed_retained != retained:
+            raise IsolationError(f"{label} changed before shebang inspection")
+        stable_before = (
+            before.st_dev,
+            before.st_ino,
+            before.st_mode,
+            before.st_size,
+            before.st_mtime_ns,
+            before.st_ctime_ns,
+        )
+        header = os.pread(descriptor, _MAX_ISOLATED_SCRIPT_SHEBANG_BYTES + 1, 0)
+        if header.startswith(b"#!"):
+            # Scripts must later be path-executed, so repeat the complete byte
+            # check while holding this exact inode. Native Mach-O remains on
+            # the pre-existing admission path and was already fully hashed by
+            # ``_file_identity``; avoid doubling that common-case I/O.
+            digest = hashlib.sha256()
+            offset = 0
+            while offset < before.st_size:
+                chunk = os.pread(
+                    descriptor,
+                    min(1024 * 1024, before.st_size - offset),
+                    offset,
+                )
+                if not chunk:
+                    raise IsolationError(
+                        f"{label} ended during shebang inspection"
+                    )
+                digest.update(chunk)
+                offset += len(chunk)
+            if not hmac.compare_digest(
+                f"sha256:{digest.hexdigest()}",
+                identity.digest,
+            ):
+                raise IsolationError(
+                    f"{label} digest changed before shebang inspection"
+                )
+        after = os.fstat(descriptor)
+        stable_after = (
+            after.st_dev,
+            after.st_ino,
+            after.st_mode,
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        )
+        if stable_after != stable_before:
+            raise IsolationError(f"{label} changed during shebang inspection")
+        if not header.startswith(b"#!"):
+            return None
+        newline = header.find(b"\n")
+        if newline < 0 or newline + 1 > _MAX_ISOLATED_SCRIPT_SHEBANG_BYTES:
+            raise IsolationError(f"{label} has an overlong or unterminated shebang")
+        shebang = header[2:newline]
+        suffix = b" -I"
+        if not shebang.endswith(suffix):
+            raise IsolationError(
+                f"{label} script must use one canonical absolute interpreter with -I"
+            )
+        raw_path = shebang[: -len(suffix)]
+        try:
+            decoded = raw_path.decode("utf-8", errors="strict")
+        except UnicodeError as exc:
+            raise IsolationError(f"{label} script interpreter is not UTF-8") from exc
+        parsed = PurePosixPath(decoded)
+        if (
+            not decoded
+            or any(character.isspace() for character in decoded)
+            or "\x00" in decoded
+            or not parsed.is_absolute()
+            or parsed.as_posix() != decoded
+            or any(component in {"", ".", ".."} for component in parsed.parts[1:])
+        ):
+            raise IsolationError(f"{label} script interpreter path is not canonical")
+        interpreter = Path(decoded)
+        try:
+            resolved = interpreter.resolve(strict=True)
+            metadata = interpreter.stat(follow_symlinks=False)
+        except (OSError, RuntimeError) as exc:
+            raise IsolationError(f"{label} script interpreter is unavailable") from exc
+        if (
+            interpreter.is_symlink()
+            or resolved != interpreter
+            or not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_mode & 0o111 == 0
+        ):
+            raise IsolationError(
+                f"{label} script interpreter must be one canonical executable file"
+            )
+        if identity.mode & 0o111 == 0:
+            raise IsolationError(f"{label} script is not executable")
+        return interpreter
+    finally:
+        os.close(descriptor)
+
+
 def _path_ancestors(paths: tuple[Path, ...]) -> tuple[Path, ...]:
     ancestors: set[Path] = {Path("/")}
     for path in paths:
@@ -1242,7 +1381,14 @@ class _NativeDarwinExecutorV2:
             _require_immutable_metadata(executable_path, executable_path.stat(), label="bound executable")
             if not hmac.compare_digest(executable.digest, binding.digest):
                 raise IsolationError(f"bound executable digest differs for {alias!r}")
-            if self.native_machine not in _macho_architectures(executable_path):
+            script_interpreter = _isolated_script_interpreter(
+                executable,
+                label=f"bound executable {alias!r}",
+            )
+            if (
+                script_interpreter is None
+                and self.native_machine not in _macho_architectures(executable_path)
+            ):
                 raise IsolationError(f"bound executable has the wrong architecture: {alias!r}")
             runtime_reads = tuple(
                 _seal_runtime_path(
@@ -1262,6 +1408,13 @@ class _NativeDarwinExecutorV2:
                 _require_immutable_metadata(identity.path, identity.path.stat(), label="binding runtime executable")
                 if self.native_machine not in _macho_architectures(identity.path):
                     raise IsolationError("runtime executable has the wrong architecture")
+            if script_interpreter is not None and tuple(
+                identity.path for identity in runtime_executes
+            ) != (script_interpreter,):
+                raise IsolationError(
+                    f"isolated script binding {alias!r} must execute only its exact "
+                    "shebang interpreter"
+                )
             bindings[alias] = _ResolvedBinding(binding, executable, runtime_reads, runtime_executes)
         self._bindings = bindings
         self._fixed_devices = tuple(_device_identity(path) for path in _FIXED_DEVICE_PATHS)

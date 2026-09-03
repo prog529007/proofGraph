@@ -50,6 +50,9 @@ from tools.run_php54_sat_lrat_campaign import (  # noqa: E402
     prepare_php54_sat_lrat_campaign,
     run_php54_sat_lrat_campaign,
 )
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 
 
 def _exact_cadical() -> Path | None:
@@ -162,6 +165,7 @@ def explicit_authority(preparation):
     return legacy, review, preflight, activation
 
 
+@requires_historical_v1_campaign_runtime
 class PHP54SATLRATCampaignEndToEndTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

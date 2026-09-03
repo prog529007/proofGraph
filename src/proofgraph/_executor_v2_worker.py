@@ -672,6 +672,7 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         "schema_version",
         "command",
         "command_fd",
+        "command_format",
         "cpu_seconds",
         "cwd_fd",
         "descriptor_probe_fd",
@@ -726,6 +727,14 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         or any(type(part) is not str or not part or "\x00" in part for part in command)
     ):
         raise SetupFailure("command is invalid")
+    command_format = value["command_format"]
+    if (
+        type(command_format) is not str
+        or command_format not in {"native-elf", "isolated-shebang"}
+    ):
+        raise SetupFailure("command_format is invalid")
+    if not os.path.isabs(command[0]) or os.path.normpath(command[0]) != command[0]:
+        raise SetupFailure("command executable path is not canonical and absolute")
     environment = value["environment"]
     if type(environment) is not dict or any(
         type(key) is not str or type(item) is not str or "\x00" in item
@@ -757,12 +766,16 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         if descriptors != list(dict.fromkeys(descriptors)):
             raise SetupFailure(f"{key} contains duplicate descriptors")
     execute_fds = value["execute_fds"]
+    expected_execute_fd_range = (
+        range(1, 3) if command_format == "native-elf" else range(2, 4)
+    )
     if (
         value["command_fd"] not in execute_fds
-        or not 1 <= len(execute_fds) <= 2
+        or len(execute_fds) not in expected_execute_fd_range
     ):
         raise SetupFailure(
-            "execute_fds must contain the command and at most one ELF interpreter"
+            "execute_fds do not match the exact native or isolated-shebang "
+            "interpreter-chain bound"
         )
     rule_fds = (
         *value["read_file_fds"],
@@ -1013,12 +1026,16 @@ def main(arguments: list[str] | None = None) -> int:
         status_fd = None
         if os.execve not in os.supports_fd:
             raise SetupFailure("descriptor-bound execve is unavailable")
+        command = tuple(config["command"])  # type: ignore[arg-type]
+        environment = config["environment"]  # type: ignore[assignment]
         os.set_inheritable(command_fd, False)
-        os.execve(
-            command_fd,
-            tuple(config["command"]),  # type: ignore[arg-type]
-            config["environment"],  # type: ignore[arg-type]
-        )
+        if config["command_format"] == "isolated-shebang":
+            # Descriptor-bound Landlock read+execute rights were installed for
+            # the exact script inode above.  Resolving its canonical path now
+            # either reaches that inode or fails closed after a replacement or
+            # deletion; path exec avoids fexecve's CLOEXEC script-ENOENT trap.
+            os.execve(command[0], command, environment)
+        os.execve(command_fd, command, environment)
     except (OSError, ValueError, SetupFailure) as exc:
         diagnostic = {
             "schema_version": 1,

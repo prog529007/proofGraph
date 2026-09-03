@@ -22,8 +22,21 @@ from proofgraph.canonical import (  # noqa: E402
 )
 from proofgraph.campaign import NodeCommandSpecV2  # noqa: E402
 from proofgraph.manifest import load_problem_package  # noqa: E402
-from proofgraph.models import NativeDecidePolicy, TrustClassification  # noqa: E402
+from proofgraph.models import (  # noqa: E402
+    Artifact,
+    NativeDecidePolicy,
+    ScopeRef,
+    TrustClassification,
+)
 from proofgraph.onboarding import load_campaign_package  # noqa: E402
+from proofgraph_sat_php54.domain_pack import DOMAIN_PACK_AND_VERSION  # noqa: E402
+from proofgraph_sat_php54.models import PHP54Scope  # noqa: E402
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
+from tools.check_historical_calibration_packages import (  # noqa: E402
+    check_historical_calibration_package,
+)
 from tools.lock_php54_sat_lrat_package import (  # noqa: E402
     CADICAL_EXECUTABLE_DIGEST,
     CORE_RECORD_PATHS,
@@ -78,8 +91,44 @@ def _redigest_artifact(value: dict[str, object]) -> bytes:
     return canonical_json_bytes(selected)
 
 
+def _semantic_statement_artifact() -> Artifact:
+    """Reconstruct only the statement semantics from checked-in package bytes."""
+
+    loaded = load_problem_package(PACKAGE)
+    formula = FORMULA.read_bytes()
+    scope_value = PHP54Scope()
+    scope = ScopeRef(
+        domain_pack_and_version=DOMAIN_PACK_AND_VERSION,
+        normalized_scope_digest=sha256_digest(scope_value.to_bytes()),
+        scope_payload=scope_value.to_dict(),
+    )
+    return Artifact(
+        payload_digest=sha256_digest(formula),
+        kind=STATEMENT_KIND,
+        problem_version=loaded.manifest.version,
+        domain_pack_and_version=DOMAIN_PACK_AND_VERSION,
+        logical_scope=scope,
+        producer_attempt="semantic-lock",
+        parent_artifact_digests=(),
+        declared_trust_requirements={
+            "acceptance_policy_digest": loaded.acceptance_policy.digest,
+            "semantic_fingerprint": loaded.manifest.formal_target[
+                "specification_hash"
+            ],
+        },
+        provenance={
+            "package_id": loaded.manifest.id,
+            "semantic_fingerprint": loaded.manifest.formal_target[
+                "specification_hash"
+            ],
+            "semantic_role": "root_statement",
+        },
+        media_type="text/x-dimacs",
+    ).with_digest()
+
+
 def _candidate_envelope(payload: bytes) -> dict[str, object]:
-    statement = statement_artifact(ROOT)
+    statement = _semantic_statement_artifact()
     attempt = "php54-hostile-envelope-attempt"
     digest = lambda label: sha256_digest(label.encode("ascii"))
     value: dict[str, object] = {
@@ -112,6 +161,7 @@ def _candidate_envelope(payload: bytes) -> dict[str, object]:
 
 
 class PHP54CampaignPackageTests(unittest.TestCase):
+    @requires_historical_v1_campaign_runtime
     def test_generated_locks_are_deterministic_current_and_exact(self) -> None:
         first = build_outputs(ROOT)
         second = build_outputs(ROOT)
@@ -126,7 +176,19 @@ class PHP54CampaignPackageTests(unittest.TestCase):
                 self.assertEqual(expected, canonical_json_bytes(json.loads(expected)))
         self.assertEqual(check_outputs(ROOT), ())
 
-    def test_locker_check_cli_and_interface_version(self) -> None:
+    def test_historical_package_bytes_and_authority_remain_frozen(self) -> None:
+        check = check_historical_calibration_package(ROOT, "php54-negative")
+        self.assertTrue(check.valid, check.errors)
+        self.assertEqual(check.authority_effect, "none")
+
+    def test_current_locker_fails_closed_after_executor_authority_rotation(
+        self,
+    ) -> None:
+        expected = (
+            "lock derivation failed: offline verifier executor authority is "
+            "stale or ambiguous"
+        )
+        self.assertEqual(check_outputs(ROOT), (expected,))
         completed = subprocess.run(
             [sys.executable, "-B", str(ROOT / LOCKER_PATH), "--check"],
             cwd=ROOT,
@@ -136,11 +198,9 @@ class PHP54CampaignPackageTests(unittest.TestCase):
             check=False,
             timeout=60,
         )
-        self.assertEqual(completed.returncode, 0, completed.stderr.decode())
-        self.assertEqual(
-            completed.stdout,
-            b"PHP54 SAT/LRAT campaign package locks are current\n",
-        )
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(completed.stdout, b"")
+        self.assertEqual(completed.stderr.decode().strip(), expected)
         self.assertEqual(LOCK_INTERFACE_VERSION, "proofgraph.package-lock/2")
 
     def test_package_policy_requires_both_semantic_routes_without_build_reproduction(
@@ -172,6 +232,7 @@ class PHP54CampaignPackageTests(unittest.TestCase):
             },
         )
 
+    @requires_historical_v1_campaign_runtime
     def test_preparation_publishes_semantics_but_mints_no_authority(self) -> None:
         with tempfile.TemporaryDirectory(prefix="php54-package-preparation-") as raw:
             preparation = prepare_php54_sat_lrat_campaign(
@@ -191,6 +252,7 @@ class PHP54CampaignPackageTests(unittest.TestCase):
             self.assertIsNone(loaded.preflight)
             self.assertIsNone(loaded.activation)
 
+    @requires_historical_v1_campaign_runtime
     def test_v2_producer_gets_only_the_exact_formula_and_binds_refutation(self) -> None:
         statement = statement_artifact(ROOT)
         command = discovery_command_spec(ROOT, statement)
@@ -383,7 +445,7 @@ class PHP54CampaignPackageTests(unittest.TestCase):
     ) -> None:
         formula = FORMULA.read_bytes()
         raw = b"hostile envelope payload; semantic replay must not run\n"
-        statement_bytes = canonical_json_bytes(statement_artifact(ROOT).to_dict())
+        statement_bytes = canonical_json_bytes(_semantic_statement_artifact().to_dict())
         baseline = _candidate_envelope(raw)
 
         extra_trust = json.loads(canonical_json_bytes(baseline))
@@ -444,7 +506,7 @@ class PHP54CampaignPackageTests(unittest.TestCase):
     ) -> None:
         formula = FORMULA.read_bytes()
         raw = b"hostile envelope payload; semantic replay must not run\n"
-        statement = statement_artifact(ROOT).to_dict()
+        statement = _semantic_statement_artifact().to_dict()
         statement_bytes = canonical_json_bytes(statement)
 
         bad_candidate_version = _candidate_envelope(raw)

@@ -146,6 +146,7 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
             "schema_version": 1,
             "command": ["/proc/self/fd/3"],
             "command_fd": 3,
+            "command_format": "native-elf",
             "cpu_seconds": 1,
             "cwd_fd": 4,
             "descriptor_probe_fd": 17,
@@ -164,6 +165,30 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
             "wall_timeout_seconds": 3.0,
         }
         self.assertIs(worker._validate_config(config), config)
+
+        script_chain = dict(
+            config,
+            command=["/exact/reproducer"],
+            command_format="isolated-shebang",
+            execute_fds=[3, 8, 9],
+        )
+        self.assertIs(worker._validate_config(script_chain), script_chain)
+        static_script_chain = dict(script_chain, execute_fds=[3, 8])
+        self.assertIs(worker._validate_config(static_script_chain), static_script_chain)
+        with self.assertRaisesRegex(worker.SetupFailure, "interpreter-chain bound"):
+            worker._validate_config(dict(script_chain, execute_fds=[3, 8, 9, 10]))
+        with self.assertRaisesRegex(worker.SetupFailure, "interpreter-chain bound"):
+            worker._validate_config(dict(script_chain, execute_fds=[3]))
+        with self.assertRaisesRegex(worker.SetupFailure, "interpreter-chain bound"):
+            worker._validate_config(dict(config, execute_fds=[3, 8, 9]))
+        for invalid_format in (True, "script", []):
+            with self.subTest(invalid_format=invalid_format), self.assertRaisesRegex(
+                worker.SetupFailure,
+                "command_format is invalid",
+            ):
+                worker._validate_config(
+                    dict(config, command_format=invalid_format)
+                )
 
         mismatched = dict(config, cpu_seconds=2)
         with self.assertRaisesRegex(worker.SetupFailure, "wall-time margin"):
@@ -820,6 +845,15 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
         )
         configuration = json.loads(self.executor.configuration_bytes)
         self.assertEqual(
+            set(configuration["executable_bindings"]["checker"]),
+            {
+                "declared_digest",
+                "executable",
+                "runtime_read_paths",
+                "runtime_execute_paths",
+            },
+        )
+        self.assertEqual(
             set(configuration["execution_roots"][0]),
             {"path", "device", "inode", "mode", "uid", "gid"},
         )
@@ -957,6 +991,166 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
                         runtime_execute_paths=tuple(
                             sorted((loader, extra), key=lambda path: path.as_posix())
                         ),
+                    )
+                },
+                system_read_paths=(self.runtime_file,),
+                execution_roots=(self.execution,),
+            )
+
+    def test_exact_isolated_shebang_binds_native_interpreter_chain(self) -> None:
+        loader = self.system / "python-loader"
+        loader.write_bytes(_minimal_x86_64_elf())
+        loader.chmod(0o500)
+        interpreter = self.system / "python3.14"
+        interpreter.write_bytes(_dynamic_elf(62, loader.as_posix()))
+        interpreter.chmod(0o500)
+        script = self.system / "reproducer"
+        script.write_bytes(
+            f"#!{interpreter.as_posix()} -I\nprint('exact')\n".encode("utf-8")
+        )
+        script.chmod(0o500)
+        expected_execute_paths = tuple(
+            sorted((interpreter, loader), key=lambda path: path.as_posix())
+        )
+        binding = ExecutableBindingV2(
+            path=script,
+            digest=sha256_digest(script.read_bytes()),
+            runtime_execute_paths=expected_execute_paths,
+        )
+
+        exact = LocalExecutorV2(
+            executable_bindings={"reproducer": binding},
+            system_read_paths=(self.runtime_file,),
+            execution_roots=(self.execution,),
+        )
+        _binding, command, _reads, runtime_executables = exact._bindings[
+            "reproducer"
+        ]
+        self.assertEqual(command.path, script)
+        self.assertEqual(
+            tuple(item.path for item in runtime_executables),
+            expected_execute_paths,
+        )
+        self.assertNotIn(
+            "command_format",
+            json.loads(exact.configuration_bytes)["executable_bindings"][
+                "reproducer"
+            ],
+        )
+        inventory = {
+            item.path: item
+            for item in exact.critical_file_inventory("reproducer")
+        }
+        self.assertTrue(inventory[script].execute_permitted)
+        self.assertTrue(inventory[interpreter].execute_permitted)
+        self.assertTrue(inventory[loader].execute_permitted)
+
+        with self.assertRaisesRegex(IsolationError, "interpreter chain"):
+            LocalExecutorV2(
+                executable_bindings={
+                    "reproducer": ExecutableBindingV2(
+                        path=script,
+                        digest=sha256_digest(script.read_bytes()),
+                        runtime_execute_paths=(interpreter,),
+                    )
+                },
+                system_read_paths=(self.runtime_file,),
+                execution_roots=(self.execution,),
+            )
+        extra = self.system / "extra-runtime-executable"
+        extra.write_bytes(_minimal_x86_64_elf())
+        extra.chmod(0o500)
+        with self.assertRaisesRegex(IsolationError, "interpreter chain"):
+            LocalExecutorV2(
+                executable_bindings={
+                    "reproducer": ExecutableBindingV2(
+                        path=script,
+                        digest=sha256_digest(script.read_bytes()),
+                        runtime_execute_paths=tuple(
+                            sorted(
+                                (*expected_execute_paths, extra),
+                                key=lambda path: path.as_posix(),
+                            )
+                        ),
+                    )
+                },
+                system_read_paths=(self.runtime_file,),
+                execution_roots=(self.execution,),
+            )
+
+        for writable in (script, interpreter, loader):
+            writable.chmod(0o700)
+            with self.subTest(writable=writable), self.assertRaisesRegex(
+                IsolationError,
+                "writable by the executor identity",
+            ):
+                LocalExecutorV2(
+                    executable_bindings={"reproducer": binding},
+                    system_read_paths=(self.runtime_file,),
+                    execution_roots=(self.execution,),
+                )
+            writable.chmod(0o500)
+
+    def test_executable_script_format_fails_closed(self) -> None:
+        interpreter = self.system / "python3.14"
+        interpreter.write_bytes(_minimal_x86_64_elf())
+        interpreter.chmod(0o500)
+        malformed_payloads = (
+            b"print('no shebang')\n",
+            f"#!{interpreter.as_posix()}\n".encode("utf-8"),
+            f"#!{interpreter.as_posix()} -I -S\n".encode("utf-8"),
+            f"#!{interpreter.as_posix()}\t-I\n".encode("utf-8"),
+            b"#!relative-python -I\n",
+        )
+        for index, payload in enumerate(malformed_payloads):
+            script = self.system / f"malformed-{index}"
+            script.write_bytes(payload)
+            script.chmod(0o500)
+            with self.subTest(payload=payload), self.assertRaises(IsolationError):
+                LocalExecutorV2(
+                    executable_bindings={
+                        "reproducer": ExecutableBindingV2(
+                            path=script,
+                            digest=sha256_digest(payload),
+                            runtime_execute_paths=(interpreter,),
+                        )
+                    },
+                    system_read_paths=(self.runtime_file,),
+                    execution_roots=(self.execution,),
+                )
+
+        interpreter_alias = self.system / "python-alias"
+        interpreter_alias.symlink_to(interpreter)
+        symlink_script = self.system / "symlink-interpreter"
+        symlink_script.write_bytes(
+            f"#!{interpreter_alias.as_posix()} -I\n".encode("utf-8")
+        )
+        symlink_script.chmod(0o500)
+        with self.assertRaisesRegex(IsolationError, "not canonical"):
+            LocalExecutorV2(
+                executable_bindings={
+                    "reproducer": ExecutableBindingV2(
+                        path=symlink_script,
+                        digest=sha256_digest(symlink_script.read_bytes()),
+                        runtime_execute_paths=(interpreter,),
+                    )
+                },
+                system_read_paths=(self.runtime_file,),
+                execution_roots=(self.execution,),
+            )
+
+        non_executable = self.system / "non-executable-script"
+        non_executable.write_bytes(
+            f"#!{interpreter.as_posix()} -I\n".encode("utf-8")
+        )
+        non_executable.chmod(0o600)
+        with self.assertRaisesRegex(IsolationError, "not executable"):
+            LocalExecutorV2(
+                executable_bindings={
+                    "reproducer": ExecutableBindingV2(
+                        path=non_executable,
+                        digest=sha256_digest(non_executable.read_bytes()),
+                        runtime_execute_paths=(interpreter,),
                     )
                 },
                 system_read_paths=(self.runtime_file,),

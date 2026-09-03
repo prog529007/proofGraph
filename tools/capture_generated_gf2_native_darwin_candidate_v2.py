@@ -42,18 +42,18 @@ from proofgraph.reproduction_v3 import (  # noqa: E402
     reproduction_v3_issuer_implementation_digest,
 )
 from proofgraph.verification_native_darwin_deployment_v2 import (  # noqa: E402
-    MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES,
     NativeDarwinDeploymentV2Error,
     NativeDarwinExecutorDeploymentConfigurationV2,
     NativeDarwinVerifierCandidateV2,
     capture_native_darwin_verifier_candidate_v2,
-    parse_native_darwin_executor_deployment_configuration_v2,
+    read_native_darwin_executor_deployment_configuration_v2,
     read_native_darwin_verifier_candidate_v2,
     reconstruct_native_darwin_executor_v2,
     write_native_darwin_verifier_candidate_v2,
 )
 from proofgraph.verification_native_darwin_environment_v2 import (  # noqa: E402
-    observed_native_darwin_coordinator_runtime_files_v2,
+    NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2,
+    NATIVE_DARWIN_COORDINATOR_RUNTIME_ROLE_PREFIX_V2,
 )
 from proofgraph.verification_operational_qualification_v2 import (  # noqa: E402
     OperationalQualificationCorpusBundleV2,
@@ -222,7 +222,7 @@ def _require_deployment_bindings(
     configuration: NativeDarwinExecutorDeploymentConfigurationV2,
 ) -> None:
     configured = {
-        item["alias"]: (item["path"], item["digest"])
+        item["alias"]: item
         for item in configuration.executor_configuration["executable_bindings"]
     }
     required = {
@@ -236,22 +236,36 @@ def _require_deployment_bindings(
         inputs.reproduction_runner_executable_digest
     )
     if any(
-        alias not in configured or configured[alias][1] != digest
+        alias not in configured or configured[alias]["digest"] != digest
         for alias, digest in required.items()
     ):
         raise _fail("native-Darwin executable bindings differ from the GF(2) corpus")
     python_binding = configured.get("python3")
-    if python_binding != (
-        inputs.python_executable_path.as_posix(),
-        inputs.python_executable_digest,
+    if python_binding is None or (
+        python_binding["path"] != inputs.python_executable_path.as_posix()
+        or python_binding["digest"] != inputs.python_executable_digest
     ):
         raise _fail("native-Darwin python3 binding differs from authored Python")
     runner_binding = configured[inputs.reproduction_runner_executable_alias]
-    runner_path = Path(runner_binding[0])
-    if sha256_digest(_read_bound_executable(runner_path)) != runner_binding[1]:
+    runner_path = Path(runner_binding["path"])
+    if sha256_digest(_read_bound_executable(runner_path)) != runner_binding["digest"]:
         raise _fail("installed GF(2) reproduction launcher digest differs")
-    if runner_binding[1] != inputs.reproduction_runner_executable_digest:
+    if runner_binding["digest"] != inputs.reproduction_runner_executable_digest:
         raise _fail("installed GF(2) reproduction launcher is not the authored one")
+    runner_execute_paths = tuple(
+        (item["path"], item["digest"])
+        for item in runner_binding["runtime_execute_paths"]
+    )
+    if runner_execute_paths != (
+        (
+            inputs.python_executable_path.as_posix(),
+            inputs.python_executable_digest,
+        ),
+    ):
+        raise _fail(
+            "installed GF(2) reproduction launcher does not execute only its "
+            "exact authored Python"
+        )
 
 
 def _read_exact_repository_payload(root: Path, relative_path: str) -> bytes:
@@ -595,57 +609,57 @@ def capture_and_publish_generated_gf2_native_darwin_candidate_v2(
     )
 
 
-def _bounded_read_configuration(path: Path) -> bytes:
-    if type(path) is not type(Path()):
-        raise _fail("deployment configuration path has an inexact type")
-    descriptor: int | None = None
+def _explicit_coordinator_runtime_files(
+    runtime_paths: list[Path],
+) -> tuple[tuple[str, Path], ...]:
+    """Bind the CLI process to one explicit, reusable coordinator inventory."""
+
+    if type(runtime_paths) is not list or not runtime_paths:
+        raise _fail("at least one explicit coordinator runtime file is required")
     try:
-        named = path.stat(follow_symlinks=False)
-        if path.is_symlink() or not stat.S_ISREG(named.st_mode):
-            raise _fail("deployment configuration is not one regular file")
-        if not 0 < named.st_size <= MAX_NATIVE_DARWIN_DEPLOYMENT_RECORD_BYTES:
-            raise _fail("deployment configuration exceeds its byte boundary")
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        descriptor = os.open(path, flags)
-        opened = os.fstat(descriptor)
-        if (opened.st_dev, opened.st_ino, opened.st_size) != (
-            named.st_dev,
-            named.st_ino,
-            named.st_size,
-        ):
-            raise _fail("deployment configuration changed while being opened")
-        payload = b""
-        while len(payload) < opened.st_size:
-            chunk = os.read(
-                descriptor,
-                min(_READ_CHUNK_BYTES, opened.st_size - len(payload)),
+        executable = Path(sys.executable).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise _fail("current coordinator executable is unavailable") from exc
+    selected: list[Path] = []
+    for path in runtime_paths:
+        if type(path) is not type(Path()) or not path.is_absolute():
+            raise _fail("coordinator runtime files must be absolute Paths")
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise _fail("coordinator runtime file does not resolve") from exc
+        if path.is_symlink() or resolved != path or not path.is_file():
+            raise _fail(
+                "coordinator runtime files must be canonical non-symlink regular files"
             )
-            if not chunk:
-                raise _fail("deployment configuration ended early")
-            payload += chunk
-        after = os.fstat(descriptor)
-        identity = lambda item: (
-            item.st_dev,
-            item.st_ino,
-            item.st_mode,
-            item.st_size,
-            item.st_mtime_ns,
-            item.st_ctime_ns,
-        )
-        if os.read(descriptor, 1) or identity(after) != identity(opened):
-            raise _fail("deployment configuration changed while being read")
-        return payload
-    except GeneratedGF2NativeDarwinCandidateV2Error:
-        raise
-    except OSError as exc:
-        raise _fail("deployment configuration cannot be read safely") from exc
-    finally:
-        if descriptor is not None:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
+        if resolved == executable:
+            raise _fail(
+                "coordinator runtime files must omit the separately bound executable"
+            )
+        metadata = path.stat(follow_symlinks=False)
+        if (
+            metadata.st_mode & 0o022
+            or (metadata.st_uid == os.geteuid() and metadata.st_mode & 0o200)
+            or os.access(path, os.W_OK)
+        ):
+            raise _fail(
+                "coordinator runtime files must not be writable by the "
+                "capture identity or group/world"
+            )
+        selected.append(resolved)
+    ordered = tuple(sorted(set(selected), key=lambda item: item.as_posix()))
+    if len(ordered) != len(selected):
+        raise _fail("coordinator runtime files must not contain duplicates")
+    return (
+        (NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2, executable),
+        *tuple(
+            (
+                f"{NATIVE_DARWIN_COORDINATOR_RUNTIME_ROLE_PREFIX_V2}{index:04d}",
+                path,
+            )
+            for index, path in enumerate(ordered, start=1)
+        ),
+    )
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -658,11 +672,21 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--corpus-input-archive", type=Path, required=True)
     parser.add_argument("--successor-review-input", type=Path, required=True)
     parser.add_argument("--candidate-output", type=Path, required=True)
+    parser.add_argument(
+        "--coordinator-runtime-file",
+        action="append",
+        type=Path,
+        required=True,
+        help=(
+            "canonical runtime file below the exact current coordinator Python; "
+            "repeat for the complete reviewed declaration"
+        ),
+    )
     parser.add_argument("--repository-root", type=Path, default=DEFAULT_ROOT)
     options = parser.parse_args(arguments)
     try:
-        configuration = parse_native_darwin_executor_deployment_configuration_v2(
-            _bounded_read_configuration(options.deployment_configuration)
+        configuration = read_native_darwin_executor_deployment_configuration_v2(
+            options.deployment_configuration
         )
         archive = read_operational_qualification_corpus_input_archive_v2(
             options.corpus_input_archive
@@ -675,8 +699,8 @@ def main(arguments: list[str] | None = None) -> int:
             successor_review_input=successor_review_input,
             corpus_archive=archive,
             deployment_configuration=configuration,
-            coordinator_runtime_files=(
-                observed_native_darwin_coordinator_runtime_files_v2()
+            coordinator_runtime_files=_explicit_coordinator_runtime_files(
+                options.coordinator_runtime_file
             ),
             repository_root=options.repository_root,
         )

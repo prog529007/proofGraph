@@ -33,6 +33,7 @@ VERIFIER_V2_PORTABLE_TEST_MODULES := \
 	tests.test_generated_gf2_reproduction_runner_v3 \
 	tests.test_generated_gf2_successor_review_input_v2 \
 	tests.test_generated_gf2_native_darwin_candidate_v2 \
+	tests.test_native_darwin_executor_configuration_authoring_v2 \
 	tests.test_verification_live_linux_qualification_v2 \
 	tests.test_verification_native_linux_deployment_review_v2 \
 	tests.test_verification_native_linux_operator_v2 \

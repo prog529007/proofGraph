@@ -2,7 +2,7 @@
 """Author authority-inert V2 inputs for the GF(2)-positive Darwin canary.
 
 The historical generated-GF(2) package remains untouched.  This composer
-creates a fresh platform-executable validator registry, policy, and six-case
+creates a fresh platform-executable validator registry, policy, and 15-case
 operational corpus around the standalone V2 result adapter.  The result is
 qualification input only: it creates no semantic approval, deployment review,
 owner approval, activation, or claim authority.

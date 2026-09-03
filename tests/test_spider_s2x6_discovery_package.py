@@ -23,7 +23,13 @@ if str(ROOT / "src") not in sys.path:
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest  # noqa: E402
 from proofgraph.campaign import BoundedLocalCampaignExecutor  # noqa: E402
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 from tools import lock_spider_s2x6_package as locker  # noqa: E402
+from tools.check_historical_calibration_packages import (  # noqa: E402
+    check_historical_calibration_package,
+)
 
 
 def load(name: str):
@@ -36,6 +42,7 @@ def load(name: str):
 
 
 class SpiderS2X6DiscoveryPackageTests(unittest.TestCase):
+    @requires_historical_v1_campaign_runtime
     def test_build_is_pure_and_profile_inventory_is_closed(self) -> None:
         first = locker.build_outputs(ROOT)
         second = locker.build_outputs(ROOT)
@@ -57,6 +64,21 @@ class SpiderS2X6DiscoveryPackageTests(unittest.TestCase):
             BoundedLocalCampaignExecutor.authority_digest(),
         )
 
+    def test_historical_package_bytes_and_authority_remain_frozen(self) -> None:
+        check = check_historical_calibration_package(ROOT, "spider-s2x6")
+        self.assertTrue(check.valid, check.errors)
+        self.assertEqual(check.authority_effect, "none")
+
+    def test_current_derivation_fails_closed_after_executor_authority_rotation(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            locker.LockError,
+            "offline result verifier production executor authority is stale",
+        ):
+            locker.build_outputs(ROOT)
+
+    @requires_historical_v1_campaign_runtime
     def test_lock_derivation_rejects_stale_offline_executor_authority(self) -> None:
         stale = sha256_digest(b"stale production executor authority")
         with mock.patch.object(

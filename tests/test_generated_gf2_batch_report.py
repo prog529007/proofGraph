@@ -56,6 +56,9 @@ from tools.run_generated_gf2_campaign import (  # noqa: E402
     run_generated_gf2_campaign,
 )
 from tests.test_generated_gf2_campaign_e2e import explicit_authority  # noqa: E402
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 
 
 REGISTRY = ROOT / "calibrations" / "registry.json"
@@ -123,6 +126,7 @@ def _registry_missing_one_gf2_control(payload: bytes):
     return parse_calibration_registry(canonical_json_bytes(value) + b"\n")
 
 
+@requires_historical_v1_campaign_runtime
 class GeneratedGF2BatchReportAdapterTests(unittest.TestCase):
     """Durable GF(2) repetitions and controls exercise the report adapter."""
 

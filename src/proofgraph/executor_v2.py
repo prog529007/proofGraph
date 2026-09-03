@@ -17,8 +17,11 @@ files are constructor-bound by content and filesystem identity; request paths
 are still confined separately by the coordinator-owned runtime.  Configured
 runtime reads must be exact regular files--directory and device grants are
 rejected.  Execute permission is limited to the descriptor-bound command and
-its exact ELF interpreter, while private staged input trees remain readable
-but non-executable.
+its exact native runtime chain.  A command may be either a native ELF file or
+one digest-bound executable script whose first line is exactly
+``#!<canonical-absolute-native-ELF-interpreter> -I``.  Script bindings must
+also name that interpreter and its exact ELF loader, when dynamic.  Private
+staged input trees remain readable but non-executable.
 
 ``ExecutionRequest.memory_bytes`` has one deliberately narrow meaning here:
 the hard per-process virtual-address-space ceiling installed with
@@ -109,6 +112,9 @@ _FIXED_ENVIRONMENT_KEYS = frozenset(
 _MAX_IDENTITY_FILE_BYTES: Final = 512 * 1024 * 1024
 _MAX_CONFIG_BYTES: Final = 256 * 1024
 _MAX_CONFIGURED_LANDLOCK_RULES: Final = 4096
+_MAX_ISOLATED_SHEBANG_BYTES: Final = 255
+_NATIVE_ELF_COMMAND_FORMAT: Final = "native-elf"
+_ISOLATED_SHEBANG_COMMAND_FORMAT: Final = "isolated-shebang"
 _PROC_PROBE_LIMIT_BYTES: Final = 1024 * 1024
 _QEMU_USER_ENVIRONMENT_KEYS: Final = ("QEMU_CPU", "QEMU_LD_PREFIX")
 _QEMU_USER_MAP_MARKERS: Final[Mapping[str, tuple[str, ...]]] = {
@@ -229,14 +235,17 @@ class LocalExecutorV2Policy:
 
 @dataclass(frozen=True, slots=True)
 class ExecutableBindingV2:
-    """One alias bound to exact native ELF bytes and runtime paths.
+    """One alias bound to exact executable bytes and runtime paths.
 
     Every ``runtime_read_paths`` entry names one exact regular dependency.
     Directories and devices are rejected: an authority-bearing runtime cannot
     silently acquire bytes outside its retained critical-file manifest.
-    ``runtime_execute_paths`` is narrower still: it must be exactly the
-    selected ELF file's resolved ``PT_INTERP`` loader, or empty for a static
-    executable.
+    ``runtime_execute_paths`` is narrower still.  For a native ELF command it
+    must be exactly that file's resolved ``PT_INTERP`` loader, or empty for a
+    static executable.  The only admitted script form has an exact canonical
+    absolute ``#!<interpreter> -I`` first line; its execute paths must be
+    exactly that native ELF interpreter plus the interpreter's resolved
+    ``PT_INTERP`` loader when dynamic.
     """
 
     path: Path
@@ -474,6 +483,160 @@ def _require_native_aarch64_elf(identity: _FileIdentity, *, label: str) -> None:
         elf_machine=183,
         machine_label="aarch64",
     )
+
+
+def _isolated_shebang_interpreter_path(
+    identity: _FileIdentity,
+    *,
+    label: str,
+) -> Path | None:
+    """Return the interpreter for the one accepted executable-script form.
+
+    ``None`` means the selected bytes begin with the ELF magic and are handled
+    by the existing native-executable path.  Every other nonconforming format
+    fails closed.  This one-argument shebang is intentionally narrower than
+    general kernel ``binfmt_script`` parsing: it permits no ``env`` lookup,
+    relative path, optional-argument variation, whitespace ambiguity, or
+    symlink resolution outside the constructor-bound identities.
+    """
+
+    if identity.mode & 0o111 == 0:
+        raise IsolationError(f"{label} is not executable")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(identity.path, flags)
+    except OSError as exc:
+        raise IsolationError(f"{label} cannot be opened for format inspection") from exc
+    try:
+        before = os.fstat(descriptor)
+        if (
+            before.st_dev != identity.device
+            or before.st_ino != identity.inode
+            or before.st_mode != identity.mode
+            or before.st_size != identity.size
+            or before.st_uid != identity.uid
+            or before.st_gid != identity.gid
+            or before.st_nlink != identity.nlink
+            or before.st_mtime_ns != identity.mtime_ns
+            or before.st_ctime_ns != identity.ctime_ns
+        ):
+            raise IsolationError(f"{label} changed before format inspection")
+        prefix = os.pread(descriptor, _MAX_ISOLATED_SHEBANG_BYTES + 1, 0)
+        if prefix.startswith(b"#!"):
+            # Script execution resolves the command path after isolation, so
+            # repeat its complete digest check at format admission.  Native ELF
+            # remains fd-executed and was already streamed into ``identity``.
+            digest = hashlib.sha256()
+            offset = 0
+            while offset < before.st_size:
+                chunk = os.pread(
+                    descriptor,
+                    min(1024 * 1024, before.st_size - offset),
+                    offset,
+                )
+                if not chunk:
+                    raise IsolationError(f"{label} ended during format inspection")
+                digest.update(chunk)
+                offset += len(chunk)
+            if f"sha256:{digest.hexdigest()}" != identity.digest:
+                raise IsolationError(
+                    f"{label} digest changed before format inspection"
+                )
+        after = os.fstat(descriptor)
+        stable = (
+            "st_dev",
+            "st_ino",
+            "st_mode",
+            "st_size",
+            "st_uid",
+            "st_gid",
+            "st_nlink",
+            "st_mtime_ns",
+            "st_ctime_ns",
+        )
+        if any(getattr(before, field) != getattr(after, field) for field in stable):
+            raise IsolationError(f"{label} changed during format inspection")
+    finally:
+        os.close(descriptor)
+
+    if prefix.startswith(b"\x7fELF"):
+        return None
+    if not prefix.startswith(b"#!"):
+        raise IsolationError(
+            f"{label} must be a native ELF file or an exact isolated shebang script"
+        )
+    try:
+        resolved_script = identity.path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise IsolationError(f"{label} script path is unavailable") from exc
+    if identity.path != resolved_script or identity.path.is_symlink():
+        raise IsolationError(f"{label} script path is not canonical")
+    newline = prefix.find(b"\n")
+    if newline < 0 or newline >= _MAX_ISOLATED_SHEBANG_BYTES:
+        raise IsolationError(f"{label} isolated shebang is missing or too long")
+    shebang = prefix[:newline]
+    if not shebang.endswith(b" -I"):
+        raise IsolationError(
+            f"{label} isolated shebang must have exactly the -I argument"
+        )
+    raw_interpreter = shebang[2:-3]
+    if (
+        not raw_interpreter
+        or b"\x00" in raw_interpreter
+        or any(character in b" \t\r\v\f" for character in raw_interpreter)
+    ):
+        raise IsolationError(f"{label} isolated shebang interpreter is malformed")
+    try:
+        decoded = raw_interpreter.decode("utf-8", errors="strict")
+    except UnicodeError as exc:
+        raise IsolationError(
+            f"{label} isolated shebang interpreter is not UTF-8"
+        ) from exc
+    parsed = PurePosixPath(decoded)
+    if (
+        not parsed.is_absolute()
+        or parsed.as_posix() != decoded
+        or any(component in {"", ".", ".."} for component in parsed.parts[1:])
+    ):
+        raise IsolationError(
+            f"{label} isolated shebang interpreter path is not canonical"
+        )
+    candidate = Path(decoded)
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise IsolationError(
+            f"{label} isolated shebang interpreter is unavailable"
+        ) from exc
+    if candidate != resolved or candidate.is_symlink():
+        raise IsolationError(
+            f"{label} isolated shebang interpreter path is not canonical"
+        )
+    return candidate
+
+
+def _require_nonwritable_script_runtime(
+    identity: _FileIdentity,
+    *,
+    label: str,
+) -> None:
+    """Require the narrow script runtime chain to be immutable to this user.
+
+    Script execution must resolve its path after Landlock is installed because
+    descriptor ``execve`` cannot launch a CLOEXEC shebang safely.  Landlock
+    rejects path replacement, while these mode and effective-access checks
+    reject the ordinary same-inode mutation channels for the script,
+    interpreter, and loader.  Stronger deployment custody remains separately
+    attested by the production environment profile.
+    """
+
+    if identity.mode & 0o022:
+        raise IsolationError(f"{label} is group/world writable")
+    if identity.uid == os.geteuid() and identity.mode & 0o200:
+        raise IsolationError(f"{label} is writable by the executor identity")
+    if os.access(identity.path, os.W_OK):
+        raise IsolationError(f"{label} is writable through mode bits or an ACL")
 
 
 def _elf_interpreter_path(identity: _FileIdentity, *, label: str) -> Path | None:
@@ -963,7 +1126,57 @@ class LocalExecutorV2:
             identity = _stream_file_identity(binding.path, label=f"executable {alias!r}")
             if identity.digest != binding.digest:
                 raise IsolationError(f"executable {alias!r} differs from its digest binding")
-            self._require_native_executable(identity, label=f"executable {alias!r}")
+            script_interpreter = _isolated_shebang_interpreter_path(
+                identity,
+                label=f"executable {alias!r}",
+            )
+            interpreter_identity: _FileIdentity | None = None
+            if script_interpreter is None:
+                self._require_native_executable(
+                    identity,
+                    label=f"executable {alias!r}",
+                )
+                expected_loader = _elf_interpreter_path(
+                    identity,
+                    label=f"executable {alias!r}",
+                )
+                expected_execute_paths = (
+                    () if expected_loader is None else (expected_loader,)
+                )
+            else:
+                _require_nonwritable_script_runtime(
+                    identity,
+                    label=f"isolated script {alias!r}",
+                )
+                interpreter_identity = _stream_file_identity(
+                    script_interpreter,
+                    label=f"isolated shebang interpreter for {alias!r}",
+                )
+                _require_nonwritable_script_runtime(
+                    interpreter_identity,
+                    label=f"isolated shebang interpreter for {alias!r}",
+                )
+                self._require_native_executable(
+                    interpreter_identity,
+                    label=f"isolated shebang interpreter for {alias!r}",
+                )
+                interpreter_loader = _elf_interpreter_path(
+                    interpreter_identity,
+                    label=f"isolated shebang interpreter for {alias!r}",
+                )
+                expected_execute_paths = tuple(
+                    sorted(
+                        {
+                            script_interpreter,
+                            *(
+                                ()
+                                if interpreter_loader is None
+                                else (interpreter_loader,)
+                            ),
+                        },
+                        key=lambda path: path.as_posix(),
+                    )
+                )
             runtime_paths = tuple(
                 _configured_read_file_identity(
                     path,
@@ -978,26 +1191,35 @@ class LocalExecutorV2:
                 )
                 for path in binding.runtime_execute_paths
             )
-            expected_interpreter = _elf_interpreter_path(
-                identity,
-                label=f"executable {alias!r}",
-            )
-            expected_execute_paths = (
-                () if expected_interpreter is None else (expected_interpreter,)
-            )
             observed_execute_paths = tuple(
                 item.path for item in runtime_executables
             )
             if observed_execute_paths != expected_execute_paths:
                 raise IsolationError(
                     f"runtime execute paths for {alias!r} must name exactly its "
-                    "resolved ELF interpreter"
+                    "resolved ELF interpreter or isolated shebang interpreter chain"
                 )
+            if script_interpreter is not None:
+                retained_interpreter = next(
+                    item
+                    for item in runtime_executables
+                    if item.path == script_interpreter
+                )
+                if retained_interpreter != interpreter_identity:
+                    raise IsolationError(
+                        f"isolated shebang interpreter for {alias!r} drifted "
+                        "while its runtime chain was captured"
+                    )
             for runtime_executable in runtime_executables:
                 self._require_native_executable(
                     runtime_executable,
                     label=f"runtime executable for {alias!r}",
                 )
+                if script_interpreter is not None:
+                    _require_nonwritable_script_runtime(
+                        runtime_executable,
+                        label=f"isolated script runtime executable for {alias!r}",
+                    )
             for runtime in (
                 *runtime_paths,
                 *runtime_executables,
@@ -1555,6 +1777,11 @@ class LocalExecutorV2:
                 or observed.st_ino != identity.inode
                 or observed.st_size != identity.size
                 or observed.st_mode != identity.mode
+                or observed.st_uid != identity.uid
+                or observed.st_gid != identity.gid
+                or observed.st_nlink != identity.nlink
+                or observed.st_mtime_ns != identity.mtime_ns
+                or observed.st_ctime_ns != identity.ctime_ns
             ):
                 raise IsolationError(f"{label} changed while being opened")
         except BaseException:
@@ -1916,6 +2143,26 @@ class LocalExecutorV2:
                 runtime_paths,
                 runtime_executables,
             ) = self._bindings[request.command[0]]
+            launch_script_interpreter = _isolated_shebang_interpreter_path(
+                executable_identity,
+                label=f"executable {request.command[0]!r}",
+            )
+            if launch_script_interpreter is None:
+                command_format = _NATIVE_ELF_COMMAND_FORMAT
+            else:
+                command_format = _ISOLATED_SHEBANG_COMMAND_FORMAT
+                _require_nonwritable_script_runtime(
+                    executable_identity,
+                    label=f"isolated script {request.command[0]!r}",
+                )
+                for runtime_executable in runtime_executables:
+                    _require_nonwritable_script_runtime(
+                        runtime_executable,
+                        label=(
+                            "isolated script runtime executable for "
+                            f"{request.command[0]!r}"
+                        ),
+                    )
             del binding
             command_fd = self._open_executable(
                 executable_identity, label="command executable"
@@ -1969,6 +2216,7 @@ class LocalExecutorV2:
                 "schema_version": 1,
                 "command": command,
                 "command_fd": command_fd,
+                "command_format": command_format,
                 "cpu_seconds": local_executor_v2_cpu_limit_seconds(
                     request.timeout_seconds  # type: ignore[arg-type]
                 ),

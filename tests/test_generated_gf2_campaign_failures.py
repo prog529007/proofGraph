@@ -29,6 +29,9 @@ from tools.run_generated_gf2_campaign import (  # noqa: E402
     run_generated_gf2_campaign,
 )
 from tests.test_generated_gf2_campaign_e2e import explicit_authority  # noqa: E402
+from tests.historical_v1_test_support import (  # noqa: E402
+    requires_historical_v1_campaign_runtime,
+)
 
 
 def _load_discover(path: Path):
@@ -40,6 +43,7 @@ def _load_discover(path: Path):
     return type("LoadedDiscover", (), {"produce": staticmethod(namespace["produce"])})
 
 
+@requires_historical_v1_campaign_runtime
 class GeneratedGF2CampaignFailureTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="gf2-campaign-failure-")

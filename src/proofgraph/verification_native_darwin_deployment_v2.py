@@ -46,6 +46,7 @@ from .canonical import (
 )
 from .errors import IntegrityError
 from .executor_darwin_v2 import (
+    NativeDarwinCriticalFileV2,
     NativeDarwinExecutableBindingV2,
     NativeDarwinExecutorV2Arm64,
     NativeDarwinExecutorV2Policy,
@@ -2009,6 +2010,191 @@ def reconstruct_native_darwin_executor_v2(
     return executor
 
 
+def _native_darwin_verification_critical_file_sources_v2(
+    *,
+    executor: NativeDarwinExecutorV2,
+    configuration: NativeDarwinExecutorDeploymentConfigurationV2,
+    coordinator_runtime_files: tuple[tuple[str, Path], ...],
+    additional_critical_files: tuple[tuple[str, Path], ...],
+) -> tuple[tuple[str, Path], ...]:
+    """Compose one nonduplicative exact-file inventory for environment capture.
+
+    A physical file can legitimately serve both the executor and coordinator;
+    the GF(2) profile deliberately uses one exact Python for validation,
+    reproduction, and coordination. Such a file is represented once under its
+    required coordinator role. Candidate validation still checks configured
+    executor coverage independently by exact path and digest. Duplicate
+    coordinator or caller-added declarations fail closed.
+    """
+
+    selected = _exact_native_darwin_executor(executor)
+    if type(configuration) is not NativeDarwinExecutorDeploymentConfigurationV2:
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin critical-file composition requires an exact configuration"
+        )
+    configured_aliases = tuple(
+        item["alias"]
+        for item in configuration.executor_configuration["executable_bindings"]
+    )
+    inventory_by_path: dict[str, NativeDarwinCriticalFileV2] = {}
+    for alias in configured_aliases:
+        for item in selected.deployment_critical_file_inventory(alias):
+            previous = inventory_by_path.get(item.path)
+            if previous is not None:
+                if (
+                    previous.digest != item.digest
+                    or previous.size != item.size
+                    or previous.mode != item.mode
+                ):
+                    raise NativeDarwinDeploymentV2Error(
+                        "native Darwin executor critical-file identities conflict"
+                    )
+                if item.execute_permitted and not previous.execute_permitted:
+                    inventory_by_path[item.path] = NativeDarwinCriticalFileV2(
+                        path=previous.path,
+                        digest=previous.digest,
+                        size=previous.size,
+                        mode=previous.mode,
+                        execute_permitted=True,
+                    )
+                continue
+            inventory_by_path[item.path] = item
+    # Roles participate in the path-independent toolchain digest. Assign them
+    # by content/behavior identity rather than absolute-path order, so moving
+    # an otherwise identical installation cannot silently change that digest.
+    # Equal keys are intentionally interchangeable: their emitted role/content
+    # pairs are identical even if the deployment-specific paths trade places.
+    ordered_inventory = tuple(
+        sorted(
+            inventory_by_path.values(),
+            key=lambda item: (
+                item.digest,
+                item.size,
+                bool(item.mode & 0o111),
+                item.execute_permitted,
+            ),
+        )
+    )
+    executor_sources = tuple(
+        (f"executor-closure-{index:06d}", Path(item.path))
+        for index, item in enumerate(ordered_inventory, start=1)
+    )
+
+    if (
+        type(coordinator_runtime_files) is not tuple
+        or len(coordinator_runtime_files) < 2
+        or any(
+            type(item) is not tuple
+            or len(item) != 2
+            or type(item[0]) is not str
+            or type(item[1]) is not type(Path())
+            for item in coordinator_runtime_files
+        )
+    ):
+        raise NativeDarwinDeploymentV2Error(
+            "coordinator_runtime_files must be a nontrivial exact tuple"
+        )
+    coordinator_roles = tuple(item[0] for item in coordinator_runtime_files)
+    if (
+        coordinator_roles != tuple(sorted(coordinator_roles))
+        or len(set(coordinator_roles)) != len(coordinator_roles)
+        or coordinator_roles.count(NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2) != 1
+        or not any(
+            role.startswith(NATIVE_DARWIN_COORDINATOR_RUNTIME_ROLE_PREFIX_V2)
+            for role in coordinator_roles
+        )
+        or any(
+            role != NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2
+            and not role.startswith(NATIVE_DARWIN_COORDINATOR_RUNTIME_ROLE_PREFIX_V2)
+            for role in coordinator_roles
+        )
+    ):
+        raise NativeDarwinDeploymentV2Error(
+            "coordinator runtime roles must be sorted, unique, and exact"
+        )
+    coordinator_by_role = dict(coordinator_runtime_files)
+    if coordinator_by_role[NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2] != Path(
+        configuration.runner_executable_path
+    ):
+        raise NativeDarwinDeploymentV2Error(
+            "coordinator runtime names another runner executable"
+        )
+    if type(additional_critical_files) is not tuple or any(
+        type(item) is not tuple
+        or len(item) != 2
+        or type(item[0]) is not str
+        or type(item[1]) is not type(Path())
+        for item in additional_critical_files
+    ):
+        raise NativeDarwinDeploymentV2Error(
+            "additional critical files must contain exact (role, Path) tuples"
+        )
+
+    def exact_path(path: Path, *, label: str) -> Path:
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise NativeDarwinDeploymentV2Error(f"{label} does not resolve") from exc
+        if path.is_symlink() or resolved != path:
+            raise NativeDarwinDeploymentV2Error(
+                f"{label} must use one canonical non-symlink path"
+            )
+        return resolved
+
+    by_path: dict[Path, tuple[str, Path, str]] = {}
+    for role, path in executor_sources:
+        resolved = exact_path(path, label="executor critical file")
+        by_path[resolved] = (role, resolved, "executor")
+    for role, path in coordinator_runtime_files:
+        resolved = exact_path(path, label="coordinator runtime file")
+        previous = by_path.get(resolved)
+        if previous is not None and previous[2] != "executor":
+            raise NativeDarwinDeploymentV2Error(
+                "native Darwin coordinator runtime contains a duplicate path"
+            )
+        # One shared physical file gets one inventory record. Preserve the
+        # coordinator role required by the environment schema; configured-file
+        # coverage is separately enforced by exact path and digest.
+        by_path[resolved] = (role, resolved, "coordinator")
+    for role, path in additional_critical_files:
+        resolved = exact_path(path, label="additional critical file")
+        if resolved in by_path:
+            raise NativeDarwinDeploymentV2Error(
+                "native Darwin additional critical files contain a duplicate path"
+            )
+        by_path[resolved] = (role, resolved, "additional")
+    sources = tuple(
+        sorted(
+            ((role, path) for role, path, _kind in by_path.values()),
+            key=lambda item: (item[0], item[1].as_posix()),
+        )
+    )
+    roles = tuple(role for role, _path in sources)
+    if len(roles) != len(set(roles)):
+        raise NativeDarwinDeploymentV2Error(
+            "native Darwin critical closure contains duplicate roles"
+        )
+    return sources
+
+
+def native_darwin_verification_critical_file_sources_v2(
+    *,
+    executor: NativeDarwinExecutorV2,
+    coordinator_runtime_files: tuple[tuple[str, Path], ...],
+    additional_critical_files: tuple[tuple[str, Path], ...] = (),
+) -> tuple[tuple[str, Path], ...]:
+    """Return the exact authority-inert source inventory used by capture."""
+
+    selected = _exact_native_darwin_executor(executor)
+    configuration = native_darwin_executor_deployment_configuration_v2(selected)
+    return _native_darwin_verification_critical_file_sources_v2(
+        executor=selected,
+        configuration=configuration,
+        coordinator_runtime_files=coordinator_runtime_files,
+        additional_critical_files=additional_critical_files,
+    )
+
+
 def _native_darwin_runtime_closure_digest_v2(
     configuration: NativeDarwinExecutorDeploymentConfigurationV2,
     environment: NativeDarwinVerificationEnvironmentManifestV2,
@@ -2135,81 +2321,19 @@ def capture_native_darwin_verifier_candidate_v2(
         )
 
     configuration = native_darwin_executor_deployment_configuration_v2(selected)
-    # Directory-backed runtime closures remain committed by their exact,
-    # recursively computed tree identities in the frozen configuration and are
-    # re-derived whenever the executor is reconstructed.  Only direct files and
-    # regular-file runtime roots belong in the single-link environment schema.
-    # This preserves exact coverage while accepting immutable Apple framework
-    # directories whose members legitimately use root-owned hard links.
-    inventory_paths: dict[str, Path] = {}
-    for alias in configured_bindings:
-        for item in selected.deployment_critical_file_inventory(alias):
-            inventory_paths[item.path] = Path(item.path)
-    critical: list[tuple[str, Path]] = [
-        (f"executor-closure-{index:06d}", path)
-        for index, path in enumerate(
-            (inventory_paths[key] for key in sorted(inventory_paths)), start=1
-        )
-    ]
-    if (
-        type(coordinator_runtime_files) is not tuple
-        or len(coordinator_runtime_files) < 2
-        or any(
-            type(item) is not tuple
-            or len(item) != 2
-            or type(item[0]) is not str
-            or type(item[1]) is not type(Path())
-            for item in coordinator_runtime_files
-        )
-    ):
-        raise NativeDarwinDeploymentV2Error(
-            "coordinator_runtime_files must be a nontrivial exact tuple"
-        )
-    coordinator_roles = tuple(item[0] for item in coordinator_runtime_files)
-    if (
-        coordinator_roles != tuple(sorted(coordinator_roles))
-        or len(set(coordinator_roles)) != len(coordinator_roles)
-        or coordinator_roles.count(NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2) != 1
-        or not any(
-            role.startswith(NATIVE_DARWIN_COORDINATOR_RUNTIME_ROLE_PREFIX_V2)
-            for role in coordinator_roles
-        )
-        or any(
-            role != NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2
-            and not role.startswith(NATIVE_DARWIN_COORDINATOR_RUNTIME_ROLE_PREFIX_V2)
-            for role in coordinator_roles
-        )
-    ):
-        raise NativeDarwinDeploymentV2Error(
-            "coordinator runtime roles must be sorted, unique, and exact"
-        )
-    coordinator_by_role = dict(coordinator_runtime_files)
-    if coordinator_by_role[NATIVE_DARWIN_COORDINATOR_EXECUTABLE_ROLE_V2] != Path(
-        configuration.runner_executable_path
-    ):
-        raise NativeDarwinDeploymentV2Error(
-            "coordinator runtime names another runner executable"
-        )
-    critical.extend(coordinator_runtime_files)
-    if type(additional_critical_files) is not tuple or any(
-        type(item) is not tuple
-        or len(item) != 2
-        or type(item[0]) is not str
-        or type(item[1]) is not type(Path())
-        for item in additional_critical_files
-    ):
-        raise NativeDarwinDeploymentV2Error(
-            "additional critical files must contain exact (role, Path) tuples"
-        )
-    critical.extend(additional_critical_files)
-    paths = tuple(path.resolve(strict=True).as_posix() for _role, path in critical)
-    if len(paths) != len(set(paths)):
-        raise NativeDarwinDeploymentV2Error(
-            "native Darwin critical closure contains duplicate paths"
-        )
+    # Directory-backed closures stay represented by their exact tree identities
+    # in the configuration. Direct files are flattened here, with legitimate
+    # executor/coordinator sharing represented once under the required
+    # coordinator role.
+    critical = _native_darwin_verification_critical_file_sources_v2(
+        executor=selected,
+        configuration=configuration,
+        coordinator_runtime_files=coordinator_runtime_files,
+        additional_critical_files=additional_critical_files,
+    )
     try:
         environment = capture_native_darwin_verification_environment_v2(
-            critical_files=tuple(critical),
+            critical_files=critical,
             isolation_backend=type(selected).isolation_backend,
             executor_interface_digest=native_darwin_executor_v2_interface_digest(),
             executor_implementation_digest=type(selected).implementation_digest(),
@@ -3170,6 +3294,19 @@ def write_native_darwin_verifier_candidate_v2(
     )
 
 
+def write_native_darwin_executor_deployment_configuration_v2(
+    path: Path,
+    configuration: NativeDarwinExecutorDeploymentConfigurationV2,
+) -> Path:
+    """Exclusively publish one authority-inert executor configuration."""
+
+    return _write_native_darwin_deployment_file(
+        path,
+        native_darwin_executor_deployment_configuration_v2_bytes(configuration),
+        label="executor deployment configuration",
+    )
+
+
 def write_native_darwin_runtime_closure_review_v2(
     path: Path,
     review: NativeDarwinRuntimeClosureReviewV2,
@@ -3361,6 +3498,18 @@ def read_native_darwin_verifier_candidate_v2(
     )
 
 
+def read_native_darwin_executor_deployment_configuration_v2(
+    path: Path,
+) -> NativeDarwinExecutorDeploymentConfigurationV2:
+    """Read one committed executor configuration through the strict file gate."""
+
+    return _read_native_darwin_deployment_file(
+        path,
+        parser=parse_native_darwin_executor_deployment_configuration_v2,
+        label="executor deployment configuration",
+    )
+
+
 def read_native_darwin_runtime_closure_review_v2(
     path: Path,
 ) -> NativeDarwinRuntimeClosureReviewV2:
@@ -3417,6 +3566,7 @@ __all__ = [
     "native_darwin_deployment_record_bytes",
     "native_darwin_executor_deployment_configuration_v2_bytes",
     "native_darwin_executor_deployment_configuration_v2",
+    "native_darwin_verification_critical_file_sources_v2",
     "native_darwin_runtime_closure_review_v2_bytes",
     "native_darwin_verifier_candidate_v2_bytes",
     "parse_native_darwin_deployment_record",
@@ -3424,6 +3574,7 @@ __all__ = [
     "parse_native_darwin_runtime_closure_review_v2",
     "parse_native_darwin_verifier_candidate_v2",
     "parse_reviewed_native_darwin_verifier_deployment_v2",
+    "read_native_darwin_executor_deployment_configuration_v2",
     "read_native_darwin_verifier_candidate_v2",
     "read_native_darwin_runtime_closure_review_v2",
     "read_reviewed_native_darwin_verifier_deployment_v2",
@@ -3431,6 +3582,7 @@ __all__ = [
     "review_native_darwin_runtime_closure_v2",
     "review_native_darwin_verifier_deployment_v2",
     "reviewed_native_darwin_verifier_deployment_v2_bytes",
+    "write_native_darwin_executor_deployment_configuration_v2",
     "write_native_darwin_verifier_candidate_v2",
     "write_native_darwin_runtime_closure_review_v2",
     "write_reviewed_native_darwin_verifier_deployment_v2",

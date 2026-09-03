@@ -103,12 +103,26 @@ portable fixture as live candidate capture.
    and GID match and are nonzero and whose process has an untainted
    `issetugid()` history, plus private mode-`0700` execution and qualification
    roots. Retain the exact OS build and toolchain provenance.
-2. Build exact native executable bindings, including the complete declared
-   runtime read/execute closure. Do not use `PATH` lookup or request-controlled
-   startup imports.
-3. For the first ARM64 canary, capture the exact runtime-toolchain manifest
-   digest and use the selected exact Python to publish the authority-inert
-   generated-GF(2) corpus input:
+2. Build exact executable bindings, including the complete declared runtime
+   read/execute closure. A binding must be native Mach-O except for the narrow
+   launcher form `#!ABSOLUTE_INTERPRETER -I`; that form is content-bound,
+   non-writable, and must name its exact native interpreter as its sole runtime
+   execute path. Do not use `env`, `PATH` lookup, extra shebang arguments, or
+   request-controlled startup imports. In a separate reviewed provisioning
+   step, materialize
+   `generated_gf2_reproduction_v3_launcher_bytes(exact_python)` and install
+   those exact, toolchain-digest-independent bytes under non-writable custody.
+3. Run `tools/build_generated_gf2_native_darwin_configuration_v2.py` under the
+   exact selected Python. Pass the installed launcher, launcher Python,
+   execution roots, complete Python/launcher runtime paths, and the explicit
+   regular-file coordinator runtime declaration. The tool constructs and
+   reconstructs the executor, publishes its mode-`0400` configuration, and
+   reports a prospective `runtime_toolchain_manifest_digest`. It does not
+   install bytes, assert closure completeness, or create authority. Retain the
+   same coordinator declaration for candidate capture.
+4. For the first ARM64 canary, use that exact runtime-toolchain manifest digest
+   and the selected exact Python to publish the authority-inert generated-GF(2)
+   corpus input:
 
    ```sh
    /secure/proofgraph-runtime/bin/python3.14 -I \
@@ -120,29 +134,26 @@ portable fixture as live candidate capture.
    The result binds all five workflows and 15 cases, closure V2, the exact
    three-record dependency-audit route, and reproduction V3. Another workload
    must supply an equivalently exact corpus.
-4. Publish the successor review input from that committed corpus with
+5. Publish the successor review input from that committed corpus with
    `tools/publish_generated_gf2_successor_review_input_v2.py`, passing the same
    runtime-toolchain digest. Transfer the manifest and its digest-bound corpus
    companion to independent custody and complete semantic review of the exact
    problem, registry, policy, statement, case matrix, audit, closure, runner,
    launcher, commands, and toolchain identities. The publisher supplies a
    reviewable record; it does not authenticate a reviewer or approve it.
-5. Materialize the exact embedded reproduction launcher as a non-writable
-   executable and construct the exact architecture executor. Separately declare
-   the current
-   coordinator Python runtime files, including the exact
-   `coordinator.runner-executable` path. The
-   `observed_native_darwin_coordinator_runtime_files_v2` helper can produce a
-   bounded starting inventory of the interpreter, framework binary, and loaded
-   base-prefix modules, but it is observation rather than proof of closure
-   completeness.
-6. For the ARM64 GF(2) target, persist an exact
-   `NativeDarwinExecutorDeploymentConfigurationV2` that binds the immutable
+6. Reopen and reconstruct the exact authored
+   `NativeDarwinExecutorDeploymentConfigurationV2`. It binds the immutable
    interpreter, materialized reproduction launcher, executor policy, roots,
    and runtime inventories; the companion corpus separately binds the exact
-   checker and audit-adapter inputs. Run
+   checker and audit-adapter inputs. The executor rejects the launcher if the
+   shebang, interpreter path, architecture, digest, mode, or execute binding
+   differs. Run
    `tools/capture_generated_gf2_native_darwin_candidate_v2.py` with that
-   configuration, the successor review input, and the corpus archive. The
+   configuration, the successor review input, the corpus archive, and the same
+   complete repeated `--coordinator-runtime-file` declaration used to derive
+   the toolchain identity. The CLI adds the current exact Python as the
+   coordinator executable and rejects listing it again; it does not infer a
+   production closure from currently imported modules. The
    bridge reauthors the current inputs, reconstructs the executor, publishes
    and reopens the candidate, and recaptures the live environment after
    publication. The resulting candidate remains authority-inert. Another
