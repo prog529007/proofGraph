@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import signal
 import sys
@@ -632,7 +633,11 @@ class NativeDarwinQualificationMemoryReplayV2Tests(unittest.TestCase):
                     _require_memory_excess_policy_eligibility(policy)
 
 
-@unittest.skipUnless(sys.platform == "darwin", "native Darwin qualification test")
+@unittest.skipUnless(
+    sys.platform == "darwin"
+    and os.environ.get("PROOFGRAPH_RUN_DARWIN_V2_INTEGRATION") == "1",
+    "explicit native Darwin V2 integration target required",
+)
 class NativeDarwinQualificationMemoryEvidenceV2Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

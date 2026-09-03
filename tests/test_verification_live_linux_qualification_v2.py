@@ -433,6 +433,41 @@ class RuntimeTraceDiscoveryV2Tests(unittest.TestCase):
                 (runtime_file,),
             )
 
+    def test_procfs_process_state_is_not_retained_as_runtime_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-trace-parser-") as raw:
+            base = Path(raw).resolve(strict=True)
+            qualification_root = base / "qualification"
+            qualification_root.mkdir()
+            runtime_file = base / "stable-runtime.so"
+            runtime_file.write_bytes(b"stable runtime")
+            traced_paths = [
+                Path("/proc/self/status"),
+                Path("/proc/self/maps"),
+                Path("//proc/self/status"),
+            ]
+            if sys.platform.startswith("linux"):
+                procfs_alias = qualification_root / "procfs-alias"
+                procfs_alias.symlink_to("/proc/self/status")
+                traced_paths.append(procfs_alias)
+            traced_paths.append(runtime_file)
+            trace_path = qualification_root / "trace"
+            trace_path.write_text(
+                "".join(
+                    f"openat(AT_FDCWD, {json.dumps(path.as_posix())}, "
+                    "O_RDONLY|O_CLOEXEC) = 3\n"
+                    for path in traced_paths
+                ),
+                encoding="utf-8",
+            )
+
+            self.assertEqual(
+                read_traced_runtime_files(
+                    trace_path,
+                    qualification_root,
+                ),
+                (runtime_file,),
+            )
+
     def test_unresolved_dirfd_relative_open_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-trace-parser-") as raw:
             qualification_root = Path(raw).resolve(strict=True)

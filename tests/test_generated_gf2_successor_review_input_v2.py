@@ -3,8 +3,11 @@ from __future__ import annotations
 import base64
 from dataclasses import replace
 import json
+import os
+import platform
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import unittest
 
@@ -449,7 +452,16 @@ class GeneratedGF2SuccessorReviewInputV2Tests(unittest.TestCase):
                     target, self.manifest
                 )
 
+    @unittest.skipUnless(
+        os.environ.get(
+            "PROOFGRAPH_REQUIRE_GENERATED_GF2_DARWIN_ARM64_PUBLISHER"
+        )
+        == "1",
+        "explicit native Darwin ARM64 publisher integration target required",
+    )
     def test_standalone_publisher_recomposes_the_exact_archive(self) -> None:
+        self.assertEqual(sys.platform, "darwin")
+        self.assertEqual(platform.machine().lower(), "arm64")
         recomposed = compose_published_generated_gf2_successor_review_input_v2(
             repository_root=ROOT,
             python_executable=self.inputs.python_executable_path,

@@ -138,6 +138,26 @@ def _require_closed_descriptor_tail() -> None:
         _fail()
 
 
+def _pin_command_and_close_operator_descriptors(command_descriptor: int) -> None:
+    """Install the target at fd 3 and remove every higher capability.
+
+    ``dup2(fd, fd, inheritable=False)`` maps to ``dup3`` on CPython and Linux
+    rejects that same-descriptor operation with ``EINVAL``.  Set ``FD_CLOEXEC``
+    directly when the pinned command already occupies the handoff descriptor.
+    """
+
+    if command_descriptor == 3:
+        os.set_inheritable(3, False)
+    else:
+        os.dup2(command_descriptor, 3, inheritable=False)
+    _syscall(
+        _CLOSE_RANGE,
+        ctypes.c_uint(4),
+        ctypes.c_uint(_CLOSE_RANGE_MAX_FD),
+        ctypes.c_uint(0),
+    )
+
+
 def _main() -> None:
     if (
         sys.platform != "linux"
@@ -164,13 +184,7 @@ def _main() -> None:
         ):
             _fail()
         os.fchdir(cwd_descriptor)
-        os.dup2(command_descriptor, 3, inheritable=False)
-        _syscall(
-            _CLOSE_RANGE,
-            ctypes.c_uint(4),
-            ctypes.c_uint(_CLOSE_RANGE_MAX_FD),
-            ctypes.c_uint(0),
-        )
+        _pin_command_and_close_operator_descriptors(command_descriptor)
         pinned = os.fstat(3)
         if (pinned.st_dev, pinned.st_ino) != (
             command_metadata.st_dev,
@@ -178,7 +192,6 @@ def _main() -> None:
         ):
             _fail()
         _require_closed_descriptor_tail()
-        os.set_inheritable(3, False)
         os.execve(3, command, target_environment)
     except (OSError, OverflowError, ValueError):
         _fail()

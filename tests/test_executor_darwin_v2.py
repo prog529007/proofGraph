@@ -9,6 +9,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -422,6 +423,119 @@ class NativeDarwinV2PortableSchemaTests(unittest.TestCase):
             return_value=False,
         ), self.assertRaisesRegex(IsolationError, "credential taint"):
             executor_darwin_v2._native_darwin_process_identity()
+
+    def test_native_intel_accepts_absent_translation_and_arm_capability_oids(
+        self,
+    ) -> None:
+        identity = SimpleNamespace(
+            sysname="Darwin",
+            machine="x86_64",
+            release="25.6.0",
+        )
+        process_identity = (501, 501, 20, 20, True)
+        with (
+            mock.patch.object(os, "uname", return_value=identity),
+            mock.patch.object(
+                executor_darwin_v2.platform,
+                "mac_ver",
+                return_value=("26.6", ("", "", ""), ""),
+            ),
+            mock.patch.object(
+                executor_darwin_v2,
+                "_sysctl_integer",
+                side_effect=(None, None),
+            ) as sysctl,
+            mock.patch.object(
+                executor_darwin_v2,
+                "_native_darwin_process_identity",
+                return_value=process_identity,
+            ),
+        ):
+            observed = executor_darwin_v2._native_darwin_identity("x86_64")
+
+        self.assertEqual(observed, ("25.6.0", "26.6", False, *process_identity))
+        self.assertEqual(
+            tuple(call.args[0] for call in sysctl.call_args_list),
+            (b"sysctl.proc_translated", b"hw.optional.arm64"),
+        )
+
+    def test_sysctl_treats_only_enoent_as_an_absent_darwin_oid(self) -> None:
+        class MissingSysctlLibrary:
+            @staticmethod
+            def sysctlbyname(*_arguments: object) -> int:
+                return -1
+
+        with (
+            mock.patch.object(
+                executor_darwin_v2.ctypes,
+                "CDLL",
+                return_value=MissingSysctlLibrary(),
+            ),
+            mock.patch.object(
+                executor_darwin_v2.ctypes,
+                "get_errno",
+                return_value=errno.ENOENT,
+            ),
+            mock.patch.object(
+                executor_darwin_v2.os,
+                "uname",
+                return_value=SimpleNamespace(sysname="Darwin"),
+            ),
+        ):
+            self.assertIsNone(
+                executor_darwin_v2._sysctl_integer(b"sysctl.proc_translated")
+            )
+
+        with (
+            mock.patch.object(
+                executor_darwin_v2.ctypes,
+                "CDLL",
+                return_value=MissingSysctlLibrary(),
+            ),
+            mock.patch.object(
+                executor_darwin_v2.ctypes,
+                "get_errno",
+                return_value=errno.ENOTSUP,
+            ),
+            mock.patch.object(
+                executor_darwin_v2.os,
+                "uname",
+                return_value=SimpleNamespace(sysname="Darwin"),
+            ),
+            self.assertRaisesRegex(IsolationError, "cannot read sysctl"),
+        ):
+            executor_darwin_v2._sysctl_integer(b"sysctl.proc_translated")
+
+    def test_native_identity_rejects_missing_arm_marker_or_arm_capable_x86(
+        self,
+    ) -> None:
+        identities = {
+            "arm64": SimpleNamespace(
+                sysname="Darwin",
+                machine="arm64",
+                release="25.6.0",
+            ),
+            "x86_64": SimpleNamespace(
+                sysname="Darwin",
+                machine="x86_64",
+                release="25.6.0",
+            ),
+        }
+        for machine, values in (
+            ("arm64", (None,)),
+            ("x86_64", (None, 1)),
+        ):
+            with (
+                self.subTest(machine=machine, values=values),
+                mock.patch.object(os, "uname", return_value=identities[machine]),
+                mock.patch.object(
+                    executor_darwin_v2,
+                    "_sysctl_integer",
+                    side_effect=values,
+                ),
+                self.assertRaisesRegex(IsolationError, "translation state"),
+            ):
+                executor_darwin_v2._native_darwin_identity(machine)
 
     def test_credential_taint_probe_is_exact_and_fails_closed(self) -> None:
         class FakeFunction:

@@ -25,6 +25,11 @@ rather than trusting the package's open-ended lower-bound declaration.
   -I -m ...` startup required by the production operator runbooks.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
   compiles Python sources, and runs the platform-independent research suite.
+  The target creates a fresh mode-0700 fixture root beneath an explicitly
+  supplied `TMPDIR`, or beneath the canonical checkout when `TMPDIR` is
+  absent. It never defaults verifier fixtures to `/tmp`; the verifier's normal
+  parent-chain checks still reject an unsafe caller-supplied parent or unsafe
+  checkout ancestry.
   Frozen v1 calibration coverage is byte-historical: it checks the complete
   five-package inventories and payloads, the exact locker and standalone
   replay-verifier sources, and the recorded verifier executor authorities
@@ -105,6 +110,9 @@ rather than trusting the package's open-ended lower-bound declaration.
   read/write, metadata-mutation, network, IPC, process, signal, credential, and
   architecture controls; the same module separately regression-tests startup,
   policy validation, timeout, bounded capture, cleanup, and output harvesting.
+  The explicit native-probe gate also runs the Linux-only descriptor and clean
+  trace-handoff regressions. Those tests are skipped by the generic portable
+  lane and are mandatory in both native Linux V2 lanes.
   Those latter tests do not by themselves qualify every declared resource
   limit under over-limit load. Unlike the portable invocation of the module,
   this target fails if the host cannot run the kernel-boundary probe. Passing
@@ -205,6 +213,17 @@ jobs use the explicit
 machine architecture before invoking the Darwin portable gate. The doctor exits
 nonzero when a requested profile is missing; it does not silently downgrade a
 required lane to skipped tests.
+
+Portable and Darwin jobs create and preflight an explicit current-user-owned,
+mode-0700 temporary root whose complete ancestor chain has a trusted owner and
+no group/world write access. The native Linux V2 jobs additionally copy
+setup-python's runtime out of the hosted runner's writable `/opt` tool cache
+into a root-owned, non-group/world-writable tree below `/usr/local`, select
+that tree on `PATH` and `LD_LIBRARY_PATH`, and preflight the active executable
+and mapped `libpython`. The preflight report labels these objects as
+authority-inert CI regression fixtures. They prevent hosted-runner layout from
+weakening the verifier checks; they are not a frozen toolchain, host
+attestation, deployment review, or production qualification.
 
 The Darwin lanes establish native portable capability, exercise the unchanged
 authority-ineligible shadow executor, run the separate native Darwin V2
