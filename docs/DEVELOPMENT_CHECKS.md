@@ -1,12 +1,18 @@
 # Development checks
 
-The original `make check` target remains unchanged. The hardening branch adds
-explicit lanes so a missing platform prerequisite cannot be mistaken for a
-passing test:
+The complete default `make check` target remains available. Mainline also has
+explicit focused lanes so a missing platform prerequisite cannot be mistaken
+for a passing test:
 
 - `make doctor` reports all detected profiles as JSON without requiring them.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
   compiles Python sources, and runs the platform-independent research suite.
+- `make check-adaptive` requires the Linux sandbox profile, compiles the
+  adaptive sources and tests, checks the adaptive UI JavaScript syntax, and
+  runs the focused exploration, packet, child-campaign, worker, distributed,
+  archive, observer/UI, runtime, deadline, containment, and end-to-end suite.
+  Its live-builder coverage also enforces current RAM/swap admission, so run it
+  on an otherwise idle campaign host with room for the standard node envelope.
 - `make check-browser` requires the pinned Playwright package and its Chromium
   binary, then drives the real observer-backed UI in a headless browser.
 - `make check-linux` requires x86-64 Linux, Landlock, seccomp, resource limits,
@@ -47,15 +53,15 @@ combined Lean/Linux, and Cubic3DC-solver jobs separately. The doctor exits
 nonzero when a requested profile is missing; it does not silently downgrade a
 required lane to skipped tests.
 
-The performance branch's pinned-Lean lane runs all Ramsey wire, semantic, CNF,
-canonicalization-differential, coverage, and boundary tests. It deliberately
-does not run the historical C5 "lock remains current" assertion: performance
-successors rotate the inputs used by a fresh lock, while branch policy forbids
-rewriting that approved historical package. CI instead pins and checks all eight
-generated historical package files byte-for-byte. Default test discovery records
-the four current-generator assertions as explicit skips while continuing to run
-their unrelated boundary checks. On a compatible historical baseline they can
-be enabled with
+The historical performance line's pinned-Lean lane runs all Ramsey wire,
+semantic, CNF, canonicalization-differential, coverage, and boundary tests. It
+deliberately does not run the historical C5 "lock remains current" assertion:
+performance successors rotate the inputs used by a fresh lock, while project
+policy forbids rewriting that approved historical package. CI instead pins and
+checks all eight generated historical package files byte-for-byte. Default test
+discovery records the four current-generator assertions as explicit skips while
+continuing to run their unrelated boundary checks. On a compatible historical
+baseline they can be enabled with
 `PROOFGRAPH_CHECK_HISTORICAL_C5_GENERATOR=1`; it is expected to fail on this
 successor branch and must never be used as a reason to relock the package.
 

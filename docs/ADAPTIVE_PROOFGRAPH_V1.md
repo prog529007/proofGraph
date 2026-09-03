@@ -1,7 +1,8 @@
 # Adaptive ProofGraph v1
 
-Status: implementation contract for `dev/adaptive-proofgraph-v1`. The static
-theorem-scale Wave B/C campaign is paused while this vertical slice is built.
+Status: implemented adaptive-research contract on the current main branch.
+The fixed/static Total Coloring A/B/C design remains a separate
+single-VM distributed path; it is not the adaptive launcher described here.
 
 ## Objective
 
@@ -186,10 +187,11 @@ ensure rearms it for a same-process retry. Deadline drain uses the same rule.
 This preserves the durable crash seam without re-projecting the complete
 history on every 200 ms polling tick.
 
-## Acceptance experiment
+## Acceptance gate
 
-Before returning to a theorem-scale campaign, a retained adaptive POC must
-show all of the following end to end:
+The retained fake-boundary acceptance run demonstrates all of the following
+end to end, and the corresponding suite runs with and without Python
+assertions:
 
 1. one root node produces at least two independent checked successors;
 2. the siblings are simultaneously runnable and can hold concurrent leases;
@@ -215,6 +217,19 @@ path: root branching, simultaneous siblings, exact deduplication,
 critic-to-repair handoff, continuation checkpoint restoration, a waiting join,
 coordinator restart, archive projection, distributed campaign registration,
 and the adaptive UI. The same suite runs with and without Python assertions.
+
+The live Hajós campaign series then exercised this boundary with the actual
+full-strength worker. V8 reached its immutable deadline with a replayable
+141-node exploration and 35 checker-accepted packets rather than theorem
+closure. The target-specific V9 builder starts a new campaign from those exact
+accepted packets and separately labeled unaccepted recovery workspaces; it
+does not extend V8's deadline or reuse its leases. This is continuation and
+research evidence, not a certified Hajós result. See the worked package in
+[`problems/adaptive_hajos_delta6_v9_2026_09_03/README.md`](../problems/adaptive_hajos_delta6_v9_2026_09_03/README.md).
+
+The concise operator sequence, including installation, preflight, UI access,
+status interpretation, stop/resume, and continuation semantics, is in
+[`RUNNING_PROOFGRAPH.md`](RUNNING_PROOFGRAPH.md).
 
 The live single-host POC uses one worker slot by default on the 32 GiB
 eight-vCPU host. The slot runs the pinned `gpt-5.6-sol` profile at maximum
@@ -344,9 +359,14 @@ No other process failure is retried and there is no automatic model downgrade.
 
 ## Deliberately deferred
 
-Multi-host deployment, workers joining during a live run, interactive UI
-steering, learned value estimates, embedding-based semantic reuse, and a
-cross-theorem public node pool remain planned extensions. Adaptive v1 keeps the
-single-VM SQLite/CAS coordinator and current worker fleet so the experiment
-tests the new exploration semantics rather than several new failure domains at
-once.
+The adaptive local runtime already composes its dynamic child campaigns through
+the distributed fleet, broker, fence, and durable control abstractions. Its
+worker agents still connect over loopback and share one managed host and one
+SQLite/filesystem-CAS failure domain.
+
+Physical multi-host deployment, concrete network database/object-store
+backends, an operator-ready external worker and elastic-join flow, coordinator
+failover, immutable node-level UI steering, learned value estimates,
+embedding-based semantic reuse, a generic continuation/book importer, and a
+cross-theorem public node pool remain planned extensions. Fleet-level
+pause/priority/drain controls do not constitute node-prompt steering.

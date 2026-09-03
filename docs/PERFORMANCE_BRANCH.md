@@ -13,6 +13,20 @@ preserved as its historical development line. See
 [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) for
 the exact scope and nonclaims.
 
+## Current mainline disposition
+
+The measured hot-path and compatible distributed substrate from this line are
+already in mainline through `f72d6db`. The 17 commits after `360a636` that add
+the experimental verifier-V2 and native-Darwin authority work remain preserved
+on `dev/framework-performance`. They are not silently discarded or declared
+abandoned, but they are not being merged wholesale into the current mainline:
+that branch explicitly marks itself non-mainline and changes the experimental
+broker/coordinator authority semantics incompatibly with the adaptive runtime
+now being promoted. Any future integration should port those versioned
+verifier surfaces deliberately, with their own migration and test gate, rather
+than replacing the newer adaptive/distributed contracts during a branch
+reconciliation.
+
 ## Non-negotiable boundaries
 
 Performance work must preserve canonical bytes, deterministic proposal order,

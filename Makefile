@@ -1,7 +1,7 @@
 .PHONY: \
 	test check calibration-registry bootstrap-spider-universal-fixtures \
 	doctor check-frozen-rounds check-lean-declarations check-portable \
-	check-browser check-linux check-lean check-lean-linux \
+	check-adaptive check-browser check-linux check-lean check-lean-linux \
 	check-cubic3dc-solver check-distributed-poc
 
 PORTABLE_TEST_MODULES := \
@@ -173,6 +173,23 @@ DISTRIBUTED_POC_TEST_MODULES := \
 	tests.test_total_coloring_distributed_failure \
 	tests.test_total_coloring_distributed_archive
 
+ADAPTIVE_TEST_MODULES := \
+	tests.test_research_adaptive \
+	tests.test_research_adaptive_archive \
+	tests.test_research_adaptive_attempt_guard \
+	tests.test_research_adaptive_codex \
+	tests.test_research_adaptive_codex_worker \
+	tests.test_research_adaptive_compiler_runtime \
+	tests.test_research_adaptive_distributed \
+	tests.test_research_adaptive_end_to_end \
+	tests.test_research_adaptive_local \
+	tests.test_research_adaptive_node_campaign \
+	tests.test_research_adaptive_node_campaign_adversarial \
+	tests.test_research_adaptive_observer \
+	tests.test_research_adaptive_packet \
+	tests.test_research_adaptive_runtime \
+	tests.test_research_web_ui_adaptive
+
 test: bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -m unittest discover -s tests -v
 
@@ -194,6 +211,12 @@ check-portable: check-frozen-rounds check-lean-declarations
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require portable
 	PYTHONPATH=src python3 -m compileall -q src tests tools
 	PYTHONPATH=src python3 -m unittest -v $(PORTABLE_TEST_MODULES)
+
+check-adaptive:
+	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox
+	PYTHONPATH=src python3 -m compileall -q src tests tools
+	node --check src/proofgraph_research/web_ui_static/app.js
+	PYTHONPATH=src python3 -m unittest -v $(ADAPTIVE_TEST_MODULES)
 
 check-browser:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require browser

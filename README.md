@@ -5,9 +5,56 @@ computationally structured mathematical conjectures. Generators may propose
 witnesses, certificates, and formal sources; only validators frozen by an
 acceptance policy can make those artifacts eligible to close a claim.
 
-The repository contains the Phase 0/1 foundation and early Phase 2 work described by
-[`plan.md`](plan.md), which remains the immutable design source of truth. The
-exact Phase 1 roadmap exit has been demonstrated, and the first approved Phase
+## Current implementation
+
+The repository now contains two deliberately distinct but connected systems:
+
+- An authority-bearing evidence kernel retains canonical mathematical,
+  execution, policy, validation, reproduction, and closure records in an
+  append-only SQLite ledger and content-addressed store. Claim status is always
+  derived for an exact claim, scope, and acceptance policy.
+- An authority-inert adaptive research runtime turns checked intermediate
+  states into a durable exploration DAG. Full-strength Codex nodes can branch,
+  criticize, repair, continue, search for counterexamples, formalize Lean, and
+  join exact dependencies. The coordinator records every proposal, scheduling
+  decision, child campaign, checkpoint, terminal, failure, and deduplication;
+  the live UI renders the same retained graph and resource window.
+
+The adaptive runtime currently operates on one managed Linux host. It uses the
+distributed broker, fencing, child-campaign, and control abstractions over
+loopback, with identity-bound Python, Lean, CaDiCaL, and C/C++ tooling, live web
+access, finite per-node containment, and an immutable campaign deadline. A
+separate fixed-portfolio four-worker single-VM path is implemented for the
+Total Coloring campaign design. Neither path is yet an operator-ready
+multi-host platform.
+
+Adaptive packet acceptance makes a result reusable as research evidence; it
+does not by itself prove a theorem. Promotion into the certification graph still
+requires the frozen validation, scope-coverage, reproduction, and closure
+route described below.
+
+## Quick start
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -e .
+make doctor
+make check-portable
+# On a compatible, currently idle Linux campaign host:
+make check-adaptive
+```
+
+See [`docs/RUNNING_PROOFGRAPH.md`](docs/RUNNING_PROOFGRAPH.md) for live Linux
+prerequisites, a complete adaptive launch command, the UI/SSH tunnel, safe
+stop/resume semantics, continuation campaigns, and the exact distributed
+boundary. Development and platform-specific test lanes are catalogued in
+[`docs/DEVELOPMENT_CHECKS.md`](docs/DEVELOPMENT_CHECKS.md).
+
+The authority-bearing roadmap follows the Phase 0/1 foundation and Phase 2
+work described by [`plan.md`](plan.md), which remains the immutable design
+source of truth. The exact Phase 1 roadmap exit has been demonstrated, and the
+first approved Phase
 2 graph-domain calibration has completed. A second `R(3,3)=6` calibration is
 locked and replay-ready but deliberately remains PREAPPROVAL and ineligible
 for search. The exact `S(2,2,2,2,2,2)` repository-withheld production

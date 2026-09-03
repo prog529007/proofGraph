@@ -9,19 +9,38 @@ The source-of-truth file currently has SHA-256
 
 ## Active boundary
 
-- Distributed POC: the 2026-08-29 pre-canary checkpoint implements the seven
-  planned protocol steps—static topology/runtime reconciliation, structural
-  backend seams, private leaf-pinned mTLS, distributed activity/fleet UI,
-  dynamic join/drain and controlled claims, typed operator steering, and
-  authority-inert child-campaign joins. These are locally integration-tested;
-  concrete shared network backends, durable control recovery, an operator
-  launcher, and a physical multi-host canary remain next. See
+- Adaptive research POC: checked node results now create immutable successor
+  proposals and deterministic expansion decisions in a replayable exploration
+  DAG. Dependencies and joins wait for exact terminals, substantial nodes run
+  as separately leased child campaigns, continuations reconstruct
+  content-addressed workspaces, and the local UI renders graph, evidence,
+  activity, failure, and resource state. The full live profile pins
+  `gpt-5.6-sol` at maximum reasoning with hosted search, command networking,
+  Python, Lean, CaDiCaL, and identity-bound C/C++, all within finite node cgroups
+  and one immutable campaign deadline. The V8-to-V9 Hajós package demonstrates
+  a fresh continuation from accepted outputs plus explicitly unaccepted
+  recovery material. These records remain authority-inert; see
+  [`docs/ADAPTIVE_PROOFGRAPH_V1.md`](docs/ADAPTIVE_PROOFGRAPH_V1.md) and
+  [`docs/RUNNING_PROOFGRAPH.md`](docs/RUNNING_PROOFGRAPH.md).
+- Distributed POC: static topology/runtime reconciliation, replaceable backend
+  seams, private leaf-pinned mTLS, durable control recovery and controlled
+  claims, dynamic join/drain, pause/resume/priority steering, distributed
+  activity/fleet UI, restart-safe worker outboxes, pinned single-VM launch
+  supervision, archive/reopen, and authority-inert child-campaign joins are
+  implemented and locally integration-tested. The adaptive local launcher uses
+  this machinery over loopback on one host; the fixed Total Coloring path has a
+  separate four-worker single-VM operator flow. Concrete shared network
+  backends, an operator-ready multi-host adaptive launcher, managed elastic
+  enrollment, coordinator failover, and a physical multi-host canary remain
+  unimplemented. See
   [`docs/DISTRIBUTED_CONTROL_PLANE.md`](docs/DISTRIBUTED_CONTROL_PLANE.md).
-- Target selection: the frozen 2026-08-29 evidence tournament ranks 18
-  prospective finite graph-theory targets. Total coloring at maximum degree six
-  and Tuza at maximum degree eight are co-leaders separated only by a
-  deterministic tie-break; an empirical onboarding bake-off is required before
-  a full campaign. See
+- Target selection: the frozen 2026-08-29 evidence tournament ranked 18
+  prospective finite graph-theory targets, with Total Coloring at maximum
+  degree six and Tuza at maximum degree eight in its top tier. The subsequent
+  adaptive experiment series selected Hajós at maximum degree six to exercise
+  theorem-scale branching, causal repair, formalization, and continuation.
+  Tournament rankings are historical selection evidence, not a constraint on
+  the current campaign; see
   [`docs/PROBLEM_TOURNAMENT_2026_08_29.md`](docs/PROBLEM_TOURNAMENT_2026_08_29.md).
 
 - Phase 0: reconstruct historical traces for the Ramsey doubly saturated

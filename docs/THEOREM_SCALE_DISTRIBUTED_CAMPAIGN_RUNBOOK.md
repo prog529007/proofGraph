@@ -1,10 +1,13 @@
-# Theorem-scale single-VM campaign runbook
+# Fixed-portfolio theorem-scale single-VM campaign runbook
 
-Status: operator checklist for the first theorem-scale distributed discovery
-campaign on the pinned eight-vCPU VM. This document records gates; it does not
-record that they passed. A launch is **NO-GO** until every required row below
-has retained evidence from the exact commit, target, manifest, credentials,
-model, and run root that will be used.
+Status: target-specific operator checklist for the fixed/static Total Coloring
+A/B/C portfolio on the pinned eight-vCPU VM. It is retained because this path
+remains runnable and exercises the single-VM distributed supervisor; it is not
+the adaptive Hajós runner and does not describe dynamic node generation from
+checked states. This document records gates; it does not record that they
+passed for a future launch. A launch is **NO-GO** until every required row
+below has retained evidence from the exact commit, target, manifest,
+credentials, model, and run root that will be used.
 
 This campaign is distributed in the ProofGraph sense: one fenced coordinator,
 four independent pull-worker processes, several independently journaled
