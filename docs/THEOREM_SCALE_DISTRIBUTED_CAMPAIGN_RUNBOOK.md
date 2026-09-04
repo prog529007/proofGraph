@@ -20,6 +20,11 @@ requirements for this milestone.
 
 - canonical checkout: `/root/proofgraph` at a clean, retained commit;
 - retained runs: `/root/proofgraph-runs/<run-id>` (never `/tmp`);
+- Codex credentials: exact owner-only regular file
+  `/root/proofgraph-runs/codex-auth-only-20260828-v2/auth.json`, with its
+  directory mode `0700`, file mode `0600`, current-UID ownership, and neither
+  path a symbolic link (this pinned launcher does not default to
+  `~/.codex/auth.json`);
 - coordinator: `127.0.0.1:8443`, pinned to logical CPUs 4-5;
 - four workers: `worker-000` through `worker-003`, pinned to CPUs 0-3;
 - portfolio UI: `127.0.0.1:8787`, pinned to CPU 6;
@@ -47,7 +52,7 @@ exists” is not a pass; it must pass on the launch commit.
 | Source and target freeze | Clean commit/tree; exact theorem statement, exact negation, literature/status snapshot, adapter and route identities, campaign/child scopes, budgets, stop rules, and UI steering policy | Dirty or moving source; ambiguous novelty/status; any identity generated after workers start |
 | Target semantic path | Model proposal can flow through deterministic checker/solver output into a downstream action that consumes the exact accepted digest; negative claims use only the pinned proof-producing route | The adapter omits a frozen strategy/route needed by the campaign; unchecked prose or solver exit status can affect closure |
 | Deterministic repository gates | Portable, distributed, Linux sandbox, Lean, browser, and target-focused normal/`-O` lanes pass | Unexpected skip, timeout, required-profile downgrade, or unexplained test failure; a deliberate opt-in skip must be recorded and cannot cover a frozen campaign route |
-| Host and topology preflight | Exactly eight visible CPUs `0-7`; at least 16 GiB `MemAvailable`; at least 40 GiB free under `/root/proofgraph-runs`; required binaries/auth file present; ports 8443/8787 free; canonical secret-free manifest/topology retained | Resource, binary, permission, path-overlap, route-coverage, port, or manifest mismatch |
+| Host and topology preflight | Exactly eight visible CPUs `0-7`; at least 16 GiB `MemAvailable`; at least 40 GiB free under `/root/proofgraph-runs`; required binaries and the pinned owner-only Codex auth file present; ports 8443/8787 free; canonical secret-free manifest/topology retained | Resource, binary, permission, path-overlap, route-coverage, port, or manifest mismatch |
 | Durable restart/fault gate | Broker/control integrity succeeds on reopen under the next fence epoch; completed outbox bytes are not recomputed; stale lease/generation is rejected; worker and coordinator process interruptions leave no duplicate journal terminal | State is refrozen silently, work is rerun after a durable completion, stale mutation succeeds, or a child process survives teardown |
 | Live model/auth/network gate | Two real Codex actions overlap and complete; the source action records a hosted-search event and public HTTPS source; canonical secret-free report retained | Initialization-only success, expired auth, provider/network failure, no measurable overlap, no source retrieval, or report overwrite |
 | Portfolio and UI gate | At least two child campaigns hold overlapping leases; all child completions import; exact coverage and dossiers feed one checked parent join; receipt replays; UI switches among all campaigns and shows fleet/activity without mutation | Workers merely compete for one order; coverage/dossier substitution passes; join receipt is treated as theorem closure; selector omits a campaign |
