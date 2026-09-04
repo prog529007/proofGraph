@@ -16,9 +16,15 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from proofgraph.canonical import SchemaValidationError, canonical_json_bytes
+from proofgraph.canonical import (
+    SchemaValidationError,
+    canonical_json_bytes,
+    sha256_digest,
+)
+from proofgraph import _verification_trace_exec_handoff_v2 as trace_handoff
 from proofgraph import verification_native_linux_runtime_closure_cli_v2 as trace_cli
 from proofgraph import verification_native_linux_runtime_closure_v2 as trace_v2
+from proofgraph.verification_environment_v2 import critical_toolchain_manifest_digest
 from proofgraph.verification_native_linux_runtime_closure_v2 import (
     NativeLinuxRuntimeClosureTraceV2Error,
     _collect_trace_streams,
@@ -35,6 +41,15 @@ from proofgraph.verification_native_linux_runtime_closure_v2 import (
 
 from tests.verification_deployment_review_v2_fixtures import (
     make_fixture_native_candidate_v2,
+)
+
+
+_NATIVE_LINUX_V2_PROBE_ENABLED = (
+    sys.platform == "linux"
+    and os.environ.get("PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE") == "1"
+)
+_NATIVE_LINUX_V2_PROBE_SKIP = (
+    "set PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 in a native Linux V2 lane"
 )
 
 
@@ -131,6 +146,79 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             target_handoff_stream_id=target_handoff_stream_id,
             target_handoff_line_number=target_handoff_line_number,
         )
+
+    def _candidate_with_live_launcher(self, launcher_file):
+        old_launcher = next(
+            item
+            for item in self.candidate.environment_manifest.critical_files
+            if item.role == "launcher-python"
+        )
+        live_launcher = replace(
+            old_launcher,
+            absolute_path=launcher_file.absolute_path,
+            content_digest=launcher_file.content_digest,
+            size_bytes=launcher_file.size_bytes,
+            mode=launcher_file.mode,
+            owner_uid=launcher_file.owner_uid,
+            owner_gid=launcher_file.owner_gid,
+            device=launcher_file.device,
+            inode=launcher_file.inode,
+            link_count=launcher_file.link_count,
+            mtime_ns=launcher_file.mtime_ns,
+            ctime_ns=launcher_file.ctime_ns,
+            executable=launcher_file.executable,
+        )
+        critical_files = tuple(
+            sorted(
+                (
+                    live_launcher if item.role == "launcher-python" else item
+                    for item in self.candidate.environment_manifest.critical_files
+                ),
+                key=lambda item: item.role,
+            )
+        )
+        toolchain_digest = critical_toolchain_manifest_digest(critical_files)
+        configuration = dict(self.candidate.deployment_configuration.configuration)
+        configuration["launcher_python"] = {
+            "path": launcher_file.absolute_path,
+            "digest": launcher_file.content_digest,
+            "device": launcher_file.device,
+            "inode": launcher_file.inode,
+            "mode": stat.S_IFREG | launcher_file.mode,
+            "size": launcher_file.size_bytes,
+            "uid": launcher_file.owner_uid,
+            "gid": launcher_file.owner_gid,
+            "nlink": launcher_file.link_count,
+            "mtime_ns": launcher_file.mtime_ns,
+            "ctime_ns": launcher_file.ctime_ns,
+        }
+        configuration_digest = sha256_digest(canonical_json_bytes(configuration))
+        deployment_configuration = replace(
+            self.candidate.deployment_configuration,
+            configuration_record_digest="",
+            executor_configuration_digest=configuration_digest,
+            configuration=configuration,
+        ).with_digest()
+        environment_manifest = replace(
+            self.candidate.environment_manifest,
+            environment_manifest_digest="",
+            executor_configuration_digest=configuration_digest,
+            toolchain_manifest_digest=toolchain_digest,
+            critical_files=critical_files,
+        ).with_digest()
+        profile = replace(
+            self.candidate.profile,
+            profile_digest="",
+            toolchain_manifest_digest=toolchain_digest,
+        ).with_digest()
+        return replace(
+            self.candidate,
+            candidate_digest="",
+            profile=profile,
+            environment_manifest=environment_manifest,
+            deployment_configuration=deployment_configuration,
+            deployment_configuration_digest=configuration_digest,
+        ).with_digest()
 
     def test_round_trip_retains_actual_strace_forms_without_authority(self) -> None:
         evidence = self._evidence()
@@ -567,6 +655,23 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             trace_v2._OPERATOR_IMPLEMENTATION_SOURCE_SET_NAMES,
         )
 
+    def test_trace_handoff_reuses_fd_three_and_still_closes_the_tail(self) -> None:
+        with (
+            mock.patch.object(trace_handoff.os, "dup2") as duplicate,
+            mock.patch.object(trace_handoff.os, "set_inheritable") as set_inheritable,
+            mock.patch.object(trace_handoff, "_syscall") as close_range,
+        ):
+            trace_handoff._pin_command_and_close_operator_descriptors(3)
+
+        duplicate.assert_not_called()
+        set_inheritable.assert_called_once_with(3, False)
+        close_range.assert_called_once()
+        syscall_number, first, last, flags = close_range.call_args.args
+        self.assertEqual(syscall_number, trace_handoff._CLOSE_RANGE)
+        self.assertEqual(first.value, 4)
+        self.assertEqual(last.value, trace_handoff._CLOSE_RANGE_MAX_FD)
+        self.assertEqual(flags.value, 0)
+
     def test_target_handoff_is_located_without_discarding_raw_prefix(
         self,
     ) -> None:
@@ -681,7 +786,10 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             ):
                 trace_v2._parse_strace_version_output(payload)
 
-    @unittest.skipUnless(sys.platform == "linux", "descriptor execution is Linux-only")
+    @unittest.skipUnless(
+        _NATIVE_LINUX_V2_PROBE_ENABLED,
+        _NATIVE_LINUX_V2_PROBE_SKIP,
+    )
     def test_strace_version_probe_executes_the_pinned_descriptor(self) -> None:
         pinned = self.root / "pinned-strace"
         pinned.write_bytes(b"#!/bin/sh\nprintf 'strace -- version 6.6\\n'\n")
@@ -725,7 +833,10 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
         finally:
             os.close(descriptor)
 
-    @unittest.skipUnless(sys.platform == "linux", "trace handoff is Linux-only")
+    @unittest.skipUnless(
+        _NATIVE_LINUX_V2_PROBE_ENABLED,
+        _NATIVE_LINUX_V2_PROBE_SKIP,
+    )
     def test_linux_trace_handoff_removes_every_operator_capability(self) -> None:
         launcher = Path(sys.executable).resolve(strict=True)
         handoff = (
@@ -756,9 +867,9 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             "import errno,json,os,sys; "
             "pairs=json.loads(sys.argv[1]); "
             "bad=[]; "
-            "[(bad.append(fd) if (lambda s: [s.st_dev,s.st_ino]==ident)("
-            "os.fstat(fd)) else None) for fd,ident in pairs "
-            "if fd in [int(x) for x in os.listdir('/proc/self/fd')]]; "
+            "[(bad.append(fd) if [s.st_dev,s.st_ino]==ident else None) "
+            "for fd,ident in pairs for s in "
+            "([os.fstat(fd)] if os.path.exists('/proc/self/fd/'+str(fd)) else [])]; "
             "bad_environment=(os.environ.get('PROOFGRAPH_HANDOFF_TEST') != "
             "'exact-target-value' or os.environ.get('TZ') != 'UTC' or "
             "any(key in os.environ for key in "
@@ -874,12 +985,15 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
         command.write_bytes(b"\x7fELFfixture checker executable\n")
         command.chmod(0o500)
         expected_command = capture_native_linux_runtime_trace_file_v2(command)
+        launcher = Path(sys.executable).resolve(strict=True)
+        launcher_file = capture_native_linux_runtime_trace_file_v2(launcher)
+        candidate = self._candidate_with_live_launcher(launcher_file)
 
         def require_candidate_command(*, candidate, executable, deadline=None):
             del deadline
             del candidate
             observed = capture_native_linux_runtime_trace_file_v2(executable)
-            if executable == Path(sys.executable).resolve(strict=True):
+            if executable == launcher:
                 return observed
             if observed != expected_command:
                 raise NativeLinuxRuntimeClosureTraceV2Error(
@@ -933,7 +1047,7 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             try:
                 payload = (
                     f'execve("/proc/self/fd/{launcher_descriptor}", '
-                    f'["{Path(sys.executable).resolve(strict=True)}"], 0x1) = 0\n'
+                    f'["{launcher}"], 0x1) = 0\n'
                     'open("/helper-only", O_RDONLY) = 8</helper-only>\n'
                     f'execveat(3<{command}>, "", '
                     f'["{command}"], 0x2, AT_EMPTY_PATH) = 0\n'
@@ -976,7 +1090,7 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             ),
         ):
             return trace_v2.capture_native_linux_runtime_closure_trace_evidence_v2(
-                candidate=self.candidate,
+                candidate=candidate,
                 tracer_path=self.tracer,
                 command=(command.as_posix(), "--qualification-probe"),
                 trace_cwd=self.root,
@@ -985,7 +1099,10 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
                 trace_environment=trace_environment,
             )
 
-    @unittest.skipUnless(sys.platform == "linux", "descriptor execution is Linux-only")
+    @unittest.skipUnless(
+        _NATIVE_LINUX_V2_PROBE_ENABLED,
+        _NATIVE_LINUX_V2_PROBE_SKIP,
+    )
     def test_linux_capture_executes_pinned_tracer_and_command_descriptors(self) -> None:
         launches: list[tuple[tuple[str, ...], dict[str, object]]] = []
         evidence = self._capture_with_mocked_linux_launch(
@@ -1013,7 +1130,10 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
         )
         self.assertEqual(tuple(self.root.glob(".proofgraph-runtime-trace-*")), ())
 
-    @unittest.skipUnless(sys.platform == "linux", "descriptor execution is Linux-only")
+    @unittest.skipUnless(
+        _NATIVE_LINUX_V2_PROBE_ENABLED,
+        _NATIVE_LINUX_V2_PROBE_SKIP,
+    )
     def test_linux_capture_keeps_target_loader_environment_out_of_bootstrap(
         self,
     ) -> None:
@@ -1051,7 +1171,10 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             ),
         )
 
-    @unittest.skipUnless(sys.platform == "linux", "descriptor execution is Linux-only")
+    @unittest.skipUnless(
+        _NATIVE_LINUX_V2_PROBE_ENABLED,
+        _NATIVE_LINUX_V2_PROBE_SKIP,
+    )
     def test_linux_capture_detects_tracer_path_substitution_after_pinned_launch(
         self,
     ) -> None:
@@ -1070,7 +1193,10 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
         )
         self.assertEqual(tuple(self.root.glob(".proofgraph-runtime-trace-*")), ())
 
-    @unittest.skipUnless(sys.platform == "linux", "descriptor execution is Linux-only")
+    @unittest.skipUnless(
+        _NATIVE_LINUX_V2_PROBE_ENABLED,
+        _NATIVE_LINUX_V2_PROBE_SKIP,
+    )
     def test_linux_capture_detects_command_path_substitution_after_pinned_launch(
         self,
     ) -> None:
@@ -1239,7 +1365,10 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             "\n".join(getattr(primary, "__notes__", ())),
         )
 
-    @unittest.skipUnless(sys.platform == "linux", "descriptor execution is Linux-only")
+    @unittest.skipUnless(
+        _NATIVE_LINUX_V2_PROBE_ENABLED,
+        _NATIVE_LINUX_V2_PROBE_SKIP,
+    )
     def test_interrupted_launch_without_process_identity_preserves_trace_output(
         self,
     ) -> None:
@@ -1272,7 +1401,10 @@ class NativeLinuxRuntimeClosureTraceEvidenceV2Tests(unittest.TestCase):
             child.unlink()
         residues[0].rmdir()
 
-    @unittest.skipUnless(sys.platform == "linux", "descriptor execution is Linux-only")
+    @unittest.skipUnless(
+        _NATIVE_LINUX_V2_PROBE_ENABLED,
+        _NATIVE_LINUX_V2_PROBE_SKIP,
+    )
     def test_uncertain_process_group_preserves_trace_output_and_primary_failure(
         self,
     ) -> None:

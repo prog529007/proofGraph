@@ -31,6 +31,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      - name: Stage the private authority-inert CI test root
+        shell: bash
+        run: bash tools/prepare_ci_verification_environment.sh
+      - name: Preflight the declared CI test boundary
+        shell: bash
+        run: >-
+          python3 -B tools/check_ci_verification_environment.py
+          --expected-system Linux
+          --expected-machine x86_64
       - run: make check-portable
 
   darwin:
@@ -49,6 +58,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      - name: Stage the private authority-inert CI test root
+        shell: bash
+        run: bash tools/prepare_ci_verification_environment.sh
+      - name: Preflight the declared CI test boundary
+        shell: bash
+        run: >-
+          python3 -B tools/check_ci_verification_environment.py
+          --expected-system Darwin
+          --expected-machine "${{ matrix.architecture }}"
       - name: Require the advertised native architecture
         shell: bash
         run: test "$(uname -m)" = "${{ matrix.architecture }}"
@@ -137,6 +155,16 @@ jobs:
       - run: sudo apt-get update
       - name: Install Linux V2 runtime and guest-init check prerequisites
         run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace
+      - name: Stage authority-inert protected CI fixtures
+        shell: bash
+        run: bash tools/prepare_ci_verification_environment.sh --protect-python
+      - name: Preflight the declared CI test boundary
+        shell: bash
+        run: >-
+          python3 -B tools/check_ci_verification_environment.py
+          --expected-system Linux
+          --expected-machine x86_64
+          --protected-python-root "$PROOFGRAPH_CI_PROTECTED_PYTHON_ROOT"
       - run: make check-linux-v2-experimental CC=gcc
       - name: Produce a live x86-64 qualification input (authority-inert)
         env:
@@ -165,6 +193,16 @@ jobs:
       - run: sudo apt-get update
       - name: Install Linux V2 runtime and guest-init check prerequisites
         run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace
+      - name: Stage authority-inert protected CI fixtures
+        shell: bash
+        run: bash tools/prepare_ci_verification_environment.sh --protect-python
+      - name: Preflight the declared CI test boundary
+        shell: bash
+        run: >-
+          python3 -B tools/check_ci_verification_environment.py
+          --expected-system Linux
+          --expected-machine aarch64
+          --protected-python-root "$PROOFGRAPH_CI_PROTECTED_PYTHON_ROOT"
       - run: make check-linux-v2-arm64-experimental CC=gcc
       - name: Produce a live ARM64 qualification input (authority-inert)
         env:

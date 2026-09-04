@@ -1189,7 +1189,7 @@ def _sysctl_integer(name: bytes) -> int | None:
     result = libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0)
     if result != 0:
         error = ctypes.get_errno()
-        if error in {errno.ENOENT, errno.ENOTSUP}:
+        if error == errno.ENOENT:
             return None
         raise IsolationError(f"cannot read sysctl {name.decode('ascii')}")
     if size.value != ctypes.sizeof(ctypes.c_int):
@@ -1240,7 +1240,14 @@ def _native_darwin_identity(
         raise IsolationError(f"executor requires native Darwin {expected_machine}")
     translated = _sysctl_integer(b"sysctl.proc_translated")
     if translated is None:
-        if expected_machine != "x86_64" or _sysctl_integer(b"hw.optional.arm64") != 0:
+        # Apple's proc_translated interface uses ENOENT for an untranslated
+        # x86-64 process.  Native Intel kernels need not expose the ARM64
+        # capability OID, so requiring that separate OID would reject genuine
+        # Intel hosts without adding a translation guarantee.
+        if expected_machine != "x86_64":
+            raise IsolationError("Darwin translation state is ambiguous")
+        arm64_capable = _sysctl_integer(b"hw.optional.arm64")
+        if arm64_capable not in {None, 0}:
             raise IsolationError("Darwin translation state is ambiguous")
         translated = 0
     if translated != 0:

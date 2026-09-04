@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
 import re
 import shutil
@@ -12,6 +13,7 @@ _OPENAT_TRACE_PATH = re.compile(
     r'(?:openat|openat2)\(\s*([^,]+),\s*("(?:\\.|[^"\\])*")'
 )
 _OPEN_TRACE_PATH = re.compile(r'open\(\s*("(?:\\.|[^"\\])*")')
+_PROCFS_ROOT = Path("/proc")
 _STRACE_STRING_LIMIT = 65_535
 
 
@@ -21,7 +23,13 @@ def read_traced_runtime_files(
     *,
     traced_cwd: Path = Path("/"),
 ) -> tuple[Path, ...]:
-    """Read successful regular-file opens without silently losing a path."""
+    """Read successful ordinary-file opens without retaining procfs state.
+
+    Files addressed through procfs describe a live process or kernel view; they
+    are not immutable runtime dependencies and cannot be safely digest-bound.
+    Ordinary dependencies remain fail-closed: if one is omitted, the later
+    executor run cannot open it through its exact Landlock allowlist.
+    """
 
     observed: set[Path] = set()
     for line_number, line in enumerate(
@@ -66,6 +74,19 @@ def read_traced_runtime_files(
                 "successful relative open against an unresolved directory "
                 f"descriptor at strace line {line_number}"
             )
+        normalized_path = os.path.normpath(selected_path.as_posix())
+        # POSIX normpath deliberately preserves exactly two leading slashes,
+        # while Linux resolves them through the ordinary root.  Collapse that
+        # spelling before classifying procfs without resolving ``/proc/self``
+        # in this (different) parser process.
+        if normalized_path.startswith("//"):
+            normalized_path = "/" + normalized_path.lstrip("/")
+        lexical_path = Path(normalized_path)
+        if (
+            lexical_path == _PROCFS_ROOT
+            or _PROCFS_ROOT in lexical_path.parents
+        ):
+            continue
         try:
             candidate = selected_path.resolve(strict=True)
         except (OSError, RuntimeError) as exc:
@@ -73,6 +94,8 @@ def read_traced_runtime_files(
                 "successful open pathname cannot be retained at "
                 f"strace line {line_number}"
             ) from exc
+        if candidate == _PROCFS_ROOT or _PROCFS_ROOT in candidate.parents:
+            continue
         if candidate.is_file() and excluded_root not in candidate.parents:
             observed.add(candidate)
     if not observed:

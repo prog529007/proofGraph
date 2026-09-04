@@ -4,6 +4,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -20,11 +21,16 @@ from proofgraph_research._experimental_darwin_verifier import (
     ExperimentalDarwinVerifierExecutor,
     _is_translated_process,
     _streaming_regular_file_identity,
+    _sysctl_integer,
     probe_darwin_seatbelt_capabilities,
 )
 
 
 _IS_DARWIN = os.uname().sysname == "Darwin"
+_RUN_DARWIN_SEATBELT_INTEGRATION = (
+    _IS_DARWIN
+    and os.environ.get("PROOFGRAPH_RUN_DARWIN_SEATBELT_INTEGRATION") == "1"
+)
 
 
 class DarwinTranslationDetectionTests(unittest.TestCase):
@@ -54,28 +60,78 @@ class DarwinTranslationDetectionTests(unittest.TestCase):
             patch("os.uname", return_value=intel_process),
             patch(
                 "proofgraph_research._experimental_darwin_verifier._sysctl_integer",
-                side_effect=(None, 0),
-            ),
+                side_effect=(None, None),
+            ) as sysctl,
         ):
             self.assertFalse(_is_translated_process())
-        for identity, values in (
-            (arm_process, (None,)),
-            (intel_process, (None, 1)),
-            (intel_process, (None, None)),
+        self.assertEqual(
+            tuple(call.args[0] for call in sysctl.call_args_list),
+            ("sysctl.proc_translated", "hw.optional.arm64"),
+        )
+        with (
+            patch("os.uname", return_value=arm_process),
+            patch(
+                "proofgraph_research._experimental_darwin_verifier._sysctl_integer",
+                return_value=None,
+            ),
+            self.assertRaisesRegex(IsolationError, "translation"),
         ):
+            _is_translated_process()
+        with (
+            patch("os.uname", return_value=intel_process),
+            patch(
+                "proofgraph_research._experimental_darwin_verifier._sysctl_integer",
+                side_effect=(None, 1),
+            ),
+            self.assertRaisesRegex(IsolationError, "ARM64-capable"),
+        ):
+            _is_translated_process()
+
+    def test_sysctl_absence_is_distinct_from_invalid_or_failed_probe(self) -> None:
+        missing = subprocess.CompletedProcess(
+            args=("/usr/sbin/sysctl",),
+            returncode=1,
+            stdout=b"",
+            stderr=b"sysctl: unknown oid 'sysctl.proc_translated'\n",
+        )
+        with patch(
+            "proofgraph_research._experimental_darwin_verifier.subprocess.run",
+            return_value=missing,
+        ) as run:
+            self.assertIsNone(_sysctl_integer("sysctl.proc_translated"))
+        self.assertEqual(
+            run.call_args.args[0],
+            ["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+        )
+
+        failed = subprocess.CompletedProcess(
+            args=("/usr/sbin/sysctl",),
+            returncode=1,
+            stdout=b"",
+            stderr=b"sysctl: permission denied\n",
+        )
+        invalid = subprocess.CompletedProcess(
+            args=("/usr/sbin/sysctl",),
+            returncode=0,
+            stdout=b"\n",
+            stderr=b"",
+        )
+        for result in (failed, invalid):
             with (
-                self.subTest(identity=identity, values=values),
-                patch("os.uname", return_value=identity),
+                self.subTest(result=result),
                 patch(
-                    "proofgraph_research._experimental_darwin_verifier._sysctl_integer",
-                    side_effect=values,
+                    "proofgraph_research._experimental_darwin_verifier.subprocess.run",
+                    return_value=result,
                 ),
-                self.assertRaisesRegex(IsolationError, "translation"),
+                self.assertRaises(IsolationError),
             ):
-                _is_translated_process()
+                _sysctl_integer("sysctl.proc_translated")
 
 
-@unittest.skipUnless(_IS_DARWIN, "native Darwin integration test")
+@unittest.skipUnless(
+    _RUN_DARWIN_SEATBELT_INTEGRATION,
+    "explicit native Darwin Seatbelt integration target required",
+)
 class DarwinSeatbeltIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -691,7 +747,10 @@ class DifferentialObservationTests(unittest.TestCase):
                 )
             self.assertEqual(identity.call_count, 1)
 
-    @unittest.skipUnless(_IS_DARWIN, "native Darwin capability record required")
+    @unittest.skipUnless(
+        _RUN_DARWIN_SEATBELT_INTEGRATION,
+        "explicit native Darwin Seatbelt integration target required",
+    )
     def test_differential_match_remains_authority_inert(self) -> None:
         capabilities = probe_darwin_seatbelt_capabilities()
         with tempfile.TemporaryDirectory(prefix="pg-diff-test-") as directory:
@@ -727,7 +786,10 @@ class DifferentialObservationTests(unittest.TestCase):
         self.assertEqual(mismatching.mismatching_cases, ("smoke",))
         self.assertNotEqual(matching.digest, mismatching.digest)
 
-    @unittest.skipUnless(_IS_DARWIN, "native Darwin capability record required")
+    @unittest.skipUnless(
+        _RUN_DARWIN_SEATBELT_INTEGRATION,
+        "explicit native Darwin Seatbelt integration target required",
+    )
     def test_differential_case_sets_must_match(self) -> None:
         capabilities = probe_darwin_seatbelt_capabilities()
         with tempfile.TemporaryDirectory(prefix="pg-diff-test-") as directory:

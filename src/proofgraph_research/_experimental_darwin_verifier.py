@@ -196,7 +196,7 @@ def _sysctl_integer(name: str) -> int | None:
 
     try:
         result = subprocess.run(
-            ["/usr/sbin/sysctl", "-in", name],
+            ["/usr/sbin/sysctl", "-n", name],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -227,10 +227,16 @@ def _is_translated_process() -> bool:
         return translated == 1
     if identity.machine != "x86_64":
         raise IsolationError("Darwin translation marker is unavailable")
+    # Apple's proc_translated interface reports ENOENT when an x86-64 process
+    # is not translated.  In particular, both proc_translated and the ARM64
+    # capability OID may be absent on a genuine Intel Mac, so the latter is not
+    # a valid prerequisite for accepting the documented ENOENT result.  If it
+    # is present and positive, however, the x86-64 process cannot be accepted
+    # as native because the kernel is known to be ARM64-capable.
     arm_capable = _sysctl_integer("hw.optional.arm64")
-    if arm_capable != 0:
+    if arm_capable not in {None, 0}:
         raise IsolationError(
-            "x86_64 Darwin translation state is absent but ARM capability is ambiguous"
+            "x86_64 Darwin translation marker is absent on an ARM64-capable host"
         )
     return False
 

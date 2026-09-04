@@ -17,6 +17,7 @@ from tools.proofgraph_doctor import (
     SUPPORTED_PROFILES,
     _PROFILE_CHECKS,
     _bubblewrap_check,
+    _darwin_sysctl_int,
     _linux_checks,
     _linux_execution_mode_check,
     _darwin_checks,
@@ -142,6 +143,19 @@ class DevelopmentDoctorTests(unittest.TestCase):
             intel_without_translation_key["native-darwin-process"].available
         )
 
+        with (
+            patch.object(proofgraph_doctor.sys, "platform", "darwin"),
+            patch.object(proofgraph_doctor.platform, "system", return_value="Darwin"),
+            patch.object(proofgraph_doctor.platform, "machine", return_value="x86_64"),
+            patch.object(proofgraph_doctor, "_darwin_sysctl_int", return_value=None),
+        ):
+            intel_without_either_optional_key = {
+                item.name: item for item in _darwin_checks()
+            }
+        self.assertTrue(
+            intel_without_either_optional_key["native-darwin-process"].available
+        )
+
         def translated(name: str) -> int:
             return 1 if name in {"sysctl.proc_translated", "hw.optional.arm64"} else 0
 
@@ -158,6 +172,79 @@ class DevelopmentDoctorTests(unittest.TestCase):
             rosetta = {item.name: item for item in _darwin_checks()}
         self.assertFalse(rosetta["native-darwin-process"].available)
         self.assertIn("Rosetta", rosetta["native-darwin-process"].detail)
+
+        def contradictory_intel(name: str) -> int | None:
+            return 1 if name == "hw.optional.arm64" else None
+
+        with (
+            patch.object(proofgraph_doctor.sys, "platform", "darwin"),
+            patch.object(proofgraph_doctor.platform, "system", return_value="Darwin"),
+            patch.object(proofgraph_doctor.platform, "machine", return_value="x86_64"),
+            patch.object(
+                proofgraph_doctor,
+                "_darwin_sysctl_int",
+                side_effect=contradictory_intel,
+            ),
+        ):
+            arm_capable = {item.name: item for item in _darwin_checks()}
+        self.assertFalse(arm_capable["native-darwin-process"].available)
+        self.assertIn("ARM64-capable", arm_capable["native-darwin-process"].detail)
+
+        with (
+            patch.object(proofgraph_doctor.sys, "platform", "darwin"),
+            patch.object(proofgraph_doctor.platform, "system", return_value="Darwin"),
+            patch.object(proofgraph_doctor.platform, "machine", return_value="x86_64"),
+            patch.object(
+                proofgraph_doctor,
+                "_darwin_sysctl_int",
+                side_effect=RuntimeError("unavailable"),
+            ),
+        ):
+            unavailable = {item.name: item for item in _darwin_checks()}
+        self.assertFalse(unavailable["native-darwin-process"].available)
+        self.assertIn("cannot prove", unavailable["native-darwin-process"].detail)
+
+    def test_darwin_sysctl_distinguishes_absence_from_probe_failure(self) -> None:
+        missing = subprocess.CompletedProcess(
+            args=("/usr/sbin/sysctl",),
+            returncode=1,
+            stdout="",
+            stderr="sysctl: unknown oid 'sysctl.proc_translated'\n",
+        )
+        with patch.object(
+            proofgraph_doctor.subprocess,
+            "run",
+            return_value=missing,
+        ) as run:
+            self.assertIsNone(_darwin_sysctl_int("sysctl.proc_translated"))
+        self.assertEqual(
+            run.call_args.args[0],
+            ("/usr/sbin/sysctl", "-n", "sysctl.proc_translated"),
+        )
+
+        failed = subprocess.CompletedProcess(
+            args=("/usr/sbin/sysctl",),
+            returncode=1,
+            stdout="",
+            stderr="sysctl: permission denied\n",
+        )
+        invalid = subprocess.CompletedProcess(
+            args=("/usr/sbin/sysctl",),
+            returncode=0,
+            stdout="\n",
+            stderr="",
+        )
+        for result in (failed, invalid):
+            with (
+                self.subTest(result=result),
+                patch.object(
+                    proofgraph_doctor.subprocess,
+                    "run",
+                    return_value=result,
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                _darwin_sysctl_int("sysctl.proc_translated")
 
     def test_linux_execution_mode_rejects_qemu_user_masquerade(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-doctor-proc-") as raw:
@@ -296,6 +383,29 @@ class DevelopmentDoctorTests(unittest.TestCase):
         self.assertIn("check-darwin-portable:", makefile)
         self.assertIn("check-darwin-seatbelt-experimental:", makefile)
         self.assertIn("check-macos-verifier-vm-runner:", makefile)
+        self.assertIn(
+            "PROOFGRAPH_RUN_DARWIN_SEATBELT_INTEGRATION=1",
+            makefile,
+        )
+        darwin_v2_make = makefile.split(
+            "check-darwin-v2-experimental:", maxsplit=1
+        )[1].split("\ncheck-macos-verifier-vm-runner:", maxsplit=1)[0]
+        self.assertGreaterEqual(darwin_v2_make.count(".resolve(strict=True)"), 2)
+        self.assertIn('test ! -L "$$launcher"', darwin_v2_make)
+        self.assertIn(
+            'case "$$launcher" in "$$runtime"/*)',
+            darwin_v2_make,
+        )
+        self.assertIn("PROOFGRAPH_RUN_DARWIN_V2_INTEGRATION=1", darwin_v2_make)
+        self.assertIn(
+            'PROOFGRAPH_DARWIN_V2_TEST_PYTHON="$$launcher"',
+            darwin_v2_make,
+        )
+        self.assertIn(
+            "PROOFGRAPH_REQUIRE_GENERATED_GF2_DARWIN_ARM64_PUBLISHER=1",
+            darwin_v2_make,
+        )
+        self.assertIn("$(DARWIN_V2_ARM64_INTEGRATION_TESTS)", darwin_v2_make)
         self.assertIn("-Xswiftc -strict-concurrency=complete", makefile)
         self.assertIn("tests.test_executor_v2", portable)
         self.assertIn(
@@ -307,13 +417,19 @@ class DevelopmentDoctorTests(unittest.TestCase):
         )[1].split("\ncheck-linux-v2-arm64-experimental:", maxsplit=1)[0]
         self.assertIn("sys.exit(not report.enforceable)", linux_v2_make)
         self.assertNotIn("assert report.enforceable", linux_v2_make)
-        self.assertIn("tests.test_executor_v2", linux_v2_make)
+        self.assertIn(
+            "$(LINUX_V2_NATIVE_REGRESSION_TEST_MODULES)",
+            linux_v2_make,
+        )
         linux_v2_arm64_make = makefile.split(
             "check-linux-v2-arm64-experimental:", maxsplit=1
         )[1].split("\ncheck-lean:", maxsplit=1)[0]
         self.assertIn("LocalExecutorV2Arm64", linux_v2_arm64_make)
         self.assertIn("sys.exit(not report.enforceable)", linux_v2_arm64_make)
-        self.assertIn("tests.test_executor_v2", linux_v2_arm64_make)
+        self.assertIn(
+            "$(LINUX_V2_NATIVE_REGRESSION_TEST_MODULES)",
+            linux_v2_arm64_make,
+        )
         live_make = makefile.split(
             "check-linux-v2-live-qualification:", maxsplit=1
         )[1].split("\ncheck-lean:", maxsplit=1)[0]

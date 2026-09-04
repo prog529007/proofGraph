@@ -392,9 +392,16 @@ def _production_lean_layout_check(
 
 
 def _darwin_sysctl_int(name: str) -> int | None:
+    """Read one Darwin integer sysctl.
+
+    ``None`` is reserved for an absent OID.  Other probe failures must remain
+    distinguishable so a native-process check cannot mistake an unavailable
+    kernel fact for Apple's documented ``proc_translated`` absence result.
+    """
+
     try:
         completed = subprocess.run(
-            ("/usr/sbin/sysctl", "-in", name),
+            ("/usr/sbin/sysctl", "-n", name),
             cwd=Path("/"),
             env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
             stdin=subprocess.DEVNULL,
@@ -404,14 +411,19 @@ def _darwin_sysctl_int(name: str) -> int | None:
             timeout=5,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"cannot query Darwin sysctl {name}") from exc
     if completed.returncode != 0:
-        return None
+        diagnostic = completed.stderr.lower()
+        if "unknown oid" in diagnostic or "no such file" in diagnostic:
+            return None
+        raise RuntimeError(f"Darwin sysctl {name} failed")
     try:
         return int(completed.stdout.strip())
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Darwin sysctl {name} returned an invalid integer"
+        ) from exc
 
 
 def _darwin_checks() -> tuple[DoctorCheck, ...]:
@@ -441,11 +453,24 @@ def _darwin_checks() -> tuple[DoctorCheck, ...]:
         native_process = True
         native_detail = "native Apple Silicon process"
     else:
-        translated = _darwin_sysctl_int("sysctl.proc_translated")
-        arm64_capable = _darwin_sysctl_int("hw.optional.arm64")
-        native_process = translated in {None, 0} and arm64_capable == 0
-        if translated == 1 or arm64_capable == 1:
+        try:
+            translated = _darwin_sysctl_int("sysctl.proc_translated")
+            arm64_capable = _darwin_sysctl_int("hw.optional.arm64")
+        except RuntimeError:
+            translated = -1
+            arm64_capable = -1
+        # Apple's proc_translated contract reports ENOENT for an untranslated
+        # process on systems where the OID is absent (including native Intel).
+        # The ARM64 capability OID can likewise be absent on native Intel.  An
+        # observed ARM64-capable kernel contradicts a native x86-64 identity,
+        # while a failed probe or any non-binary value remains ambiguous.
+        native_process = (
+            translated in {None, 0} and arm64_capable in {None, 0}
+        )
+        if translated == 1:
             native_detail = "Rosetta-translated x86-64 process"
+        elif arm64_capable == 1:
+            native_detail = "x86-64 process on an ARM64-capable Darwin host"
         elif native_process:
             native_detail = "native Intel x86-64 process"
         else:

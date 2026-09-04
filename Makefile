@@ -69,6 +69,10 @@ LINUX_V2_ARM64_FRAMEWORK_SMOKE_TESTS := \
 	tests.test_verification_qualification_v2.VerificationQualificationV2Tests.test_exact_arm64_executor_uses_its_distinct_profile_and_report \
 	tests.test_verification_runtime_v2.ProductionVerifierRuntimeV2Tests.test_arm64_executor_requires_its_distinct_profile_and_report
 
+LINUX_V2_NATIVE_REGRESSION_TEST_MODULES := \
+	tests.test_executor_v2 \
+	tests.test_verification_native_linux_runtime_closure_v2
+
 DARWIN_V2_DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
 DARWIN_V2_TEST_RUNTIME := $(DARWIN_V2_DEVELOPER_DIR)/Library/Frameworks/Python3.framework/Versions/3.9
 DARWIN_V2_TEST_PYTHON := $(DARWIN_V2_TEST_RUNTIME)/Resources/Python.app/Contents/MacOS/Python
@@ -86,6 +90,9 @@ DARWIN_V2_FRAMEWORK_TEST_MODULES := \
 	tests.test_verification_native_darwin_operator_cli_v2 \
 	tests.test_verification_native_darwin_deployment_review_cli_v2
 
+DARWIN_V2_ARM64_INTEGRATION_TESTS := \
+	tests.test_generated_gf2_successor_review_input_v2.GeneratedGF2SuccessorReviewInputV2Tests.test_standalone_publisher_recomposes_the_exact_archive
+
 PORTABLE_TEST_MODULES := \
 	tests.test_research \
 	tests.test_research_poc_contract \
@@ -100,6 +107,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_web_ui_backend \
 	tests.test_research_web_ui_portfolio \
 	tests.test_research_live_readiness_canary \
+	tests.test_ci_verification_environment \
 	tests.test_development_doctor \
 	tests.test_historical_calibration_packages \
 	tests.test_calibration_registry \
@@ -294,9 +302,17 @@ check-lean-declarations:
 		--root . --declarations-only
 
 check-portable: check-frozen-rounds check-lean-declarations
-	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require portable
-	PYTHONPATH=src python3 -m compileall -q src tests tools
-	PYTHONPATH=src python3 -m unittest -v $(PORTABLE_TEST_MODULES)
+	@set -eu; \
+		temporary_parent="$${TMPDIR:-$$(pwd -P)}"; \
+		test -d "$$temporary_parent"; \
+		temporary="$$(mktemp -d "$$temporary_parent/proofgraph-portable.XXXXXX")"; \
+		trap 'chmod -R u+w "$$temporary" 2>/dev/null || true; rm -rf "$$temporary"' EXIT HUP INT TERM; \
+		TMPDIR="$$temporary" PYTHONPATH=src python3 -B \
+			tools/proofgraph_doctor.py --require portable; \
+		TMPDIR="$$temporary" PYTHONPATH=src python3 -m compileall -q \
+			src tests tools; \
+		TMPDIR="$$temporary" PYTHONPATH=src python3 -m unittest -v \
+			$(PORTABLE_TEST_MODULES)
 
 check-python-version:
 	python3 -c 'import sys; required = (3, 11); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
@@ -369,15 +385,29 @@ check-darwin-portable:
 
 check-darwin-seatbelt-experimental:
 	PYTHONPATH=src python3 -c 'import json; from proofgraph_research._experimental_darwin_verifier import probe_darwin_seatbelt_capabilities; report = probe_darwin_seatbelt_capabilities(); assert report.probe_completed and report.required_shadow_observations_pass; assert not report.authority_eligible and not report.production_equivalent and not report.exact_memory_limit_enforced; print(json.dumps(report.to_dict(), sort_keys=True))'
-	PYTHONPATH=src python3 -m unittest -v tests.test_research_experimental_darwin_verifier
+	PROOFGRAPH_RUN_DARWIN_SEATBELT_INTEGRATION=1 PYTHONPATH=src \
+		python3 -m unittest -v tests.test_research_experimental_darwin_verifier
 
 check-darwin-v2-experimental: check-verifier-v2-python-version
 	test "$$(uname -s)" = Darwin
 	test -x /usr/bin/sandbox-exec
-	test -x "$(DARWIN_V2_TEST_PYTHON)"
-	test -d "$(DARWIN_V2_TEST_RUNTIME)"
-	test "$$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$(DARWIN_V2_TEST_RUNTIME)")" = "$(DARWIN_V2_TEST_RUNTIME)"
-	PROOFGRAPH_DARWIN_V2_TEST_RUNTIME="$(DARWIN_V2_TEST_RUNTIME)" PROOFGRAPH_DARWIN_V2_TEST_PYTHON="$(DARWIN_V2_TEST_PYTHON)" PYTHONPATH=src python3 -m unittest -v $(DARWIN_V2_FRAMEWORK_TEST_MODULES)
+	@set -eu; \
+		runtime="$$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$(DARWIN_V2_TEST_RUNTIME)")"; \
+		launcher="$$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$(DARWIN_V2_TEST_PYTHON)")"; \
+		test "$$runtime" = "$(DARWIN_V2_TEST_RUNTIME)"; \
+		test -d "$$runtime"; \
+		test -x "$$launcher"; \
+		test ! -L "$$launcher"; \
+		case "$$launcher" in "$$runtime"/*) ;; *) echo "resolved Darwin V2 launcher is outside its exact runtime" >&2; exit 1 ;; esac; \
+		PROOFGRAPH_RUN_DARWIN_V2_INTEGRATION=1 \
+		PROOFGRAPH_DARWIN_V2_TEST_RUNTIME="$$runtime" \
+		PROOFGRAPH_DARWIN_V2_TEST_PYTHON="$$launcher" \
+		PYTHONPATH=src python3 -m unittest -v $(DARWIN_V2_FRAMEWORK_TEST_MODULES)
+	@set -eu; if test "$$(uname -m)" = arm64; then \
+		PROOFGRAPH_REQUIRE_GENERATED_GF2_DARWIN_ARM64_PUBLISHER=1 \
+		PYTHONPATH=src python3 -m unittest -v \
+			$(DARWIN_V2_ARM64_INTEGRATION_TESTS); \
+	fi
 
 check-macos-verifier-vm-runner:
 	test "$$(uname -s)" = Darwin
@@ -426,14 +456,14 @@ check-linux:
 check-linux-v2-experimental: check-verifier-v2-python-version check-linux-verifier-vm-guest-init
 	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2; report = LocalExecutorV2.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
 	PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 PYTHONPATH=src \
-		python3 -m unittest -v tests.test_executor_v2
+		python3 -m unittest -v $(LINUX_V2_NATIVE_REGRESSION_TEST_MODULES)
 	PYTHONPATH=src python3 -m unittest -v \
 		$(LINUX_V2_X86_64_FRAMEWORK_SMOKE_TESTS)
 
 check-linux-v2-arm64-experimental: check-verifier-v2-python-version check-linux-verifier-vm-guest-init
 	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2Arm64; report = LocalExecutorV2Arm64.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
 	PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 PYTHONPATH=src \
-		python3 -m unittest -v tests.test_executor_v2
+		python3 -m unittest -v $(LINUX_V2_NATIVE_REGRESSION_TEST_MODULES)
 	PYTHONPATH=src python3 -m unittest -v \
 		$(LINUX_V2_ARM64_FRAMEWORK_SMOKE_TESTS)
 

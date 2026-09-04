@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,19 @@ import sys
 import threading
 ctypes.CDLL("libseccomp.so.2")
 """
+_NATIVE_LINUX_V2_PROBE_ENABLED = (
+    sys.platform.startswith("linux")
+    and os.environ.get("PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE") == "1"
+)
+_NATIVE_LINUX_V2_PROBE_SKIP = (
+    "set PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 in a native Linux V2 lane"
+)
+_NATIVE_LINUX_V2_X86_64_PROBE_ENABLED = (
+    _NATIVE_LINUX_V2_PROBE_ENABLED and os.uname().machine == "x86_64"
+)
+_NATIVE_LINUX_V2_ARM64_PROBE_ENABLED = (
+    _NATIVE_LINUX_V2_PROBE_ENABLED and os.uname().machine == "aarch64"
+)
 
 
 def _trace_python_runtime_files(root: Path) -> tuple[Path, ...] | None:
@@ -672,6 +686,7 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
             )
 
 
+@unittest.skipUnless(_NATIVE_LINUX_V2_PROBE_ENABLED, _NATIVE_LINUX_V2_PROBE_SKIP)
 class LandlockV2NativeScopeTests(unittest.TestCase):
     def test_abi6_scopes_block_external_ipc_without_seccomp(self) -> None:
         if not sys.platform.startswith("linux"):
@@ -1539,8 +1554,10 @@ class _LocalExecutorV2NativeProbeMixin:
         machine: str,
     ) -> None:
         report = executor_type.capability_report()
-        if not report.enforceable:
-            self.skipTest(f"Linux {machine} V2 capability set is unavailable")
+        self.assertTrue(
+            report.enforceable,
+            f"Linux {machine} V2 capability set is unavailable: {report!r}",
+        )
         self.assertEqual(report.machine, machine)
 
         with tempfile.TemporaryDirectory() as raw_root:
@@ -1792,6 +1809,10 @@ class _LocalExecutorV2NativeProbeMixin:
             )
 
 
+@unittest.skipUnless(
+    _NATIVE_LINUX_V2_X86_64_PROBE_ENABLED,
+    _NATIVE_LINUX_V2_PROBE_SKIP,
+)
 class LocalExecutorV2NativeProbeTests(
     _LocalExecutorV2NativeProbeMixin,
     unittest.TestCase,
@@ -1800,6 +1821,10 @@ class LocalExecutorV2NativeProbeTests(
         self._assert_native_kernel_boundary(LocalExecutorV2, machine="x86_64")
 
 
+@unittest.skipUnless(
+    _NATIVE_LINUX_V2_ARM64_PROBE_ENABLED,
+    _NATIVE_LINUX_V2_PROBE_SKIP,
+)
 class LocalExecutorV2Arm64NativeProbeTests(
     _LocalExecutorV2NativeProbeMixin,
     unittest.TestCase,
