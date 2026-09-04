@@ -51,6 +51,7 @@ from proofgraph_spider_research.end_to_end_wire import (
     LeanGoal,
 )
 from proofgraph_spiders.models import GracefulLabelingCertificate
+from proofgraph_spiders.graphs import spider_graph
 
 from .codex import (
     EXACT_SPIDER_CODEX_CANDIDATE_MEDIA_TYPE,
@@ -60,6 +61,23 @@ from .codex import (
     ExactSpiderExplorationMemo,
     build_exact_spider_codex_stage_action,
     exact_spider_codex_implementation_identity,
+)
+from .hints import (
+    EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,
+    ExactSpiderNearLabelingHint,
+)
+from .inconclusive import (
+    EXACT_SPIDER_INCONCLUSIVE_SUMMARY_ACTION_KIND,
+    EXACT_SPIDER_INCONCLUSIVE_SUMMARY_REPORT_MEDIA_TYPE,
+    EXACT_SPIDER_LEAF_TERMINAL_BLOCKED,
+    EXACT_SPIDER_LEAF_TERMINAL_LEAN_CHECKED,
+    EXACT_SPIDER_ROOT_INCONCLUSIVE_REASON,
+    ExactSpiderInconclusiveSummaryReport,
+    ExactSpiderInconclusiveSummaryRequest,
+    ExactSpiderLeafTerminalBinding,
+    build_exact_spider_inconclusive_action,
+    exact_spider_inconclusive_checker_identity,
+    exact_spider_inconclusive_worker_identity,
 )
 from .components import (
     ASSEMBLY_ACTION_KIND,
@@ -129,12 +147,15 @@ SKEPTIC_FALLBACK_ACTION_KIND: Final[str] = (
 )
 
 STAGE_CHECKED_CANDIDATE: Final[str] = "checked-candidate"
+STAGE_LIVE_REFINEMENT: Final[str] = "live-exploration-refinement"
 STAGE_LEAN_EXECUTION: Final[str] = "lean-execution"
 STAGE_ASSEMBLY_EXECUTION: Final[str] = "assembly-execution"
 STAGE_FINAL_AUDIT: Final[str] = "final-audit"
+STAGE_ROOT_INCONCLUSIVE: Final[str] = "root-inconclusive-summary"
 
 ROLE_MEMO: Final[str] = "memo"
 ROLE_LIVE_CANDIDATE: Final[str] = "live-candidate"
+ROLE_NEAR_LABELING_HINT: Final[str] = "near-labeling-hint"
 ROLE_CANDIDATE: Final[str] = "candidate"
 ROLE_CANDIDATE_CHECK_RECEIPT: Final[str] = "candidate-check-receipt"
 ROLE_ROUTE: Final[str] = "candidate-route"
@@ -145,10 +166,13 @@ ROLE_RECEIPT: Final[str] = "receipt"
 ROLE_REPORT: Final[str] = "report"
 
 EXACT_SPIDER_EXPLORATION_MEMO_ARTIFACT_KIND: Final[str] = (
-    "proofgraph.research/ExactSpiderExplorationMemo@1"
+    "proofgraph.research/ExactSpiderExplorationMemo@2"
 )
 EXACT_SPIDER_LIVE_CANDIDATE_ARTIFACT_KIND: Final[str] = (
     "proofgraph.research/ExactSpiderLiveCandidate@1"
+)
+EXACT_SPIDER_NEAR_LABELING_HINT_ARTIFACT_KIND: Final[str] = (
+    "proofgraph.research/ExactSpiderNearLabelingHint@1"
 )
 EXACT_SPIDER_CANDIDATE_ARTIFACT_KIND: Final[str] = (
     "proofgraph.research/ExactSpiderCheckedCandidate@1"
@@ -752,6 +776,13 @@ class ExactSpiderBatchResearchCampaignAdapter:
             pairs[worker] = _fallback_checker_identity(
                 stage, self.workflow, worker
             )
+        inconclusive_worker = exact_spider_inconclusive_worker_identity(
+            self.workflow
+        )
+        pairs[inconclusive_worker] = exact_spider_inconclusive_checker_identity(
+            self.workflow,
+            inconclusive_worker,
+        )
         return dict(sorted(pairs.items()))
 
     def _require_state(
@@ -860,6 +891,241 @@ class ExactSpiderBatchResearchCampaignAdapter:
             _fail("exact-spider fallback lacks one exact failed live assessment")
         return matches[0]
 
+    def _route_failure_assessment(
+        self,
+        state: ResearchStateView,
+        *,
+        stage: str,
+        scope: str,
+        route: str,
+    ) -> ResearchAssessment | None:
+        prefix = self._failure_diagnostic(stage, scope, route)
+        matches = tuple(
+            assessment
+            for assessment in state.assessments
+            if assessment.diagnostic == prefix
+            or assessment.diagnostic.startswith(f"{prefix}:")
+        )
+        if len(matches) > 1:
+            _fail("exact-spider state contains duplicate route failures")
+        return None if not matches else matches[0]
+
+    def _leaf_terminal_assessment(
+        self,
+        state: ResearchStateView,
+        ordinal: int,
+    ) -> ResearchAssessment | None:
+        """Return the exact final assessment only after a leaf has no successor."""
+
+        scope = LEAF_SCOPES[ordinal]
+        exploration = self._exploration_handoff(state, ordinal)
+        if exploration is None:
+            return self._route_failure_assessment(
+                state,
+                stage=STAGE_LIVE_EXPLORATION,
+                scope=scope,
+                route="fallback",
+            )
+
+        memo, live_candidate, hint = exploration
+        checked = self._checked_candidate(state, ordinal)
+        if checked is None:
+            action_kind, initial_request = self._candidate_request(
+                ordinal=ordinal,
+                memo=memo,
+                live_candidate=live_candidate,
+                hint=hint,
+            )
+            initial_route = (
+                "promotion"
+                if action_kind == PROMOTION_ACTION_KIND
+                else "bounded-dfs"
+            )
+            initial_failure = self._route_failure_assessment(
+                state,
+                stage=initial_request.stage,
+                scope=scope,
+                route=initial_route,
+            )
+            if initial_failure is None:
+                return None
+
+            refinement_request = self._refinement_request(state, ordinal)
+            if refinement_request is None:
+                return initial_failure
+            refinement = self._exploration_handoff(
+                state,
+                ordinal,
+                refinement=True,
+            )
+            if refinement is None:
+                return self._route_failure_assessment(
+                    state,
+                    stage=STAGE_LIVE_EXPLORATION,
+                    scope=scope,
+                    route="refinement",
+                )
+
+            refinement_memo, refinement_candidate, refinement_hint = refinement
+            if refinement_candidate is None and (
+                refinement_hint is None
+                or self._dfs_entered_state_route_key(
+                    ordinal, refinement_hint
+                )
+                == self._dfs_entered_state_route_key(ordinal, hint)
+            ):
+                return self._route_failure_assessment(
+                    state,
+                    stage=STAGE_LIVE_EXPLORATION,
+                    scope=scope,
+                    route="refinement",
+                )
+
+            refined_kind, refined_request = self._candidate_request(
+                ordinal=ordinal,
+                memo=refinement_memo,
+                live_candidate=refinement_candidate,
+                hint=refinement_hint,
+            )
+            refined_route = (
+                "promotion-refinement"
+                if refined_kind == PROMOTION_ACTION_KIND
+                else "bounded-dfs-refinement"
+            )
+            return self._route_failure_assessment(
+                state,
+                stage=refined_request.stage,
+                scope=scope,
+                route=refined_route,
+            )
+
+        goal = self._artifact(
+            state,
+            stage=STAGE_LEAN_LEAF,
+            role=ROLE_GOAL,
+            leaf_ordinal=ordinal,
+        )
+        if goal is None:
+            return self._route_failure_assessment(
+                state,
+                stage=STAGE_LEAN_LEAF,
+                scope=scope,
+                route="preparation",
+            )
+        return self._route_failure_assessment(
+            state,
+            stage=STAGE_LEAN_EXECUTION,
+            scope=scope,
+            route="generic-lean",
+        )
+
+    def _inconclusive_summary_material(
+        self,
+        state: ResearchStateView,
+    ) -> tuple[ExactSpiderInconclusiveSummaryRequest, dict[str, bytes]] | None:
+        terminals: list[ExactSpiderLeafTerminalBinding] = []
+        payloads: dict[str, bytes] = {}
+        for ordinal in range(EXACT_SPIDER_BATCH_SIZE):
+            instance = self.frozen_package.manifest.instances[ordinal]
+            claim = self.seed.instance_claims[ordinal]
+            receipt_artifact = self._artifact(
+                state,
+                stage=STAGE_LEAN_EXECUTION,
+                role=ROLE_RECEIPT,
+                leaf_ordinal=ordinal,
+            )
+            if receipt_artifact is not None:
+                payload = self.store.get(receipt_artifact.payload_digest)
+                receipt = ExactSpiderCheckedLeanReceipt.from_bytes(payload)
+                receipt.require_matches(
+                    manifest=self.frozen_package.manifest,
+                    workflow=self.workflow,
+                )
+                if (
+                    receipt.scope != LEAF_SCOPES[ordinal]
+                    or receipt.lean_goal.task_claim_digest != claim.claim_digest
+                ):
+                    _fail("exact-spider checked terminal names another leaf")
+                binding = ExactSpiderLeafTerminalBinding(
+                    leaf_ordinal=ordinal,
+                    scope=LEAF_SCOPES[ordinal],
+                    instance_payload_digest=instance.payload_digest,
+                    leaf_claim_digest=claim.claim_digest,
+                    disposition=EXACT_SPIDER_LEAF_TERMINAL_LEAN_CHECKED,
+                    terminal_record_payload_digest=receipt_artifact.payload_digest,
+                )
+            else:
+                assessment = self._leaf_terminal_assessment(state, ordinal)
+                if assessment is None:
+                    return None
+                assessment.require_valid_digest()
+                payload = canonical_json_bytes(assessment.to_dict())
+                binding = ExactSpiderLeafTerminalBinding(
+                    leaf_ordinal=ordinal,
+                    scope=LEAF_SCOPES[ordinal],
+                    instance_payload_digest=instance.payload_digest,
+                    leaf_claim_digest=claim.claim_digest,
+                    disposition=EXACT_SPIDER_LEAF_TERMINAL_BLOCKED,
+                    terminal_record_payload_digest=sha256_digest(payload),
+                    observation_payload_digests=(
+                        assessment.observation_payload_digests
+                    ),
+                )
+            if sha256_digest(payload) != binding.terminal_record_payload_digest:
+                _fail("exact-spider terminal record bytes changed")
+            terminals.append(binding)
+            payloads[binding.terminal_record_payload_digest] = payload
+
+        if not any(
+            terminal.disposition == EXACT_SPIDER_LEAF_TERMINAL_BLOCKED
+            for terminal in terminals
+        ):
+            return None
+        request = ExactSpiderInconclusiveSummaryRequest(
+            manifest_payload_digest=self.frozen_package.manifest.payload_digest,
+            workflow_payload_digest=self.workflow.payload_digest,
+            root_claim_digest=self.seed.root_claim.claim_digest,
+            frontier_digest=state.frontier_digest,
+            leaf_terminals=tuple(terminals),
+        )
+        return request, payloads
+
+    def _inconclusive_summary_action(
+        self,
+        state: ResearchStateView,
+    ) -> ProposedResearchAction | None:
+        material = self._inconclusive_summary_material(state)
+        if material is None:
+            return None
+        request, payloads = material
+        return build_exact_spider_inconclusive_action(
+            adapter_id=self.adapter_id,
+            frontier_digest=state.frontier_digest,
+            request=request,
+            workflow=self.workflow,
+            terminal_record_payloads=payloads,
+        )
+
+    def _root_inconclusive_assessment(
+        self,
+        state: ResearchStateView,
+    ) -> ResearchAssessment | None:
+        matches = tuple(
+            assessment
+            for assessment in state.assessments
+            if assessment.diagnostic == EXACT_SPIDER_ROOT_INCONCLUSIVE_REASON
+        )
+        if len(matches) > 1:
+            _fail("exact-spider state contains duplicate root summaries")
+        if matches and (
+            matches[0].subject_claim_digest != self.seed.root_claim.claim_digest
+            or matches[0].kind is not ResearchAssessmentKind.INCONCLUSIVE
+            or matches[0].evidence_artifact_digests
+            or len(matches[0].observation_payload_digests) != 1
+        ):
+            _fail("exact-spider root summary assessment changed shape")
+        return None if not matches else matches[0]
+
     def _exploration_request(self, ordinal: int) -> ExactSpiderBatchStageRequest:
         instance = self.frozen_package.manifest.instances[ordinal]
         return ExactSpiderBatchStageRequest(
@@ -894,11 +1160,18 @@ class ExactSpiderBatchResearchCampaignAdapter:
         )
 
     def _exploration_handoff(
-        self, state: ResearchStateView, ordinal: int
-    ) -> tuple[Artifact, Artifact | None] | None:
+        self,
+        state: ResearchStateView,
+        ordinal: int,
+        *,
+        refinement: bool = False,
+    ) -> tuple[Artifact, Artifact | None, Artifact | None] | None:
+        provenance_stage = (
+            STAGE_LIVE_REFINEMENT if refinement else STAGE_LIVE_EXPLORATION
+        )
         memo_artifact = self._artifact(
             state,
-            stage=STAGE_LIVE_EXPLORATION,
+            stage=provenance_stage,
             role=ROLE_MEMO,
             leaf_ordinal=ordinal,
         )
@@ -907,28 +1180,220 @@ class ExactSpiderBatchResearchCampaignAdapter:
         memo = ExactSpiderExplorationMemo.from_bytes(
             self.store.get(memo_artifact.payload_digest)
         )
-        request = self._exploration_request(ordinal)
+        request = (
+            self._refinement_request(state, ordinal)
+            if refinement
+            else self._exploration_request(ordinal)
+        )
+        if request is None:
+            _fail("exact-spider refinement memo lacks its causal DFS progress")
         memo.require_for(request, self.workflow)
         candidate_artifact = self._artifact(
             state,
-            stage=STAGE_LIVE_EXPLORATION,
+            stage=provenance_stage,
             role=ROLE_LIVE_CANDIDATE,
+            leaf_ordinal=ordinal,
+        )
+        hint_artifact = self._artifact(
+            state,
+            stage=provenance_stage,
+            role=ROLE_NEAR_LABELING_HINT,
             leaf_ordinal=ordinal,
         )
         if memo.candidate_certificate_payload_digest is None:
             if candidate_artifact is not None:
                 _fail("exact-spider memo without candidate has a candidate artifact")
-            return memo_artifact, None
-        if (
-            candidate_artifact is None
-            or candidate_artifact.payload_digest
-            != memo.candidate_certificate_payload_digest
-        ):
-            _fail("exact-spider live memo lost its exact candidate artifact")
-        GracefulLabelingCertificate.from_bytes(
-            self.store.get(candidate_artifact.payload_digest)
+        else:
+            if (
+                candidate_artifact is None
+                or candidate_artifact.payload_digest
+                != memo.candidate_certificate_payload_digest
+            ):
+                _fail("exact-spider live memo lost its exact candidate artifact")
+            GracefulLabelingCertificate.from_bytes(
+                self.store.get(candidate_artifact.payload_digest)
+            )
+        if memo.near_labeling_hint_payload_digest is None:
+            if hint_artifact is not None:
+                _fail("exact-spider memo without hint has a hint artifact")
+        else:
+            if (
+                hint_artifact is None
+                or hint_artifact.payload_digest
+                != memo.near_labeling_hint_payload_digest
+            ):
+                _fail("exact-spider live memo lost its exact hint artifact")
+            hint = ExactSpiderNearLabelingHint.from_bytes(
+                self.store.get(hint_artifact.payload_digest)
+            )
+            hint.require_for(
+                request,
+                self.workflow,
+                self.frozen_package.manifest.instances[ordinal],
+            )
+        if candidate_artifact is not None and hint_artifact is not None:
+            _fail("exact-spider live handoff cannot contain candidate and hint")
+        return memo_artifact, candidate_artifact, hint_artifact
+
+    @staticmethod
+    def _normalized_hint_labels(labels: tuple[int, ...]) -> tuple[int, ...]:
+        edge_count = len(labels) - 1
+        return (
+            tuple(edge_count - label for label in labels)
+            if labels[0] > edge_count // 2
+            else labels
         )
-        return memo_artifact, candidate_artifact
+
+    def _dfs_entered_state_route_key(
+        self,
+        ordinal: int,
+        hint: Artifact | ExactSpiderNearLabelingHint | None,
+    ) -> tuple[tuple[int, ...], ...]:
+        """Return the first one or two states the configured DFS will enter."""
+
+        if self.workflow.dfs_node_limit == 0:
+            return ()
+        instance = self.frozen_package.manifest.instances[ordinal]
+        if hint is None:
+            # The legacy order starts at hub 0 and then takes label M on the
+            # first arm vertex because that maximizes the first difference.
+            hub_label = 0
+            first_child_label = instance.edge_count
+        else:
+            if type(hint) is Artifact:
+                record = ExactSpiderNearLabelingHint.from_bytes(
+                    self.store.get(hint.payload_digest)
+                )
+            elif type(hint) is ExactSpiderNearLabelingHint:
+                record = hint
+            else:
+                _fail("exact-spider DFS route key received another hint type")
+            preferred = self._normalized_hint_labels(record.vertex_labels)
+            hub_label = preferred[0]
+            first_vertex = instance.arm_vertices(0)[0]
+            # A permutation gives this vertex a label distinct from the hub,
+            # so it is always the guided order's first admissible child.
+            first_child_label = preferred[first_vertex]
+
+        states: list[tuple[int, ...]] = [(hub_label,)]
+        if self.workflow.dfs_node_limit >= 2:
+            states.append((hub_label, first_child_label))
+        return tuple(states)
+
+    def _dfs_progress(
+        self,
+        state: ResearchStateView,
+        ordinal: int,
+        *,
+        refinement: bool = False,
+    ) -> tuple[str, ExactSpiderDFSObservation, ResearchAssessment] | None:
+        route = "bounded-dfs-refinement" if refinement else "bounded-dfs"
+        prefix = self._failure_diagnostic(
+            STAGE_BOUNDED_DFS_FALLBACK,
+            LEAF_SCOPES[ordinal],
+            route,
+        )
+        matches = tuple(
+            assessment
+            for assessment in state.assessments
+            if assessment.diagnostic.startswith(f"{prefix}:honest-")
+        )
+        if not matches:
+            return None
+        if len(matches) != 1:
+            _fail("exact-spider state contains duplicate DFS progress assessments")
+        assessment = matches[0]
+        if (
+            assessment.kind is not ResearchAssessmentKind.INCONCLUSIVE
+            or assessment.subject_claim_digest
+            != self.seed.instance_claims[ordinal].claim_digest
+            or assessment.evidence_artifact_digests
+            or len(assessment.observation_payload_digests) != 1
+        ):
+            _fail("exact-spider DFS progress assessment changed shape")
+        progress_digest = assessment.observation_payload_digests[0]
+        observation = ExactSpiderDFSObservation.from_bytes(
+            self.store.get(progress_digest)
+        )
+        exploration = self._exploration_handoff(
+            state, ordinal, refinement=refinement
+        )
+        if exploration is None:
+            _fail("exact-spider DFS progress lost its exploration handoff")
+        memo, candidate, hint = exploration
+        if candidate is not None:
+            _fail("exact-spider DFS progress cannot follow a live candidate")
+        action_kind, expected_request = self._candidate_request(
+            ordinal=ordinal,
+            memo=memo,
+            live_candidate=None,
+            hint=hint,
+        )
+        if action_kind != BOUNDED_DFS_ACTION_KIND:
+            _fail("exact-spider DFS progress reconstructed another route")
+        completed = tuple(
+            action
+            for action in state.completed_actions
+            if action.action_digest == assessment.action_digest
+        )
+        if (
+            len(completed) != 1
+            or completed[0].action_kind != BOUNDED_DFS_ACTION_KIND
+        ):
+            _fail("exact-spider DFS progress lost its completed action binding")
+        expected_hint_digest = None if hint is None else hint.payload_digest
+        instance = self.frozen_package.manifest.instances[ordinal]
+        if (
+            observation.leaf_ordinal != ordinal
+            or observation.instance_payload_digest
+            != instance.payload_digest
+            or observation.manifest_payload_digest
+            != self.frozen_package.manifest.payload_digest
+            or observation.workflow_payload_digest != self.workflow.payload_digest
+            or observation.request_payload_digest != expected_request.payload_digest
+            or observation.graph_payload_digest
+            != spider_graph(instance).payload_digest
+            or observation.exploration_memo_payload_digest
+            != memo.payload_digest
+            or observation.near_labeling_hint_payload_digest
+            != expected_hint_digest
+            or observation.configured_dfs_node_limit
+            != self.workflow.dfs_node_limit
+            or assessment.diagnostic
+            != f"{prefix}:honest-{observation.status}"
+        ):
+            _fail("exact-spider DFS progress was cross-spliced")
+        return progress_digest, observation, assessment
+
+    def _refinement_request(
+        self, state: ResearchStateView, ordinal: int
+    ) -> ExactSpiderBatchStageRequest | None:
+        initial = self._exploration_handoff(state, ordinal)
+        progress = self._dfs_progress(state, ordinal)
+        if initial is None or progress is None:
+            return None
+        memo, _, hint = initial
+        progress_digest, observation, _ = progress
+        if observation.status != "node_limit":
+            return None
+        extras = [memo.payload_digest, progress_digest]
+        if hint is not None:
+            extras.append(hint.payload_digest)
+        instance = self.frozen_package.manifest.instances[ordinal]
+        return ExactSpiderBatchStageRequest(
+            stage=STAGE_LIVE_EXPLORATION,
+            scope=LEAF_SCOPES[ordinal],
+            subject_claim_digest=self.seed.instance_claims[ordinal].claim_digest,
+            subject_payload_digest=instance.payload_digest,
+            manifest_payload_digest=self.frozen_package.manifest.payload_digest,
+            workflow_payload_digest=self.workflow.payload_digest,
+            ordered_input_digests=(
+                self.frozen_package.manifest.payload_digest,
+                self.workflow.payload_digest,
+                instance.payload_digest,
+                *tuple(sorted(extras)),
+            ),
+        )
 
     def _checked_candidate(
         self, state: ResearchStateView, ordinal: int
@@ -973,6 +1438,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
         ordinal: int,
         memo: Artifact,
         live_candidate: Artifact | None,
+        hint: Artifact | None,
     ) -> tuple[str, ExactSpiderBatchStageRequest]:
         instance = self.frozen_package.manifest.instances[ordinal]
         if live_candidate is not None:
@@ -982,7 +1448,11 @@ class ExactSpiderBatchResearchCampaignAdapter:
         else:
             stage = STAGE_BOUNDED_DFS_FALLBACK
             action_kind = BOUNDED_DFS_ACTION_KIND
-            trailing = (memo.payload_digest,)
+            trailing = (
+                (memo.payload_digest,)
+                if hint is None
+                else (memo.payload_digest, hint.payload_digest)
+            )
         return action_kind, ExactSpiderBatchStageRequest(
             stage=stage,
             scope=LEAF_SCOPES[ordinal],
@@ -1162,7 +1632,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
                     scope=scope,
                     route="fallback",
                 ):
-                    return ()
+                    continue
                 if self._failed(
                     state,
                     stage=STAGE_LIVE_EXPLORATION,
@@ -1186,19 +1656,81 @@ class ExactSpiderBatchResearchCampaignAdapter:
                     )
                 return (self._live_action(state, request),)
 
-            memo, live_candidate = exploration
+            memo, live_candidate, hint = exploration
             checked = self._checked_candidate(state, ordinal)
             if checked is None:
                 action_kind, request = self._candidate_request(
                     ordinal=ordinal,
                     memo=memo,
                     live_candidate=live_candidate,
+                    hint=hint,
                 )
                 route = "promotion" if live_candidate is not None else "bounded-dfs"
+                if not self._failed(
+                    state, stage=request.stage, scope=scope, route=route
+                ):
+                    return (
+                        build_exact_spider_component_action(
+                            adapter_id=self.adapter_id,
+                            frontier_digest=state.frontier_digest,
+                            request=request,
+                            action_kind=action_kind,
+                            store=self.store,
+                            workflow=self.workflow,
+                            finder_identity_digest=(
+                                self.plan.finder_implementation_digest
+                                if action_kind == BOUNDED_DFS_ACTION_KIND
+                                else None
+                            ),
+                            max_dfs_wall_time_ms=(
+                                self.plan.max_dfs_wall_time_ms
+                                if action_kind == BOUNDED_DFS_ACTION_KIND
+                                else None
+                            ),
+                        ),
+                    )
+
+                refinement_request = self._refinement_request(state, ordinal)
+                if refinement_request is None:
+                    continue
+                refinement = self._exploration_handoff(
+                    state, ordinal, refinement=True
+                )
+                if refinement is None:
+                    if self._failed(
+                        state,
+                        stage=STAGE_LIVE_EXPLORATION,
+                        scope=scope,
+                        route="refinement",
+                    ):
+                        continue
+                    return (self._live_action(state, refinement_request),)
+
+                refinement_memo, refinement_candidate, refinement_hint = refinement
+                # A second deterministic slice is legal only when the causal
+                # refinement supplied genuinely new checked traversal guidance.
+                if refinement_candidate is None:
+                    if refinement_hint is None:
+                        continue
+                    if self._dfs_entered_state_route_key(
+                        ordinal, refinement_hint
+                    ) == self._dfs_entered_state_route_key(ordinal, hint):
+                        continue
+                action_kind, request = self._candidate_request(
+                    ordinal=ordinal,
+                    memo=refinement_memo,
+                    live_candidate=refinement_candidate,
+                    hint=refinement_hint,
+                )
+                route = (
+                    "promotion-refinement"
+                    if refinement_candidate is not None
+                    else "bounded-dfs-refinement"
+                )
                 if self._failed(
                     state, stage=request.stage, scope=scope, route=route
                 ):
-                    return ()
+                    continue
                 return (
                     build_exact_spider_component_action(
                         adapter_id=self.adapter_id,
@@ -1234,7 +1766,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
                     scope=scope,
                     route="preparation",
                 ):
-                    return ()
+                    continue
                 request = self._lean_preparation_request(
                     ordinal=ordinal, candidate=candidate, route=route
                 )
@@ -1254,7 +1786,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
                 scope=scope,
                 route="generic-lean",
             ):
-                return ()
+                continue
             goal = LeanGoal.from_bytes(self.store.get(goal_artifact.payload_digest))
             return (
                 build_exact_spider_lean_action(
@@ -1263,6 +1795,33 @@ class ExactSpiderBatchResearchCampaignAdapter:
                     goal=goal,
                 ),
             )
+
+        # A failed leaf route is local to that independent finite instance.
+        # Explore the remaining leaves, but never assemble a partial batch.
+        if any(
+            self._artifact(
+                state,
+                stage=STAGE_LEAN_EXECUTION,
+                role=ROLE_RECEIPT,
+                leaf_ordinal=ordinal,
+            )
+            is None
+            for ordinal in range(EXACT_SPIDER_BATCH_SIZE)
+        ):
+            if self._root_inconclusive_assessment(state) is not None or self._failed(
+                state,
+                stage=STAGE_ROOT_INCONCLUSIVE,
+                scope=BATCH_SCOPE,
+                route="deterministic-summary",
+            ):
+                return ()
+            summary = self._inconclusive_summary_action(state)
+            if summary is None:
+                _fail(
+                    "exact-spider incomplete batch has neither a successor nor "
+                    "a complete terminal inventory"
+                )
+            return (summary,)
 
         assembly_receipt = self._artifact(
             state,
@@ -1551,6 +2110,8 @@ class ExactSpiderBatchResearchCampaignAdapter:
             return self._derive_preparation(state, attempt, inputs)
         if kind == LEAN_CHECK_ACTION_KIND:
             return self._derive_lean(state, attempt, inputs)
+        if kind == EXACT_SPIDER_INCONCLUSIVE_SUMMARY_ACTION_KIND:
+            return self._derive_inconclusive_summary(state, attempt, inputs)
         if kind == FINAL_AUDIT_ACTION_KIND:
             return self._derive_final_audit(state, attempt, inputs)
         _fail(f"exact-spider action kind {kind!r} is unsupported")
@@ -1566,10 +2127,23 @@ class ExactSpiderBatchResearchCampaignAdapter:
         )
         if request.stage == STAGE_LIVE_EXPLORATION:
             ordinal = LEAF_SCOPES.index(request.scope)
-            canonical = self._exploration_request(ordinal)
+            initial = self._exploration_request(ordinal)
+            refinement = self._refinement_request(state, ordinal)
+            if request == initial:
+                canonical = initial
+                provenance_stage = STAGE_LIVE_EXPLORATION
+                live_route = "live"
+                is_refinement = False
+            elif refinement is not None and request == refinement:
+                canonical = refinement
+                provenance_stage = STAGE_LIVE_REFINEMENT
+                live_route = "refinement"
+                is_refinement = True
+            else:
+                _fail("exact-spider live request differs from campaign state")
             retained = self._artifact(
                 state,
-                stage=STAGE_LIVE_EXPLORATION,
+                stage=provenance_stage,
                 role=ROLE_MEMO,
                 leaf_ordinal=ordinal,
             )
@@ -1586,6 +2160,9 @@ class ExactSpiderBatchResearchCampaignAdapter:
             )
             scope = BATCH_SCOPE
             subject = self.seed.root_claim.claim_digest
+            provenance_stage = STAGE_SKEPTIC
+            live_route = "live"
+            is_refinement = False
         else:
             _fail("exact-spider live attempt has another stage")
         if request != canonical or retained is not None:
@@ -1593,7 +2170,9 @@ class ExactSpiderBatchResearchCampaignAdapter:
         expected = self._live_action(state, request)
         if not _same_route(attempt.action, expected):
             _fail("exact-spider live attempt differs from its proposal")
-        if self._failed(state, stage=request.stage, scope=scope, route="live"):
+        if self._failed(
+            state, stage=request.stage, scope=scope, route=live_route
+        ):
             _fail("exact-spider live route was already attempted")
         if not self._valid(attempt):
             return self._failure_delta(
@@ -1601,7 +2180,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
                 subject_claim_digest=subject,
                 stage=request.stage,
                 scope=scope,
-                route="live",
+                route=live_route,
             )
         assert attempt.submission is not None and attempt.check_result is not None
         checked = set(attempt.check_result.checked_output_digests)
@@ -1678,11 +2257,22 @@ class ExactSpiderBatchResearchCampaignAdapter:
             for output in attempt.submission.outputs
             if output.media_type == EXACT_SPIDER_CODEX_CANDIDATE_MEDIA_TYPE
         )
-        if len(memo_outputs) != 1 or len(candidate_outputs) > 1:
+        hint_outputs = tuple(
+            output
+            for output in attempt.submission.outputs
+            if output.media_type == EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE
+        )
+        if (
+            len(memo_outputs) != 1
+            or len(candidate_outputs) > 1
+            or len(hint_outputs) > 1
+            or (candidate_outputs and hint_outputs)
+        ):
             _fail("exact-spider exploration output inventory changed")
         memo = ExactSpiderExplorationMemo.from_bytes(memo_outputs[0].payload)
         memo.require_for(request, self.workflow)
         candidate_output = None if not candidate_outputs else candidate_outputs[0]
+        hint_output = None if not hint_outputs else hint_outputs[0]
         if candidate_output is None:
             if memo.candidate_certificate_payload_digest is not None:
                 _fail("exact-spider exploration memo names a missing candidate")
@@ -1690,18 +2280,56 @@ class ExactSpiderBatchResearchCampaignAdapter:
             GracefulLabelingCertificate.from_bytes(candidate_output.payload)
             if memo.candidate_certificate_payload_digest != candidate_output.payload_digest:
                 _fail("exact-spider exploration memo names another candidate")
+        hint_record: ExactSpiderNearLabelingHint | None = None
+        if hint_output is None:
+            if memo.near_labeling_hint_payload_digest is not None:
+                _fail("exact-spider exploration memo names a missing hint")
+        else:
+            hint_record = ExactSpiderNearLabelingHint.from_bytes(hint_output.payload)
+            hint_record.require_for(
+                request,
+                self.workflow,
+                self.frozen_package.manifest.instances[ordinal],
+            )
+            if memo.near_labeling_hint_payload_digest != hint_output.payload_digest:
+                _fail("exact-spider exploration memo names another hint")
         claim = self.seed.instance_claims[ordinal]
+        terminal_refinement = False
+        if is_refinement:
+            initial = self._exploration_handoff(state, ordinal)
+            progress = self._dfs_progress(state, ordinal)
+            if initial is None or progress is None:
+                _fail("exact-spider refinement output lost its causal inputs")
+            initial_memo, _, initial_hint = initial
+            memo_parents = tuple(
+                artifact.artifact_digest
+                for artifact in (initial_memo, initial_hint)
+                if artifact is not None
+            )
+            terminal_refinement = candidate_output is None and (
+                hint_record is None
+                or self._dfs_entered_state_route_key(ordinal, hint_record)
+                == self._dfs_entered_state_route_key(ordinal, initial_hint)
+            )
+        else:
+            memo_parents = (
+                self.seed.instance_artifacts[ordinal].artifact_digest,
+            )
         memo_artifact = self._make_artifact(
             payload_digest=memo_outputs[0].payload_digest,
             media_type=EXACT_SPIDER_EXPLORATION_MEMO_MEDIA_TYPE,
             kind=EXACT_SPIDER_EXPLORATION_MEMO_ARTIFACT_KIND,
             claim=claim,
             attempt=attempt,
-            parents=(self.seed.instance_artifacts[ordinal].artifact_digest,),
-            stage=STAGE_LIVE_EXPLORATION,
+            parents=memo_parents,
+            stage=provenance_stage,
             role=ROLE_MEMO,
             leaf_ordinal=ordinal,
-            source="live-exploration-memo",
+            source=(
+                "causal-live-refinement-memo"
+                if is_refinement
+                else "live-exploration-memo"
+            ),
         )
         artifacts: tuple[Artifact, ...] = (memo_artifact,)
         if candidate_output is not None:
@@ -1712,12 +2340,34 @@ class ExactSpiderBatchResearchCampaignAdapter:
                 claim=claim,
                 attempt=attempt,
                 parents=(memo_artifact.artifact_digest,),
-                stage=STAGE_LIVE_EXPLORATION,
+                stage=provenance_stage,
                 role=ROLE_LIVE_CANDIDATE,
                 leaf_ordinal=ordinal,
-                source="live-dual-checked-candidate",
+                source=(
+                    "causal-refinement-dual-checked-candidate"
+                    if is_refinement
+                    else "live-dual-checked-candidate"
+                ),
             )
             artifacts = (memo_artifact, candidate_artifact)
+        elif hint_output is not None:
+            hint_artifact = self._make_artifact(
+                payload_digest=hint_output.payload_digest,
+                media_type=EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,
+                kind=EXACT_SPIDER_NEAR_LABELING_HINT_ARTIFACT_KIND,
+                claim=claim,
+                attempt=attempt,
+                parents=(memo_artifact.artifact_digest,),
+                stage=provenance_stage,
+                role=ROLE_NEAR_LABELING_HINT,
+                leaf_ordinal=ordinal,
+                source=(
+                    "causal-refinement-checked-search-guidance"
+                    if is_refinement
+                    else "live-checked-search-guidance"
+                ),
+            )
+            artifacts = (memo_artifact, hint_artifact)
         assessment = ResearchAssessment(
             action_digest=attempt.action.binding.action_digest,
             subject_claim_digest=claim.claim_digest,
@@ -1725,7 +2375,18 @@ class ExactSpiderBatchResearchCampaignAdapter:
             kind=ResearchAssessmentKind.INCONCLUSIVE,
             evidence_artifact_digests=(),
             observation_payload_digests=observations,
-            diagnostic="authority-inert exact leaf exploration retained",
+            diagnostic=(
+                self._failure_diagnostic(
+                    STAGE_LIVE_EXPLORATION,
+                    scope,
+                    "refinement",
+                )
+                + ":no-new-route"
+                if terminal_refinement
+                else "authority-inert causal exact leaf refinement retained"
+                if is_refinement
+                else "authority-inert exact leaf exploration retained"
+            ),
         ).with_digest()
         return self._delta(
             attempt,
@@ -1803,8 +2464,11 @@ class ExactSpiderBatchResearchCampaignAdapter:
         if request.stage == STAGE_LIVE_EXPLORATION:
             memo = ExactSpiderExplorationMemo.from_bytes(output.payload)
             memo.require_for(request, self.workflow)
-            if memo.candidate_certificate_payload_digest is not None:
-                _fail("exact-spider exploration fallback cannot name a candidate")
+            if (
+                memo.candidate_certificate_payload_digest is not None
+                or memo.near_labeling_hint_payload_digest is not None
+            ):
+                _fail("exact-spider exploration fallback cannot name live outputs")
             parent = self.seed.instance_artifacts[ordinal].artifact_digest  # type: ignore[index]
             artifact = self._make_artifact(
                 payload_digest=output.payload_digest,
@@ -1871,17 +2535,57 @@ class ExactSpiderBatchResearchCampaignAdapter:
         ordinal = LEAF_SCOPES.index(request.scope)
         if self._checked_candidate(state, ordinal) is not None:
             _fail("exact-spider candidate route was already retained")
-        exploration = self._exploration_handoff(state, ordinal)
-        if exploration is None:
+        initial = self._exploration_handoff(state, ordinal)
+        if initial is None:
             _fail("exact-spider candidate route lacks exploration handoff")
-        memo, live_candidate = exploration
-        action_kind, canonical = self._candidate_request(
-            ordinal=ordinal,
-            memo=memo,
-            live_candidate=live_candidate,
-        )
-        if request != canonical or attempt.action.binding.action_kind != action_kind:
+        possible: list[
+            tuple[bool, Artifact, Artifact | None, Artifact | None, str, ExactSpiderBatchStageRequest]
+        ] = []
+        for is_refinement, exploration in (
+            (False, initial),
+            (True, self._exploration_handoff(state, ordinal, refinement=True)),
+        ):
+            if exploration is None:
+                continue
+            memo_value, candidate_value, hint_value = exploration
+            if is_refinement and candidate_value is None:
+                initial_hint = initial[2]
+                if hint_value is None:
+                    continue
+                if self._dfs_entered_state_route_key(
+                    ordinal, hint_value
+                ) == self._dfs_entered_state_route_key(ordinal, initial_hint):
+                    continue
+            kind_value, request_value = self._candidate_request(
+                ordinal=ordinal,
+                memo=memo_value,
+                live_candidate=candidate_value,
+                hint=hint_value,
+            )
+            if (
+                request == request_value
+                and attempt.action.binding.action_kind == kind_value
+            ):
+                possible.append(
+                    (
+                        is_refinement,
+                        memo_value,
+                        candidate_value,
+                        hint_value,
+                        kind_value,
+                        request_value,
+                    )
+                )
+        if len(possible) != 1:
             _fail("exact-spider candidate request differs from campaign state")
+        (
+            is_refinement,
+            memo,
+            live_candidate,
+            hint,
+            action_kind,
+            canonical,
+        ) = possible[0]
         expected = build_exact_spider_component_action(
             adapter_id=self.adapter_id,
             frontier_digest=state.frontier_digest,
@@ -1902,13 +2606,18 @@ class ExactSpiderBatchResearchCampaignAdapter:
         )
         if not _same_route(attempt.action, expected):
             _fail("exact-spider candidate attempt differs from its proposal")
-        route_name = "promotion" if live_candidate is not None else "bounded-dfs"
+        route_name = (
+            ("promotion-refinement" if is_refinement else "promotion")
+            if live_candidate is not None
+            else (
+                "bounded-dfs-refinement" if is_refinement else "bounded-dfs"
+            )
+        )
         if self._failed(
             state, stage=request.stage, scope=request.scope, route=route_name
         ):
             _fail("exact-spider candidate route was already attempted")
         if not self._valid(attempt):
-            suffix = ""
             if (
                 action_kind == BOUNDED_DFS_ACTION_KIND
                 and attempt.check_result is not None
@@ -1919,17 +2628,44 @@ class ExactSpiderBatchResearchCampaignAdapter:
                 and attempt.submission.outputs[0].media_type
                 == DFS_OBSERVATION_MEDIA_TYPE
             ):
-                observation = ExactSpiderDFSObservation.from_bytes(
-                    attempt.submission.outputs[0].payload
+                output = attempt.submission.outputs[0]
+                if output.payload_digest not in (
+                    attempt.check_result.checked_output_digests
+                ):
+                    _fail("exact-spider DFS checker did not bind its progress")
+                observation = ExactSpiderDFSObservation.from_bytes(output.payload)
+                expected_hint_digest = (
+                    None if hint is None else hint.payload_digest
                 )
-                suffix = f"honest-{observation.status}"
+                if (
+                    observation.request_payload_digest != request.payload_digest
+                    or observation.manifest_payload_digest
+                    != self.frozen_package.manifest.payload_digest
+                    or observation.workflow_payload_digest
+                    != self.workflow.payload_digest
+                    or observation.leaf_ordinal != ordinal
+                    or observation.instance_payload_digest
+                    != self.frozen_package.manifest.instances[ordinal].payload_digest
+                    or observation.exploration_memo_payload_digest
+                    != memo.payload_digest
+                    or observation.near_labeling_hint_payload_digest
+                    != expected_hint_digest
+                ):
+                    _fail("exact-spider DFS progress differs from its exact route")
+                return self._failure_delta(
+                    attempt,
+                    subject_claim_digest=request.subject_claim_digest,
+                    stage=request.stage,
+                    scope=request.scope,
+                    route=route_name,
+                    diagnostic_suffix=f"honest-{observation.status}",
+                )
             return self._failure_delta(
                 attempt,
                 subject_claim_digest=request.subject_claim_digest,
                 stage=request.stage,
                 scope=request.scope,
                 route=route_name,
-                diagnostic_suffix=suffix,
             )
         assert attempt.submission is not None and attempt.check_result is not None
         by_media = {output.media_type: output for output in attempt.submission.outputs}
@@ -1973,7 +2709,9 @@ class ExactSpiderBatchResearchCampaignAdapter:
         parent = (
             live_candidate.artifact_digest
             if live_candidate is not None
-            else memo.artifact_digest
+            else (
+                hint.artifact_digest if hint is not None else memo.artifact_digest
+            )
         )
         candidate_artifact = self._make_artifact(
             payload_digest=candidate_output.payload_digest,
@@ -1986,9 +2724,17 @@ class ExactSpiderBatchResearchCampaignAdapter:
             role=ROLE_CANDIDATE,
             leaf_ordinal=ordinal,
             source=(
-                "byte-identical-live-candidate-promotion"
+                (
+                    "byte-identical-causal-refinement-candidate-promotion"
+                    if is_refinement
+                    else "byte-identical-live-candidate-promotion"
+                )
                 if live_candidate is not None
-                else "precommitted-bounded-dfs-dual-check"
+                else (
+                    "causal-refinement-guided-dfs-dual-check"
+                    if is_refinement
+                    else "precommitted-bounded-dfs-dual-check"
+                )
             ),
         )
         check_artifact = self._make_artifact(
@@ -2121,10 +2867,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
         ):
             _fail("exact-spider preparation outputs were not checker-approved")
         goal = LeanGoal.from_bytes(goal_output.payload)
-        if (
-            source_output.payload_digest != goal.source_payload_digest
-            or self.store.get(source_output.payload_digest) != source_output.payload
-        ):
+        if source_output.payload_digest != goal.source_payload_digest:
             _fail("exact-spider preparation source archive was not transported")
         source_artifact = self._make_artifact(
             payload_digest=source_output.payload_digest,
@@ -2402,6 +3145,73 @@ class ExactSpiderBatchResearchCampaignAdapter:
             assessments=(assessment,),
             observations=observations,
             new_blobs=(receipt_blob,),
+        )
+
+    def _derive_inconclusive_summary(
+        self,
+        state: ResearchStateView,
+        attempt: CheckedResearchAttempt,
+        inputs: Mapping[str, bytes],
+    ) -> DerivedResearchDelta:
+        request = ExactSpiderInconclusiveSummaryRequest.from_bytes(
+            inputs[attempt.action.envelope.target_digest]
+        )
+        expected = self._inconclusive_summary_action(state)
+        if expected is None or not _same_route(attempt.action, expected):
+            _fail("exact-spider inconclusive summary differs from campaign state")
+        if (
+            self._root_inconclusive_assessment(state) is not None
+            or self._failed(
+                state,
+                stage=STAGE_ROOT_INCONCLUSIVE,
+                scope=BATCH_SCOPE,
+                route="deterministic-summary",
+            )
+        ):
+            _fail("exact-spider inconclusive summary was already attempted")
+
+        output = None
+        report = None
+        if (
+            attempt.submission is not None
+            and attempt.check_result is not None
+            and attempt.check_result.verdict
+            is ResearchCheckVerdict.INCONCLUSIVE
+            and len(attempt.submission.outputs) == 1
+            and attempt.submission.outputs[0].media_type
+            == EXACT_SPIDER_INCONCLUSIVE_SUMMARY_REPORT_MEDIA_TYPE
+        ):
+            output = attempt.submission.outputs[0]
+            report = ExactSpiderInconclusiveSummaryReport.from_bytes(output.payload)
+            report.require_for(request)
+        if (
+            output is None
+            or report is None
+            or attempt.check_result is None
+            or output.payload_digest
+            not in attempt.check_result.checked_output_digests
+        ):
+            return self._failure_delta(
+                attempt,
+                subject_claim_digest=self.seed.root_claim.claim_digest,
+                stage=STAGE_ROOT_INCONCLUSIVE,
+                scope=BATCH_SCOPE,
+                route="deterministic-summary",
+            )
+
+        assessment = ResearchAssessment(
+            action_digest=attempt.action.binding.action_digest,
+            subject_claim_digest=self.seed.root_claim.claim_digest,
+            check_result_digest=attempt.check_result.check_digest,
+            kind=ResearchAssessmentKind.INCONCLUSIVE,
+            evidence_artifact_digests=(),
+            observation_payload_digests=(output.payload_digest,),
+            diagnostic=EXACT_SPIDER_ROOT_INCONCLUSIVE_REASON,
+        ).with_digest()
+        return self._delta(
+            attempt,
+            assessments=(assessment,),
+            observations=(output.payload_digest,),
         )
 
     def _derive_final_audit(

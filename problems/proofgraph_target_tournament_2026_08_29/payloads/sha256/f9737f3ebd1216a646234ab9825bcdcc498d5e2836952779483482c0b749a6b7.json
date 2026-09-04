@@ -1,0 +1,1 @@
+{"candidate_id":"borodin-kostochka-delta9","gate_id":"independent-checker-path","rationale":"An 8-coloring is direct; non-8-colorability subcases require SAT/LRAT.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

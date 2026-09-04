@@ -59,6 +59,7 @@ def _native_assets_available() -> bool:
         Path("/usr/bin/tar"),
         Path("/usr/bin/test"),
         Path("/usr/bin/printf"),
+        Path("/usr/lib/x86_64-linux-gnu/libstdc++.so.6"),
     )
     return all(path.exists() for path in required)
 
@@ -206,6 +207,10 @@ class SpiderDeploymentUnitTests(unittest.TestCase):
         self.assertIn(b"os.open", deployment._PROBE_SOURCE)
         self.assertIn(CODEX_BUBBLEWRAP_AUTH_MOUNT.encode(), deployment._PROBE_SOURCE)
         self.assertIn(CODEX_BUBBLEWRAP_STATE_MOUNT.encode(), deployment._PROBE_SOURCE)
+        self.assertIn(
+            b'ctypes.CDLL("/usr/lib/x86_64-linux-gnu/libstdc++.so.6")',
+            deployment._PROBE_SOURCE,
+        )
         self.assertEqual(deployment._PROBE_SOURCE.count(b"sys.stdout.write"), 1)
 
     def test_feature_parser_requires_every_runner_disabled_feature(self) -> None:
@@ -273,6 +278,7 @@ class SpiderDeploymentHostTests(unittest.TestCase):
             Path("/usr/bin/wget"),
             Path("/etc/resolv.conf"),
             Path("/etc/ssl/certs/ca-certificates.crt"),
+            Path("/usr/lib/x86_64-linux-gnu/libstdc++.so.6"),
         }
         self.assertTrue(required.issubset(runtime.read_only_runtime_roots))
         self.assertNotIn(_NATIVE_OUTER_BWRAP, runtime.read_only_runtime_roots)
@@ -441,6 +447,7 @@ class SpiderDeploymentHostTests(unittest.TestCase):
             self.assertTrue(result.state_directory_unwritable)
             self.assertTrue(result.socket_creation_allowed)
             self.assertTrue(result.ripgrep_available)
+            self.assertTrue(result.cpp_runtime_available)
             self.assertEqual(
                 result.stdout_digest,
                 sha256_digest(deployment._PROBE_OK),

@@ -1,0 +1,1 @@
+{"candidate_id":"strong-chromatic-index-delta4","gate_id":"frozen-finite-semantics","rationale":"Finite loopless simple graphs; maximum degree at most four; a strong edge coloring assigns colors to edges so every two edges at distance at most one receive distinct colors.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

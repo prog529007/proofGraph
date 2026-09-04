@@ -1,0 +1,1 @@
+{"candidate_id":"linear-arboricity-delta7","gate_id":"independent-checker-path","rationale":"Four edge classes are checked independently for degree at most two, acyclicity, and exact edge coverage.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

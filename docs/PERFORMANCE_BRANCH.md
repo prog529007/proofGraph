@@ -6,15 +6,35 @@ standalone performance line for the current research framework. It does not
 merge the older local compatibility/calibration branches.
 
 After the measured performance work, this branch merged the newer
-distributed-ready research baseline and became the isolated home of an
-experimental distributed-runtime prototype and cross-platform verifier
-scaffolding. The branch name is therefore no longer a stability signal. Do not
-use it as a base for mainline, proof campaign, approval, release, or unrelated
-agent work. See the root
-`EXPERIMENTAL_DISTRIBUTED_BRANCH.md` marker and
+distributed-ready research baseline and became the original home of the
+experimental distributed-runtime prototype and cross-platform verifier V2
+work. The shared distributed substrate was merged into mainline through
+`f72d6db`. This branch now composes the 17 later verifier commits with mainline
+through `30b2756`; it is an integration line, not a stability or approval
+signal. See
 [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) and
-[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md) for the exact scope
-and nonclaims.
+[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md) for the exact
+scope and nonclaims.
+
+## Current integration disposition
+
+The measured hot-path and compatible distributed substrate from this line are
+already in mainline through `f72d6db`. The 17 commits after `360a636` that add
+the experimental verifier-V2 and native-Darwin authority work remain additive
+on `dev/framework-performance`; this reconciliation does not promote them into
+mainline or confer production authority. Mainline's backend-neutral research
+coordinator, broker schema, HTTP worker contract, durable control plane,
+completion outbox, and adaptive/theorem-scale composition are retained without
+a verifier-specific overload.
+
+The earlier branch experiment that attached worker-environment assertions and
+acceptance receipts to the private research broker is intentionally left in
+Git history. It predated the current transport and cannot compose with its
+claim/completion wire or persisted schema. The production-verifier V2 stack
+does not depend on that experiment: it uses separate qualification, deployment
+review, approval, authenticated-state, execution-evidence, and closure records.
+Any future remote verifier service needs its own versioned backend and wire
+protocol rather than reinterpreting the active research broker.
 
 ## Non-negotiable boundaries
 
@@ -68,20 +88,6 @@ approved packages.
   identity.
 - Research peak-memory telemetry now converts `ru_maxrss` correctly on both
   Linux and Darwin.
-- Capability-neutral environment records separate an authority-inert worker's
-  stable routing identity and declared execution claim from a declarative
-  configured verification boundary. The supported coordinator composition
-  creates its acceptance receipt only after exact checker replay and journal
-  acceptance, but the receipt alone cannot prove ordering, journal existence,
-  or execution under the named configuration. None of these records grants
-  authority or changes the existing version-2 work/completion bytes.
-- The experimental SQLite broker routes only on the stable worker-environment
-  identity, retains the worker's explicitly unauthenticated claim at
-  completion, rejects worker-authored measured counters, and charges configured
-  imports the full reserved wall budget. Post-acceptance acknowledgement stores
-  the terminal and receipt, not an “accepted verifier environment.” The worker
-  requirement and configured verification boundary are never treated as the
-  same runtime merely because their manifests happen to match.
 - An authority-ineligible native-Darwin shadow executor now runs real
   parameterized Seatbelt probes and bounded execution through an isolated
   absolute launcher. It rejects unsupported memory/process/network requests,

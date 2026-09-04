@@ -1,0 +1,1 @@
+{"candidate_id":"woodall-dijoin-packing","gate_id":"frozen-finite-semantics","rationale":"Finite directed multigraphs under the cut and dijoin conventions frozen in the eventual domain pack; a dijoin meets every directed cut.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

@@ -9,6 +9,50 @@ The source-of-truth file currently has SHA-256
 
 ## Active boundary
 
+- Adaptive research POC: checked node results now create immutable successor
+  proposals and deterministic expansion decisions in a replayable exploration
+  DAG. Dependencies and joins wait for exact terminals, substantial nodes run
+  as separately leased child campaigns, continuations reconstruct
+  content-addressed workspaces, and the local UI renders graph, evidence,
+  activity, failure, and resource state. The full live profile pins
+  `gpt-5.6-sol` at maximum reasoning with hosted search, command networking,
+  Python, Lean, CaDiCaL, and identity-bound C/C++, all within finite node cgroups
+  and one immutable campaign deadline. The V8-to-V9 Hajós package demonstrates
+  a fresh continuation from accepted outputs plus explicitly unaccepted
+  recovery material. These records remain authority-inert; see
+  [`docs/ADAPTIVE_PROOFGRAPH_V1.md`](docs/ADAPTIVE_PROOFGRAPH_V1.md) and
+  [`docs/RUNNING_PROOFGRAPH.md`](docs/RUNNING_PROOFGRAPH.md).
+- Distributed POC: static topology/runtime reconciliation, replaceable backend
+  seams, private leaf-pinned mTLS, durable control recovery and controlled
+  claims, dynamic join/drain, pause/resume/priority steering, distributed
+  activity/fleet UI, restart-safe worker outboxes, pinned single-VM launch
+  supervision, archive/reopen, and authority-inert child-campaign joins are
+  implemented and locally integration-tested. The adaptive local launcher uses
+  this machinery over loopback on one host; the fixed Total Coloring path has a
+  separate four-worker single-VM operator flow. Concrete shared network
+  backends, an operator-ready multi-host adaptive launcher, managed elastic
+  enrollment, coordinator failover, and a physical multi-host canary remain
+  unimplemented. See
+  [`docs/DISTRIBUTED_CONTROL_PLANE.md`](docs/DISTRIBUTED_CONTROL_PLANE.md).
+- Production verifier V2: generation-separated Linux x86-64/ARM64, native
+  Darwin ARM64/x86-64, and Mac-hosted Linux VM executor, qualification,
+  deployment-review, approval/state, execution-evidence, archive, reproduction,
+  and closure surfaces are implemented as an additive subsystem. The research
+  broker and adaptive worker protocol remain unchanged and authority-inert.
+  ARM64 Darwin has the first concrete generated-GF(2) canary; Intel Darwin has
+  generic framework and native CI coverage but no equivalent workload-specific
+  canary. No exact V2 deployment currently has the complete live external
+  review, owner approval, and authenticated enablement chain. See
+  [`docs/CROSS_PLATFORM_VERIFICATION.md`](docs/CROSS_PLATFORM_VERIFICATION.md).
+- Target selection: the frozen 2026-08-29 evidence tournament ranked 18
+  prospective finite graph-theory targets, with Total Coloring at maximum
+  degree six and Tuza at maximum degree eight in its top tier. The subsequent
+  adaptive experiment series selected Hajós at maximum degree six to exercise
+  theorem-scale branching, causal repair, formalization, and continuation.
+  Tournament rankings are historical selection evidence, not a constraint on
+  the current campaign; see
+  [`docs/PROBLEM_TOURNAMENT_2026_08_29.md`](docs/PROBLEM_TOURNAMENT_2026_08_29.md).
+
 - Phase 0: reconstruct historical traces for the Ramsey doubly saturated
   family and Seymour's Second Neighborhood Conjecture at degree 8.
 - Phase 1: the runtime MVP's exact roadmap exit has been demonstrated, while
@@ -49,10 +93,13 @@ The source-of-truth file currently has SHA-256
   content-addressed store.
 - Core interfaces are domain-neutral. Historical graph projects are inputs
   to Phase 0 traces, not imported implementation dependencies.
-- A local executor fails closed when it cannot enforce a requested isolation
-  or network policy. The bootstrap backend uses Linux Landlock, libseccomp,
-  no-new-privileges, and resource limits. Its one-process profile permits
-  threads but rejects `fork`, `vfork`, and process-forming `clone` calls.
+- The historical V1 local executor fails closed when it cannot enforce a
+  requested isolation or network policy. Its bootstrap backend uses Linux
+  Landlock, libseccomp, no-new-privileges, and resource limits, but its approved
+  launcher starts the Python worker before those controls and its parent-side
+  handling is not the bounded V2 design. Those historical bytes remain frozen;
+  the additive V2 executors address the implementation shape under new
+  identities and require fresh platform-specific qualification and approval.
 - Generic production discovery uses the exact built-in
   `BoundedLocalCampaignExecutor` authority, bounded stdout/stderr and output
   files, and a durable `CampaignExecutionReceipt` binding the terminal event,

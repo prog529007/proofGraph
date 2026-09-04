@@ -1,0 +1,1 @@
+{"candidate_id":"tutte-5-flow","gate_id":"frozen-finite-semantics","rationale":"Finite loopless bridgeless undirected multigraphs with an arbitrary orientation; a nowhere-zero 5-flow assigns nonzero residues modulo five satisfying flow conservation at each vertex.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

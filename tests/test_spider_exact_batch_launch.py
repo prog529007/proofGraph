@@ -49,6 +49,7 @@ from proofgraph_spider_exact_batch.launch import (
     ExactSpiderBatchLaunchError,
     PreparedExactSpiderBatchLaunch,
     build_exact_spider_batch_repository_snapshot,
+    exact_spider_bounded_dfs_implementation_identity,
     open_exact_spider_batch_execution,
     open_exact_spider_batch_observation,
     prepare_exact_spider_batch_launch,
@@ -166,7 +167,7 @@ class ExactSpiderBatchLaunchTests(unittest.TestCase):
         self.assertIsInstance(launch.lean_executor, DeterministicLeanAttemptExecutor)
         self.assertEqual(
             len(launch.attempt_executor.static_worker_identity_digests),
-            7,
+            8,
         )
         self.assertEqual(
             set(launch.attempt_executor.static_worker_identity_digests),
@@ -507,11 +508,47 @@ class ExactSpiderBatchLaunchTests(unittest.TestCase):
             names,
         )
         self.assertIn("src/proofgraph_spider_exact_batch/executor.py", names)
+        self.assertIn("src/proofgraph_spider_exact_batch/guided_search.py", names)
         self.assertNotIn(
             "problems/hoffmann_ostenhof_3dc_exact44_batch3/instances.json",
             names,
         )
         self.assertFalse(any("/.lake/" in f"/{name}/" for name in names))
+
+    def test_finder_identity_rejects_guided_or_legacy_callable_substitution(
+        self,
+    ) -> None:
+        ordinary = exact_spider_bounded_dfs_implementation_identity(
+            self.launch.frozen_package,
+            self.launch.seed.workflow,
+        )
+        self.assertEqual(ordinary, self.launch.plan.finder_implementation_digest)
+        with patch.object(
+            exact_launch.guided_search_module,
+            "search_graceful_spider_guided",
+            object(),
+        ):
+            with self.assertRaisesRegex(
+                ExactSpiderBatchLaunchError,
+                "callable was substituted",
+            ):
+                exact_spider_bounded_dfs_implementation_identity(
+                    self.launch.frozen_package,
+                    self.launch.seed.workflow,
+                )
+        with patch.object(
+            exact_launch.guided_search_module,
+            "_legacy_search_graceful_spider",
+            object(),
+        ):
+            with self.assertRaisesRegex(
+                ExactSpiderBatchLaunchError,
+                "callable was substituted",
+            ):
+                exact_spider_bounded_dfs_implementation_identity(
+                    self.launch.frozen_package,
+                    self.launch.seed.workflow,
+                )
 
     def test_reopen_rejects_included_source_mutation_before_backends(self) -> None:
         isolated = self.runtime_root / "isolated-repository"

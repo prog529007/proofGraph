@@ -119,7 +119,9 @@ MAX_EXPLORATION_STRATEGIES: Final[int] = 8
 _STAGE_INPUT_BOUNDS: Final[Mapping[str, tuple[int, int]]] = {
     STAGE_LIVE_EXPLORATION: (3, 3 + MAX_EXPLORATION_STRATEGIES),
     STAGE_EXACT_CANDIDATE_PROMOTION: (5, 5),
-    STAGE_BOUNDED_DFS_FALLBACK: (4, 4),
+    # The fourth input is always the exploration memo.  A fifth input may be
+    # its separately hashed, memo-bound structured near-labeling hint.
+    STAGE_BOUNDED_DFS_FALLBACK: (4, 5),
     STAGE_LEAN_LEAF: (5, 8),
     STAGE_THREE_LEAF_ASSEMBLY: (2 + EXACT_SPIDER_BATCH_SIZE,) * 2,
     STAGE_SKEPTIC: (8, MAX_STAGE_INPUTS),

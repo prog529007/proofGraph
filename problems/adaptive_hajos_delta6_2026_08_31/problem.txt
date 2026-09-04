@@ -1,0 +1,102 @@
+Adaptive ProofGraph campaign: Hajós cycle decomposition at maximum degree six
+
+Frozen target
+-------------
+
+Let G be a connected finite loopless simple undirected Eulerian graph on n
+vertices with maximum degree at most 6. Prove or disprove that E(G) has an
+exact edge partition into at most floor((n - 1) / 2) simple cycles.
+
+Definitions and semantics
+-------------------------
+
+* "Eulerian" means every vertex has even degree; connectedness is part of the
+  target, and isolated vertices are therefore irrelevant except for the
+  one-vertex edgeless case.
+* A cycle is a simple cycle. A cycle decomposition is a family of pairwise
+  edge-disjoint cycles whose union is exactly E(G).
+* Graphs are finite, undirected, simple, and loopless. Parallel edges are not
+  allowed.
+* The bound is floor((n - 1) / 2), including its parity and rounding exactly as
+  written.
+
+Research objective
+------------------
+
+Pursue a rigorous proof or a rigorously checked counterexample. A full
+resolution is the ideal outcome, but durable partial progress is valuable:
+new reducible configurations, a correct minimal-counterexample reduction,
+verified finite-range computation, a sharp auxiliary lemma, a reusable
+formalization, or a decisive diagnosis of why a plausible route fails.
+
+The exploration should be genuinely adaptive. Open independent successor
+lanes when the current evidence justifies them; use critic and repair nodes for
+fragile arguments; use a join only when exact sibling results must be combined.
+Computational searches must emit code, parameters, logs or certificates needed
+for independent reproduction. Literature claims must name and locate the exact
+source. Do not promote experimental evidence, an unverified citation, or a
+research packet to mathematical authority.
+
+Launch-time knowledge and status caveat (2026-08-31 UTC)
+-------------------------------------------------------
+
+The exact maximum-degree-six slice was selected as a prospective open target.
+The launch team did not locate a proof or counterexample for this slice, but
+this status is an evidence-backed inference, not an authoritative declaration.
+Verify current status during the campaign and immediately report any prior
+resolution or equivalent theorem.
+
+Known baselines to verify before relying on them:
+
+1. Fuchs, Gellert, and Heinrich, "Cycle decompositions of pathwidth-6
+   graphs", arXiv:1705.07066; Journal of Graph Theory 94 (2020), 224--251,
+   https://arxiv.org/abs/1705.07066 and
+   https://doi.org/10.1002/jgt.22516.
+   Its abstract states the general Hajós conjecture and proves it for Eulerian
+   graphs of pathwidth at most 6. Its introduction reports earlier results for
+   maximum degree at most 4, planar/projective cases, and graphs through order
+   12, and develops reducible configurations involving degree-6 vertices.
+
+2. Heinrich, Natale, and Streicher, "Hajós' cycle conjecture for small
+   graphs", arXiv:1705.08724,
+   https://arxiv.org/abs/1705.08724.
+   It reports a computational verification for Eulerian graphs on at most 12
+   vertices. Its minimum-counterexample results state that a minimum
+   counterexample is biconnected and has at most one vertex of degree 2 or 4.
+   Thus, in the present maximum-degree-six slice, the unresolved core is
+   6-regular with at most one degree-2/4 defect and has at least 13 vertices.
+   Recheck the exact hypotheses and whether later computation extended the
+   verified order range before using this reduction.
+
+3. Botler, Sambinelli, Coelho, and Lee, "On Gallai's and Hajós'
+   Conjectures for graphs with treewidth at most 3", arXiv:1706.04334,
+   https://arxiv.org/abs/1706.04334.
+   It gives another proof for maximum degree at most 4 and proves bounded-
+   treewidth cases; consult the paper rather than this summary for exact
+   statements.
+
+4. A 2026 ETH Zürich thesis on graph decomposition still presents Hajós'
+   statement as Conjecture 1.4 and lists planar, pathwidth-at-most-six,
+   projective, order-at-most-12, and dense approximate results:
+   https://www.research-collection.ethz.ch/bitstreams/4bd22515-a1b7-4c6f-ae18-f1961f469cf0/download .
+   This supports the general open-status baseline but does not by itself prove
+   that no paper has settled the exact maximum-degree-six slice.
+
+5. Bucić and Montgomery, "Towards the Erdős--Gallai cycle decomposition
+   conjecture", https://rhmontgomery.warwick.ac.uk/papers/28cyclepacking.pdf,
+   still treats Hajós' exact bound as open while proving a much weaker general
+   asymptotic cycle-decomposition bound. Distinguish exact edge partitions
+   from cycle odd-covers or symmetric-difference representations; results for
+   the latter do not resolve this target.
+
+Potential directions, not assumptions
+-------------------------------------
+
+Because allowed positive degrees are 2, 4, and 6, the cited
+minimum-counterexample theorem makes the 6-regular or nearly 6-regular core a
+natural starting point. Audit its proof and exact preservation properties
+rather than treating this summary as a lemma. Other plausible lanes include
+systematic reducible-configuration analysis, cycle-space/recoloring methods,
+exact optimization beyond order 12, and independent criticism of the proposed
+reduction. These suggestions are nonbinding: node results should determine
+which successors are worth allocating.

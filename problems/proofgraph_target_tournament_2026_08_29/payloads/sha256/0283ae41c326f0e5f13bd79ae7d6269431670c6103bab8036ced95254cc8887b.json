@@ -1,0 +1,1 @@
+{"candidate_id":"acyclic-edge-coloring-delta5","gate_id":"frozen-finite-semantics","rationale":"Finite loopless simple graphs; proper edge coloring; every subgraph induced by two colors is acyclic.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

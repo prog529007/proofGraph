@@ -53,6 +53,9 @@ from proofgraph.research import RawWorkerOutputs, ResearchNodeEnvelope
 CODEX_WORKER_PROFILE = "proofgraph.research.codex-cli-worker/4"
 CODEX_RUN_TELEMETRY_PROFILE = "proofgraph.research.codex-cli-telemetry/1"
 CODEX_MANIFEST_SCHEMA_VERSION = 2
+CODEX_MODEL_CAPACITY_ERROR_MESSAGE = (
+    "Selected model is at capacity. Please try a different model."
+)
 
 CODEX_COMMAND_TOOL = "codex.command_execution"
 CODEX_FILE_CHANGE_TOOL = "codex.file_change"
@@ -107,6 +110,7 @@ _ENVIRONMENT_KEY = re.compile(r"\A[A-Z][A-Z0-9_]{0,127}\Z")
 _OUTPUT_PART = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\Z")
 _ROLE = re.compile(r"\A[a-z][a-z0-9_]{0,63}\Z")
 _MEDIA_TYPE = re.compile(r"\A[^\x00\r\n]{1,255}\Z")
+_SYSTEMD_UNIT_PREFIX = re.compile(r"\A[a-z][a-z0-9-]{0,47}\Z")
 
 CODEX_DISABLED_HOSTED_FEATURES: tuple[str, ...] = (
     "apps",
@@ -427,6 +431,148 @@ class CodexFilesystemIsolation:
 
 
 @dataclass(frozen=True, slots=True)
+class CodexSystemdScopeConfig:
+    """Hard aggregate limits for one Codex process tree on cgroup-v2 Linux.
+
+    ``RLIMIT_AS`` is deliberately insufficient here: it applies to each
+    process independently, so several overlapping Lean children can exhaust a
+    host while every individual process remains below its limit.  A transient
+    systemd scope places the Codex client, bubblewrap, and every model-launched
+    descendant in one cgroup before the client starts.  ``MemoryMax`` and
+    ``MemorySwapMax`` therefore cover the complete node execution tree.
+
+    This configuration is optional for the reusable worker boundary.  Live
+    adaptive campaigns require it and bind its exact executable identities and
+    values into their worker identity.
+    """
+
+    systemd_run_executable: Path
+    systemctl_executable: Path
+    memory_high_bytes: int
+    memory_max_bytes: int
+    memory_swap_max_bytes: int
+    tasks_max: int
+    unit_prefix: str = "proofgraph-codex"
+
+    def __post_init__(self) -> None:
+        _canonical_file(
+            self.systemd_run_executable,
+            "systemd_run_executable",
+            executable=True,
+        )
+        _canonical_file(
+            self.systemctl_executable,
+            "systemctl_executable",
+            executable=True,
+        )
+        if (
+            type(self.memory_high_bytes) is not int
+            or not 64 * 1024 * 1024
+            <= self.memory_high_bytes
+            <= 1 << 40
+        ):
+            raise CodexWorkerConfigurationError(
+                "memory_high_bytes must be in 64 MiB..1 TiB"
+            )
+        if (
+            type(self.memory_max_bytes) is not int
+            or not 64 * 1024 * 1024
+            <= self.memory_max_bytes
+            <= 1 << 40
+        ):
+            raise CodexWorkerConfigurationError(
+                "memory_max_bytes must be in 64 MiB..1 TiB"
+            )
+        if self.memory_high_bytes > self.memory_max_bytes:
+            raise CodexWorkerConfigurationError(
+                "memory_high_bytes cannot exceed memory_max_bytes"
+            )
+        if (
+            type(self.memory_swap_max_bytes) is not int
+            or not 0 <= self.memory_swap_max_bytes <= 1 << 40
+        ):
+            raise CodexWorkerConfigurationError(
+                "memory_swap_max_bytes must be in 0..1 TiB"
+            )
+        if type(self.tasks_max) is not int or not 16 <= self.tasks_max <= 65_536:
+            raise CodexWorkerConfigurationError("tasks_max must be in 16..65536")
+        if (
+            type(self.unit_prefix) is not str
+            or _SYSTEMD_UNIT_PREFIX.fullmatch(self.unit_prefix) is None
+        ):
+            raise CodexWorkerConfigurationError(
+                "unit_prefix must be a short lowercase systemd token"
+            )
+
+    @staticmethod
+    def _executable_identity(path: Path) -> dict[str, object]:
+        payload = path.read_bytes()
+        return {
+            "path": path.as_posix(),
+            "payload_digest": sha256_digest(payload),
+            "size_bytes": len(payload),
+        }
+
+    def identity_dict(self) -> dict[str, object]:
+        """Return the exact host-controller identity bound to a live worker."""
+
+        self.__post_init__()
+        return {
+            "memory_high_bytes": self.memory_high_bytes,
+            "memory_max_bytes": self.memory_max_bytes,
+            "memory_swap_max_bytes": self.memory_swap_max_bytes,
+            "profile": "proofgraph.research.codex-systemd-scope/1",
+            "systemctl": self._executable_identity(self.systemctl_executable),
+            "systemd_run": self._executable_identity(
+                self.systemd_run_executable
+            ),
+            "tasks_max": self.tasks_max,
+            "unit_prefix": self.unit_prefix,
+        }
+
+    def unit_name(self, scratch_directory: Path) -> str:
+        """Return one collision-resistant transient scope name."""
+
+        _canonical_directory(scratch_directory, "scratch_directory")
+        suffix = sha256_digest(
+            f"{os.getpid()}:{scratch_directory.as_posix()}".encode("utf-8")
+        ).removeprefix("sha256:")[:24]
+        return f"{self.unit_prefix}-{os.getpid()}-{suffix}.scope"
+
+    def wrap_argv(
+        self,
+        argv: tuple[str, ...],
+        scratch_directory: Path,
+    ) -> tuple[str, ...]:
+        """Start ``argv`` inside the configured scope before it can fork."""
+
+        self.__post_init__()
+        if type(argv) is not tuple or not argv or any(
+            type(item) is not str or not item or "\x00" in item for item in argv
+        ):
+            raise CodexWorkerConfigurationError("scope argv is malformed")
+        return (
+            self.systemd_run_executable.as_posix(),
+            "--scope",
+            "--quiet",
+            "--expand-environment=no",
+            f"--unit={self.unit_name(scratch_directory)}",
+            # Kill only the allocating descendant at MemoryMax.  This lets the
+            # Codex parent observe a Lean/compiler exit and retry sequentially
+            # instead of losing the complete mathematical turn.
+            "--property=OOMPolicy=continue",
+            "--property=MemoryAccounting=yes",
+            f"--property=MemoryHigh={self.memory_high_bytes}",
+            f"--property=MemoryMax={self.memory_max_bytes}",
+            f"--property=MemorySwapMax={self.memory_swap_max_bytes}",
+            "--property=TasksAccounting=yes",
+            f"--property=TasksMax={self.tasks_max}",
+            "--",
+            *argv,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class CodexOutputRoleSpec:
     """Per-action count and optional media constraints for one semantic role."""
 
@@ -476,6 +622,7 @@ class CodexWorkerConfig:
     scratch_root: Path
     output_role_specs: tuple[CodexOutputRoleSpec, ...]
     filesystem_isolation: CodexFilesystemIsolation = CodexFilesystemIsolation()
+    process_scope: CodexSystemdScopeConfig | None = None
     command_search_paths: tuple[Path, ...] = CODEX_DEFAULT_COMMAND_SEARCH_PATHS
     model_read_only_paths: tuple[Path, ...] = ()
     config_overrides: tuple[tuple[str, str], ...] = ()
@@ -504,6 +651,12 @@ class CodexWorkerConfig:
                 "filesystem_isolation has the wrong type"
             )
         self.filesystem_isolation.__post_init__()
+        if self.process_scope is not None:
+            if type(self.process_scope) is not CodexSystemdScopeConfig:
+                raise CodexWorkerConfigurationError(
+                    "process_scope has the wrong type"
+                )
+            self.process_scope.__post_init__()
         if (
             type(self.command_search_paths) is not tuple
             or not self.command_search_paths
@@ -799,7 +952,7 @@ class CodexWorkerTelemetry:
     cached_input_tokens: int | None = None
     output_tokens: int | None = None
     reasoning_output_tokens: int | None = None
-    peak_memory_bytes: None = None
+    peak_memory_bytes: int | None = None
     profile: str = CODEX_RUN_TELEMETRY_PROFILE
     authority: bool = False
 
@@ -853,6 +1006,13 @@ class CodexWorkerTelemetry:
                 raise CodexWorkerConfigurationError(
                     f"Codex telemetry {name} must be null or nonnegative"
                 )
+        if self.peak_memory_bytes is not None and (
+            type(self.peak_memory_bytes) is not int
+            or self.peak_memory_bytes < 0
+        ):
+            raise CodexWorkerConfigurationError(
+                "Codex telemetry peak_memory_bytes must be null or nonnegative"
+            )
         if type(self.timed_out) is not bool or self.timed_out != (
             self.status == "timed_out"
         ):
@@ -1170,6 +1330,12 @@ class _ProcessCapture:
     timed_out: bool
     limits: tuple[str, ...]
     launch_diagnostic: str
+    prior_attempts: tuple["_ProcessCapture", ...] = ()
+    retry_backoff_ms: int = 0
+    peak_memory_bytes: int | None = None
+    peak_swap_bytes: int | None = None
+    cgroup_oom_kills: int = 0
+    cgroup_process_limit_hits: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1181,6 +1347,20 @@ class _EventFacts:
     cached_input_tokens: int | None = None
     output_tokens: int | None = None
     reasoning_output_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _EventStreamFold:
+    count: int
+    tool_ids: tuple[str, ...]
+    network_requests: int
+    completed: dict[str, Any] | None
+    failed: bool
+    final_event: dict[str, Any]
+    exact_capacity_error_count: int
+    exact_capacity_turn_failed_count: int
+    other_failure_seen: bool
+    item_error: str | None
 
 
 class _JsonlStreamCap:
@@ -1496,6 +1676,7 @@ class CodexCliResearchWorker:
         *,
         environment: Mapping[str, str] | None = None,
         progress_sink: CodexProgressSink | None = None,
+        wall_time_limit_ms: Callable[[], int] | None = None,
     ) -> None:
         if type(config) is not CodexWorkerConfig:
             raise CodexWorkerConfigurationError("config has the wrong type")
@@ -1515,7 +1696,12 @@ class CodexCliResearchWorker:
         self._inherited_environment = inherited
         if progress_sink is not None and not callable(progress_sink):
             raise CodexWorkerConfigurationError("progress_sink must be callable")
+        if wall_time_limit_ms is not None and not callable(wall_time_limit_ms):
+            raise CodexWorkerConfigurationError(
+                "wall_time_limit_ms must be callable"
+            )
         self._progress_sink = progress_sink
+        self._wall_time_limit_ms = wall_time_limit_ms
         if progress_sink is not None:
             # Thread creation happens before ``run`` starts measuring or
             # launching a child.  Failure merely disables disposable progress.
@@ -1552,7 +1738,7 @@ class CodexCliResearchWorker:
             workspace = scratch_directory
         codex_argv = self._codex_argv(workspace)
         if isolation.mode == "scratch_cwd":
-            return codex_argv
+            return self._scope_argv(codex_argv, scratch_directory)
         assert isolation.bubblewrap_executable is not None
         assert isolation.codex_home is not None
         state_mount = Path(CODEX_BUBBLEWRAP_STATE_MOUNT)
@@ -1631,7 +1817,34 @@ class CodexCliResearchWorker:
                 *codex_argv,
             )
         )
-        return tuple(argv)
+        return self._scope_argv(tuple(argv), scratch_directory)
+
+    def _scope_argv(
+        self,
+        invocation: tuple[str, ...],
+        scratch_directory: Path,
+    ) -> tuple[str, ...]:
+        """Wrap the complete invocation in its optional descendant scope."""
+
+        scope = self.config.process_scope
+        return (
+            invocation
+            if scope is None
+            else scope.wrap_argv(invocation, scratch_directory)
+        )
+
+    def _external_wall_time_limit_ms(self) -> int | None:
+        """Return the current outer campaign allowance, if configured."""
+
+        resolver = self._wall_time_limit_ms
+        if resolver is None:
+            return None
+        value = resolver()
+        if type(value) is not int or value < 0:
+            raise CodexWorkerConfigurationError(
+                "wall_time_limit_ms returned an invalid allowance"
+            )
+        return value
 
     def run(
         self,
@@ -1647,6 +1860,14 @@ class CodexCliResearchWorker:
                 envelope,
                 status="policy_rejected",
                 diagnostic=validation_error,
+                started=started,
+            )
+        initial_external_limit = self._external_wall_time_limit_ms()
+        if initial_external_limit == 0:
+            return self._early_failure(
+                envelope,
+                status="launch_failed",
+                diagnostic="campaign-wall-deadline-before-launch",
                 started=started,
             )
         progress = _ProgressEmitter(self._progress_sink, envelope, started)
@@ -1680,7 +1901,32 @@ class CodexCliResearchWorker:
             return result
 
         assert layout is not None
-        timeout_ms = min(envelope.budget.max_wall_time_ms, self.config.max_wall_time_ms)
+        requested_timeout_ms = min(
+            envelope.budget.max_wall_time_ms,
+            self.config.max_wall_time_ms,
+        )
+        external_limit = self._external_wall_time_limit_ms()
+        if external_limit == 0:
+            if not self.config.retain_scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
+            result = self._early_failure(
+                envelope,
+                status="launch_failed",
+                diagnostic="campaign-wall-deadline-before-launch",
+                started=started,
+                invocation=invocation,
+            )
+            progress.emit("finished", elapsed_ms=result.telemetry.wall_time_ms)
+            return result
+        deadline_limited = (
+            external_limit is not None
+            and external_limit < requested_timeout_ms
+        )
+        timeout_ms = (
+            requested_timeout_ms
+            if external_limit is None
+            else min(requested_timeout_ms, external_limit)
+        )
         process = self._execute_process(
             invocation,
             scratch=scratch,
@@ -1688,15 +1934,54 @@ class CodexCliResearchWorker:
             timeout_ms=timeout_ms,
             progress=progress,
         )
+        process_attempts = (*process.prior_attempts, process)
+        stdout_bytes = sum(len(item.stdout) for item in process_attempts)
+        stderr_bytes = sum(len(item.stderr) for item in process_attempts)
+        attempt_facts: list[_EventFacts] = []
+        for attempt in process_attempts:
+            try:
+                attempt_facts.append(self._parse_observed_events(attempt.stdout))
+            except (ValueError, UnicodeError, RecursionError):
+                attempt_facts.append(_EventFacts())
+        events = self._aggregate_event_facts(tuple(attempt_facts))
+        observed_limits = {
+            limit
+            for attempt in process_attempts
+            for limit in attempt.limits
+        }
+        cgroup_oom_kills = sum(
+            attempt.cgroup_oom_kills for attempt in process_attempts
+        )
+        cgroup_process_limit_hits = sum(
+            attempt.cgroup_process_limit_hits for attempt in process_attempts
+        )
+        peak_swap_bytes = max(
+            (
+                attempt.peak_swap_bytes
+                for attempt in process_attempts
+                if attempt.peak_swap_bytes is not None
+            ),
+            default=None,
+        )
+        if len(process_attempts) > 1:
+            if stdout_bytes > self.config.max_stdout_bytes:
+                observed_limits.add("stdout")
+            if stderr_bytes > self.config.max_stderr_bytes:
+                observed_limits.add("stderr")
+            if events.count > self.config.max_event_count:
+                observed_limits.add("event_count")
         progress.emit(
             "validating_outputs",
             elapsed_ms=process.wall_time_ms,
-            stdout_bytes=len(process.stdout),
-            stderr_bytes=len(process.stderr),
+            stdout_bytes=stdout_bytes,
+            stderr_bytes=stderr_bytes,
         )
-        events = _EventFacts()
         status = "succeeded"
-        diagnostic = ""
+        diagnostic = (
+            f"provider-model-capacity-retries:{len(process.prior_attempts)}"
+            if process.prior_attempts
+            else ""
+        )
         outputs: RawWorkerOutputs = ()
         output_payloads: dict[str, tuple[str, str, bytes]] = {}
         last_message = b""
@@ -1706,16 +1991,29 @@ class CodexCliResearchWorker:
             diagnostic = process.launch_diagnostic
         elif process.timed_out:
             status = "timed_out"
-            diagnostic = "hard-wall-timeout"
-        elif process.limits:
+            diagnostic = (
+                "campaign-wall-deadline"
+                if deadline_limited
+                else "hard-wall-timeout"
+            )
+        elif observed_limits:
             status = "channel_limit_exceeded"
-            diagnostic = "channel-limit-exceeded:" + ",".join(process.limits)
+            diagnostic = "channel-limit-exceeded:" + ",".join(
+                sorted(observed_limits)
+            )
         elif process.exit_code != 0:
             status = "process_failed"
             diagnostic = f"codex-exit:{process.exit_code}"
+            if process.prior_attempts:
+                diagnostic += (
+                    ";provider-model-capacity-retries-exhausted:"
+                    f"{len(process.prior_attempts)}"
+                )
         else:
             try:
-                events = self._parse_events(process.stdout)
+                final_events = self._parse_events(process.stdout)
+                attempt_facts[-1] = final_events
+                events = self._aggregate_event_facts(tuple(attempt_facts))
             except (ValueError, UnicodeError, RecursionError) as exc:
                 status = "invalid_events"
                 diagnostic = f"invalid-jsonl-events:{type(exc).__name__}"
@@ -1803,15 +2101,38 @@ class CodexCliResearchWorker:
                 output_payloads = {}
                 outputs = ()
 
+        resource_notes: list[str] = []
+        if cgroup_oom_kills:
+            resource_notes.append(
+                f"cgroup-descendant-oom-kills:{cgroup_oom_kills}"
+            )
+        if cgroup_process_limit_hits:
+            resource_notes.append(
+                "cgroup-process-limit-hits:"
+                f"{cgroup_process_limit_hits}"
+            )
+        if peak_swap_bytes:
+            resource_notes.append(
+                f"cgroup-peak-swap-bytes:{peak_swap_bytes}"
+            )
+        if resource_notes:
+            diagnostic = ";".join(
+                item for item in (diagnostic, *resource_notes) if item
+            )
+
         telemetry = CodexWorkerTelemetry(
             status=status,
             diagnostic=diagnostic,
             exit_code=process.exit_code,
             wall_time_ms=process.wall_time_ms,
             timed_out=status == "timed_out",
-            limit_exceeded=(",".join(process.limits) if status == "channel_limit_exceeded" else None),
-            stdout_bytes=len(process.stdout),
-            stderr_bytes=len(process.stderr),
+            limit_exceeded=(
+                ",".join(sorted(observed_limits))
+                if status == "channel_limit_exceeded"
+                else None
+            ),
+            stdout_bytes=stdout_bytes,
+            stderr_bytes=stderr_bytes,
             event_count=events.count,
             tool_calls=len(events.tool_ids),
             network_requests=events.network_requests,
@@ -1821,6 +2142,14 @@ class CodexCliResearchWorker:
             cached_input_tokens=events.cached_input_tokens,
             output_tokens=events.output_tokens,
             reasoning_output_tokens=events.reasoning_output_tokens,
+            peak_memory_bytes=max(
+                (
+                    item.peak_memory_bytes
+                    for item in process_attempts
+                    if item.peak_memory_bytes is not None
+                ),
+                default=None,
+            ),
         )
         retained_seed["raw/events.jsonl"] = (
             "codex_events",
@@ -1832,6 +2161,32 @@ class CodexCliResearchWorker:
             "application/octet-stream",
             process.stderr,
         )
+        for index, attempt in enumerate(process.prior_attempts, start=1):
+            prefix = f"raw/attempts/{index:03d}"
+            retained_seed[f"{prefix}/events.jsonl"] = (
+                "codex_events",
+                "application/x-ndjson",
+                attempt.stdout,
+            )
+            retained_seed[f"{prefix}/stderr.bin"] = (
+                "codex_stderr",
+                "application/octet-stream",
+                attempt.stderr,
+            )
+        if process.prior_attempts:
+            retained_seed["raw/retry-summary.json"] = (
+                "run_telemetry",
+                "application/vnd.proofgraph.codex-retry-summary+json",
+                canonical_json_bytes(
+                    {
+                        "attempts": len(process_attempts),
+                        "cause": "provider_model_capacity",
+                        "model": self.config.model,
+                        "retry_backoff_ms": process.retry_backoff_ms,
+                        "schema_version": 1,
+                    }
+                ),
+            )
         if last_message:
             retained_seed["raw/last-message.json"] = (
                 "output_manifest",
@@ -1877,22 +2232,22 @@ class CodexCliResearchWorker:
         argv: list[str] = [
             str(self.config.codex_executable),
             "exec",
-                "--ephemeral",
-                "--json",
-                "--output-schema",
-                str(schema),
-                "--output-last-message",
-                str(last),
-                "--model",
-                self.config.model,
-                "--cd",
-                str(workspace),
-                "--skip-git-repo-check",
-                "--ignore-user-config",
-                "--ignore-rules",
-                "--strict-config",
-                "--color",
-                "never",
+            "--ephemeral",
+            "--json",
+            "--output-schema",
+            str(schema),
+            "--output-last-message",
+            str(last),
+            "--model",
+            self.config.model,
+            "--cd",
+            str(workspace),
+            "--skip-git-repo-check",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--strict-config",
+            "--color",
+            "never",
         ]
         if self.config.filesystem_isolation.mode != "bubblewrap":
             exec_index = argv.index("exec")
@@ -2122,6 +2477,11 @@ class CodexCliResearchWorker:
             "output_role_specs": [
                 spec.to_dict() for spec in self.config.output_role_specs
             ],
+            "process_scope": (
+                None
+                if self.config.process_scope is None
+                else self.config.process_scope.identity_dict()
+            ),
             "sandbox": (
                 f"permission-profile:{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}"
                 if isolation.mode == "bubblewrap"
@@ -2297,6 +2657,8 @@ object required by the schema.
         progress: _ProgressEmitter,
     ) -> _ProcessCapture:
         started = time.monotonic()
+        scope = self.config.process_scope
+        scope_unit = None if scope is None else scope.unit_name(scratch)
         try:
             process = subprocess.Popen(
                 argv,
@@ -2336,6 +2698,11 @@ object required by the schema.
         limits: set[str] = set()
         lock = threading.Lock()
         termination_requested = threading.Event()
+        scope_files: tuple[Path, Path, Path, Path] | None = None
+        peak_memory_bytes: int | None = None
+        peak_swap_bytes: int | None = None
+        cgroup_oom_kills = 0
+        cgroup_process_limit_hits = 0
         stdout_buffer = bytearray()
         stderr_buffer = bytearray()
         event_cap = _JsonlStreamCap(
@@ -2354,8 +2721,10 @@ object required by the schema.
         def kill_for_limit(name: str) -> None:
             with lock:
                 limits.add(name)
-            termination_requested.set()
-            self._kill_process_group(process)
+                first_request = not termination_requested.is_set()
+                termination_requested.set()
+            if first_request:
+                self._terminate_process_tree(process, scope_unit)
 
         def reader(
             stream: Any,
@@ -2439,6 +2808,7 @@ object required by the schema.
         timed_out = False
         deadline = started + timeout_ms / 1000
         next_progress = started
+        next_scope_sample = started
         while process.poll() is None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -2446,9 +2816,51 @@ object required by the schema.
                     already_limited = bool(limits)
                 if not already_limited:
                     timed_out = True
-                self._kill_process_group(process)
+                self._terminate_process_tree(process, scope_unit)
                 break
             now = time.monotonic()
+            if scope_unit is not None and now >= next_scope_sample:
+                if scope_files is None:
+                    scope_files = self._scope_files(scope_unit)
+                if scope_files is not None:
+                    (
+                        memory_events,
+                        memory_peak,
+                        memory_swap_peak,
+                        pids_events,
+                    ) = scope_files
+                    observed_peak = self._read_single_counter(memory_peak)
+                    if observed_peak is not None:
+                        peak_memory_bytes = max(
+                            peak_memory_bytes or 0,
+                            observed_peak,
+                        )
+                    observed_swap_peak = self._read_single_counter(
+                        memory_swap_peak
+                    )
+                    if observed_swap_peak is not None:
+                        peak_swap_bytes = max(
+                            peak_swap_bytes or 0,
+                            observed_swap_peak,
+                        )
+                    memory = self._read_named_counters(memory_events)
+                    pids = self._read_named_counters(pids_events)
+                    cgroup_oom_kills = max(
+                        cgroup_oom_kills,
+                        memory.get("oom_kill", 0)
+                        + memory.get("oom_group_kill", 0),
+                    )
+                    cgroup_process_limit_hits = max(
+                        cgroup_process_limit_hits,
+                        pids.get("max", 0),
+                    )
+                    if cgroup_process_limit_hits:
+                        # A node that exhausts its descendant/process budget
+                        # can no longer reliably launch tools.  Unlike a
+                        # child-local memory OOM, this is a hard worker-boundary
+                        # breach, so terminate the complete scope.
+                        kill_for_limit("processes")
+                next_scope_sample = now + 0.05
             if progress.enabled and now >= next_progress:
                 assert live_events is not None
                 (
@@ -2476,7 +2888,7 @@ object required by the schema.
             # thread also avoids relying on concurrent waitpid bookkeeping.
             termination_requested.wait(min(0.01, remaining))
             if termination_requested.is_set():
-                self._kill_process_group(process)
+                self._terminate_process_tree(process, scope_unit)
         if process.poll() is None:
             try:
                 process.wait(timeout=2)
@@ -2485,6 +2897,38 @@ object required by the schema.
                 process.wait()
         else:
             process.wait()
+        if scope_files is not None:
+            observed_peak = self._read_single_counter(scope_files[1])
+            if observed_peak is not None:
+                peak_memory_bytes = max(peak_memory_bytes or 0, observed_peak)
+            observed_swap_peak = self._read_single_counter(scope_files[2])
+            if observed_swap_peak is not None:
+                peak_swap_bytes = max(peak_swap_bytes or 0, observed_swap_peak)
+            terminal_memory_events = self._read_named_counters(scope_files[0])
+            terminal_pids_events = self._read_named_counters(scope_files[3])
+            cgroup_oom_kills = max(
+                cgroup_oom_kills,
+                terminal_memory_events.get("oom_kill", 0)
+                + terminal_memory_events.get("oom_group_kill", 0),
+            )
+            cgroup_process_limit_hits = max(
+                cgroup_process_limit_hits,
+                terminal_pids_events.get("max", 0),
+            )
+        if scope_unit is not None:
+            scope_result, terminal_peak, terminal_swap_peak = (
+                self._scope_terminal_facts(scope_unit)
+            )
+            if terminal_peak is not None:
+                peak_memory_bytes = max(peak_memory_bytes or 0, terminal_peak)
+            if terminal_swap_peak is not None:
+                peak_swap_bytes = max(
+                    peak_swap_bytes or 0,
+                    terminal_swap_peak,
+                )
+            if scope_result == "oom-kill":
+                limits.add("memory")
+            self._reset_scope(scope_unit)
         for stream in (process.stdin, process.stdout, process.stderr):
             try:
                 stream.close()
@@ -2508,7 +2952,222 @@ object required by the schema.
             timed_out,
             tuple(sorted(limits)),
             "",
+            peak_memory_bytes=peak_memory_bytes,
+            peak_swap_bytes=peak_swap_bytes,
+            cgroup_oom_kills=cgroup_oom_kills,
+            cgroup_process_limit_hits=cgroup_process_limit_hits,
         )
+
+    def _scope_files(
+        self,
+        unit_name: str,
+    ) -> tuple[Path, Path, Path, Path] | None:
+        """Resolve the active transient scope's cgroup-v2 counter files."""
+
+        scope = self.config.process_scope
+        if scope is None:
+            return None
+        try:
+            completed = subprocess.run(
+                (
+                    scope.systemctl_executable.as_posix(),
+                    "show",
+                    "--property=ControlGroup",
+                    "--value",
+                    unit_name,
+                ),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=1,
+                env={
+                    "LANG": "C.UTF-8",
+                    "LC_ALL": "C.UTF-8",
+                    "PATH": "/usr/bin:/bin",
+                    "TZ": "UTC",
+                },
+            )
+            if completed.returncode != 0:
+                return None
+            control_group = completed.stdout.decode(
+                "utf-8", errors="strict"
+            ).strip()
+            if not control_group.startswith("/") or "\x00" in control_group:
+                return None
+            root = Path("/sys/fs/cgroup").resolve(strict=True)
+            candidate = (root / control_group.removeprefix("/")).resolve(
+                strict=True
+            )
+            if root not in candidate.parents:
+                return None
+            if candidate.name != unit_name:
+                return None
+            files = (
+                candidate / "memory.events.local",
+                candidate / "memory.peak",
+                candidate / "memory.swap.peak",
+                candidate / "pids.events.local",
+            )
+            if any(path.is_symlink() or not path.is_file() for path in files):
+                return None
+            return files
+        except (
+            OSError,
+            RuntimeError,
+            UnicodeError,
+            ValueError,
+            subprocess.SubprocessError,
+        ):
+            return None
+
+    def _scope_terminal_facts(
+        self,
+        unit_name: str,
+    ) -> tuple[str | None, int | None, int | None]:
+        """Capture retained systemd OOM classification and aggregate peak."""
+
+        scope = self.config.process_scope
+        if scope is None:
+            return None, None, None
+        try:
+            completed = subprocess.run(
+                (
+                    scope.systemctl_executable.as_posix(),
+                    "show",
+                    "--property=Result",
+                    "--property=MemoryPeak",
+                    "--property=MemorySwapPeak",
+                    unit_name,
+                ),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=1,
+                env={
+                    "LANG": "C.UTF-8",
+                    "LC_ALL": "C.UTF-8",
+                    "PATH": "/usr/bin:/bin",
+                    "TZ": "UTC",
+                },
+            )
+            if completed.returncode != 0:
+                return None, None, None
+            fields: dict[str, str] = {}
+            for line in completed.stdout.decode(
+                "utf-8", errors="strict"
+            ).splitlines():
+                name, separator, value = line.partition("=")
+                if not separator or name in fields:
+                    return None, None, None
+                fields[name] = value
+            result = fields.get("Result") or None
+            raw_peak = fields.get("MemoryPeak")
+            peak = None
+            if raw_peak is not None:
+                parsed = int(raw_peak)
+                if parsed >= 0:
+                    peak = parsed
+            raw_swap_peak = fields.get("MemorySwapPeak")
+            swap_peak = None
+            if raw_swap_peak is not None:
+                parsed_swap = int(raw_swap_peak)
+                if parsed_swap >= 0:
+                    swap_peak = parsed_swap
+            return result, peak, swap_peak
+        except (
+            OSError,
+            UnicodeError,
+            ValueError,
+            subprocess.SubprocessError,
+        ):
+            return None, None, None
+
+    def _reset_scope(self, unit_name: str) -> None:
+        """Unload a retained failed transient scope after facts are captured."""
+
+        scope = self.config.process_scope
+        if scope is None:
+            return
+        try:
+            subprocess.run(
+                (
+                    scope.systemctl_executable.as_posix(),
+                    "reset-failed",
+                    unit_name,
+                ),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=1,
+                env={
+                    "LANG": "C.UTF-8",
+                    "LC_ALL": "C.UTF-8",
+                    "PATH": "/usr/bin:/bin",
+                    "TZ": "UTC",
+                },
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+
+    @staticmethod
+    def _read_named_counters(path: Path) -> dict[str, int]:
+        try:
+            payload = path.read_text(encoding="ascii")
+            result: dict[str, int] = {}
+            for line in payload.splitlines():
+                name, raw = line.split()
+                value = int(raw)
+                if value < 0 or name in result:
+                    return {}
+                result[name] = value
+            return result
+        except (OSError, UnicodeError, ValueError):
+            return {}
+
+    @staticmethod
+    def _read_single_counter(path: Path) -> int | None:
+        try:
+            value = int(path.read_text(encoding="ascii").strip())
+        except (OSError, UnicodeError, ValueError):
+            return None
+        return value if value >= 0 else None
+
+    def _terminate_process_tree(
+        self,
+        process: subprocess.Popen[bytes],
+        scope_unit: str | None,
+    ) -> None:
+        """Kill a complete cgroup scope, falling back to the process group."""
+
+        scope = self.config.process_scope
+        if scope is not None and scope_unit is not None:
+            try:
+                subprocess.run(
+                    (
+                        scope.systemctl_executable.as_posix(),
+                        "kill",
+                        "--kill-whom=all",
+                        "--signal=SIGKILL",
+                        scope_unit,
+                    ),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=2,
+                    env={
+                        "LANG": "C.UTF-8",
+                        "LC_ALL": "C.UTF-8",
+                        "PATH": "/usr/bin:/bin",
+                        "TZ": "UTC",
+                    },
+                )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        self._kill_process_group(process)
 
     @staticmethod
     def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
@@ -2522,12 +3181,16 @@ object required by the schema.
             except ProcessLookupError:
                 pass
 
-    def _parse_events(self, payload: bytes) -> _EventFacts:
+    def _fold_events(self, payload: bytes) -> _EventStreamFold:
         if not payload:
             raise ValueError("event stream is empty")
         event_count = 0
         failed = False
         completed: dict[str, Any] | None = None
+        final_event: dict[str, Any] | None = None
+        exact_capacity_error_count = 0
+        exact_capacity_turn_failed_count = 0
+        other_failure_seen = False
         tools: dict[str, str] = {}
         anonymous = 0
         item_error: str | None = None
@@ -2544,10 +3207,28 @@ object required by the schema.
             if type(event_type) is not str:
                 raise ValueError("event type is missing")
             event_count += 1
+            final_event = event
             if event_count > self.config.max_event_count:
                 raise ValueError("event count exceeds its cap")
             if event_type in {"error", "turn.failed"}:
                 failed = True
+                if event_type == "error":
+                    if event == {
+                        "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                        "type": "error",
+                    }:
+                        exact_capacity_error_count += 1
+                    else:
+                        other_failure_seen = True
+                elif event == {
+                    "error": {
+                        "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                    },
+                    "type": "turn.failed",
+                }:
+                    exact_capacity_turn_failed_count += 1
+                else:
+                    other_failure_seen = True
             if event_type == "turn.completed":
                 completed = event
             if event_type not in {"item.started", "item.completed"}:
@@ -2576,13 +3257,29 @@ object required by the schema.
             tools[identity] = tool_id
         if event_count == 0:
             raise ValueError("event stream contains no objects")
-        if failed:
-            raise ValueError("Codex event stream reports failure")
-        if completed is None:
-            raise ValueError("Codex event stream has no completed turn")
-        if item_error is not None:
-            raise ValueError(item_error)
-        usage = completed.get("usage")
+        if final_event is None:
+            raise ValueError("event stream contains no terminal object")
+        tool_ids = tuple(tools[key] for key in sorted(tools))
+        return _EventStreamFold(
+            count=event_count,
+            tool_ids=tool_ids,
+            network_requests=sum(
+                item == CODEX_WEB_SEARCH_TOOL for item in tool_ids
+            ),
+            completed=completed,
+            failed=failed,
+            final_event=final_event,
+            exact_capacity_error_count=exact_capacity_error_count,
+            exact_capacity_turn_failed_count=exact_capacity_turn_failed_count,
+            other_failure_seen=other_failure_seen,
+            item_error=item_error,
+        )
+
+    @staticmethod
+    def _facts_from_fold(fold: _EventStreamFold) -> _EventFacts:
+        if fold.item_error is not None:
+            raise ValueError(fold.item_error)
+        usage = None if fold.completed is None else fold.completed.get("usage")
         token_fields: dict[str, int | None] = {
             "input_tokens": None,
             "cached_input_tokens": None,
@@ -2597,15 +3294,91 @@ object required by the schema.
                 if value is not None and (type(value) is not int or value < 0):
                     raise ValueError("turn usage counter is malformed")
                 token_fields[key] = value
-        tool_ids = tuple(tools[key] for key in sorted(tools))
         return _EventFacts(
-            count=event_count,
-            tool_ids=tool_ids,
-            network_requests=sum(item == CODEX_WEB_SEARCH_TOOL for item in tool_ids),
+            count=fold.count,
+            tool_ids=fold.tool_ids,
+            network_requests=fold.network_requests,
             input_tokens=token_fields["input_tokens"],
             cached_input_tokens=token_fields["cached_input_tokens"],
             output_tokens=token_fields["output_tokens"],
             reasoning_output_tokens=token_fields["reasoning_output_tokens"],
+        )
+
+    def _parse_observed_events(self, payload: bytes) -> _EventFacts:
+        """Return bounded tool/event facts even when the turn failed."""
+
+        return self._facts_from_fold(self._fold_events(payload))
+
+    def _parse_events(self, payload: bytes) -> _EventFacts:
+        fold = self._fold_events(payload)
+        if fold.failed:
+            raise ValueError("Codex event stream reports failure")
+        if fold.completed is None:
+            raise ValueError("Codex event stream has no completed turn")
+        return self._facts_from_fold(fold)
+
+    def _is_transient_model_capacity_failure(
+        self,
+        process: _ProcessCapture,
+    ) -> bool:
+        """Recognize only the exact structured failure emitted in live V3.
+
+        Exit status and stderr are deliberately insufficient: a retry is
+        allowed only when the validated JSONL stream corroborates the exact
+        provider failure and ends in its matching ``turn.failed`` event.
+        """
+
+        if (
+            process.exit_code != 1
+            or process.launch_diagnostic
+            or process.timed_out
+            or process.limits
+        ):
+            return False
+        try:
+            fold = self._fold_events(process.stdout)
+            self._facts_from_fold(fold)
+        except (ValueError, UnicodeError, RecursionError):
+            return False
+        return (
+            fold.failed
+            and fold.completed is None
+            and fold.exact_capacity_error_count == 1
+            and fold.exact_capacity_turn_failed_count == 1
+            and not fold.other_failure_seen
+            and fold.final_event
+            == {
+                "error": {"message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE},
+                "type": "turn.failed",
+            }
+        )
+
+    @staticmethod
+    def _aggregate_event_facts(
+        attempts: tuple[_EventFacts, ...],
+    ) -> _EventFacts:
+        if not attempts:
+            return _EventFacts()
+
+        def total_if_complete(field: str) -> int | None:
+            values = tuple(getattr(item, field) for item in attempts)
+            if any(value is None for value in values):
+                return None
+            return sum(value for value in values if value is not None)
+
+        tool_ids = tuple(
+            tool_id for attempt in attempts for tool_id in attempt.tool_ids
+        )
+        return _EventFacts(
+            count=sum(item.count for item in attempts),
+            tool_ids=tool_ids,
+            network_requests=sum(item.network_requests for item in attempts),
+            input_tokens=total_if_complete("input_tokens"),
+            cached_input_tokens=total_if_complete("cached_input_tokens"),
+            output_tokens=total_if_complete("output_tokens"),
+            reasoning_output_tokens=total_if_complete(
+                "reasoning_output_tokens"
+            ),
         )
 
     @staticmethod
@@ -3009,6 +3782,7 @@ __all__ = [
     "CODEX_FILE_CHANGE_TOOL",
     "CODEX_MANIFEST_SCHEMA_VERSION",
     "CODEX_MCP_TOOL",
+    "CODEX_MODEL_CAPACITY_ERROR_MESSAGE",
     "CODEX_WEB_SEARCH_TOOL",
     "CODEX_WORKER_PROFILE",
     "BoundCodexResearchWorker",
@@ -3016,6 +3790,7 @@ __all__ = [
     "CodexFilesystemIsolation",
     "CodexOutputRoleSpec",
     "CodexRetainedArtifact",
+    "CodexSystemdScopeConfig",
     "CodexWorkerConfig",
     "CodexWorkerConfigurationError",
     "CodexWorkerExecutionError",

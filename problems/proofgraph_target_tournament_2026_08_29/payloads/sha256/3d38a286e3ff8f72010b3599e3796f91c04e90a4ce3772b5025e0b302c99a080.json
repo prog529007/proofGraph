@@ -1,0 +1,1 @@
+{"candidate_id":"strong-chromatic-index-delta4","gate_id":"independent-checker-path","rationale":"Check a 20-coloring of L(G)^2 directly; replay non-colorability through SAT plus LRAT.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

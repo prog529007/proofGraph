@@ -1648,7 +1648,14 @@ class ResearchObserver:
                     output_blob_digests=(
                         ()
                         if submission is None
-                        else tuple(sorted(item.payload_digest for item in submission.outputs))
+                        else tuple(
+                            sorted(
+                                {
+                                    item.payload_digest
+                                    for item in submission.outputs
+                                }
+                            )
+                        )
                     ),
                     telemetry_digest=terminal.telemetry_digest,
                     telemetry_outcome=telemetry.outcome,

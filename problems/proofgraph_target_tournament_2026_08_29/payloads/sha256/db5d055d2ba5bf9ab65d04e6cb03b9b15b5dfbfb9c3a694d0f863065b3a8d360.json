@@ -1,0 +1,1 @@
+{"fixed_budget":{"model":"gpt-5.6-sol","network":"disabled-after-evidence-freeze","output_schema":"ProofGraphTournamentGlobalScorecard@1"},"role":"Penalize status ambiguity, hidden onboarding cost, monolithic searches, active-race contamination, and unverifiable optimism.","schema_version":1,"slot_id":"skeptical-red-team","type":"ProofGraphTournamentEvaluatorProfile@1"}

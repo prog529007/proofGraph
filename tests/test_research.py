@@ -310,6 +310,18 @@ class ResearchHandoffTests(unittest.TestCase):
         inconclusive.require_for(node, None)
         with self.assertRaisesRegex(ResearchSchemaError, "budget"):
             replace(inconclusive, tool_calls=3).require_for(node, None)
+        exceeded = replace(
+            inconclusive,
+            measurement_state="measured_budget_exceeded",
+            tool_calls=3,
+        )
+        exceeded.require_for(node, None)
+        self.assertEqual(
+            ResearchNodeTelemetry.from_bytes(exceeded.to_bytes()),
+            exceeded,
+        )
+        with self.assertRaisesRegex(ResearchSchemaError, "within the node budget"):
+            replace(exceeded, tool_calls=2).require_for(node, None)
 
         imported = ResearchNodeTelemetry(
             node.payload_digest,
@@ -327,6 +339,50 @@ class ResearchHandoffTests(unittest.TestCase):
         self.assertEqual(
             ResearchNodeTelemetry.from_bytes(imported.to_bytes()), imported
         )
+        partially_measured = ResearchNodeTelemetry(
+            node.payload_digest,
+            worker_digest,
+            "submitted",
+            submission.payload_digest,
+            "external process peak memory was not observed",
+            "partially_measured_external_import",
+            12,
+            None,
+            1,
+            0,
+        )
+        partially_measured.require_for(node, submission)
+        self.assertEqual(
+            ResearchNodeTelemetry.from_bytes(partially_measured.to_bytes()),
+            partially_measured,
+        )
+        with self.assertRaisesRegex(ResearchSchemaError, "both measured and unmeasured"):
+            replace(partially_measured, peak_memory_bytes=4096)
+        with self.assertRaisesRegex(ResearchSchemaError, "both measured and unmeasured"):
+            replace(
+                partially_measured,
+                wall_time_ms=None,
+                tool_calls=None,
+                network_requests=None,
+            )
+        with self.assertRaisesRegex(ResearchSchemaError, "compute budget"):
+            replace(partially_measured, wall_time_ms=60_001).require_for(
+                node, submission
+            )
+        partially_exceeded = replace(
+            partially_measured,
+            measurement_state="partially_measured_budget_exceeded",
+            wall_time_ms=60_001,
+        )
+        partially_exceeded.require_for(node, submission)
+        self.assertEqual(
+            ResearchNodeTelemetry.from_bytes(partially_exceeded.to_bytes()),
+            partially_exceeded,
+        )
+        with self.assertRaisesRegex(ResearchSchemaError, "within the node budget"):
+            replace(partially_exceeded, wall_time_ms=60_000).require_for(
+                node, submission
+            )
         with self.assertRaisesRegex(ResearchSchemaError, "must all be null"):
             replace(imported, tool_calls=0)
         with self.assertRaisesRegex(ResearchSchemaError, "only submitted"):

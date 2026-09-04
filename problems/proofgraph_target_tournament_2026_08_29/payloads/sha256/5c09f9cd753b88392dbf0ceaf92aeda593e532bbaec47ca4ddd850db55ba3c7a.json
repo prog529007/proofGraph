@@ -1,0 +1,1 @@
+{"candidate_id":"graceful-spider-control","gate_id":"frozen-finite-semantics","rationale":"Use the exact spider and graceful-certificate semantics frozen in this repository's spider packs and retained experiments.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

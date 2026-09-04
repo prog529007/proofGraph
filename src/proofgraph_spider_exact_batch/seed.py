@@ -87,6 +87,9 @@ EXACT_SPIDER_BATCH_FUTURE_COORDINATOR_SOURCES: Final[tuple[str, ...]] = (
     "adapter.py",
     "components.py",
     "experiment.py",
+    "guided_search.py",
+    "hints.py",
+    "inconclusive.py",
     "launch.py",
 )
 _PRODUCER_PREFIX: Final[bytes] = (
@@ -147,9 +150,9 @@ def exact_spider_batch_coordinator_source_inventory(
 ) -> tuple[tuple[str, str | None], ...]:
     """Return the full package-local source inventory, including absences.
 
-    Future adapter/component/experiment/launch filenames are always present in
-    the inventory.  Their ``None`` marker changes to an exact digest as soon as
-    the file exists, so the package/seed/wire-only identity cannot survive the
+    Reserved coordinator implementation filenames are always present in the
+    inventory.  Their ``None`` marker changes to an exact digest as soon as the
+    file exists, so the package/seed/wire-only identity cannot survive the
     implementation handoff.
     """
 

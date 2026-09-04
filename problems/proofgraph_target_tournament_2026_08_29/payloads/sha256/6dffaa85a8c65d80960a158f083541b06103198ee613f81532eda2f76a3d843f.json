@@ -1,0 +1,1 @@
+{"candidate_id":"borodin-kostochka-delta9","gate_id":"frozen-finite-semantics","rationale":"Finite loopless simple undirected graphs; maximum degree exactly nine; no clique on nine vertices; proper vertex coloring with eight colors.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

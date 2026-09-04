@@ -10,21 +10,13 @@ from proofgraph.models import StrictModel
 import proofgraph_research.journal as journal_models
 import proofgraph_research.models as research_models
 import proofgraph_research.observer as observer_models
-import proofgraph_research.distributed_contract as distributed_models
-import proofgraph_research.verification_environment as environment_models
 from proofgraph_research._schema_cache import resolve_strict_model_annotations
 
 
 def _research_strict_models() -> tuple[type[StrictModel], ...]:
     result = {
         value
-        for module in (
-            research_models,
-            journal_models,
-            observer_models,
-            distributed_models,
-            environment_models,
-        )
+        for module in (research_models, journal_models, observer_models)
         for value in vars(module).values()
         if isinstance(value, type)
         and issubclass(value, StrictModel)

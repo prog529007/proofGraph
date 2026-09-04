@@ -126,8 +126,8 @@ This scope does not authorize any of the following:
 - changing claim status, closure eligibility, promotion, or journal authority;
 - treating a green CI job, host probe, declared platform, or configuration
   digest as qualification;
-- treating `ConfiguredVerificationBoundary`, a worker environment claim, a
-  broker lease, or a coordinator receipt as execution attestation;
+- treating a research-worker environment assertion, broker lease, transport
+  identity, or coordinator receipt as execution attestation;
 - using a distributed worker result without a fresh, identity-bound verifier
   execution at the coordinator authority boundary; or
 - issuing or enabling an approval.

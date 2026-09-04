@@ -10,7 +10,7 @@ Research workers must therefore be scratch-only/idempotent.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 from proofgraph.canonical import SchemaValidationError, validate_digest
 from proofgraph.models import StrictModel
@@ -52,6 +52,23 @@ from .protocols import (
 
 class ResearchCampaignError(ValueError):
     """The experimental campaign cannot safely continue."""
+
+
+class _ResearchAdmissionClosed(RuntimeError):
+    """Internal signal that a scheduling window closed before commit."""
+
+
+def _research_admission_is_open(
+    admission_open: Callable[[], bool] | None,
+) -> bool:
+    if admission_open is None:
+        return True
+    if not callable(admission_open):
+        raise ResearchCampaignError("research admission predicate is not callable")
+    result = admission_open()
+    if type(result) is not bool:
+        raise ResearchCampaignError("research admission predicate returned non-bool")
+    return result
 
 
 @runtime_checkable
@@ -184,7 +201,9 @@ class ResearchCampaignRunner:
         spec: ResearchCampaignSpec,
         initial_graph: ResearchInitialGraph,
         adapter: ResearchDomainAdapter,
-    ) -> ResearchStepDecision | ResearchCampaignResult:
+        *,
+        admission_open: Callable[[], bool] | None = None,
+    ) -> ResearchStepDecision | ResearchCampaignResult | None:
         """Seed/resume and stop at one durable decision or campaign terminal.
 
         This is the coordinator-facing scheduling boundary.  It performs no
@@ -194,6 +213,8 @@ class ResearchCampaignRunner:
         just the synchronous composition of those two operations.
         """
 
+        if not _research_admission_is_open(admission_open):
+            return None
         self._require_configuration(spec, initial_graph, adapter)
         self._require_seed_payloads(initial_graph)
         self.journal.persist_initial_graph(initial_graph)
@@ -215,19 +236,29 @@ class ResearchCampaignRunner:
             return journal_state.open_decision
         stop_reason = _budget_stop_reason(journal_state)
         if stop_reason is not None:
+            if not _research_admission_is_open(admission_open):
+                return None
             return self._seal(journal_state, state, stop_reason)
-        decision_or_stop = self._propose_and_commit_decision(
-            journal_state,
-            state,
-            adapter,
-        )
+        try:
+            decision_or_stop = self._propose_and_commit_decision(
+                journal_state,
+                state,
+                adapter,
+                admission_open=admission_open,
+            )
+        except _ResearchAdmissionClosed:
+            return None
         if decision_or_stop is None:
+            if not _research_admission_is_open(admission_open):
+                return None
             return self._seal(
                 journal_state,
                 state,
                 ResearchStopReason.NO_ACTIONS,
             )
         if type(decision_or_stop) is ResearchStopReason:
+            if not _research_admission_is_open(admission_open):
+                return None
             return self._seal(journal_state, state, decision_or_stop)
         return decision_or_stop
 
@@ -479,6 +510,8 @@ class ResearchCampaignRunner:
         journal_state: ResearchJournalState,
         state: ResearchStateView,
         adapter: ResearchDomainAdapter,
+        *,
+        admission_open: Callable[[], bool] | None = None,
     ) -> ResearchStepDecision | ResearchStopReason | None:
         observations = {
             digest_value: self.journal.store.get(digest_value)
@@ -533,6 +566,9 @@ class ResearchCampaignRunner:
         if selected.envelope.budget.max_wall_time_ms > remaining_wall:
             return ResearchStopReason.WALL_TIME_LIMIT
 
+        if not _research_admission_is_open(admission_open):
+            raise _ResearchAdmissionClosed
+
         # Decisions retain the full ordered candidate identity set, but only
         # the selected action's generated inputs become durable CAS bytes.
         # Persisting unselected payloads would let a large frontier consume
@@ -558,6 +594,8 @@ class ResearchCampaignRunner:
                 sorted(blob.payload_digest for blob in selected.new_input_blobs)
             ),
         ).with_digest()
+        if not _research_admission_is_open(admission_open):
+            raise _ResearchAdmissionClosed
         self.journal.append_decision(decision)
         return decision
 
@@ -668,7 +706,10 @@ class ResearchCampaignRunner:
         charged_wall_time_ms = (
             action.envelope.budget.max_wall_time_ms
             if attempt.telemetry.wall_time_ms is None
-            else attempt.telemetry.wall_time_ms
+            else min(
+                attempt.telemetry.wall_time_ms,
+                action.envelope.budget.max_wall_time_ms,
+            )
         )
         terminal = ResearchStepTerminal(
             campaign_digest=decision.campaign_digest,

@@ -1,0 +1,1 @@
+{"candidate_id":"tutte-5-flow","gate_id":"independent-checker-path","rationale":"A modular flow assignment is checked locally at vertices.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

@@ -1,17 +1,18 @@
 # Development checks
 
-The original `make check` target remains unchanged. The hardening branch adds
-explicit lanes so a missing platform prerequisite cannot be mistaken for a
-passing test:
+The complete default `make check` target remains available. Mainline also has
+explicit focused lanes so a missing platform prerequisite cannot be mistaken
+for a passing test:
 
-The current package and development checks require Python 3.14 or newer. This
-is also the runtime family used by the prospective V2 verifier deployments;
+The package retains mainline's Python 3.11-or-newer compatibility contract.
+Prospective V2 verifier live tooling currently requires Python 3.14 or newer;
 an exact deployment still binds one specific reviewed interpreter and runtime
-rather than trusting the package's open-ended lower-bound declaration.
+rather than trusting either open-ended lower-bound declaration.
 
 - `make doctor` reports all detected profiles as JSON without requiring them.
-- `make check-python-version` is the shared fail-fast Python 3.14 floor used by
-  installed-package and standalone Linux V2 targets.
+- `make check-python-version` checks the package-wide Python 3.11 floor.
+- `make check-verifier-v2-python-version` checks the Python 3.14 floor used by
+  the live Linux and native-Darwin V2 targets.
 - `make check-package-entry-points` builds a wheel in a disposable directory,
   from a staged copy of the tracked and intended untracked source, installs it
   into a fresh virtual environment, runs `--help` through the core command and
@@ -87,6 +88,12 @@ rather than trusting the package's open-ended lower-bound declaration.
   container, and its execution-mode result explicitly says that it is not host
   attestation. Passing it proves runtime prerequisites, not a qualified
   deployment.
+- `make check-adaptive` requires the Linux sandbox profile, compiles the
+  adaptive sources and tests, checks the adaptive UI JavaScript syntax, and
+  runs the focused exploration, packet, child-campaign, worker, distributed,
+  archive, observer/UI, runtime, deadline, containment, and end-to-end suite.
+  Its live-builder coverage also enforces current RAM/swap admission, so run it
+  on an otherwise idle campaign host with room for the standard node envelope.
 - `make check-browser` requires the pinned Playwright package and its Chromium
   binary, then drives the real observer-backed UI in a headless browser.
 - `make check-linux` requires x86-64 Linux, Landlock, seccomp, resource limits,
@@ -224,7 +231,7 @@ Linux V2, or Mac-hosted Linux VM. Each exact live deployment still needs its
 retained qualification, external deployment review, owner approval, and
 authenticated authority-state enablement.
 
-The performance branch's pinned-Lean lane runs all Ramsey wire, semantic, CNF,
+The reconciled performance line's pinned-Lean lane runs all Ramsey wire, semantic, CNF,
 canonicalization-differential, coverage, and boundary tests. It deliberately
 does not run the historical C5 "lock remains current" assertion: performance
 successors rotate the inputs used by a fresh lock, while branch policy forbids

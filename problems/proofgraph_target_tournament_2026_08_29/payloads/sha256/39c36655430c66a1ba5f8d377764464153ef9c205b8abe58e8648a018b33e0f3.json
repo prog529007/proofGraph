@@ -1,0 +1,1 @@
+{"candidate_id":"erdos-gyarfas","gate_id":"independent-checker-path","rationale":"A cycle witness or a counterexample graph is exceptionally small and independently checkable.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

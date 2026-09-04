@@ -1,0 +1,1 @@
+{"candidate_id":"berge-fulkerson","gate_id":"frozen-finite-semantics","rationale":"Finite loopless bridgeless cubic multigraphs; six indexed perfect matchings; every edge has multiplicity exactly two across the list.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

@@ -1,0 +1,1 @@
+{"candidate_id":"tuza-delta8","gate_id":"frozen-finite-semantics","rationale":"Finite loopless simple graphs of maximum degree at most eight; triangle packing and edge transversal use the displayed definitions.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

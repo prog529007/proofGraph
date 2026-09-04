@@ -1,0 +1,1 @@
+{"candidate_id":"acyclic-edge-coloring-delta5","entry_class":"prospective","schema_version":1,"semantics":"Finite loopless simple graphs; proper edge coloring; every subgraph induced by two colors is acyclic.","statement":"Every finite simple graph of maximum degree at most 5 has a proper acyclic edge coloring with at most 7 colors.","type":"ProofGraphTournamentStatement@1"}

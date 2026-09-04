@@ -1,0 +1,1 @@
+{"candidate_id":"barnette","gate_id":"frozen-finite-semantics","rationale":"Finite loopless simple undirected graphs with a checkable planar embedding; 3-regular, bipartite, and 3-vertex-connected; Hamiltonian means a spanning simple cycle.","retrieved_source_count":3,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

@@ -21,7 +21,6 @@ from proofgraph.research import (
 from .models import (
     CheckedResearchAttempt,
     ProposedResearchAction,
-    ResearchCheckResult,
     bind_check_outcome,
 )
 from .protocols import ResearchChecker
@@ -122,100 +121,6 @@ class ResearchComponentRegistry:
                 "registered checker capability differs from the selected action"
             )
         return checker
-
-    def trusted_checker_for(self, action: ProposedResearchAction) -> ResearchChecker:
-        """Resolve a checker that explicitly declares the routed identity.
-
-        The historical in-process registry API predates a required identity
-        attribute on ``ResearchChecker``.  Distributed coordinator replay is a
-        stricter boundary: it refuses to stamp an action-owned digest onto an
-        implementation that does not itself declare the same digest.  The
-        configured verification boundary may pin an expected implementation
-        closure, but this declaration is neither runtime binding nor remote
-        attestation.
-        """
-
-        checker = self.checker_for(action)
-        declared = getattr(checker, "checker_identity_digest", None)
-        try:
-            declared_digest = validate_digest(declared)
-        except (TypeError, ValueError) as exc:
-            raise ResearchComponentError(
-                "trusted checker does not declare a canonical implementation identity"
-            ) from exc
-        if declared_digest != action.binding.checker_identity_digest:
-            raise ResearchComponentError(
-                "trusted checker implementation identity differs from the action"
-            )
-        return checker
-
-    def require_trusted_check(
-        self,
-        attempt: CheckedResearchAttempt,
-        resolved_inputs: Mapping[str, bytes],
-    ) -> ResearchCheckResult | None:
-        """Re-run the selected checker and require an exact returned result.
-
-        Distributed workers and transports are authority-inert.  In
-        particular, a worker-side :class:`ResearchCheckResult` is only a
-        claim about checker execution.  The coordinator calls this method
-        before it lets a completion reach campaign derivation or the
-        single-writer journal.  The current emulator has no identity-bearing
-        isolated verifier runner, so its configured verification boundary
-        remains a declarative aggregate rather than execution evidence.
-
-        Worker failures have no submission to promote and therefore have no
-        check result to reproduce.  Every returned submission, including one
-        whose worker-side checker failed, must be checked successfully here
-        and must match the exact canonical worker-side result.
-        """
-
-        if type(attempt) is not CheckedResearchAttempt:
-            raise ResearchComponentError("trusted check attempt has wrong type")
-        attempt.__post_init__()
-        action = attempt.action
-        if not isinstance(resolved_inputs, Mapping):
-            raise ResearchComponentError("trusted check inputs must be a mapping")
-        required_inputs = {
-            action.envelope.target_digest,
-            *action.envelope.context_digests,
-        }
-        if set(resolved_inputs) != required_inputs:
-            raise ResearchComponentError(
-                "trusted check inputs must exactly match the action envelope"
-            )
-        checked_inputs: dict[str, bytes] = {}
-        for digest_value, payload in resolved_inputs.items():
-            if type(payload) is not bytes or sha256_digest(payload) != digest_value:
-                raise ResearchComponentError(
-                    "trusted check input bytes differ from their digest"
-                )
-            checked_inputs[digest_value] = payload
-
-        checker = self.trusted_checker_for(action)
-        if attempt.submission is None:
-            if attempt.check_result is not None:  # pragma: no cover - model guard
-                raise ResearchComponentError(
-                    "attempt without a submission cannot have a check result"
-                )
-            return None
-
-        try:
-            outcome = checker.check(
-                action.envelope,
-                attempt.submission,
-                checked_inputs,
-            )
-            recomputed = bind_check_outcome(action, attempt.submission, outcome)
-        except Exception as exc:
-            raise ResearchComponentError(
-                f"trusted checker failed: {type(exc).__name__}"
-            ) from exc
-        if attempt.check_result != recomputed:
-            raise ResearchComponentError(
-                "worker-side check result differs from trusted checker replay"
-            )
-        return recomputed
 
 
 class InProcessResearchExecutor:

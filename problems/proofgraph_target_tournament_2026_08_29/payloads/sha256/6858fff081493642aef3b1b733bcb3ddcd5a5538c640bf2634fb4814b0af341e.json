@@ -1,0 +1,1 @@
+{"candidate_id":"acyclic-edge-coloring-delta5","gate_id":"independent-checker-path","rationale":"Check properness and absence of bichromatic cycles; SAT/LRAT handles non-colorability subcases.","retrieved_source_count":2,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

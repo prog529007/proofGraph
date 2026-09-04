@@ -64,7 +64,7 @@ class SpiderLiveCodexDeploymentError(RuntimeError):
 
 
 SPIDER_LIVE_CODEX_SANDBOX_PROBE_PROFILE: Final[str] = (
-    "proofgraph.spiders.research.live-codex-sandbox-probe/4"
+    "proofgraph.spiders.research.live-codex-sandbox-probe/5"
 )
 SPIDER_LIVE_CODEX_INITIALIZATION_PROBE_PROFILE: Final[str] = (
     "proofgraph.spiders.research.live-codex-initialization-probe/3"
@@ -209,6 +209,7 @@ _SEALED_DISCOVERY_ENVIRONMENT: Final[dict[str, str]] = {
 _SYSTEM_INNER_BUBBLEWRAP = Path("/usr/bin/bwrap")
 _SYSTEM_LDD = Path("/usr/bin/ldd")
 _SYSTEM_PYTHON_ALIAS = Path("/usr/bin/python3")
+_SYSTEM_CPP_RUNTIME = Path("/usr/lib/x86_64-linux-gnu/libstdc++.so.6")
 _OPTIONAL_PYTHON_ALIASES: Final[tuple[Path, ...]] = (
     Path("/usr/bin/python"),
     Path("/usr/local/bin/python"),
@@ -265,6 +266,9 @@ _REQUIRED_RUNTIME_DATA_PATHS: Final[tuple[Path, ...]] = (
     Path("/usr/lib/locale/C.utf8"),
     Path("/usr/share/zoneinfo/UTC"),
 )
+_REQUIRED_RESEARCH_NATIVE_LIBRARIES: Final[tuple[Path, ...]] = (
+    _SYSTEM_CPP_RUNTIME,
+)
 _REQUIRED_NAME_SERVICE_LIBRARIES: Final[tuple[Path, ...]] = (
     Path("/usr/lib/x86_64-linux-gnu/libnss_dns.so.2"),
     Path("/usr/lib/x86_64-linux-gnu/libnss_files.so.2"),
@@ -272,6 +276,7 @@ _REQUIRED_NAME_SERVICE_LIBRARIES: Final[tuple[Path, ...]] = (
 )
 
 _PROBE_SOURCE: Final[bytes] = f'''\
+import ctypes
 import os
 import socket
 import stat
@@ -294,6 +299,11 @@ def denied_open(path, success_code, error_code):
 denied_open("{_codex_worker.CODEX_BUBBLEWRAP_AUTH_MOUNT}", 21, 22)
 denied_open("{_codex_worker.CODEX_BUBBLEWRAP_STATE_MOUNT}", 30, 31)
 denied_open("/proc/1/environ", 23, 24)
+
+try:
+    ctypes.CDLL("{_SYSTEM_CPP_RUNTIME}")
+except OSError:
+    raise SystemExit(33)
 
 state_sentinel = "{_codex_worker.CODEX_BUBBLEWRAP_STATE_MOUNT}/model-write"
 try:
@@ -1070,10 +1080,19 @@ def discover_spider_native_codex_runtime(
         )
         for index, path in enumerate(_REQUIRED_NAME_SERVICE_LIBRARIES)
     }
+    research_native_libraries = {
+        _require_host_path(
+            path,
+            f"research native library {index}",
+            directory=False,
+        )
+        for index, path in enumerate(_REQUIRED_RESEARCH_NATIVE_LIBRARIES)
+    }
 
     inspection_targets = {
         *executable_roots,
         *name_service_libraries,
+        *research_native_libraries,
         *extension_targets,
         _require_host_path(
             _live.SPIDER_LIVE_PINNED_LEAN_TOOLCHAIN_ROOT / "bin" / "lake",
@@ -1137,6 +1156,7 @@ def discover_spider_native_codex_runtime(
             *executable_roots,
             *data_roots,
             *name_service_libraries,
+            *research_native_libraries,
             *dependencies,
             python_stdlib,
         }
@@ -1536,6 +1556,7 @@ class SpiderLiveCodexSandboxProbeResult:
     state_directory_unwritable: bool = True
     socket_creation_allowed: bool = True
     ripgrep_available: bool = True
+    cpp_runtime_available: bool = True
     profile: str = SPIDER_LIVE_CODEX_SANDBOX_PROBE_PROFILE
 
     def __post_init__(self) -> None:
@@ -1563,6 +1584,7 @@ class SpiderLiveCodexSandboxProbeResult:
             or self.state_directory_unwritable is not True
             or self.socket_creation_allowed is not True
             or self.ripgrep_available is not True
+            or self.cpp_runtime_available is not True
             or self.profile != SPIDER_LIVE_CODEX_SANDBOX_PROBE_PROFILE
         ):
             _fail("live Codex sandbox probe evidence is invalid")
@@ -1572,6 +1594,7 @@ class SpiderLiveCodexSandboxProbeResult:
         return {
             "auth_file_unreadable": self.auth_file_unreadable,
             "boundary_profile": self.boundary_profile,
+            "cpp_runtime_available": self.cpp_runtime_available,
             "proc_environ_unreadable": self.proc_environ_unreadable,
             "profile": self.profile,
             "ripgrep_available": self.ripgrep_available,

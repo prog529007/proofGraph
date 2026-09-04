@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -34,6 +35,7 @@ from proofgraph_research.codex_worker import (
     CodexCliResearchWorker,
     CodexFilesystemIsolation,
     CodexOutputRoleSpec,
+    CodexSystemdScopeConfig,
     CodexWorkerConfig,
     CodexWorkerConfigurationError,
     CodexWorkerExecutionError,
@@ -172,6 +174,36 @@ if scenario == "timeout":
     )
     Path("outputs/child.pid").write_text(str(child.pid), encoding="ascii")
     time.sleep(60)
+elif scenario == "cgroup_detached_timeout":
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+    )
+    Path("outputs/child.pid").write_text(str(child.pid), encoding="ascii")
+    time.sleep(60)
+elif scenario == "cgroup_descendant_oom":
+    children = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import time; time.sleep(0.3); x=bytearray(120*1024*1024); "
+                    "[(x.__setitem__(i, 1)) for i in range(0, len(x), 4096)]; "
+                    "time.sleep(1)"
+                ),
+            ]
+        )
+        for _ in range(2)
+    ]
+    codes = [child.wait() for child in children]
+    print("child-codes=" + ",".join(str(code) for code in codes), file=sys.stderr)
+    # Codex remains alive after the killed tool, observes its failure, and has
+    # time to adapt before returning a valid node result.  This also exercises
+    # the live counter path while the transient cgroup still exists.
+    time.sleep(0.3)
+    emit_success_events()
+    write_manifest()
 elif scenario == "live_progress":
     print(json.dumps({"type": "thread.started", "thread_id": "fake-thread"}), flush=True)
     print(json.dumps({"type": "turn.started"}), flush=True)
@@ -208,6 +240,7 @@ elif scenario == "event_cap":
     time.sleep(60)
 elif scenario == "process_failure":
     print(json.dumps({"type": "turn.failed"}), flush=True)
+    print("fake-process-stderr", file=sys.stderr, flush=True)
     sys.exit(7)
 elif scenario == "malformed_schema":
     emit_success_events()
@@ -429,6 +462,39 @@ class CodexWorkerTests(unittest.TestCase):
         values.update(changes)
         return CodexWorkerConfig(**values)  # type: ignore[arg-type]
 
+    def live_scope(
+        self,
+        *,
+        memory_high_bytes: int = 128 * 1024 * 1024,
+        memory_max_bytes: int = 192 * 1024 * 1024,
+    ) -> CodexSystemdScopeConfig:
+        systemd_run = shutil.which("systemd-run")
+        systemctl = shutil.which("systemctl")
+        if (
+            os.geteuid() != 0
+            or systemd_run is None
+            or systemctl is None
+            or not Path("/run/systemd/system").is_dir()
+            or not Path("/sys/fs/cgroup/cgroup.controllers").is_file()
+        ):
+            self.skipTest("live root cgroup-v2 systemd scope is unavailable")
+        controllers = set(
+            Path("/sys/fs/cgroup/cgroup.controllers")
+            .read_text(encoding="ascii")
+            .split()
+        )
+        if not {"memory", "pids"}.issubset(controllers):
+            self.skipTest("live memory/pids cgroup controllers are unavailable")
+        return CodexSystemdScopeConfig(
+            systemd_run_executable=Path(systemd_run).resolve(strict=True),
+            systemctl_executable=Path(systemctl).resolve(strict=True),
+            memory_high_bytes=memory_high_bytes,
+            memory_max_bytes=memory_max_bytes,
+            memory_swap_max_bytes=0,
+            tasks_max=64,
+            unit_prefix="proofgraph-codex-test",
+        )
+
     def run_scenario(self, scenario: str, **config: object):
         worker = CodexCliResearchWorker(self.config(**config), environment={})
         return worker.run(self.envelope(scenario), self.inputs)
@@ -509,6 +575,10 @@ class CodexWorkerTests(unittest.TestCase):
         ):
             self.assertIn(flag, argv)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
+        self.assertNotIn(
+            "--dangerously-bypass-approvals-and-sandbox",
+            argv,
+        )
         self.assertNotIn("danger-full-access", argv)
         self.assertFalse(any("SCENARIO=success" in item for item in argv))
         self.assertIn(
@@ -983,6 +1053,10 @@ class CodexWorkerTests(unittest.TestCase):
             ),
         )
         self.assertNotIn("--sandbox", codex_argv)
+        self.assertNotIn(
+            "--dangerously-bypass-approvals-and-sandbox",
+            codex_argv,
+        )
         self.assertIn(
             "default_permissions="
             f'"{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}"',
@@ -1075,6 +1149,10 @@ class CodexWorkerTests(unittest.TestCase):
         self.assertNotIn("LD_PRELOAD", environment)
         metadata = worker._execution_metadata(self.envelope("success"))
         self.assertEqual(metadata["model_command_proc"], "denied")
+        self.assertEqual(
+            metadata["sandbox"],
+            f"permission-profile:{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}",
+        )
 
         for proc_path in (
             Path("/proc"),
@@ -1116,6 +1194,153 @@ class CodexWorkerTests(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertFalse(running, "grandchild survived process-group timeout")
+
+    def test_systemd_scope_propagates_channels_exit_and_cleans_up(self) -> None:
+        scope = self.live_scope(memory_max_bytes=512 * 1024 * 1024)
+        success = self.run_scenario("success", process_scope=scope)
+        self.assertTrue(success.succeeded, success.telemetry)
+        self.assertGreater(success.telemetry.stdout_bytes, 0)
+        self.assertEqual(success.invocation_argv[0], str(scope.systemd_run_executable))
+        self.assertIn("--property=OOMPolicy=continue", success.invocation_argv)
+        self.assertIn("--property=MemoryHigh=134217728", success.invocation_argv)
+        self.assertIn("--property=MemoryMax=536870912", success.invocation_argv)
+        self.assertIn("--property=MemorySwapMax=0", success.invocation_argv)
+
+        failed = self.run_scenario("process_failure", process_scope=scope)
+        self.assertEqual(failed.telemetry.status, "process_failed")
+        self.assertEqual(failed.telemetry.exit_code, 7)
+        self.assertGreater(failed.telemetry.stdout_bytes, 0)
+        self.assertGreater(failed.telemetry.stderr_bytes, 0)
+
+        for result in (success, failed):
+            unit_argument = next(
+                item for item in result.invocation_argv if item.startswith("--unit=")
+            )
+            completed = subprocess.run(
+                (
+                    scope.systemctl_executable,
+                    "show",
+                    "--property=LoadState",
+                    "--value",
+                    unit_argument.removeprefix("--unit="),
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(completed.stdout.strip(), "not-found")
+
+    def test_systemd_scope_limits_are_bound_into_execution_identity(self) -> None:
+        base = CodexSystemdScopeConfig(
+            systemd_run_executable=self.fake_codex,
+            systemctl_executable=self.fake_codex,
+            memory_high_bytes=128 * 1024 * 1024,
+            memory_max_bytes=192 * 1024 * 1024,
+            memory_swap_max_bytes=64 * 1024 * 1024,
+            tasks_max=64,
+        )
+        changed = CodexSystemdScopeConfig(
+            systemd_run_executable=self.fake_codex,
+            systemctl_executable=self.fake_codex,
+            memory_high_bytes=128 * 1024 * 1024,
+            memory_max_bytes=256 * 1024 * 1024,
+            memory_swap_max_bytes=64 * 1024 * 1024,
+            tasks_max=64,
+        )
+        self.assertNotEqual(base.identity_dict(), changed.identity_dict())
+        base_metadata = CodexCliResearchWorker(
+            self.config(process_scope=base),
+            environment={},
+        )._execution_metadata(self.envelope("success"))
+        changed_metadata = CodexCliResearchWorker(
+            self.config(process_scope=changed),
+            environment={},
+        )._execution_metadata(self.envelope("success"))
+        self.assertEqual(base_metadata["process_scope"], base.identity_dict())
+        self.assertNotEqual(
+            sha256_digest(canonical_json_bytes(base_metadata)),
+            sha256_digest(canonical_json_bytes(changed_metadata)),
+        )
+
+    def test_systemd_scope_keeps_parent_alive_after_descendant_oom(self) -> None:
+        scope = self.live_scope(memory_high_bytes=192 * 1024 * 1024)
+        result = self.run_scenario("cgroup_descendant_oom", process_scope=scope)
+
+        self.assertTrue(result.succeeded, result.telemetry)
+        self.assertIn("cgroup-descendant-oom-kills:", result.telemetry.diagnostic)
+        self.assertGreater(result.telemetry.peak_memory_bytes or 0, 0)
+        self.assertLessEqual(
+            result.telemetry.peak_memory_bytes or 0,
+            scope.memory_max_bytes,
+        )
+
+    def test_systemd_scope_timeout_kills_descendants_outside_child_session(self) -> None:
+        scope = self.live_scope(memory_max_bytes=512 * 1024 * 1024)
+        result = self.run_scenario(
+            "cgroup_detached_timeout",
+            retain_scratch=True,
+            max_wall_time_ms=150,
+            process_scope=scope,
+        )
+        self.assertEqual(result.telemetry.status, "timed_out")
+        assert result.scratch_directory is not None
+        child_pid = int(
+            (result.scratch_directory / "outputs" / "child.pid").read_text(
+                encoding="ascii"
+            )
+        )
+        for _ in range(50):
+            proc_stat = Path(f"/proc/{child_pid}/stat")
+            if not proc_stat.exists():
+                break
+            fields = proc_stat.read_text(encoding="ascii").split()
+            if len(fields) >= 3 and fields[2] == "Z":
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("cgroup-scoped grandchild survived the node timeout")
+        unit_argument = next(
+            item for item in result.invocation_argv if item.startswith("--unit=")
+        )
+        completed = subprocess.run(
+            (
+                scope.systemctl_executable,
+                "show",
+                "--property=LoadState",
+                "--value",
+                unit_argument.removeprefix("--unit="),
+            ),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(completed.stdout.strip(), "not-found")
+
+    def test_outer_campaign_deadline_clamps_the_process_timeout(self) -> None:
+        worker = CodexCliResearchWorker(
+            self.config(max_wall_time_ms=5_000),
+            environment={},
+            wall_time_limit_ms=lambda: 100,
+        )
+        result = worker.run(self.envelope("timeout"), self.inputs)
+        self.assertEqual(result.telemetry.status, "timed_out")
+        self.assertEqual(
+            result.telemetry.diagnostic,
+            "campaign-wall-deadline",
+        )
+        self.assertLessEqual(result.telemetry.wall_time_ms, 100)
+
+        never_launch = CodexCliResearchWorker(
+            self.config(max_wall_time_ms=5_000),
+            environment={},
+            wall_time_limit_ms=lambda: 0,
+        ).run(self.envelope("success"), self.inputs)
+        self.assertEqual(never_launch.telemetry.status, "launch_failed")
+        self.assertEqual(
+            never_launch.telemetry.diagnostic,
+            "campaign-wall-deadline-before-launch",
+        )
+        self.assertEqual(never_launch.telemetry.tool_calls, 0)
 
     def test_stdout_stderr_and_event_caps_fail_gracefully(self) -> None:
         cases = (

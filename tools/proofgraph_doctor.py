@@ -95,7 +95,7 @@ _QEMU_USER_MAP_MARKERS = (
     "x86_64-binfmt-p",
 )
 _PROC_PROBE_LIMIT_BYTES = 1024 * 1024
-MINIMUM_PYTHON_VERSION = (3, 14)
+MINIMUM_PYTHON_VERSION = (3, 11)
 
 
 @dataclass(frozen=True, slots=True)
@@ -610,7 +610,7 @@ def collect_checks(repository_root: Path = _REPOSITORY_ROOT) -> tuple[DoctorChec
         sys.version_info.minor,
     ) >= MINIMUM_PYTHON_VERSION
     if not python_available:
-        python_detail += "; ProofGraph requires Python 3.14 or newer"
+        python_detail += "; ProofGraph requires Python 3.11 or newer"
     checks = (
         _check(
             "python",

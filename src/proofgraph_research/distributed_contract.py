@@ -35,7 +35,6 @@ from proofgraph.models import StrictModel
 from proofgraph.research import MAX_CONTEXT_DIGESTS, NO_AUTHORITY
 from proofgraph.storage import ContentAddressedStore
 
-from ._schema_cache import resolve_strict_model_annotations
 from .journal import ResearchJournal, ResearchStepDecision
 from .models import CheckedResearchAttempt, ProposedResearchAction
 from .protocols import (
@@ -644,12 +643,6 @@ def work_order_for_open_decision(
     work = ResearchWorkOrder.bind(decision, action)
     _resolve_ordinary_inputs(journal.store, work.input_blob_digests)
     return work, ProposedResearchAction(action.binding, action.envelope)
-
-
-resolve_strict_model_annotations(
-    ResearchWorkOrder,
-    ResearchWorkCompletion,
-)
 
 
 __all__ = [

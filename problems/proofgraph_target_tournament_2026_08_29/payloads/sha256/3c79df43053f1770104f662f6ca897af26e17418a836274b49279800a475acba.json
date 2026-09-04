@@ -1,0 +1,1 @@
+{"candidate_id":"erdos-gyarfas","entry_class":"prospective","schema_version":1,"semantics":"Finite loopless simple undirected graphs; minimum degree at least three; cycle means a simple cycle; allowed lengths are 2^k.","statement":"Every finite simple graph of minimum degree at least 3 contains a cycle whose length is a power of two.","type":"ProofGraphTournamentStatement@1"}

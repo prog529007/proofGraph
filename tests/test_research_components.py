@@ -10,10 +10,8 @@ from proofgraph.canonical import sha256_digest
 from proofgraph.research import (
     ResearchNetworkPolicy,
     ResearchNodeEnvelope,
-    ResearchNodeTelemetry,
     ResearchResourceBudget,
     ResearchToolPolicy,
-    wrap_worker_outputs,
 )
 from proofgraph_research.components import (
     InProcessResearchExecutor,
@@ -25,8 +23,6 @@ from proofgraph_research.models import (
     RawResearchCheckOutcome,
     ResearchActionBinding,
     ResearchCheckVerdict,
-    CheckedResearchAttempt,
-    bind_check_outcome,
 )
 
 
@@ -71,7 +67,6 @@ def proposed_action() -> ProposedResearchAction:
 class AcceptingChecker:
     interface_version = "research.checker/1"
     capability = "fixture-check"
-    checker_identity_digest = digest("checker")
 
     def check(self, envelope, submission, resolved_inputs):  # type: ignore[no-untyped-def]
         assert resolved_inputs[envelope.target_digest] == b"target"
@@ -223,123 +218,6 @@ class ResearchComponentTests(unittest.TestCase):
             self.executor(lambda _envelope: (("text/plain", b"x"),)).execute(
                 ProposedResearchAction(networked_binding, networked),
                 {networked.target_digest: b"target"},
-            )
-
-    def test_trusted_checker_replay_requires_an_exact_result(self) -> None:
-        action = proposed_action()
-        registry = self.registry(
-            lambda _envelope: (("application/octet-stream", b"candidate"),)
-        )
-        submission = wrap_worker_outputs(
-            action.envelope,
-            action.binding.worker_identity_digest,
-            (("application/octet-stream", b"candidate"),),
-        )
-        expected = bind_check_outcome(
-            action,
-            submission,
-            AcceptingChecker().check(
-                action.envelope,
-                submission,
-                {action.envelope.target_digest: b"target"},
-            ),
-        )
-        telemetry = ResearchNodeTelemetry(
-            action.envelope.payload_digest,
-            action.binding.worker_identity_digest,
-            "submitted",
-            submission.payload_digest,
-            "",
-            "measured",
-            1,
-            1,
-            0,
-            0,
-        )
-        attempt = CheckedResearchAttempt(action, submission, telemetry, expected)
-        self.assertEqual(
-            registry.require_trusted_check(
-                attempt,
-                {action.envelope.target_digest: b"target"},
-            ),
-            expected,
-        )
-
-        forged = replace(
-            expected,
-            check_digest="",
-            reason_codes=("forged-worker-side-result",),
-        ).with_digest()
-        with self.assertRaisesRegex(
-            ResearchComponentError,
-            "differs from trusted checker replay",
-        ):
-            registry.require_trusted_check(
-                CheckedResearchAttempt(action, submission, telemetry, forged),
-                {action.envelope.target_digest: b"target"},
-            )
-
-        class MislabelledChecker(AcceptingChecker):
-            checker_identity_digest = digest("another-checker")
-
-        with self.assertRaisesRegex(
-            ResearchComponentError,
-            "implementation identity differs",
-        ):
-            ResearchComponentRegistry(
-                workers={},
-                checkers={digest("checker"): MislabelledChecker()},
-            ).require_trusted_check(
-                attempt,
-                {action.envelope.target_digest: b"target"},
-            )
-
-    def test_trusted_checker_replay_fails_before_accepting_missing_or_broken_check(
-        self,
-    ) -> None:
-        action = proposed_action()
-        submission = wrap_worker_outputs(
-            action.envelope,
-            action.binding.worker_identity_digest,
-            (("application/octet-stream", b"candidate"),),
-        )
-        telemetry = ResearchNodeTelemetry(
-            action.envelope.payload_digest,
-            action.binding.worker_identity_digest,
-            "submitted",
-            submission.payload_digest,
-            "checker-failed:LookupError",
-            "measured",
-            1,
-            1,
-            0,
-            0,
-        )
-        unchecked = CheckedResearchAttempt(action, submission, telemetry, None)
-        with self.assertRaisesRegex(
-            ResearchComponentError,
-            "differs from trusted checker replay",
-        ):
-            self.registry(lambda _envelope: ()).require_trusted_check(
-                unchecked,
-                {action.envelope.target_digest: b"target"},
-            )
-
-        class BrokenChecker(AcceptingChecker):
-            def check(self, envelope, submission, resolved_inputs):  # type: ignore[no-untyped-def]
-                raise RuntimeError("trusted checker unavailable")
-
-        registry = ResearchComponentRegistry(
-            workers={},
-            checkers={digest("checker"): BrokenChecker()},
-        )
-        with self.assertRaisesRegex(
-            ResearchComponentError,
-            "trusted checker failed: RuntimeError",
-        ):
-            registry.require_trusted_check(
-                unchecked,
-                {action.envelope.target_digest: b"target"},
             )
 
     def test_research_loop_does_not_enter_production_authority_runtime(self) -> None:

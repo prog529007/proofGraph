@@ -1,0 +1,1 @@
+{"candidate_id":"ramsey-r3-10","gate_id":"frozen-finite-semantics","rationale":"Finite loopless simple graphs; R(3,10) is the least n such that every n-vertex graph has a triangle or an independent set of size ten.","retrieved_source_count":3,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

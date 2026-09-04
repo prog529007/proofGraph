@@ -1,0 +1,1 @@
+{"candidate_id":"woodall-dijoin-packing","gate_id":"independent-checker-path","rationale":"Candidate cuts and dijoins are finite sets; optimality and packing coverage need SAT/ILP certificates.","retrieved_source_count":1,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

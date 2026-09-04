@@ -9,28 +9,22 @@ host, image, or deployment for production authority.
 
 ## Decision
 
-Platform support is a property of an exact verifier environment, not a new
-ProofGraph role. The established roles remain:
+Platform support is a property of an exact verifier deployment, not a new
+ProofGraph research role. The established research roles remain:
 
-- the coordinator owns campaign state, trusted checker replay, derivation,
+- the coordinator owns campaign state, checker replay, derivation,
   promotion, and the single-writer research journal;
 - workers execute immutable orders and return authority-inert material; and
 - the broker and transport lease work and retain bytes but never interpret a
   result as mathematical evidence.
 
-The implementation now names a worker environment and a separate aggregate
-verification boundary because they belong to different trust domains:
-
-- a **worker execution environment** is the untrusted runtime selected for one
-  remote attempt; and
-- a **configured verification boundary** declaratively binds the coordinator
-  identity together with the intended verifier runner, platform, toolchain,
-  sandbox, checker set, and policies.
-
-Neither record identifies a physical host, VM, signature, or attestation merely
-because it contains platform labels. Deployment qualification is a separate
-operational process. **Appliance is not a ProofGraph role or authority term.**
-The concrete implementation is called a Mac-hosted Linux verifier VM.
+The production V2 subsystem separately names an exact verification environment,
+qualification, reviewed deployment, approval, and authenticated authority
+state. These are not inferred from the research worker, broker, coordinator,
+or transport. No record identifies a physical host, VM, signature, or
+attestation merely because it contains platform labels. **Appliance is not a
+ProofGraph role or authority term.** The concrete implementation is called a
+Mac-hosted Linux verifier VM.
 
 ## Current platform state
 
@@ -156,84 +150,23 @@ quotas, and stronger namespace separation are high-assurance additions rather
 than undisclosed baseline guarantees. The exact additive migration and approval gates are in
 [`EXECUTOR_V2_MIGRATION.md`](EXECUTOR_V2_MIGRATION.md).
 
-## Correct distributed acceptance sequence
+## Separation from distributed research
 
-The private version-4 broker/coordinator rehearsal implements the following
-stage order:
+The adaptive/distributed research runtime remains authority-inert and keeps
+the current mainline broker, work/completion wire contract, and structural
+coordinator backend unchanged. Its worker and transport identities are not
+verifier environment identities, and its journal acceptance is not a
+`ReviewedVerifierDeploymentV4`, `VerifierApprovalV3`, or authenticated
+authority-state transition.
 
-1. The coordinator publishes the immutable work and stripped action together
-   with a stable worker-environment identity, its per-work requirement, and the
-   configured verification boundary.
-2. A worker can claim the order only when its advertised stable environment
-   digest matches. Routing equality is compatibility, not attestation.
-3. The worker returns a submitted, checked attempt plus a
-   `DeclaredWorkerEnvironmentClaim` bound to the exact requirement, consumer,
-   and lease generation. The name is intentional: this is an unauthenticated
-   worker statement, not proof of execution location.
-   Configured completions must use `unmeasured_external_import` telemetry with
-   null counters, so the journal charges the action's full wall-time
-   reservation instead of trusting a worker-authored duration.
-4. The broker verifies canonical bindings and quarantine bytes. Completion
-   persists no terminal or acceptance receipt.
-5. The coordinator reconstructs the exact broker result and inputs, selects a
-   checker that explicitly declares the bound checker identity, and reruns it.
-   Any mismatch stops before journal mutation. Version 4 binds the configured
-   verification boundary but does not claim the in-process replay ran under it;
-   an identity-bearing isolated verifier runner is still a production gate.
-6. Only after exact replay does the campaign runner reconstruct the durable
-   decision, derive and promote allowed material, and append or recover the
-   journal terminal.
-7. The coordinator creates a `CoordinatorAcceptanceReceipt` over the worker
-   requirement/claim, configured verification boundary, trusted replay result,
-   and returned terminal. The receipt rejects terminal semantics derivable
-   from those records when they conflict. Broker acknowledgement atomically
-   stores the terminal and receipt; it does not duplicate the configuration as
-   an “accepted environment.”
-
-This order removes the previous architectural mismatch in which a verifier
-host label was attached to the untrusted worker claim even though the trusted
-checker and journal were coordinator-owned. Worker location and verifier
-location may be the same by deployment choice, but the protocol never infers
-that they are the same trust domain.
-
-The receipt is a canonical, post-acceptance linkage record. It checks the
-derivable outcome, promoted/quarantined outputs, known ordinary-blob bounds,
-wall charge, and a minimum output charge. Without the adapter delta and actual
-journal/CAS, it cannot prove the exact frontier, derived/materialized set,
-journal existence, or execution location. It creates no authority. The
-supported coordinator composition supplies the ordering guarantee; the broker
-alone cannot.
-
-The broker retains a no-environment mode solely for its direct local transport
-rehearsal. That mode cannot be used by the version-4 distributed coordinator,
-cannot be claimed by an environment-bound worker, and cannot carry a configured
-verification boundary, terminal, or acceptance provenance.
-
-## Environment records
-
-The companion records leave the existing version-2 work-order and completion
-bytes unchanged:
-
-- `WorkerExecutionEnvironmentIdentity` identifies reusable worker execution,
-  isolation, resource, and network policy manifests;
-- `WorkerExecutionEnvironmentRequirement` binds that identity to one work
-  order;
-- `DeclaredWorkerEnvironmentClaim` binds the worker's declaration to one lease;
-- `ConfiguredVerificationBoundary` pins the OS, architecture, runtime,
-  toolchain, sandbox, coordinator/checker-runner implementations, checker set,
-  and policies the coordinator is configured to require; it is not evidence
-  that this boundary executed; and
-- `CoordinatorAcceptanceReceipt` links those exact records; the supported
-  coordinator composition emits it only after trusted replay and journal
-  acceptance, while the record alone cannot prove that ordering or journal
-  existence.
-
-All five records are explicitly authority-inert. They do not contain a generic
-`trusted`, `production`, or `qualified` boolean because such flags would be
-self-asserted. Operational qualification evidence remains authority-inert;
-authority requires the exact platform-specific reviewed deployment, an
-owner-issued `VerifierApprovalV3`, and authenticated state enablement.
-
+The production-verifier V2 path begins only after candidate material crosses
+an explicit verifier request boundary. It then binds the platform-specific
+environment, qualification archive, external deployment review, owner
+approval, authenticated state, execution evidence, and closure generation.
+No adapter automatically converts a distributed research completion into any
+of those records. A future remote verifier transport must introduce its own
+versioned protocol rather than adding environment assertions to the active
+research broker schema.
 ## Native Darwin and Mac-hosted alternatives
 
 “Same level as Linux V2” means the same baseline authority lifecycle and

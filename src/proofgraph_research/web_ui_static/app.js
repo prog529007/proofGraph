@@ -7,6 +7,7 @@
   const MIN_GRAPH_SCALE = 0.04;
   const MAX_GRAPH_SCALE = 20;
   const PAN_THRESHOLD_PX = 3;
+  const CONTROL_REQUEST_PROFILE = "proofgraph.research.web-ui-control-request/1";
   const LEAN_CHECK_ACTION_KINDS = new Set([
     "check-cubic3dc-lean-assembly",
     "check-cubic3dc-lean-leaf",
@@ -17,29 +18,51 @@
 
   const dom = Object.fromEntries([
     "active-node", "artifact-preview", "blocker-count", "blocker-list",
-    "campaign-digest", "checker-summary", "clear-filters", "close-inspector",
+    "campaign-digest", "campaign-select", "checker-summary", "clear-filters", "close-inspector",
     "connection-status", "copy-preview", "cursor-value", "dossier-content",
+    "control-audits", "control-feedback", "control-operator", "control-pause-resume",
+    "control-priority", "control-set-priority", "control-state", "control-token",
+    "control-workers",
     "dossier-panel", "execution-lane", "filter-search", "filter-status",
     "filter-type", "fit-graph", "frontier-count", "frontier-list",
-    "graph-camera", "graph-edges", "graph-empty", "graph-nodes",
+    "frontier-eyebrow", "frontier-heading", "frontier-toggle-detail",
+    "frontier-toggle-label",
+    "fleet-activity-summary", "fleet-consumers", "fleet-state", "fleet-summary",
+    "fleet-topology", "fleet-topology-links", "fleet-topology-nodes", "fleet-work-list",
+    "graph-camera", "graph-edges", "graph-empty", "graph-empty-detail",
+    "graph-empty-heading", "graph-eyebrow", "graph-heading", "graph-legend", "graph-mode",
+    "graph-mode-evidence", "graph-mode-exploration", "graph-nodes",
     "graph-viewport", "inspector-heading", "inspector-kicker",
     "lifecycle-badge", "lifecycle-detail", "load-error",
     "load-error-message", "node-detail", "proof-graph", "refresh-button",
     "research-readiness-badge", "research-readiness-detail",
     "resource-meters", "resource-mini", "retry-button", "show-unselected",
-    "toast", "zoom-in", "zoom-out"
+    "toast", "ui-mode-label", "zoom-in", "zoom-out"
   ].map((id) => [id, document.getElementById(id)]));
 
   const state = {
     snapshot: null,
+    adaptive: null,
+    runWindow: null,
+    portfolio: null,
+    selectedCampaign: null,
     activity: null,
+    control: null,
+    controlBusy: false,
+    controlFeedback: "",
+    fleet: null,
     events: [],
     eventCursor: 0,
     selected: null,
+    graphMode: "evidence",
+    graphModeInitialized: false,
+    filterMode: "",
     graphNodes: [],
     graphById: new Map(),
     previewText: "",
     polling: false,
+    refreshGeneration: 0,
+    refreshQueued: false,
     stopped: false,
     hashApplied: false,
     camera: { scale: 1, x: 0, y: 0, userAdjusted: false },
@@ -47,6 +70,13 @@
     graphExtent: "",
     suppressGraphClickUntil: 0
   };
+
+  function apiPath(path, campaign = state.selectedCampaign) {
+    if (!campaign) return path;
+    const target = new URL(path, location.origin);
+    target.searchParams.set("campaign", campaign);
+    return `${target.pathname}${target.search}`;
+  }
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -233,13 +263,18 @@
     return digest ? actions.get(digest) || null : null;
   }
 
-  function terminalPollingComplete(snapshot, eventCursor) {
+  function terminalPollingComplete(snapshot, eventCursor, fleet, adaptive) {
     const snapshotCursor = snapshot?.cursor;
+    const adaptiveComplete = !adaptive
+      || adaptive.state === "unconfigured"
+      || adaptive.polling_complete === true;
     return snapshot?.lifecycle_status === "terminal"
       && Number.isSafeInteger(snapshotCursor)
       && snapshotCursor >= 0
       && Number.isSafeInteger(eventCursor)
-      && eventCursor >= snapshotCursor;
+      && eventCursor >= snapshotCursor
+      && (!fleet || fleet.polling_complete === true)
+      && adaptiveComplete;
   }
 
   function replace(node, ...children) {
@@ -258,8 +293,8 @@
     if (target) target.textContent = label;
   }
 
-  async function requestJson(path) {
-    const response = await fetch(path, {
+  async function requestJson(path, campaign = state.selectedCampaign) {
+    const response = await fetch(apiPath(path, campaign), {
       method: "GET",
       cache: "no-store",
       headers: { Accept: "application/json" }
@@ -277,11 +312,14 @@
     return value;
   }
 
-  async function fetchEventPages(after) {
+  async function fetchEventPages(after, campaign = state.selectedCampaign) {
     const collected = [];
     let cursor = after;
     for (let pageNumber = 0; pageNumber < 64; pageNumber += 1) {
-      const page = await requestJson(`/api/v1/events?after=${cursor}&limit=500`);
+      const page = await requestJson(
+        `/api/v1/events?after=${cursor}&limit=500`,
+        campaign,
+      );
       if (!Array.isArray(page.events)) throw new Error("event page is malformed");
       collected.push(...page.events);
       cursor = Number(page.next_cursor);
@@ -291,24 +329,59 @@
   }
 
   async function refresh({ initial = false, force = false } = {}) {
-    if (state.polling || state.stopped || (document.hidden && !force)) return;
+    if (state.stopped || (document.hidden && !force)) return;
+    if (state.polling) {
+      if (force) state.refreshQueued = true;
+      return;
+    }
     state.polling = true;
+    const generation = state.refreshGeneration;
+    const requestedCampaign = state.selectedCampaign;
     if (initial) setConnection("connecting", "Connecting");
     try {
       const [liveView, eventResult] = await Promise.all([
-        requestJson("/api/v1/live-view"),
-        fetchEventPages(state.eventCursor)
+        requestJson("/api/v1/live-view", requestedCampaign),
+        fetchEventPages(state.eventCursor, requestedCampaign)
       ]);
+      if (
+        generation !== state.refreshGeneration
+        || requestedCampaign !== state.selectedCampaign
+      ) {
+        state.refreshQueued = true;
+        return;
+      }
       const snapshot = liveView.snapshot;
+      const adaptive = liveView.adaptive || {
+        configured: false,
+        polling_complete: true,
+        state: "unconfigured"
+      };
+      const runWindow = liveView.run_window || {
+        configured: false,
+        state: "unconfigured"
+      };
       const activity = liveView.activity;
-      if (!snapshot || !activity || liveView.campaign_digest !== snapshot.campaign_digest) {
+      const fleet = liveView.fleet;
+      const control = liveView.control;
+      const portfolio = liveView.portfolio;
+      if (!snapshot || !activity || !fleet || !control || !portfolio || liveView.campaign_digest !== snapshot.campaign_digest) {
         throw new Error("live campaign view is malformed");
       }
       state.snapshot = snapshot;
+      state.adaptive = adaptive;
+      state.runWindow = runWindow;
+      state.portfolio = portfolio;
+      state.selectedCampaign = snapshot.campaign_digest;
       state.activity = activity;
+      state.fleet = fleet;
+      state.control = control;
       state.events.push(...eventResult.events);
       if (state.events.length > 3000) state.events.splice(0, state.events.length - 3000);
       state.eventCursor = eventResult.cursor;
+      if (!state.graphModeInitialized) {
+        state.graphMode = adaptive.state === "ready" ? "exploration" : "evidence";
+        state.graphModeInitialized = true;
+      }
       renderAll();
       dom["load-error"].hidden = true;
       setConnection("live", snapshot.lifecycle_status === "terminal" ? "Sealed" : "Live");
@@ -319,6 +392,10 @@
       setConnection("error", "Read failed");
     } finally {
       state.polling = false;
+      if (state.refreshQueued && !state.stopped) {
+        state.refreshQueued = false;
+        window.queueMicrotask(() => refresh({ initial: true, force: true }));
+      }
     }
   }
 
@@ -327,8 +404,11 @@
     renderHeader();
     renderChecks();
     renderResources();
+    renderGraphMode();
     renderFrontier();
     renderGraph();
+    renderFleet();
+    renderControl();
     renderTimeline();
     renderResearchReadiness();
     renderDossier();
@@ -370,6 +450,7 @@
 
   function renderHeader() {
     const snapshot = state.snapshot;
+    renderCampaignSelector();
     dom["campaign-digest"].textContent = shortDigest(snapshot.campaign_digest, 18);
     dom["campaign-digest"].dataset.fullDigest = snapshot.campaign_digest;
     dom["lifecycle-badge"].textContent = titleCase(snapshot.lifecycle_status);
@@ -406,6 +487,36 @@
     });
   }
 
+  function renderCampaignSelector() {
+    const portfolio = state.portfolio;
+    const select = dom["campaign-select"];
+    const campaigns = portfolio && Array.isArray(portfolio.campaigns)
+      ? portfolio.campaigns
+      : [];
+    select.hidden = campaigns.length <= 1;
+    if (campaigns.length <= 1) {
+      replace(select);
+      return;
+    }
+    const options = campaigns.map((campaign, index) => {
+      const status = campaign.lifecycle_status === "terminal"
+        ? campaign.stop_reason || "terminal"
+        : campaign.open_decision ? "working" : "queued";
+      const campaignLabel = typeof campaign.campaign_label === "string" && campaign.campaign_label
+        ? campaign.campaign_label
+        : titleCase(campaign.adapter_id);
+      const option = element(
+        "option",
+        "",
+        `${index + 1}. ${campaignLabel} · ${status} · ${shortDigest(campaign.campaign_digest, 10)}`,
+      );
+      option.value = campaign.campaign_digest;
+      option.selected = campaign.campaign_digest === state.selectedCampaign;
+      return option;
+    });
+    replace(select, ...options);
+  }
+
   function renderChecks() {
     const counts = { valid_candidate: 0, invalid_candidate: 0, inconclusive: 0 };
     (state.snapshot.checks || []).forEach((check) => {
@@ -432,15 +543,114 @@
     return root;
   }
 
+  function finiteAdaptiveNodeLimit(budget) {
+    if (!budget || typeof budget !== "object") return null;
+    const value = budget.max_nodes;
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+
+  function adaptiveNodeCountLabel(counts, budget) {
+    const materialized = Number.isSafeInteger(counts && counts.materialized_nodes)
+      ? counts.materialized_nodes
+      : 0;
+    const limit = finiteAdaptiveNodeLimit(budget);
+    return limit === null ? String(materialized) : `${materialized}/${limit}`;
+  }
+
+  function adaptiveSchedulingFacts(node) {
+    const budget = state.adaptive && state.adaptive.exploration_budget;
+    if (finiteAdaptiveNodeLimit(budget) !== null) {
+      return {
+        className: titleCase(node.allocation_pool || "ordinary"),
+        effectivePriority: 0
+      };
+    }
+    const causal = Number(node.depth || 0) >= 2
+      || node.node_kind === "continue_research";
+    const hint = Number.isSafeInteger(node.priority) ? node.priority : 0;
+    return {
+      className: causal ? "Causal lane" : "Global queue",
+      effectivePriority: causal
+        ? 500 + Math.floor(hint * 500 / 1000)
+        : Math.floor(hint * 499 / 1000)
+    };
+  }
+
   function renderResources() {
     const resources = state.snapshot.resources;
-    dom["resource-mini"].textContent = `${resources.completed_steps}/${resources.max_steps} steps · ${humanBytes(resources.total_output_bytes)} · ${humanDuration(resources.total_wall_time_ms)}`;
+    const adaptiveCounts = state.adaptive && state.adaptive.state === "ready"
+      && state.adaptive.counts && typeof state.adaptive.counts === "object"
+      ? state.adaptive.counts
+      : null;
+    const adaptiveBudget = state.adaptive && state.adaptive.state === "ready"
+      && state.adaptive.exploration_budget
+      && typeof state.adaptive.exploration_budget === "object"
+      ? state.adaptive.exploration_budget
+      : null;
+    const adaptiveNodeLimit = finiteAdaptiveNodeLimit(adaptiveBudget);
+    const explorationSummary = adaptiveCounts
+      ? ` · ${adaptiveNodeCountLabel(adaptiveCounts, adaptiveBudget)}`
+        + " exploration nodes"
+      : "";
+    const reserveSummary = adaptiveNodeLimit !== null
+      && adaptiveCounts && adaptiveCounts.handoff_reserve_nodes
+      ? ` · ${adaptiveCounts.handoff_reserve_used}`
+        + `/${adaptiveCounts.handoff_reserve_nodes} handoff reserve`
+      : "";
+    const runWindow = state.runWindow && state.runWindow.configured === true
+      && Number.isSafeInteger(state.runWindow.total_wall_time_ms)
+      && state.runWindow.total_wall_time_ms > 0
+      ? state.runWindow
+      : null;
+    const deadlineSummary = runWindow
+      ? runWindow.state === "expired"
+        ? " · campaign deadline reached"
+        : ` · ${humanDuration(runWindow.remaining_wall_time_ms)} remaining`
+      : "";
+    dom["resource-mini"].textContent = (
+      `${resources.completed_steps}/${resources.max_steps} steps`
+      + ` · ${humanBytes(resources.total_output_bytes)}`
+      + ` · ${humanDuration(resources.total_wall_time_ms)}`
+      + explorationSummary
+      + reserveSummary
+      + deadlineSummary
+    );
+    const adaptiveMeters = adaptiveCounts
+      ? [
+        ...(adaptiveNodeLimit === null
+          ? []
+          : [meter(
+            "Exploration nodes",
+            adaptiveCounts.materialized_nodes,
+            adaptiveNodeLimit,
+            (value) => String(value)
+          )]),
+        ...(adaptiveNodeLimit !== null && adaptiveCounts.handoff_reserve_nodes
+          ? [meter(
+            "Post-integration reserve",
+            adaptiveCounts.handoff_reserve_used,
+            adaptiveCounts.handoff_reserve_nodes,
+            (value) => String(value)
+          )]
+          : [])
+      ]
+      : [];
+    const runWindowMeters = runWindow
+      ? [meter(
+        "Campaign window",
+        runWindow.elapsed_wall_time_ms,
+        runWindow.total_wall_time_ms,
+        humanDuration
+      )]
+      : [];
     replace(
       dom["resource-meters"],
       meter("Steps", resources.completed_steps, resources.max_steps, (value) => String(value)),
       meter("Failures", resources.failed_steps, resources.max_failures || 1, (value) => String(value)),
       meter("Output", resources.total_output_bytes, resources.max_total_output_bytes, humanBytes),
-      meter("Wall time", resources.total_wall_time_ms, resources.max_wall_time_ms, humanDuration)
+      meter("Wall time", resources.total_wall_time_ms, resources.max_wall_time_ms, humanDuration),
+      ...runWindowMeters,
+      ...adaptiveMeters
     );
   }
 
@@ -453,7 +663,151 @@
       .sort((left, right) => left.candidate_rank - right.candidate_rank);
   }
 
+  function option(value, label) {
+    const item = element("option", "", label);
+    item.value = value;
+    return item;
+  }
+
+  function setFilterOptions(mode) {
+    if (state.filterMode === mode) return;
+    state.filterMode = mode;
+    if (mode === "exploration") {
+      const kinds = Array.from(new Set(
+        (state.adaptive && Array.isArray(state.adaptive.nodes) ? state.adaptive.nodes : [])
+          .map((node) => node.node_kind)
+          .filter((kind) => typeof kind === "string" && kind)
+      )).sort();
+      replace(
+        dom["filter-type"],
+        option("all", "All node kinds"),
+        ...kinds.map((kind) => option(kind, titleCase(kind)))
+      );
+      replace(
+        dom["filter-status"],
+        option("all", "All branch states"),
+        option("running", "Running"),
+        option("ready", "Ready"),
+        option("waiting_dependencies", "Waiting for dependencies"),
+        option("proposed", "Pending proposal"),
+        option("completed", "Completed research"),
+        option("blocked", "Blocked"),
+        option("exhausted", "Exhausted"),
+        option("failed", "Failed execution"),
+        option("deduplicated", "Deduplicated"),
+        option("rejected", "Rejected proposal"),
+        option("budget_exhausted", "Budget exhausted")
+      );
+    } else {
+      replace(
+        dom["filter-type"],
+        option("all", "All entities"),
+        option("claim", "Claims"),
+        option("evidence", "Evidence"),
+        option("artifact", "Artifacts"),
+        option("assessment", "Assessments"),
+        option("question", "Root question")
+      );
+      replace(
+        dom["filter-status"],
+        option("all", "All states"),
+        option("active", "Active"),
+        option("valid", "Positive research state"),
+        option("invalid", "Rejected / refuting state"),
+        option("inconclusive", "Inconclusive"),
+        option("uncommitted", "Uncommitted")
+      );
+    }
+  }
+
+  function graphLegend(entries) {
+    return entries.map(([kind, label]) => {
+      const item = element("span");
+      const glyphClass = kind.startsWith("relation-")
+        ? `legend-line ${kind}`
+        : `legend-dot ${kind}`;
+      item.append(element("i", glyphClass), document.createTextNode(label));
+      return item;
+    });
+  }
+
+  function renderGraphMode() {
+    const available = Boolean(state.adaptive && state.adaptive.state === "ready");
+    if (!available && state.graphMode === "exploration") state.graphMode = "evidence";
+    dom["graph-mode-exploration"].disabled = !available;
+    dom["graph-mode-exploration"].setAttribute("aria-pressed", String(state.graphMode === "exploration"));
+    dom["graph-mode-evidence"].setAttribute("aria-pressed", String(state.graphMode === "evidence"));
+    setFilterOptions(state.graphMode);
+    if (state.graphMode === "exploration") {
+      dom["graph-eyebrow"].textContent = "Immutable adaptive state · no mathematical authority";
+      dom["graph-heading"].textContent = "Exploration graph";
+      dom["frontier-eyebrow"].textContent = "Checked successor records";
+      dom["frontier-heading"].textContent = "Expansion frontier";
+      dom["frontier-toggle-label"].textContent = "Show resolved proposals";
+      dom["frontier-toggle-detail"].textContent = "Retain rejected, deduplicated, and materialized routes";
+      dom["graph-empty-heading"].textContent = "Waiting for adaptive nodes";
+      dom["graph-empty-detail"].textContent = "Runtime-created nodes appear after their immutable specifications enter the adaptive journal.";
+      replace(dom["graph-legend"], ...graphLegend([
+        ["relation-created_by", "Generated"],
+        ["relation-depends_on", "Depends"],
+        ["relation-joins", "Join"],
+        ["relation-duplicate_of", "Duplicate"]
+      ]));
+    } else {
+      dom["graph-eyebrow"].textContent = "Mathematical state";
+      dom["graph-heading"].textContent = "Discovery graph";
+      dom["frontier-eyebrow"].textContent = "Latest decision";
+      dom["frontier-heading"].textContent = "Candidate frontier";
+      dom["frontier-toggle-label"].textContent = "Show unselected candidates";
+      dom["frontier-toggle-detail"].textContent = "Retain the full decision frontier";
+      dom["graph-empty-heading"].textContent = "Waiting for mathematical nodes";
+      dom["graph-empty-detail"].textContent = "The graph will assemble itself as claims and evidence enter the journal.";
+      replace(dom["graph-legend"], ...graphLegend([
+        ["claim", "Claim"],
+        ["evidence", "Evidence"],
+        ["artifact", "Artifact"],
+        ["assessment", "Assessment"]
+      ]));
+    }
+  }
+
+  function renderAdaptiveFrontier() {
+    const proposals = state.adaptive && Array.isArray(state.adaptive.proposals)
+      ? state.adaptive.proposals
+      : [];
+    const showResolved = dom["show-unselected"].checked;
+    const candidates = proposals.filter((proposal) => showResolved || proposal.disposition === "pending");
+    dom["frontier-count"].textContent = String(candidates.length);
+    if (!candidates.length) {
+      const empty = element("div", "empty-state compact-empty");
+      empty.append(element("span", "empty-glyph", "◇"), element("p", "", "No successor proposals in this view."));
+      replace(dom["frontier-list"], empty);
+      return;
+    }
+    replace(dom["frontier-list"], ...candidates.slice().reverse().map((proposal) => {
+      const pending = proposal.disposition === "pending";
+      const button = element("button", `frontier-item${pending ? " selected" : ""}`);
+      button.type = "button";
+      button.dataset.proposalDigest = proposal.proposal_digest;
+      button.dataset.disposition = proposal.disposition;
+      button.setAttribute("aria-current", state.selected && state.selected.value === proposal ? "true" : "false");
+      button.append(element("span", "candidate-rank", `#${proposal.ordinal + 1}`));
+      const main = element("span", "frontier-main");
+      main.append(
+        element("strong", "", proposal.proposed_display_label),
+        element("small", "", `${titleCase(proposal.proposed_node_kind)} · ${shortDigest(proposal.proposal_digest, 16)}`)
+      );
+      button.append(main, element("span", "selection-tag", titleCase(proposal.disposition)));
+      button.addEventListener("click", () => select({ type: "expansion proposal", value: proposal }));
+      return button;
+    }));
+  }
+
   function renderFrontier() {
+    if (state.graphMode === "exploration") {
+      renderAdaptiveFrontier();
+      return;
+    }
     const showUnselected = dom["show-unselected"].checked;
     const candidates = latestFrontier().filter((action) => showUnselected || action.selected);
     dom["frontier-count"].textContent = String(candidates.length);
@@ -487,7 +841,7 @@
     return "inconclusive";
   }
 
-  function graphModel() {
+  function evidenceGraphModel() {
     const snapshot = state.snapshot;
     const nodes = [];
     const links = [];
@@ -565,6 +919,50 @@
     return { nodes, links: links.filter(([from, to]) => ids.has(from) && ids.has(to)) };
   }
 
+  function adaptiveNodeSubtitle(node) {
+    if (node.phase === "waiting_dependencies") {
+      return `${node.ready_dependency_count}/${node.required_dependency_count} dependencies ready`;
+    }
+    if (node.phase === "running") return "Activated campaign running";
+    if (node.phase === "proposed") return "Awaiting expansion decision";
+    if (node.phase === "deduplicated") return `Duplicate of ${shortDigest(node.duplicate_of_node_digest, 10)}`;
+    if (node.terminal_disposition) return titleCase(node.terminal_disposition);
+    return titleCase(node.phase);
+  }
+
+  function adaptiveGraphModel() {
+    const adaptive = state.adaptive;
+    if (!adaptive || adaptive.state !== "ready") return { nodes: [], links: [] };
+    const nodes = (adaptive.nodes || []).map((value) => ({
+      id: value.node_digest,
+      kind: value.node_kind,
+      label: value.display_label,
+      subtitle: adaptiveNodeSubtitle(value),
+      status: value.phase,
+      value,
+      depth: Number(value.depth || 0),
+      creationRank: Number(value.creation_rank || 0),
+      typeLabel: value.node_kind === "root" ? "root node" : value.node_kind
+    }));
+    const ids = new Set(nodes.map((node) => node.id));
+    const links = (adaptive.edges || [])
+      .filter((edge) => ids.has(edge.source_node_digest) && ids.has(edge.target_node_digest))
+      .map((edge) => ({
+        from: edge.source_node_digest,
+        to: edge.target_node_digest,
+        relation: edge.relation,
+        id: edge.edge_digest,
+        value: edge
+      }));
+    return { nodes, links };
+  }
+
+  function graphModel() {
+    return state.graphMode === "exploration"
+      ? adaptiveGraphModel()
+      : evidenceGraphModel();
+  }
+
   function selectGraphNode(node) {
     if (!node) return;
     select({
@@ -589,24 +987,45 @@
     const columns = { question: 0, claim: 1, evidence: 2, artifact: 3, assessment: 4 };
     const grouped = new Map();
     model.nodes.forEach((node) => {
-      const key = node.kind;
+      const key = state.graphMode === "exploration" ? node.depth : node.kind;
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(node);
     });
-    grouped.forEach((values) => values.sort((left, right) => left.id.localeCompare(right.id)));
+    grouped.forEach((values) => values.sort((left, right) => (
+      state.graphMode === "exploration"
+        ? left.creationRank - right.creationRank
+        : left.id.localeCompare(right.id)
+    )));
     const columnWidth = 225;
     const rowHeight = 82;
     let maxRows = 1;
-    Object.entries(columns).forEach(([kind, column]) => {
-      const values = grouped.get(kind) || [];
-      maxRows = Math.max(maxRows, values.length);
-      values.forEach((node, row) => {
-        node.x = 28 + column * columnWidth;
-        node.y = 28 + row * rowHeight;
+    let columnCount = 5;
+    if (state.graphMode === "exploration") {
+      const depths = Array.from(grouped.keys()).sort((left, right) => left - right);
+      columnCount = Math.max(1, ...depths.map((depth) => Number(depth) + 1));
+      depths.forEach((depth) => {
+        const values = grouped.get(depth) || [];
+        maxRows = Math.max(maxRows, values.length);
+        values.forEach((node, row) => {
+          node.x = 28 + Number(depth) * columnWidth;
+          // Creation rank is immutable; using it as the within-depth order
+          // keeps every existing row stable as later nodes are appended.
+          node.y = 28 + row * rowHeight;
+        });
       });
-    });
+    } else {
+      Object.entries(columns).forEach(([kind, column]) => {
+        const values = grouped.get(kind) || [];
+        maxRows = Math.max(maxRows, values.length);
+        values.forEach((node, row) => {
+          node.x = 28 + column * columnWidth;
+          node.y = 28 + row * rowHeight;
+        });
+      });
+    }
     const viewBoxHeight = Math.max(620, maxRows * rowHeight + 70);
-    dom["proof-graph"].setAttribute("viewBox", `0 0 1160 ${viewBoxHeight}`);
+    const viewBoxWidth = Math.max(1160, columnCount * columnWidth + 70);
+    dom["proof-graph"].setAttribute("viewBox", `0 0 ${viewBoxWidth} ${viewBoxHeight}`);
 
     const query = dom["filter-search"].value.trim().toLowerCase();
     const typeFilter = dom["filter-type"].value;
@@ -621,11 +1040,15 @@
       return matchesText && matchesType && matchesStatus;
     };
 
-    const edgeNodes = model.links.map(([from, to]) => {
-      const source = state.graphById.get(from);
-      const target = state.graphById.get(to);
+    const edgeNodes = model.links.map((link) => {
+      const normalized = Array.isArray(link)
+        ? { from: link[0], to: link[1], relation: "evidence" }
+        : link;
+      const source = state.graphById.get(normalized.from);
+      const target = state.graphById.get(normalized.to);
       const path = svgElement("path", {
-        class: `graph-edge${visible(source) && visible(target) ? "" : " dimmed"}`,
+        class: `graph-edge relation-${normalized.relation || "evidence"}${visible(source) && visible(target) ? "" : " dimmed"}`,
+        "data-edge-relation": normalized.relation || "evidence",
         d: `M ${source.x + 160} ${source.y + 30} C ${source.x + 190} ${source.y + 30}, ${target.x - 30} ${target.y + 30}, ${target.x} ${target.y + 30}`
       });
       return path;
@@ -640,6 +1063,7 @@
         "data-node-kind": node.kind,
         "data-node-id": node.id,
         "data-status": node.status,
+        "data-phase": state.graphMode === "exploration" ? node.status : "",
         "data-node-index": index,
         "aria-label": `${titleCase(node.kind)}: ${titleCase(node.label)}`,
         "aria-current": state.selected && state.selected.graphId === node.id ? "true" : "false"
@@ -649,7 +1073,7 @@
         svgElement("rect", { class: "node-accent", width: 4, height: 34, x: 9, y: 13, rx: 2 })
       );
       const typeText = svgElement("text", { class: "node-type", x: 22, y: 16 });
-      typeText.textContent = node.kind;
+      typeText.textContent = node.typeLabel || node.kind;
       const labelText = svgElement("text", { class: "node-label", x: 22, y: 34 });
       labelText.textContent = titleCase(node.label).slice(0, 27);
       const digestText = svgElement("text", { class: "node-digest", x: 22, y: 49 });
@@ -668,7 +1092,7 @@
     });
     replace(dom["graph-edges"], ...edgeNodes);
     replace(dom["graph-nodes"], ...renderedNodes);
-    const extent = `${model.nodes.length}:${maxRows}:${viewBoxHeight}`;
+    const extent = `${state.graphMode}:${model.nodes.length}:${columnCount}:${maxRows}:${viewBoxWidth}:${viewBoxHeight}`;
     if (!state.camera.userAdjusted && state.graphExtent !== extent) {
       fitGraph({ announce: false });
     } else {
@@ -759,6 +1183,459 @@
     dom["research-readiness-detail"].textContent = readiness.detail;
   }
 
+  function fleetStatusCopy(row) {
+    if (row.expiry_transition_due) {
+      return ["Expiry transition due", "Lease elapsed; broker sweep will retry or exhaust delivery."];
+    }
+    const descriptions = {
+      pending: ["Pending", "Waiting for an eligible worker"],
+      leased: ["Leased", row.lease_consumer_id ? `Running on ${row.lease_consumer_id}` : "Worker lease active"],
+      completed: ["Staged", "Completion is durable and awaiting coordinator import"],
+      acknowledged: ["Imported", "Coordinator reported journal import complete"],
+      dead_letter: ["Delivery exhausted", "No mathematical conclusion is implied"]
+    };
+    return descriptions[row.durable_status] || [titleCase(row.durable_status), "Operational transport state"];
+  }
+
+  function renderFleet() {
+    const fleet = state.fleet;
+    renderFleetTopology(fleet);
+    if (!fleet || fleet.state !== "available") {
+      const label = fleet && fleet.state === "unavailable" ? "Unavailable" : "Not configured";
+      dom["fleet-state"].textContent = label;
+      dom["fleet-state"].className = "badge badge-neutral";
+      replace(dom["fleet-work-list"], element("li", "fleet-empty", label === "Unavailable"
+        ? "The delivery database cannot be observed; the mathematical graph remains available."
+        : "No distributed queue is attached to this campaign view."));
+      replace(dom["fleet-consumers"], element("li", "fleet-empty", "Consumers appear after their first lease."));
+      dom["fleet-summary"].querySelectorAll("b").forEach((node) => { node.textContent = "0"; });
+      return;
+    }
+    const counts = fleet.counts || {};
+    const settled = Number(counts.pending || 0) === 0
+      && Number(counts.leased || 0) === 0
+      && Number(counts.completed || 0) === 0;
+    dom["fleet-state"].textContent = settled ? "Settled" : "Active";
+    dom["fleet-state"].className = `badge ${settled ? "badge-terminal" : "badge-live"}`;
+    const values = [counts.pending, counts.leased, counts.completed, counts.acknowledged, counts.dead_letter];
+    dom["fleet-summary"].querySelectorAll("b").forEach((node, index) => {
+      node.textContent = String(Number(values[index] || 0));
+    });
+
+    const rows = Array.isArray(fleet.work_rows) ? fleet.work_rows : [];
+    if (!rows.length) {
+      replace(dom["fleet-work-list"], element("li", "fleet-empty", "No delivery rows for this campaign."));
+    } else {
+      replace(dom["fleet-work-list"], ...rows.map((row) => {
+        const [label, detail] = fleetStatusCopy(row);
+        const item = element("li", "fleet-work");
+        item.dataset.status = row.expiry_transition_due ? "expired" : row.durable_status;
+        const heading = element("div", "fleet-work-heading");
+        heading.append(
+          element("strong", "", `Work #${row.sequence}`),
+          element("span", "fleet-status-label", label)
+        );
+        const retry = Math.max(0, Number(row.delivery_count || 0) - 1);
+        item.append(
+          heading,
+          element("p", "", detail),
+          element("small", "", `${row.delivery_count}/${row.max_deliveries} deliveries${retry ? ` · ${retry} retries` : ""}`)
+        );
+        return item;
+      }));
+    }
+
+    const consumers = Array.isArray(fleet.observed_consumers) ? fleet.observed_consumers : [];
+    if (!consumers.length) {
+      replace(dom["fleet-consumers"], element("li", "fleet-empty", "No consumer has retained lease history yet."));
+    } else {
+      const reports = new Map();
+      distributedActivityRows(fleet).forEach((report) => {
+        if (!reports.has(report.consumer_id)) reports.set(report.consumer_id, report);
+      });
+      replace(dom["fleet-consumers"], ...consumers.map((consumer) => {
+        const report = reports.get(consumer.consumer_id) || null;
+        const item = element("li", "fleet-consumer");
+        item.dataset.activityState = report ? report.state : "historical";
+        item.append(
+          element("strong", "", consumer.consumer_id),
+          element("span", "", report
+            ? distributedActivitySummary(report)
+            : `${consumer.leased_work_count} leased · ${consumer.completed_work_count} staged · ${consumer.acknowledged_work_count} imported`)
+        );
+        item.tabIndex = 0;
+        item.setAttribute("role", "button");
+        item.addEventListener("click", () => select({
+          type: report ? "remote worker activity" : "distributed consumer",
+          value: report || consumer,
+        }));
+        item.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            item.click();
+          }
+        });
+        return item;
+      }));
+    }
+  }
+
+  function currentControlCampaign() {
+    const campaigns = state.control && Array.isArray(state.control.campaigns)
+      ? state.control.campaigns
+      : [];
+    const digest = state.snapshot && state.snapshot.campaign_digest;
+    return campaigns.find((campaign) => campaign.campaign_digest === digest) || null;
+  }
+
+  function renderControl() {
+    const control = state.control;
+    const available = Boolean(control && control.configured && control.state === "available");
+    const panel = document.getElementById("operator-control");
+    panel.dataset.state = available ? "available" : control && control.state || "unconfigured";
+    dom["ui-mode-label"].textContent = available
+      ? "Observer + authenticated coordinator control"
+      : "Read-only observer";
+    dom["control-state"].textContent = available
+      ? `Revision ${Number(control.revision || 0)}`
+      : control && control.state === "unavailable" ? "Unavailable" : "Not configured";
+    dom["control-state"].className = `badge ${available ? "badge-live" : "badge-neutral"}`;
+
+    const campaign = available ? currentControlCampaign() : null;
+    dom["control-pause-resume"].disabled = !campaign || state.controlBusy;
+    dom["control-set-priority"].disabled = !campaign || state.controlBusy;
+    if (campaign) {
+      const paused = campaign.state === "paused";
+      dom["control-pause-resume"].textContent = paused ? "Resume new claims" : "Pause new claims";
+      if (document.activeElement !== dom["control-priority"]) {
+        dom["control-priority"].value = String(Number(campaign.priority || 0));
+      }
+      if (!state.controlBusy && !dom["control-feedback"].dataset.transient) {
+        dom["control-feedback"].textContent = paused
+          ? "New claims for this campaign are paused; existing leases may finish."
+          : "New claims are admitted by coordinator priority.";
+      }
+    } else if (!available) {
+      dom["control-feedback"].textContent = control && control.state === "unavailable"
+        ? "The operational control plane cannot be reached."
+        : "Control is disabled for this observer.";
+    } else {
+      dom["control-feedback"].textContent = "This campaign is not registered for steering.";
+    }
+
+    const workers = available && Array.isArray(control.workers) ? control.workers : [];
+    if (!workers.length) {
+      replace(dom["control-workers"], element("li", "fleet-empty", available
+        ? "No worker enrollment is registered."
+        : "No coordinator control plane is attached."));
+    } else {
+      replace(dom["control-workers"], ...workers.map((worker) => {
+        const item = element("li", "control-worker");
+        item.dataset.state = worker.state;
+        const copy = element("div", "control-worker-copy");
+        copy.append(
+          element("strong", "", worker.principal_id),
+          element("span", "", `${titleCase(worker.state)} · ${titleCase(worker.enrollment_source)} enrollment`)
+        );
+        item.append(copy);
+        if (worker.state === "active") {
+          const drain = element("button", "graph-button control-drain", "Drain");
+          drain.type = "button";
+          drain.disabled = state.controlBusy;
+          drain.addEventListener("click", () => submitControl({
+            command_kind: "drain",
+            principal_id: worker.principal_id,
+            schema_version: 1,
+          }, `Drain requested for ${worker.principal_id}`));
+          item.append(drain);
+        }
+        return item;
+      }));
+    }
+
+    const audits = available && Array.isArray(control.recent_audits)
+      ? control.recent_audits
+      : [];
+    if (!audits.length) {
+      replace(dom["control-audits"], element("li", "fleet-empty", "No accepted transition is recorded."));
+    } else {
+      replace(dom["control-audits"], ...audits.slice(0, 12).map((audit) => {
+        const item = element("li", "control-audit");
+        item.append(
+          element("strong", "", `${titleCase(audit.command_kind)} · ${audit.target_kind}`),
+          element("span", "", `${audit.prior_state} → ${audit.new_state}`),
+          element("small", "", `r${audit.new_revision} · ${audit.actor_principal_id}`)
+        );
+        item.tabIndex = 0;
+        item.setAttribute("role", "button");
+        item.addEventListener("click", () => select({ type: "operational control audit", value: audit }));
+        return item;
+      }));
+    }
+    if (state.controlFeedback) {
+      dom["control-feedback"].textContent = state.controlFeedback;
+    }
+  }
+
+  function canonicalJSON(value) {
+    if (Array.isArray(value)) return `[${value.map(canonicalJSON).join(",")}]`;
+    if (value && typeof value === "object") {
+      return `{${Object.keys(value).sort().map((key) => (
+        `${JSON.stringify(key)}:${canonicalJSON(value[key])}`
+      )).join(",")}}`;
+    }
+    return JSON.stringify(value);
+  }
+
+  function controlIdempotencyKey() {
+    const words = new Uint32Array(4);
+    crypto.getRandomValues(words);
+    return `ui-${Array.from(words, (word) => word.toString(16).padStart(8, "0")).join("")}`;
+  }
+
+  async function submitControl(command, successMessage) {
+    if (state.controlBusy || !state.control || state.control.state !== "available") return;
+    const bearer = dom["control-token"].value;
+    const operator = dom["control-operator"].value.trim();
+    if (!operator || !bearer) {
+      state.controlFeedback = "Enter the operator ID and bearer kept by this coordinator.";
+      dom["control-feedback"].textContent = state.controlFeedback;
+      return;
+    }
+    const now = Date.now();
+    const envelope = {
+      command,
+      coordinator_epoch: state.control.coordinator_epoch,
+      coordinator_id: state.control.coordinator_id,
+      expected_revision: state.control.revision,
+      expires_at_unix_ms: now + 60000,
+      idempotency_key: controlIdempotencyKey(),
+      issued_at_unix_ms: now,
+      operator_principal_id: operator,
+      profile: CONTROL_REQUEST_PROFILE,
+      schema_version: 1,
+    };
+    state.controlBusy = true;
+    dom["control-feedback"].dataset.transient = "true";
+    state.controlFeedback = "Applying fenced coordinator command…";
+    dom["control-feedback"].textContent = state.controlFeedback;
+    renderControl();
+    try {
+      const exactBody = canonicalJSON(envelope);
+      const postExactEnvelope = () => fetch("/api/v1/control", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/json",
+        },
+        body: exactBody,
+      });
+      let response;
+      try {
+        response = await postExactEnvelope();
+      } catch (_ambiguousResponse) {
+        // One byte-exact retry exercises the coordinator's idempotency record
+        // if the first request committed but its response was lost.
+        response = await postExactEnvelope();
+      }
+      let value;
+      try {
+        value = await response.json();
+      } catch (_error) {
+        throw new Error(`HTTP ${response.status}: invalid control response`);
+      }
+      if (!response.ok) {
+        const message = value && value.error && value.error.message;
+        throw new Error(message || `HTTP ${response.status}`);
+      }
+      if (!value.control || value.authority_effect !== "none") {
+        throw new Error("control response is malformed");
+      }
+      state.control = value.control;
+      state.controlFeedback = successMessage;
+      dom["control-feedback"].textContent = state.controlFeedback;
+      showToast(successMessage);
+    } catch (error) {
+      state.controlFeedback = error instanceof Error ? error.message : String(error);
+      dom["control-feedback"].textContent = state.controlFeedback;
+      await refresh({ force: true });
+    } finally {
+      state.controlBusy = false;
+      delete dom["control-feedback"].dataset.transient;
+      renderControl();
+    }
+  }
+
+  function distributedActivityRows(fleet) {
+    const activity = fleet && fleet.activity;
+    return activity && activity.state === "available" && Array.isArray(activity.activity_rows)
+      ? activity.activity_rows
+      : [];
+  }
+
+  function distributedActivitySummary(report) {
+    if (!report) return "No authenticated activity report";
+    if (report.state === "stale") {
+      return `Stale · heartbeat ${humanDuration(report.age_ms)} old`;
+    }
+    const parts = [
+      titleCase(report.phase),
+      humanDuration(report.elapsed_ms),
+      `${Number(report.event_count || 0)} events`,
+      `${Number(report.tool_calls || 0)} tools`,
+    ];
+    if (Number(report.network_requests || 0)) parts.push(`${report.network_requests} web`);
+    return parts.join(" · ");
+  }
+
+  function renderFleetTopology(fleet) {
+    const reports = distributedActivityRows(fleet);
+    const historical = fleet && Array.isArray(fleet.observed_consumers)
+      ? fleet.observed_consumers
+      : [];
+    const workers = new Map();
+    historical.forEach((consumer) => workers.set(consumer.consumer_id, {
+      consumerId: consumer.consumer_id,
+      principalId: String(consumer.consumer_id || "").split(":", 1)[0] || "worker",
+      report: null,
+      value: consumer,
+    }));
+    reports.forEach((report) => {
+      const current = workers.get(report.consumer_id);
+      if (current && current.report) return;
+      workers.set(report.consumer_id, {
+        consumerId: report.consumer_id,
+        principalId: report.principal_id,
+        report,
+        value: report,
+      });
+    });
+    const entries = [...workers.values()].sort((left, right) => (
+      left.consumerId.localeCompare(right.consumerId)
+    ));
+    const counts = fleet && fleet.activity && fleet.activity.counts || {};
+    if (fleet && fleet.activity && fleet.activity.state === "unavailable") {
+      dom["fleet-activity-summary"].textContent = "Activity source unavailable";
+    } else if (!entries.length) {
+      dom["fleet-activity-summary"].textContent = "No live reports";
+    } else {
+      dom["fleet-activity-summary"].textContent = [
+        `${Number(counts.active || 0)} active`,
+        `${Number(counts.finishing || 0)} finishing`,
+        `${Number(counts.stale || 0)} stale`,
+      ].join(" · ");
+    }
+
+    const actions = [...new Set(
+      reports.map((report) => report.action_digest).filter((digest) => digestPattern.test(digest)),
+    )].sort();
+    const height = Math.max(180, entries.length * 76 + 34, actions.length * 84 + 34);
+    dom["fleet-topology"].setAttribute("viewBox", `0 0 900 ${height}`);
+    const coordinator = { x: 24, y: Math.max(18, height / 2 - 29), width: 190, height: 58 };
+    const actionPositions = new Map(actions.map((digest, index) => [digest, {
+      x: 345,
+      y: (height * (index + 1) / (actions.length + 1)) - 27,
+      width: 190,
+      height: 54,
+    }]));
+    const workerPositions = new Map(entries.map((entry, index) => [entry.consumerId, {
+      x: actions.length ? 675 : 395,
+      y: (height * (index + 1) / (entries.length + 1)) - 29,
+      width: 200,
+      height: 58,
+    }]));
+
+    const line = (from, to, className) => svgElement("path", {
+      class: className,
+      d: `M ${from.x + from.width} ${from.y + from.height / 2} C ${from.x + from.width + 55} ${from.y + from.height / 2}, ${to.x - 55} ${to.y + to.height / 2}, ${to.x} ${to.y + to.height / 2}`,
+    });
+    const links = [];
+    actionPositions.forEach((position) => links.push(line(coordinator, position, "fleet-topology-link")));
+    entries.forEach((entry) => {
+      const target = workerPositions.get(entry.consumerId);
+      const source = entry.report && actionPositions.get(entry.report.action_digest) || coordinator;
+      links.push(line(source, target, `fleet-topology-link state-${entry.report ? entry.report.state : "historical"}`));
+    });
+
+    const node = ({ position, kicker, label, detail, kind, stateName, onSelect }) => {
+      const group = svgElement("g", {
+        class: "fleet-topology-node",
+        transform: `translate(${position.x} ${position.y})`,
+        tabindex: "0",
+        role: "button",
+        "data-kind": kind,
+        "data-state": stateName || "historical",
+        "aria-label": `${kicker}: ${label}`,
+      });
+      group.append(
+        svgElement("rect", { width: position.width, height: position.height, rx: 9 }),
+      );
+      const kickerText = svgElement("text", { class: "fleet-node-kicker", x: 13, y: 16 });
+      kickerText.textContent = kicker;
+      const labelText = svgElement("text", { class: "fleet-node-label", x: 13, y: 34 });
+      labelText.textContent = label.slice(0, 29);
+      const detailText = svgElement("text", { class: "fleet-node-detail", x: 13, y: 49 });
+      detailText.textContent = detail.slice(0, 35);
+      group.append(kickerText, labelText, detailText);
+      group.addEventListener("click", onSelect);
+      group.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          group.dispatchEvent(new MouseEvent("click"));
+        }
+      });
+      return group;
+    };
+    const nodes = [node({
+      position: coordinator,
+      kicker: "AUTHORITY OWNER",
+      label: "Coordinator",
+      detail: fleet && fleet.state === "available" ? "fenced · journal writer" : "not connected",
+      kind: "coordinator",
+      stateName: fleet && fleet.state === "available" ? "active" : "historical",
+      onSelect: () => select({ type: "distributed coordinator", value: {
+        authority_effect: "operational only",
+        campaign_digest: state.snapshot && state.snapshot.campaign_digest,
+        fleet_state: fleet && fleet.state,
+        journal_writer: true,
+      } }),
+    })];
+    actionPositions.forEach((position, digest) => {
+      const action = (state.snapshot && state.snapshot.actions || [])
+        .find((candidate) => candidate.action_digest === digest);
+      nodes.push(node({
+        position,
+        kicker: "ASSIGNED ACTION",
+        label: action ? actionLabel(action) : shortDigest(digest, 18),
+        detail: shortDigest(digest, 24),
+        kind: "action",
+        stateName: "active",
+        onSelect: () => select({ type: "distributed action assignment", value: action || {
+          action_digest: digest,
+        } }),
+      }));
+    });
+    entries.forEach((entry) => {
+      const report = entry.report;
+      nodes.push(node({
+        position: workerPositions.get(entry.consumerId),
+        kicker: report ? `${String(report.state).toUpperCase()} WORKER` : "OBSERVED WORKER",
+        label: entry.consumerId,
+        detail: report ? `${entry.principalId} · ${titleCase(report.phase)}` : entry.principalId,
+        kind: "worker",
+        stateName: report ? report.state : "historical",
+        onSelect: () => select({
+          type: report ? "remote worker activity" : "distributed consumer",
+          value: entry.value,
+        }),
+      }));
+    });
+    replace(dom["fleet-topology-links"], ...links);
+    replace(dom["fleet-topology-nodes"], ...nodes);
+  }
+
   function renderDossier() {
     const dossier = state.snapshot.terminal_dossier;
     dom["dossier-panel"].dataset.terminal = dossier ? "true" : "false";
@@ -774,7 +1651,7 @@
       element("p", "dossier-stop", `Stop reason: ${titleCase(dossier.stop_reason)}`),
       keyValueGrid([
         ["completed steps", dossier.completed_steps], ["failed steps", dossier.failed_steps],
-        ["valid checks", dossier.valid_candidate_checks], ["inconclusive checks", dossier.inconclusive_checks],
+        ["checker-accepted steps", dossier.valid_candidate_checks], ["inconclusive checks", dossier.inconclusive_checks],
         ["artifacts", dossier.artifact_count], ["claims", dossier.claim_count],
         ["edges", dossier.edge_count], ["wall time", humanDuration(dossier.total_wall_time_ms)]
       ], "dossier-grid")
@@ -814,6 +1691,19 @@
     latestAssessmentsBySubject(snapshot.assessments, actions).forEach(({ assessment }) => {
       if (["inconclusive", "rejected", "refuted_by_checked_counterexample"].includes(assessment.kind)) blockers.push([titleCase(assessment.kind), assessment.diagnostic || shortDigest(assessment.assessment_digest)]);
     });
+    if (state.adaptive && state.adaptive.state === "ready") {
+      (state.adaptive.nodes || []).forEach((node) => {
+        if (["blocked", "exhausted", "failed", "budget_exhausted"].includes(node.phase)) {
+          const reasons = Array.isArray(node.decision_reason_codes) && node.decision_reason_codes.length
+            ? ` · ${node.decision_reason_codes.join(", ")}`
+            : "";
+          blockers.push([
+            `${titleCase(node.phase)} · depth ${node.depth}`,
+            `${node.display_label}${reasons}`
+          ]);
+        }
+      });
+    }
     dom["blocker-count"].textContent = String(blockers.length);
     if (!blockers.length) {
       const clear = element("li", "all-clear");
@@ -840,12 +1730,12 @@
     const value = selection.value || {};
     const heading = selection.type === "artifact"
       ? artifactLabel(value)
-      : value.display_label || value.kind || value.action_kind || value.event_type || value.status || "Selection details";
+      : value.display_label || value.proposed_display_label || value.kind || value.node_kind || value.action_kind || value.event_type || value.status || "Selection details";
     dom["inspector-kicker"].textContent = titleCase(selection.type);
     dom["inspector-heading"].textContent = titleCase(heading);
     const header = element("div", "detail-header");
     header.append(badge(titleCase(selection.type), value.verdict === "invalid_candidate" ? "invalid" : "neutral"));
-    const identity = selection.graphId || value.action_digest || value.check_digest || value.payload_digest || value.record_id || value.assessment_digest || value.artifact_digest || value.claim_digest || value.edge_digest;
+    const identity = selection.graphId || value.node_digest || value.proposal_digest || value.decision_digest || value.action_digest || value.check_digest || value.payload_digest || value.record_id || value.assessment_digest || value.artifact_digest || value.claim_digest || value.edge_digest;
     header.append(element("h3", "", titleCase(heading)));
     if (identity) header.append(element("span", "detail-digest", identity));
 
@@ -854,6 +1744,59 @@
       .slice(0, 14)
       .map(([key, item]) => [key, digestPattern.test(String(item)) ? shortDigest(String(item), 18) : item]);
     const children = [header, keyValueGrid(scalarEntries)];
+    if (value.node_digest && value.phase) {
+      const scheduling = adaptiveSchedulingFacts(value);
+      const section = element("section", "detail-section adaptive-state-detail");
+      section.append(
+        element("h4", "", "Adaptive branch state"),
+        keyValueGrid([
+          ["phase", titleCase(value.phase)],
+          ["scheduling class", scheduling.className],
+          ["effective coordinator priority", scheduling.effectivePriority],
+          ["model priority hint", value.priority],
+          ["depth", value.depth],
+          ["creation rank", value.creation_rank],
+          ["dependencies", `${value.ready_dependency_count}/${value.required_dependency_count} terminal`],
+          ["materialized", value.materialized],
+          ["campaign", value.campaign_digest ? shortDigest(value.campaign_digest, 18) : "—"],
+          ["terminal disposition", value.terminal_disposition ? titleCase(value.terminal_disposition) : "—"],
+          ["child proposals", `${value.outgoing_decision_count}/${value.outgoing_proposal_count} decided · ${value.pending_proposal_count} pending`]
+        ], "detail-grid adaptive-state-grid")
+      );
+      children.push(section);
+    }
+    if (value.requested_budget && typeof value.requested_budget === "object") {
+      const budget = value.requested_budget;
+      const section = element("section", "detail-section");
+      section.append(
+        element("h4", "", "Allocated node budget"),
+        keyValueGrid([
+          ["wall time", humanDuration(budget.max_wall_time_ms)],
+          ["tool calls", budget.max_tool_calls],
+          ["search events", budget.max_search_events],
+          ["output", humanBytes(budget.max_output_bytes)]
+        ])
+      );
+      children.push(section);
+    }
+    if ([
+      value.actual_wall_time_ms,
+      value.actual_tool_calls,
+      value.actual_search_events,
+      value.actual_output_bytes
+    ].some((item) => Number.isSafeInteger(item))) {
+      const section = element("section", "detail-section");
+      section.append(
+        element("h4", "", "Terminal resource usage"),
+        keyValueGrid([
+          ["wall time", humanDuration(value.actual_wall_time_ms)],
+          ["tool calls", value.actual_tool_calls],
+          ["search events", value.actual_search_events],
+          ["output", humanBytes(value.actual_output_bytes)]
+        ])
+      );
+      children.push(section);
+    }
     const provenanceEntries = artifactProvenanceEntries(value)
       .map(([key, item]) => [key, digestPattern.test(String(item)) ? shortDigest(String(item), 18) : item]);
     if (provenanceEntries.length) {
@@ -873,6 +1816,51 @@
         button.type = "button";
         button.append(element("span", "", shortDigest(digest, 22)), element("b", "", "inspect"));
         button.addEventListener("click", () => selectGraphNode(state.graphById.get(digest)));
+        list.append(button);
+      });
+      section.append(list);
+      children.push(section);
+    }
+    const adaptiveRelations = [
+      ["Parents", value.parent_node_digests],
+      ["Dependencies", value.dependency_node_digests]
+    ];
+    adaptiveRelations.forEach(([label, digests]) => {
+      if (!Array.isArray(digests) || !digests.length) return;
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", label));
+      const list = element("div", "digest-list");
+      digests.forEach((digest) => {
+        const button = element("button", "digest-link");
+        button.type = "button";
+        button.append(element("span", "", shortDigest(digest, 22)), element("b", "", "inspect"));
+        button.addEventListener("click", () => selectGraphNode(state.graphById.get(digest)));
+        list.append(button);
+      });
+      section.append(list);
+      children.push(section);
+    });
+    const provenanceDigests = [
+      ["Source proposal", value.source_proposal_digest],
+      ["Expansion decision", value.expansion_decision_digest],
+      ["Duplicate of", value.duplicate_of_node_digest],
+      ["Activation", value.activation_digest],
+      ["Node terminal", value.terminal_digest]
+    ].filter(([, digest]) => digestPattern.test(String(digest || "")));
+    if (provenanceDigests.length) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Adaptive provenance"));
+      const list = element("div", "digest-list");
+      provenanceDigests.forEach(([label, digest]) => {
+        const button = element("button", "digest-link");
+        button.type = "button";
+        button.append(element("span", "", shortDigest(digest, 22)), element("b", "", label));
+        button.addEventListener("click", () => {
+          const node = state.graphById.get(digest);
+          if (node) selectGraphNode(node);
+          const proposal = state.adaptive && (state.adaptive.proposals || []).find((item) => item.proposal_digest === digest);
+          if (proposal) select({ type: "expansion proposal", value: proposal });
+        });
         list.append(button);
       });
       section.append(list);
@@ -902,6 +1890,14 @@
       section.append(list);
       children.push(section);
     }
+    if (Array.isArray(value.decision_reason_codes) && value.decision_reason_codes.length) {
+      const section = element("section", "detail-section");
+      section.append(element("h4", "", "Expansion decision reasons"));
+      const list = element("ul", "reason-list");
+      value.decision_reason_codes.forEach((reason) => list.append(element("li", "", reason)));
+      section.append(list);
+      children.push(section);
+    }
     if (Array.isArray(value.failure_facts) && value.failure_facts.length) {
       const section = element("section", "detail-section");
       section.append(element("h4", "", "Failure facts"));
@@ -924,6 +1920,7 @@
   function select(selection) {
     state.selected = selection;
     const identity = selection.graphId || (selection.value && (
+      selection.value.node_digest || selection.value.proposal_digest || selection.value.decision_digest ||
       selection.value.action_digest || selection.value.check_digest ||
       selection.value.assessment_digest || selection.value.artifact_digest ||
       selection.value.claim_digest || selection.value.edge_digest
@@ -964,7 +1961,14 @@
       return;
     }
     const action = (state.snapshot.actions || []).find((item) => item.action_digest === requested);
-    if (action) select({ type: "action", value: action });
+    if (action) {
+      select({ type: "action", value: action });
+      return;
+    }
+    const proposal = ((state.adaptive && state.adaptive.proposals) || []).find((item) => (
+      item.proposal_digest === requested || item.decision_digest === requested
+    ));
+    if (proposal) select({ type: "expansion proposal", value: proposal });
   }
 
   async function loadPreview(digest) {
@@ -1047,6 +2051,20 @@
     dom["retry-button"].addEventListener("click", () => refresh({ force: true }));
     dom["close-inspector"].addEventListener("click", clearSelection);
     dom["show-unselected"].addEventListener("change", renderFrontier);
+    const chooseGraphMode = (mode) => {
+      if (mode === "exploration" && (!state.adaptive || state.adaptive.state !== "ready")) return;
+      if (state.graphMode === mode) return;
+      state.graphMode = mode;
+      state.filterMode = "";
+      state.graphExtent = "";
+      state.camera = { scale: 1, x: 0, y: 0, userAdjusted: false };
+      clearSelection();
+      renderGraphMode();
+      renderFrontier();
+      renderGraph();
+    };
+    dom["graph-mode-exploration"].addEventListener("click", () => chooseGraphMode("exploration"));
+    dom["graph-mode-evidence"].addEventListener("click", () => chooseGraphMode("evidence"));
     [dom["filter-search"], dom["filter-type"], dom["filter-status"]].forEach((control) => control.addEventListener("input", renderGraph));
     dom["clear-filters"].addEventListener("click", () => {
       dom["filter-search"].value = "";
@@ -1066,11 +2084,58 @@
         showToast("Campaign digest copied");
       }
     });
+    dom["campaign-select"].addEventListener("change", () => {
+      const selected = dom["campaign-select"].value;
+      if (!digestPattern.test(selected) || selected === state.selectedCampaign) return;
+      state.refreshGeneration += 1;
+      state.selectedCampaign = selected;
+      state.snapshot = null;
+      state.adaptive = null;
+      state.runWindow = null;
+      state.activity = null;
+      state.control = null;
+      state.fleet = null;
+      state.events = [];
+      state.eventCursor = 0;
+      state.selected = null;
+      state.hashApplied = false;
+      state.camera = { scale: 1, x: 0, y: 0, userAdjusted: false };
+      const locationUrl = new URL(location.href);
+      locationUrl.searchParams.set("campaign", selected);
+      locationUrl.hash = "";
+      history.replaceState(null, "", locationUrl);
+      refresh({ initial: true, force: true });
+    });
     dom["copy-preview"].addEventListener("click", async () => {
       if (state.previewText) {
         await navigator.clipboard.writeText(state.previewText);
         showToast("Preview copied");
       }
+    });
+    dom["control-pause-resume"].addEventListener("click", () => {
+      const campaign = currentControlCampaign();
+      if (!campaign) return;
+      const commandKind = campaign.state === "paused" ? "resume" : "pause";
+      submitControl({
+        campaign_digest: campaign.campaign_digest,
+        command_kind: commandKind,
+        schema_version: 1,
+      }, commandKind === "pause" ? "New claims paused" : "New claims resumed");
+    });
+    dom["control-set-priority"].addEventListener("click", () => {
+      const campaign = currentControlCampaign();
+      const priority = Number(dom["control-priority"].value);
+      if (!campaign || !Number.isInteger(priority) || priority < 0 || priority > 1000) {
+        state.controlFeedback = "Priority must be an integer from 0 to 1000.";
+        renderControl();
+        return;
+      }
+      submitControl({
+        campaign_digest: campaign.campaign_digest,
+        command_kind: "prioritize",
+        priority,
+        schema_version: 1,
+      }, `Campaign priority set to ${priority}`);
     });
 
     dom["graph-viewport"].addEventListener("wheel", (event) => {
@@ -1134,7 +2199,10 @@
     dom["graph-viewport"].addEventListener("pointercancel", (event) => stopDrag(event));
     dom["graph-viewport"].addEventListener("lostpointercapture", (event) => stopDrag(event));
     dom["graph-viewport"].addEventListener("click", (event) => {
-      if (performance.now() < state.suppressGraphClickUntil) {
+      // Suppress only the compatibility click emitted after a pointer drag.
+      // Keyboard activation has detail=0 and must remain available even when
+      // it immediately follows a pan gesture.
+      if (event.detail > 0 && performance.now() < state.suppressGraphClickUntil) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -1163,6 +2231,10 @@
   }
 
   async function start() {
+    const requestedCampaign = new URL(location.href).searchParams.get("campaign");
+    if (requestedCampaign && digestPattern.test(requestedCampaign)) {
+      state.selectedCampaign = requestedCampaign;
+    }
     bindInteractions();
     await refresh({ initial: true, force: true });
     window.setInterval(() => {
@@ -1170,7 +2242,7 @@
       // caught up to the exact snapshot prefix. Snapshot and event requests
       // run concurrently, so the terminal snapshot can legitimately arrive
       // with an older event page during the same refresh.
-      if (!terminalPollingComplete(state.snapshot, state.eventCursor)) refresh();
+      if (!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet, state.adaptive)) refresh();
     }, POLL_MS);
   }
 

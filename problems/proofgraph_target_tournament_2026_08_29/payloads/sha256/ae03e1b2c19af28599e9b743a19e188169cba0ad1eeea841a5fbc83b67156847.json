@@ -1,0 +1,1 @@
+{"candidate_id":"ssnc-control","gate_id":"independent-checker-path","rationale":"The retained benchmark binds final inputs, manifests, and fail-closed axiom-audit surfaces.","retrieved_source_count":0,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

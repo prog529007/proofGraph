@@ -53,6 +53,7 @@ def action(
     max_output_blob_bytes: int = 64 * 1024,
     max_total_output_bytes: int = 128 * 1024,
     max_wall_time_ms: int = 1000,
+    max_tool_calls: int = 4,
 ) -> ProposedResearchAction:
     envelope = ResearchNodeEnvelope(
         node_id="codex-executor-fixture",
@@ -66,7 +67,7 @@ def action(
             max_total_output_bytes=max_total_output_bytes,
             max_wall_time_ms=max_wall_time_ms,
             max_peak_memory_bytes=1024 * 1024,
-            max_tool_calls=4,
+            max_tool_calls=max_tool_calls,
             max_network_requests=0,
         ),
         tool_policy=ResearchToolPolicy(
@@ -119,8 +120,13 @@ def worker_result(
     status: str = "succeeded",
     *,
     wall_time_ms: int = 17,
+    tool_calls: int = 1,
 ) -> CodexWorkerResult:
-    measured = telemetry(status, wall_time_ms=wall_time_ms)
+    measured = telemetry(
+        status,
+        wall_time_ms=wall_time_ms,
+        tool_calls=tool_calls,
+    )
     event = CodexRetainedArtifact.capture(
         "raw/events.jsonl",
         "codex_events",
@@ -385,10 +391,87 @@ class CodexExecutorTests(unittest.TestCase):
         self.assertEqual(second_checker.observations[0].telemetry.wall_time_ms, 11)
         self.assertEqual(
             wall_attempt.telemetry.measurement_state,
-            "unmeasured_external_import",
+            "measured_budget_exceeded",
         )
-        self.assertIsNone(wall_attempt.telemetry.wall_time_ms)
+        self.assertEqual(wall_attempt.telemetry.wall_time_ms, 11)
+        self.assertEqual(wall_attempt.telemetry.peak_memory_bytes, 4096)
+        self.assertEqual(wall_attempt.telemetry.tool_calls, 1)
+        self.assertEqual(wall_attempt.telemetry.network_requests, 0)
         self.assertIn("resource-budget:wall_time_ms", wall_attempt.telemetry.diagnostic)
+
+        partial_over_executor, _partial_over_checker, _partial_over_store = self.executor(
+            FakeBoundary(worker_result(wall_time_ms=11)),
+            store=FilesystemContentAddressedStore(self.root / "partial-over-cas"),
+            peak_memory_resolver=None,
+        )
+        partial_over_attempt = partial_over_executor.execute(
+            wall_limited,
+            {wall_limited.envelope.target_digest: b"target"},
+        )
+        self.assertEqual(
+            partial_over_attempt.telemetry.measurement_state,
+            "partially_measured_budget_exceeded",
+        )
+        self.assertEqual(partial_over_attempt.telemetry.wall_time_ms, 11)
+        self.assertIsNone(partial_over_attempt.telemetry.peak_memory_bytes)
+        self.assertEqual(partial_over_attempt.telemetry.tool_calls, 1)
+        self.assertEqual(partial_over_attempt.telemetry.network_requests, 0)
+
+        tool_limited = action(max_tool_calls=4)
+        tool_executor, tool_checker, _tool_store = self.executor(
+            FakeBoundary(
+                worker_result(
+                    "tool_policy_violated",
+                    tool_calls=5,
+                )
+            ),
+            store=FilesystemContentAddressedStore(self.root / "tool-over-cas"),
+        )
+        tool_attempt = tool_executor.execute(
+            tool_limited,
+            {tool_limited.envelope.target_digest: b"target"},
+        )
+        self.assertEqual(
+            tool_checker.observations[0].submission_mode,
+            "observation_only_worker_failure",
+        )
+        self.assertEqual(tool_checker.observations[0].telemetry.tool_calls, 5)
+        self.assertEqual(
+            tool_attempt.telemetry.measurement_state,
+            "measured_budget_exceeded",
+        )
+        self.assertEqual(tool_attempt.telemetry.tool_calls, 5)
+        self.assertIs(
+            tool_attempt.check_result.verdict,  # type: ignore[union-attr]
+            ResearchCheckVerdict.INCONCLUSIVE,
+        )
+        self.assertIn(
+            "worker-status:tool_policy_violated",
+            tool_attempt.telemetry.diagnostic,
+        )
+        self.assertIn("resource-budget:tool_calls", tool_attempt.telemetry.diagnostic)
+
+        partial_executor, _partial_checker, _partial_store = self.executor(
+            FakeBoundary(worker_result(wall_time_ms=9)),
+            store=FilesystemContentAddressedStore(self.root / "partial-cas"),
+            peak_memory_resolver=None,
+        )
+        partial_attempt = partial_executor.execute(
+            wall_limited,
+            {wall_limited.envelope.target_digest: b"target"},
+        )
+        self.assertEqual(
+            partial_attempt.telemetry.measurement_state,
+            "partially_measured_external_import",
+        )
+        self.assertEqual(partial_attempt.telemetry.wall_time_ms, 9)
+        self.assertIsNone(partial_attempt.telemetry.peak_memory_bytes)
+        self.assertEqual(partial_attempt.telemetry.tool_calls, 1)
+        self.assertEqual(partial_attempt.telemetry.network_requests, 0)
+        self.assertIn(
+            "partial-telemetry:peak-memory-unmeasured",
+            partial_attempt.telemetry.diagnostic,
+        )
 
     def test_tiny_envelope_and_boundary_or_retention_failure_are_checked_attempts(self) -> None:
         tiny = action(

@@ -31,8 +31,8 @@ class DevelopmentDoctorTests(unittest.TestCase):
     def test_python_floor_matches_packaging_and_current_runtime_contract(self) -> None:
         root = Path(__file__).resolve().parents[1]
         metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(MINIMUM_PYTHON_VERSION, (3, 14))
-        self.assertEqual(metadata["project"]["requires-python"], ">=3.14")
+        self.assertEqual(MINIMUM_PYTHON_VERSION, (3, 11))
+        self.assertEqual(metadata["project"]["requires-python"], ">=3.11")
 
     def test_check_names_are_unique_and_profile_references_are_closed(self) -> None:
         checks = collect_checks()
@@ -292,7 +292,6 @@ class DevelopmentDoctorTests(unittest.TestCase):
             "LINUX_TEST_MODULES :=",
             maxsplit=1,
         )[0]
-        self.assertIn("tests.test_research_verification_environment", portable)
         self.assertIn("tests.test_research_experimental_darwin_verifier", portable)
         self.assertIn("check-darwin-portable:", makefile)
         self.assertIn("check-darwin-seatbelt-experimental:", makefile)

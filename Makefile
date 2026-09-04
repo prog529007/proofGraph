@@ -1,7 +1,9 @@
 .PHONY: \
 	test check calibration-registry bootstrap-spider-universal-fixtures \
-	doctor check-python-version check-frozen-rounds check-lean-declarations check-portable \
+	doctor check-python-version check-verifier-v2-python-version \
+	check-frozen-rounds check-lean-declarations check-portable \
 	check-package-entry-points \
+	check-adaptive check-distributed-poc \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
 	check-darwin-seatbelt-experimental check-darwin-v2-experimental \
 	check-macos-verifier-vm-runner \
@@ -96,6 +98,8 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_observer \
 	tests.test_research_web_ui \
 	tests.test_research_web_ui_backend \
+	tests.test_research_web_ui_portfolio \
+	tests.test_research_live_readiness_canary \
 	tests.test_development_doctor \
 	tests.test_historical_calibration_packages \
 	tests.test_calibration_registry \
@@ -107,12 +111,44 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_distributed_contract \
 	tests.test_research_experimental_darwin_verifier \
 	$(VERIFIER_V2_PORTABLE_TEST_MODULES) \
+	tests.test_research_distributed_control \
+	tests.test_research_distributed_control_durable \
+	tests.test_research_distributed_controlled_claim \
+	tests.test_research_distributed_campaign_fleet \
+	tests.test_research_distributed_archive \
+	tests.test_research_distributed_faults \
+	tests.test_research_distributed_http \
+	tests.test_research_distributed_http_control \
+	tests.test_research_distributed_static \
+	tests.test_research_distributed_portfolio \
+	tests.test_research_distributed_activity \
+	tests.test_research_distributed_process_smoke \
+	tests.test_research_distributed_portfolio_process \
+	tests.test_research_distributed_runtime \
+	tests.test_research_distributed_wire \
+	tests.test_research_distributed_worker \
+	tests.test_research_experimental_fleet_projection \
 	tests.test_research_experimental_sqlite_broker \
-	tests.test_research_verification_environment \
 	tests.test_research_runtime_activity \
 	tests.test_research_schema_cache \
 	tests.test_research_strategy \
+	tests.test_problem_tournament \
+	tests.test_target_pilot_certificates \
+	tests.test_total_coloring_onboarding \
+	tests.test_total_coloring_live_launch_permit \
+	tests.test_total_coloring_local_extensions \
+	tests.test_total_coloring_synthesis \
+	tests.test_total_coloring_theorem_scale_plan \
+	tests.test_total_coloring_theorem_scale_corpus \
+	tests.test_total_coloring_theorem_scale_runner \
+	tests.test_total_coloring_theorem_scale_distributed \
+	tests.test_total_coloring_theorem_scale_archive \
+	tests.test_total_coloring_theorem_scale_review \
+	tests.test_total_coloring_campaign \
+	tests.test_total_coloring_distributed_failure \
+	tests.test_total_coloring_distributed_archive \
 	tests.test_spider_exact_batch_adapter \
+	tests.test_spider_exact_batch_distributed_transport \
 	tests.test_spider_exact_batch_codex \
 	tests.test_spider_exact_batch_package \
 	tests.test_spider_exact_batch_wire_seed \
@@ -132,6 +168,9 @@ PORTABLE_TEST_MODULES := \
 LINUX_TEST_MODULES := \
 	tests.test_executor_sandbox \
 	tests.test_live_runtime_support \
+	tests.test_research_adaptive_attempt_guard \
+	tests.test_research_adaptive_compiler_runtime \
+	tests.test_research_adaptive_local \
 	tests.test_research_codex_worker \
 	tests.test_spider_end_to_end_smoke \
 	tests.test_spider_v5_full \
@@ -156,6 +195,7 @@ LEAN_TEST_MODULES := \
 	$(RAMSEY_PERFORMANCE_TESTS) \
 	tests.test_sat_lrat_lean \
 	tests.test_cubic3dc_lean \
+	tests.test_total_coloring_positive_lean \
 	tests.test_spider_exact_batch_component_execution \
 	tests.test_spider_exact_batch_lean \
 	tests.test_spider_end_to_end_lean \
@@ -175,6 +215,66 @@ CUBIC3DC_SOLVER_TEST_MODULES := \
 	tests.test_cubic3dc_research_executor \
 	tests.test_cubic3dc_research_lean \
 	tests.test_cubic3dc_search
+
+DISTRIBUTED_POC_TEST_MODULES := \
+	tests.test_research_distributed_contract \
+	tests.test_research_distributed_wire \
+	tests.test_research_distributed_runtime \
+	tests.test_research_distributed_control \
+	tests.test_research_distributed_control_durable \
+	tests.test_research_distributed_controlled_claim \
+	tests.test_research_distributed_campaign_fleet \
+	tests.test_research_distributed_archive \
+	tests.test_research_experimental_sqlite_broker \
+	tests.test_research_distributed_http \
+	tests.test_research_distributed_http_control \
+	tests.test_research_distributed_static \
+	tests.test_research_distributed_portfolio \
+	tests.test_research_distributed_activity \
+	tests.test_research_distributed_worker \
+	tests.test_research_distributed_process_smoke \
+	tests.test_research_distributed_portfolio_process \
+	tests.test_research_distributed_faults \
+	tests.test_research_experimental_fleet_projection \
+	tests.test_spider_exact_batch_distributed_transport \
+	tests.test_spider_exact_batch_distributed_launch \
+	tests.test_research_web_ui \
+	tests.test_research_web_ui_portfolio \
+	tests.test_research_live_readiness_canary \
+	tests.test_research_single_vm_launch \
+	tests.test_research_single_vm_processes \
+	tests.test_target_pilot_certificates \
+	tests.test_total_coloring_onboarding \
+	tests.test_total_coloring_live_launch_permit \
+	tests.test_total_coloring_local_extensions \
+	tests.test_total_coloring_synthesis \
+	tests.test_total_coloring_theorem_scale_plan \
+	tests.test_total_coloring_theorem_scale_corpus \
+	tests.test_total_coloring_theorem_scale_runner \
+	tests.test_total_coloring_theorem_scale_distributed \
+	tests.test_total_coloring_theorem_scale_archive \
+	tests.test_total_coloring_theorem_scale_review \
+	tests.test_total_coloring_campaign \
+	tests.test_total_coloring_distributed_campaign \
+	tests.test_total_coloring_distributed_failure \
+	tests.test_total_coloring_distributed_archive
+
+ADAPTIVE_TEST_MODULES := \
+	tests.test_research_adaptive \
+	tests.test_research_adaptive_archive \
+	tests.test_research_adaptive_attempt_guard \
+	tests.test_research_adaptive_codex \
+	tests.test_research_adaptive_codex_worker \
+	tests.test_research_adaptive_compiler_runtime \
+	tests.test_research_adaptive_distributed \
+	tests.test_research_adaptive_end_to_end \
+	tests.test_research_adaptive_local \
+	tests.test_research_adaptive_node_campaign \
+	tests.test_research_adaptive_node_campaign_adversarial \
+	tests.test_research_adaptive_observer \
+	tests.test_research_adaptive_packet \
+	tests.test_research_adaptive_runtime \
+	tests.test_research_web_ui_adaptive
 
 test: bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -m unittest discover -s tests -v
@@ -199,7 +299,10 @@ check-portable: check-frozen-rounds check-lean-declarations
 	PYTHONPATH=src python3 -m unittest -v $(PORTABLE_TEST_MODULES)
 
 check-python-version:
-	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
+	python3 -c 'import sys; required = (3, 11); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
+
+check-verifier-v2-python-version:
+	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph verifier V2 live tooling requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
 
 check-package-entry-points: check-python-version
 	@set -eu; \
@@ -245,6 +348,12 @@ check-package-entry-points: check-python-version
 			test ! -e "$$temporary/venv/bin/$$retired"; \
 		done
 
+check-adaptive:
+	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox
+	PYTHONPATH=src python3 -m compileall -q src tests tools
+	node --check src/proofgraph_research/web_ui_static/app.js
+	PYTHONPATH=src python3 -m unittest -v $(ADAPTIVE_TEST_MODULES)
+
 check-browser:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require browser
 	PROOFGRAPH_REQUIRE_BROWSER=1 PYTHONPATH=src python3 -m unittest -v \
@@ -262,7 +371,7 @@ check-darwin-seatbelt-experimental:
 	PYTHONPATH=src python3 -c 'import json; from proofgraph_research._experimental_darwin_verifier import probe_darwin_seatbelt_capabilities; report = probe_darwin_seatbelt_capabilities(); assert report.probe_completed and report.required_shadow_observations_pass; assert not report.authority_eligible and not report.production_equivalent and not report.exact_memory_limit_enforced; print(json.dumps(report.to_dict(), sort_keys=True))'
 	PYTHONPATH=src python3 -m unittest -v tests.test_research_experimental_darwin_verifier
 
-check-darwin-v2-experimental: check-python-version
+check-darwin-v2-experimental: check-verifier-v2-python-version
 	test "$$(uname -s)" = Darwin
 	test -x /usr/bin/sandbox-exec
 	test -x "$(DARWIN_V2_TEST_PYTHON)"
@@ -314,21 +423,21 @@ check-linux:
 	PYTHONPATH=src python3 -m proofgraph.cli sandbox check
 	PYTHONPATH=src python3 -m unittest -v $(LINUX_TEST_MODULES)
 
-check-linux-v2-experimental: check-python-version check-linux-verifier-vm-guest-init
+check-linux-v2-experimental: check-verifier-v2-python-version check-linux-verifier-vm-guest-init
 	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2; report = LocalExecutorV2.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
 	PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 PYTHONPATH=src \
 		python3 -m unittest -v tests.test_executor_v2
 	PYTHONPATH=src python3 -m unittest -v \
 		$(LINUX_V2_X86_64_FRAMEWORK_SMOKE_TESTS)
 
-check-linux-v2-arm64-experimental: check-python-version check-linux-verifier-vm-guest-init
+check-linux-v2-arm64-experimental: check-verifier-v2-python-version check-linux-verifier-vm-guest-init
 	PYTHONPATH=src python3 -c 'from dataclasses import asdict; import json, sys; from proofgraph.executor_v2 import LocalExecutorV2Arm64; report = LocalExecutorV2Arm64.capability_report(); print(json.dumps(asdict(report), sort_keys=True)); sys.exit(not report.enforceable)'
 	PROOFGRAPH_REQUIRE_LINUX_V2_NATIVE_PROBE=1 PYTHONPATH=src \
 		python3 -m unittest -v tests.test_executor_v2
 	PYTHONPATH=src python3 -m unittest -v \
 		$(LINUX_V2_ARM64_FRAMEWORK_SMOKE_TESTS)
 
-check-linux-v2-live-qualification: check-python-version check-strace-runtime-trace
+check-linux-v2-live-qualification: check-verifier-v2-python-version check-strace-runtime-trace
 	test "$$(uname -s)" = Linux
 	PROOFGRAPH_REQUIRE_LINUX_V2_LIVE_QUALIFICATION=1 PYTHONPATH=src \
 		python3 -m unittest -v \
@@ -348,6 +457,10 @@ check-cubic3dc-solver:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require lean
 	PYTHONPATH=src python3 -m unittest -v $(CUBIC3DC_SOLVER_TEST_MODULES)
+
+check-distributed-poc:
+	PYTHONPATH=src python3 -m compileall -q src tests tools
+	PYTHONPATH=src python3 -m unittest -v $(DISTRIBUTED_POC_TEST_MODULES)
 
 calibration-registry:
 	PYTHONPATH=src python3 -B tools/check_calibration_registry.py \

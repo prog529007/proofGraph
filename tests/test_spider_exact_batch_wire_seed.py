@@ -134,12 +134,26 @@ class ExactSpiderBatchWireSeedTests(unittest.TestCase):
             ordinal=1,
             trailing=(_digest("null live memo"),),
         )
+        guided_fallback = self._leaf_request(
+            stage=STAGE_BOUNDED_DFS_FALLBACK,
+            ordinal=1,
+            trailing=(
+                _digest("structured-hint live memo"),
+                _digest("structured near-labeling hint"),
+            ),
+        )
         lean_leaf = self._leaf_request(
             stage=STAGE_LEAN_LEAF,
             ordinal=2,
             trailing=(_digest("exact certificate"), _digest("lean base")),
         )
-        for request in (exploration, promotion, fallback, lean_leaf):
+        for request in (
+            exploration,
+            promotion,
+            fallback,
+            guided_fallback,
+            lean_leaf,
+        ):
             self.assertEqual(
                 ExactSpiderBatchStageRequest.from_bytes(request.to_bytes()),
                 request,
@@ -337,6 +351,7 @@ class ExactSpiderBatchWireSeedTests(unittest.TestCase):
         for filename in EXACT_SPIDER_BATCH_FUTURE_COORDINATOR_SOURCES:
             value = inventory[filename]
             self.assertTrue(value is None or value.startswith("sha256:"))
+        self.assertIsNotNone(inventory["guided_search.py"])
 
         base_identity = exact_spider_batch_coordinator_derivation_identity_digest()
         extension_name = "post_handoff_extension.py"

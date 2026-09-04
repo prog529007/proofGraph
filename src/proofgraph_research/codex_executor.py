@@ -9,11 +9,10 @@ This module closes that gap without granting the model output any authority:
 * the checker is selected by the immutable identity on the action; and
 * process failures remain ordinary, journalable research attempts.
 
-The observation records the boundary's partial telemetry exactly.  Core
-``ResearchNodeTelemetry`` has an all-or-nothing ``measured`` state, so callers
-may inject a peak-memory measurement for the same run.  Without one, the core
-record correctly remains ``unmeasured_external_import`` while the observation
-still retains the measured wall/tool/network values.
+The observation records the boundary's partial telemetry exactly.  Callers may
+inject a peak-memory measurement for the same run.  Without one, the core
+record remains an honest ``partially_measured_external_import``: measured
+wall/tool/network counters are retained and peak memory remains null.
 """
 
 from __future__ import annotations
@@ -768,7 +767,10 @@ class CodexCliResearchExecutor:
         result: CodexWorkerResult,
     ) -> tuple[int | None, str]:
         if self._peak_memory_resolver is None:
-            return None, "partial-telemetry:peak-memory-unmeasured"
+            value = result.telemetry.peak_memory_bytes
+            if value is None:
+                return None, "partial-telemetry:peak-memory-unmeasured"
+            return value, ""
         try:
             value = self._peak_memory_resolver(result)
         except Exception as exc:
@@ -839,25 +841,27 @@ class CodexCliResearchExecutor:
         diagnostic: str,
     ) -> ResearchNodeTelemetry:
         budget = action.envelope.budget
-        measured = (
-            peak_memory is not None
-            and result.telemetry.wall_time_ms <= budget.max_wall_time_ms
-            and peak_memory <= budget.max_peak_memory_bytes
-            and result.telemetry.tool_calls <= budget.max_tool_calls
-            and result.telemetry.network_requests <= budget.max_network_requests
-        )
-        if measured:
-            counters: tuple[int | None, int | None, int | None, int | None] = (
-                result.telemetry.wall_time_ms,
-                peak_memory,
-                result.telemetry.tool_calls,
-                result.telemetry.network_requests,
+        budget_exceeded = (
+            result.telemetry.wall_time_ms > budget.max_wall_time_ms
+            or result.telemetry.tool_calls > budget.max_tool_calls
+            or result.telemetry.network_requests > budget.max_network_requests
+            or (
+                peak_memory is not None
+                and peak_memory > budget.max_peak_memory_bytes
             )
-            measurement_state = "measured"
+        )
+        if peak_memory is None:
+            measurement_state = (
+                "partially_measured_budget_exceeded"
+                if budget_exceeded
+                else "partially_measured_external_import"
+            )
         else:
-            counters = (None, None, None, None)
-            measurement_state = "unmeasured_external_import"
-        wall, peak, tools, network = counters
+            measurement_state = (
+                "measured_budget_exceeded"
+                if budget_exceeded
+                else "measured"
+            )
         return ResearchNodeTelemetry(
             action.envelope.payload_digest,
             self._worker_identity_digest,
@@ -865,10 +869,10 @@ class CodexCliResearchExecutor:
             submission_digest,
             diagnostic,
             measurement_state,
-            wall,
-            peak,
-            tools,
-            network,
+            result.telemetry.wall_time_ms,
+            peak_memory,
+            result.telemetry.tool_calls,
+            result.telemetry.network_requests,
         )
 
     def _result_attempt_without_submission(

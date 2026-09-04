@@ -1,0 +1,1 @@
+{"candidate_id":"barnette","gate_id":"independent-checker-path","rationale":"A Hamiltonian cycle or a checked counterexample graph is easy to replay.","retrieved_source_count":3,"schema_version":1,"type":"ProofGraphTournamentEligibilityRationale@1"}

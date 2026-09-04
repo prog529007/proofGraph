@@ -1,0 +1,11 @@
+import ProofGraphTotalColoring.Audit
+import ProofGraphTotalColoring.Example
+
+#check ProofGraphTotalColoring.checkTotalColoring
+#check ProofGraphTotalColoring.checkTotalColoring_sound
+#check ProofGraphTotalColoring.starSixChecked
+#check ProofGraphTotalColoring.starSixValid
+
+#print axioms ProofGraphTotalColoring.checkTotalColoring_sound
+#print axioms ProofGraphTotalColoring.starSixChecked
+#print axioms ProofGraphTotalColoring.starSixValid

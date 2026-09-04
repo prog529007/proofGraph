@@ -21,8 +21,11 @@ from proofgraph_spider_exact_batch.codex import (
     EXACT_SPIDER_CODEX_CANDIDATE_MEDIA_TYPE,
     EXACT_SPIDER_CODEX_CANDIDATE_PATH,
     EXACT_SPIDER_CODEX_CANDIDATE_ROLE,
+    EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND,
     EXACT_SPIDER_CODEX_EXPLORATION_MEMO_PATH,
     EXACT_SPIDER_CODEX_EXPLORATION_MEMO_ROLE,
+    EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_PATH,
+    EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_ROLE,
     EXACT_SPIDER_CODEX_PROMPT_PROFILE,
     EXACT_SPIDER_CODEX_SKEPTIC_REPORT_MEDIA_TYPE,
     EXACT_SPIDER_CODEX_SKEPTIC_REPORT_PATH,
@@ -34,6 +37,10 @@ from proofgraph_spider_exact_batch.codex import (
     SpiderLiveCodexBoundaryConfig,
     build_exact_spider_codex_stage_action,
     exact_spider_codex_output_role_specs,
+)
+from proofgraph_spider_exact_batch.hints import (
+    EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,
+    ExactSpiderNearLabelingHint,
 )
 from proofgraph_spider_exact_batch.components import (
     SKEPTIC_DISPOSITION_BLOCKED,
@@ -126,6 +133,26 @@ class ExactSpiderCodexTests(unittest.TestCase):
                 manifest.instances[0].payload_digest,
             ),
         )
+        prior_memo = ExactSpiderExplorationMemo.for_request(
+            self.exploration_request,
+            self.workflow,
+            body="Synthetic predecessor exploration memo.",
+            candidate_certificate_payload_digest=None,
+        ).to_bytes()
+        dfs_progress = canonical_json_bytes(
+            {
+                "status": "node_limit",
+                "type": "synthetic exact-spider typed DFS progress",
+            }
+        )
+        self.refinement_payloads = (prior_memo, dfs_progress)
+        self.refinement_request = replace(
+            self.exploration_request,
+            ordered_input_digests=(
+                *self.exploration_request.ordered_input_digests,
+                *sorted(sha256_digest(payload) for payload in self.refinement_payloads),
+            ),
+        )
         self.skeptic_request = ExactSpiderBatchStageRequest(
             stage=STAGE_SKEPTIC,
             scope=BATCH_SCOPE,
@@ -140,6 +167,7 @@ class ExactSpiderCodexTests(unittest.TestCase):
             ),
         )
         self.exploration_action = self._action(self.exploration_request)
+        self.refinement_action = self._action(self.refinement_request)
         self.skeptic_action = self._action(self.skeptic_request)
 
     def _action(
@@ -176,6 +204,9 @@ class ExactSpiderCodexTests(unittest.TestCase):
             },
             **{
                 sha256_digest(payload): payload for payload in self.extra_payloads
+            },
+            **{
+                sha256_digest(payload): payload for payload in self.refinement_payloads
             },
             **{
                 blob.payload_digest: blob.payload for blob in action.new_input_blobs
@@ -217,9 +248,15 @@ class ExactSpiderCodexTests(unittest.TestCase):
             ),
         )
 
-    def _memo(self, candidate_payload: bytes | None) -> ExactSpiderExplorationMemo:
+    def _memo(
+        self,
+        candidate_payload: bytes | None,
+        *,
+        hint_payload: bytes | None = None,
+        request: ExactSpiderBatchStageRequest | None = None,
+    ) -> ExactSpiderExplorationMemo:
         return ExactSpiderExplorationMemo.for_request(
-            self.exploration_request,
+            self.exploration_request if request is None else request,
             self.workflow,
             body=(
                 "Synthetic mathematical exploration memo. External research "
@@ -230,6 +267,23 @@ class ExactSpiderCodexTests(unittest.TestCase):
                 if candidate_payload is None
                 else sha256_digest(candidate_payload)
             ),
+            near_labeling_hint_payload_digest=(
+                None if hint_payload is None else sha256_digest(hint_payload)
+            ),
+        )
+
+    def _near_labeling_hint(
+        self,
+        *,
+        request: ExactSpiderBatchStageRequest | None = None,
+    ) -> ExactSpiderNearLabelingHint:
+        labels = list(self._valid_candidate().vertex_labels)
+        labels[-1], labels[-2] = labels[-2], labels[-1]
+        return ExactSpiderNearLabelingHint.for_request(
+            self.exploration_request if request is None else request,
+            self.workflow,
+            self.package.manifest.instances[0],
+            vertex_labels=tuple(labels),
         )
 
     @staticmethod
@@ -264,6 +318,7 @@ class ExactSpiderCodexTests(unittest.TestCase):
         action: ProposedResearchAction,
         *,
         candidate_payload: bytes | None = None,
+        hint_payload: bytes | None = None,
         memo_payload: bytes | None = None,
         report_payload: bytes | None = None,
         status: str = "succeeded",
@@ -271,8 +326,26 @@ class ExactSpiderCodexTests(unittest.TestCase):
     ) -> CodexWorkerResult:
         if status != "succeeded":
             records: tuple[tuple[str, str, str, bytes], ...] = ()
-        elif action is self.exploration_action:
-            memo = self._memo(candidate_payload).to_bytes() if memo_payload is None else memo_payload
+        elif (
+            action.binding.action_kind
+            == EXACT_SPIDER_CODEX_EXPLORATION_ACTION_KIND
+        ):
+            request = ExactSpiderBatchStageRequest.from_bytes(
+                next(
+                    blob.payload
+                    for blob in action.new_input_blobs
+                    if blob.payload_digest == action.envelope.target_digest
+                )
+            )
+            memo = (
+                self._memo(
+                    candidate_payload,
+                    hint_payload=hint_payload,
+                    request=request,
+                ).to_bytes()
+                if memo_payload is None
+                else memo_payload
+            )
             items = [
                 (
                     f"outputs/{EXACT_SPIDER_CODEX_EXPLORATION_MEMO_PATH}",
@@ -288,6 +361,15 @@ class ExactSpiderCodexTests(unittest.TestCase):
                         EXACT_SPIDER_CODEX_CANDIDATE_ROLE,
                         EXACT_SPIDER_CODEX_CANDIDATE_MEDIA_TYPE,
                         candidate_payload,
+                    )
+                )
+            if hint_payload is not None:
+                items.append(
+                    (
+                        f"outputs/{EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_PATH}",
+                        EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_ROLE,
+                        EXACT_SPIDER_NEAR_LABELING_HINT_MEDIA_TYPE,
+                        hint_payload,
                     )
                 )
             records = tuple(sorted(items))
@@ -368,7 +450,22 @@ class ExactSpiderCodexTests(unittest.TestCase):
                 self.assertIn(self.workflow.payload_digest, action.envelope.instruction)
         specs = exact_spider_codex_output_role_specs(STAGE_LIVE_EXPLORATION)
         candidate = next(item for item in specs if item.role == EXACT_SPIDER_CODEX_CANDIDATE_ROLE)
+        hint = next(
+            item
+            for item in specs
+            if item.role == EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_ROLE
+        )
         self.assertEqual((candidate.min_count, candidate.max_count), (0, 1))
+        self.assertEqual((hint.min_count, hint.max_count), (0, 1))
+        self.assertEqual(self.exploration_action.envelope.budget.max_output_blobs, 4)
+        self.assertIn(
+            EXACT_SPIDER_CODEX_NEAR_LABELING_HINT_PATH,
+            self.exploration_action.envelope.instruction,
+        )
+        self.assertIn(
+            "A hint is search guidance only",
+            self.exploration_action.envelope.instruction,
+        )
         self.assertEqual(len(self.exploration_action.new_input_blobs), 2)
         self.assertEqual(len(self.skeptic_action.new_input_blobs), 1)
 
@@ -390,6 +487,7 @@ class ExactSpiderCodexTests(unittest.TestCase):
         self.assertFalse(value["closure_created"])
         self.assertFalse(value["authoritative_status_created"])
         self.assertFalse(value["universal_claim_created"])
+        self.assertIsNone(value["near_labeling_hint_payload_digest"])
         with self.assertRaises(ValueError):
             replace(memo, instance_payload_digest=_digest("cross-spliced instance")).require_for(
                 self.exploration_request,
@@ -399,6 +497,92 @@ class ExactSpiderCodexTests(unittest.TestCase):
         forged["unknown"] = False
         with self.assertRaises(ValueError):
             ExactSpiderExplorationMemo.from_bytes(canonical_json_bytes(forged))
+
+    def test_same_stage_refinement_prompt_binds_and_requires_causal_inputs(self) -> None:
+        instruction = self.refinement_action.envelope.instruction
+        self.assertIn("This is a causal refinement pass", instruction)
+        self.assertIn("materially consume", instruction)
+        self.assertIn("prior exploration memo", instruction)
+        self.assertIn("typed bounded-DFS progress", instruction)
+        self.assertIn("missing and repeated differences", instruction)
+        self.assertIn("do not merely re-emit the prior hint", instruction)
+        self.assertIn("does not contain a serialized visited prefix", instruction)
+        self.assertIn("early route key differs from the prior key", instruction)
+        self.assertIn(
+            "(normalized hub label, normalized label on the first vertex of arm 0)",
+            instruction,
+        )
+        self.assertIn(
+            "legacy key is (0, "
+            f"{self.package.manifest.instances[0].edge_count})",
+            instruction,
+        )
+        self.assertIn("change only to later vertex labels", instruction)
+        self.assertNotIn("exhausted search prefix", instruction)
+        self.assertNotIn("recorded frontier", instruction)
+        for payload in self.refinement_payloads:
+            self.assertIn(sha256_digest(payload), instruction)
+
+        accepted = self._execute(
+            self.refinement_action,
+            self._result(self.refinement_action),
+        )
+        assert accepted.check_result is not None
+        self.assertEqual(
+            accepted.check_result.verdict,
+            ResearchCheckVerdict.VALID_CANDIDATE,
+        )
+        self.assertIn(
+            "exact-spider-codex-exploration-memo-only",
+            accepted.check_result.reason_codes,
+        )
+
+    def test_refinement_prompt_route_rule_matches_one_node_limit(self) -> None:
+        manifest = self.package.manifest
+        instance = manifest.instances[0]
+        workflow = ExactSpiderBatchWorkflow.from_manifest(
+            manifest,
+            dfs_node_limit=1,
+            coordinator_derivation_identity_digest=_digest(
+                "synthetic exact-spider coordinator 1"
+            ),
+        )
+        request = ExactSpiderBatchStageRequest(
+            stage=STAGE_LIVE_EXPLORATION,
+            scope=LEAF_SCOPES[0],
+            subject_claim_digest=_digest("synthetic leaf claim 0"),
+            subject_payload_digest=instance.payload_digest,
+            manifest_payload_digest=manifest.payload_digest,
+            workflow_payload_digest=workflow.payload_digest,
+            ordered_input_digests=(
+                manifest.payload_digest,
+                workflow.payload_digest,
+                instance.payload_digest,
+                *sorted(
+                    (
+                        _digest("synthetic prior memo 1"),
+                        _digest("synthetic DFS progress 1"),
+                    )
+                ),
+            ),
+        )
+        action = build_exact_spider_codex_stage_action(
+            adapter_id=ADAPTER_ID,
+            frontier_digest=FRONTIER_DIGEST,
+            request=request,
+            model=MODEL,
+            boundary_manifest_digest=BOUNDARY_DIGEST,
+            boundary_profile=BOUNDARY_PROFILE,
+            frozen_package=self.package,
+            workflow=workflow,
+            max_wall_time_ms=20_000,
+            max_tool_calls=32,
+            max_network_requests=16,
+        )
+        self.assertIn(
+            "the key is then the normalized hub label",
+            action.envelope.instruction,
+        )
 
     def test_memo_only_and_dual_checked_candidate_are_valid(self) -> None:
         memo_only = self._execute(
@@ -433,6 +617,88 @@ class ExactSpiderCodexTests(unittest.TestCase):
         self.assertIn(
             "exact-spider-codex-candidate-dual-checked",
             accepted.check_result.reason_codes,
+        )
+
+    def test_checked_near_labeling_hint_is_bound_but_never_a_certificate(self) -> None:
+        hint_payload = self._near_labeling_hint().to_bytes()
+        accepted = self._execute(
+            self.exploration_action,
+            self._result(
+                self.exploration_action,
+                hint_payload=hint_payload,
+            ),
+        )
+        assert accepted.check_result is not None
+        self.assertEqual(
+            accepted.check_result.verdict,
+            ResearchCheckVerdict.VALID_CANDIDATE,
+        )
+        self.assertIn(
+            "exact-spider-codex-exploration-memo-with-near-labeling-hint",
+            accepted.check_result.reason_codes,
+        )
+        self.assertNotIn(
+            "exact-spider-codex-candidate-dual-checked",
+            accepted.check_result.reason_codes,
+        )
+
+        cross_bound = replace(
+            self._near_labeling_hint(),
+            request_payload_digest=_digest("another live exploration request"),
+        ).to_bytes()
+        rejected_softly = self._execute(
+            self.exploration_action,
+            self._result(
+                self.exploration_action,
+                hint_payload=cross_bound,
+            ),
+        )
+        assert rejected_softly.check_result is not None
+        self.assertEqual(
+            rejected_softly.check_result.verdict,
+            ResearchCheckVerdict.INCONCLUSIVE,
+        )
+        self.assertIn(
+            "exact-spider-codex-near-labeling-hint-inconclusive",
+            rejected_softly.check_result.reason_codes,
+        )
+
+    def test_hint_digest_mismatch_and_candidate_hint_combination_are_inconclusive(
+        self,
+    ) -> None:
+        hint_payload = self._near_labeling_hint().to_bytes()
+        unbound_memo = self._memo(None).to_bytes()
+        mismatch = self._execute(
+            self.exploration_action,
+            self._result(
+                self.exploration_action,
+                hint_payload=hint_payload,
+                memo_payload=unbound_memo,
+            ),
+        )
+        assert mismatch.check_result is not None
+        self.assertEqual(
+            mismatch.check_result.verdict,
+            ResearchCheckVerdict.INCONCLUSIVE,
+        )
+
+        candidate_payload = self._valid_candidate().to_bytes()
+        both = self._execute(
+            self.exploration_action,
+            self._result(
+                self.exploration_action,
+                candidate_payload=candidate_payload,
+                hint_payload=hint_payload,
+            ),
+        )
+        assert both.check_result is not None
+        self.assertEqual(
+            both.check_result.verdict,
+            ResearchCheckVerdict.INCONCLUSIVE,
+        )
+        self.assertIn(
+            "exact-spider-codex-live-output-combination-inconclusive",
+            both.check_result.reason_codes,
         )
 
     def test_malformed_or_false_candidate_and_model_failure_are_inconclusive(self) -> None:

@@ -37,7 +37,9 @@ import proofgraph_spiders.graphs as spider_graphs_module
 import proofgraph_spiders.independent as independent_module
 import proofgraph_spiders.models as spider_models_module
 import proofgraph_spiders.search as search_module
-from proofgraph_spiders.search import search_graceful_spider
+
+from . import guided_search as guided_search_module
+from .guided_search import search_graceful_spider_guided
 
 from .codex import (
     ExactSpiderLiveCodexExecutorFactory,
@@ -62,6 +64,10 @@ from .experiment import (
     ExactSpiderBatchCampaignPlan,
     ExactSpiderBatchCampaignSeed,
     prepare_exact_spider_batch_campaign_seed,
+)
+from .inconclusive import (
+    ExactSpiderInconclusiveSummaryChecker,
+    ExactSpiderInconclusiveSummaryWorker,
 )
 from .lean import (
     DeterministicLeanAttemptExecutor,
@@ -88,7 +94,7 @@ DEFAULT_EXACT_SPIDER_FROZEN_PACKAGE_DIRECTORY: Final[str] = (
     "problems/spider_graceful_exact41_fresh_batch1"
 )
 EXACT_SPIDER_FINDER_IDENTITY_PROFILE: Final[str] = (
-    "proofgraph.spiders.exact-batch/bounded-dfs-source-closure@1"
+    "proofgraph.spiders.exact-batch/bounded-dfs-source-closure@2"
 )
 EXACT_SPIDER_ADDITIONAL_COORDINATOR_SOURCES: Final[tuple[str, ...]] = (
     "codex.py",
@@ -200,18 +206,29 @@ def exact_spider_bounded_dfs_implementation_identity(
         _fail("bounded DFS identity requires an exact workflow")
     frozen_package.__post_init__()
     workflow.require_matches(frozen_package.manifest)
-    if search_graceful_spider is not search_module.search_graceful_spider:
+    if (
+        search_graceful_spider_guided
+        is not guided_search_module.search_graceful_spider_guided
+        or guided_search_module._legacy_search_graceful_spider
+        is not search_module.search_graceful_spider
+    ):
         _fail("bounded DFS callable was substituted")
 
     return sha256_digest(
         canonical_json_bytes(
             {
-                "finder": "proofgraph_spiders.search.search_graceful_spider",
+                "finder": (
+                    "proofgraph_spider_exact_batch.guided_search."
+                    "search_graceful_spider_guided"
+                ),
                 "graceful_source_digest": _source_digest(
                     graceful_module, label="primary graceful verifier"
                 ),
                 "graphs_source_digest": _source_digest(
                     spider_graphs_module, label="spider graph derivation"
+                ),
+                "guided_search_source_digest": _source_digest(
+                    guided_search_module, label="guided bounded DFS"
                 ),
                 "independent_source_digest": _source_digest(
                     independent_module, label="independent graceful verifier"
@@ -224,8 +241,8 @@ def exact_spider_bounded_dfs_implementation_identity(
                 ),
                 "manifest_payload_digest": frozen_package.manifest.payload_digest,
                 "profile": EXACT_SPIDER_FINDER_IDENTITY_PROFILE,
-                "search_source_digest": _source_digest(
-                    search_module, label="bounded DFS"
+                "legacy_search_source_digest": _source_digest(
+                    search_module, label="legacy bounded DFS schema and fallback"
                 ),
                 "selection_payload_digest": frozen_package.selection.payload_digest,
                 "selection_pool_payload_digest": frozen_package.pool.payload_digest,
@@ -417,7 +434,7 @@ def _adapter_for(
     )
 
 
-def _execution_stack(
+def _attempt_execution_stack(
     *,
     store: FilesystemContentAddressedStore,
     campaign_seed: ExactSpiderBatchCampaignSeed,
@@ -430,7 +447,6 @@ def _execution_stack(
     max_codex_tool_calls: int,
     max_codex_network_requests: int,
 ) -> tuple[
-    Any,
     ResearchComponentRegistry,
     InProcessResearchExecutor,
     DeterministicLeanAttemptExecutor,
@@ -495,7 +511,7 @@ def _execution_stack(
         ExactSpiderBoundedDFSWorker(
             store,
             workflow,
-            search_graceful_spider,
+            search_graceful_spider_guided,
             plan.finder_implementation_digest,
         ),
         ExactSpiderBoundedDFSChecker(
@@ -515,6 +531,10 @@ def _execution_stack(
         ExactSpiderFinalAuditWorker(store, workflow),
         ExactSpiderFinalAuditChecker(workflow),
     )
+    register(
+        ExactSpiderInconclusiveSummaryWorker(store, workflow),
+        ExactSpiderInconclusiveSummaryChecker(workflow),
+    )
     for stage in (STAGE_LIVE_EXPLORATION, STAGE_SKEPTIC):
         register(
             ExactSpiderBatchFallbackWorker(store, workflow, stage=stage),
@@ -532,6 +552,77 @@ def _execution_stack(
         lean_executor=lean_executor,
         static_routes=routes,
         codex_executor_factory=factory,
+    )
+    return registry, in_process, lean_executor, factory, attempt
+
+
+def build_exact_spider_batch_attempt_executor(
+    *,
+    store: FilesystemContentAddressedStore,
+    campaign_seed: ExactSpiderBatchCampaignSeed,
+    base_project_payload_digest: str,
+    live_codex_config: SpiderLiveCodexBoundaryConfig,
+    expected_manifest: SpiderLiveCodexBoundaryManifest,
+    runtime_activity_path: Path,
+    max_dfs_wall_time_ms: int,
+    max_codex_wall_time_ms: int,
+    max_codex_tool_calls: int,
+    max_codex_network_requests: int,
+) -> ExactSpiderBatchHeterogeneousAttemptExecutor:
+    """Build the pinned attempt routes without constructing an adapter.
+
+    This is the narrow worker-side construction seam.  Unlike the coordinator
+    stack, it does not reopen seed payloads or create graph-derivation objects;
+    action inputs arrive through the worker's ordinary CAS as they are leased.
+    """
+
+    return _attempt_execution_stack(
+        store=store,
+        campaign_seed=campaign_seed,
+        base_project_payload_digest=base_project_payload_digest,
+        live_codex_config=live_codex_config,
+        expected_manifest=expected_manifest,
+        runtime_activity_path=runtime_activity_path,
+        max_dfs_wall_time_ms=max_dfs_wall_time_ms,
+        max_codex_wall_time_ms=max_codex_wall_time_ms,
+        max_codex_tool_calls=max_codex_tool_calls,
+        max_codex_network_requests=max_codex_network_requests,
+    )[-1]
+
+
+def _execution_stack(
+    *,
+    store: FilesystemContentAddressedStore,
+    campaign_seed: ExactSpiderBatchCampaignSeed,
+    base_project_payload_digest: str,
+    live_codex_config: SpiderLiveCodexBoundaryConfig,
+    expected_manifest: SpiderLiveCodexBoundaryManifest,
+    runtime_activity_path: Path,
+    max_dfs_wall_time_ms: int,
+    max_codex_wall_time_ms: int,
+    max_codex_tool_calls: int,
+    max_codex_network_requests: int,
+) -> tuple[
+    Any,
+    ResearchComponentRegistry,
+    InProcessResearchExecutor,
+    DeterministicLeanAttemptExecutor,
+    ExactSpiderLiveCodexExecutorFactory,
+    ExactSpiderBatchHeterogeneousAttemptExecutor,
+]:
+    registry, in_process, lean_executor, factory, attempt = (
+        _attempt_execution_stack(
+            store=store,
+            campaign_seed=campaign_seed,
+            base_project_payload_digest=base_project_payload_digest,
+            live_codex_config=live_codex_config,
+            expected_manifest=expected_manifest,
+            runtime_activity_path=runtime_activity_path,
+            max_dfs_wall_time_ms=max_dfs_wall_time_ms,
+            max_codex_wall_time_ms=max_codex_wall_time_ms,
+            max_codex_tool_calls=max_codex_tool_calls,
+            max_codex_network_requests=max_codex_network_requests,
+        )
     )
     adapter = _adapter_for(
         campaign_seed,
@@ -1003,6 +1094,7 @@ __all__ = [
     "OpenedExactSpiderBatchExecution",
     "OpenedExactSpiderBatchObservation",
     "PreparedExactSpiderBatchLaunch",
+    "build_exact_spider_batch_attempt_executor",
     "build_exact_spider_batch_repository_snapshot",
     "exact_spider_bounded_dfs_implementation_identity",
     "open_exact_spider_batch_execution",

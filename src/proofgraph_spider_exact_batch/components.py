@@ -52,6 +52,7 @@ from proofgraph_spiders.search import SpiderSearchResult, SpiderSearchStatus
 import proofgraph_spiders.graphs as graph_derivation_module
 import proofgraph_spiders.models as spider_models_module
 import proofgraph_spiders.search as spider_search_module
+import proofgraph_spider_exact_batch.hints as exact_batch_hints_module
 import proofgraph_spider_research.end_to_end_lean as generic_lean_module
 import proofgraph_spider_research.end_to_end_sources as generic_sources_module
 import proofgraph_spider_research.end_to_end_wire as generic_wire_module
@@ -79,6 +80,7 @@ from .package import (
     ExactSpiderHashSelection,
     ExactSpiderSelectionPool,
 )
+from .hints import ExactSpiderNearLabelingHint
 from .lean import (
     EXACT_SPIDER_LEAN_ALLOWED_AXIOMS,
     EXACT_SPIDER_LEAN_AUDIT_MODULE_NAME,
@@ -102,6 +104,7 @@ from .wire import (
     MAX_DFS_NODE_LIMIT,
     STAGE_BOUNDED_DFS_FALLBACK,
     STAGE_EXACT_CANDIDATE_PROMOTION,
+    STAGE_LIVE_EXPLORATION,
     STAGE_LEAN_LEAF,
     STAGE_SKEPTIC,
     STAGE_THREE_LEAF_ASSEMBLY,
@@ -165,7 +168,7 @@ EXACT_SPIDER_CANDIDATE_CHECK_RECEIPT_TYPE: Final[str] = (
     "proofgraph.spiders.exact-batch/CandidateCheckReceipt@1"
 )
 EXACT_SPIDER_DFS_OBSERVATION_TYPE: Final[str] = (
-    "proofgraph.spiders.exact-batch/DFSObservation@1"
+    "proofgraph.spiders.exact-batch/DFSObservation@2"
 )
 EXACT_SPIDER_LEAN_GOAL_PREPARATION_TYPE: Final[str] = (
     "proofgraph.spiders.exact-batch/LeanGoalPreparation@1"
@@ -225,6 +228,26 @@ _INERT_FIELDS: Final[frozenset[str]] = frozenset(
 )
 _MAX_COMPONENT_BYTES: Final[int] = 1024 * 1024
 _ISSUE = re.compile(r"\A[a-z][a-z0-9-]{0,127}\Z")
+_EXPLORATION_MEMO_TYPE: Final[str] = (
+    "proofgraph.spiders.exact-batch/ExplorationMemo@2"
+)
+_EXPLORATION_MEMO_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        *_INERT_FIELDS,
+        "body",
+        "candidate_certificate_payload_digest",
+        "instance_payload_digest",
+        "leaf_ordinal",
+        "manifest_payload_digest",
+        "near_labeling_hint_payload_digest",
+        "ordered_input_digests",
+        "request_payload_digest",
+        "schema_version",
+        "subject_claim_digest",
+        "type",
+        "workflow_payload_digest",
+    }
+)
 
 
 def _fail(message: str) -> None:
@@ -543,6 +566,7 @@ class ExactSpiderDFSObservation:
             "instance_payload_digest",
             "leaf_ordinal",
             "manifest_payload_digest",
+            "near_labeling_hint_payload_digest",
             "request_payload_digest",
             "schema_version",
             "status",
@@ -561,6 +585,7 @@ class ExactSpiderDFSObservation:
     configured_dfs_node_limit: int
     dfs_nodes_visited: int
     status: str
+    near_labeling_hint_payload_digest: str | None = None
     schema_version: int = SCHEMA_VERSION
     type: str = EXACT_SPIDER_DFS_OBSERVATION_TYPE
     authority_effect: str = "none"
@@ -584,6 +609,11 @@ class ExactSpiderDFSObservation:
             ),
         ):
             _digest(value, label=label)
+        if self.near_labeling_hint_payload_digest is not None:
+            _digest(
+                self.near_labeling_hint_payload_digest,
+                label="DFS observation near-labeling hint",
+            )
         _leaf(self.leaf_ordinal)
         _integer(
             self.configured_dfs_node_limit,
@@ -629,6 +659,9 @@ class ExactSpiderDFSObservation:
                 exploration_memo_payload_digest=value[
                     "exploration_memo_payload_digest"
                 ],
+                near_labeling_hint_payload_digest=value[
+                    "near_labeling_hint_payload_digest"
+                ],
                 configured_dfs_node_limit=value["configured_dfs_node_limit"],
                 dfs_nodes_visited=value["dfs_nodes_visited"],
                 status=value["status"],
@@ -661,6 +694,9 @@ class ExactSpiderDFSObservation:
             "instance_payload_digest": self.instance_payload_digest,
             "leaf_ordinal": self.leaf_ordinal,
             "manifest_payload_digest": self.manifest_payload_digest,
+            "near_labeling_hint_payload_digest": (
+                self.near_labeling_hint_payload_digest
+            ),
             "request_payload_digest": self.request_payload_digest,
             "schema_version": self.schema_version,
             "status": self.status,
@@ -680,7 +716,11 @@ class DeterministicSpiderFinder(Protocol):
     """Injected deterministic finder used only by the bounded fallback."""
 
     def __call__(
-        self, instance: SixArmSpiderInstance, *, node_limit: int
+        self,
+        instance: SixArmSpiderInstance,
+        *,
+        node_limit: int,
+        preferred_vertex_labels: tuple[int, ...] | None = None,
     ) -> SpiderSearchResult: ...
 
 
@@ -707,6 +747,9 @@ _COMPONENT_CLOSURE_DIGEST: Final[str] = sha256_digest(
             "independent_verifier_source": _source_digest(
                 independent_verifier_module.__file__
             ),
+            "near_labeling_hint_source": _source_digest(
+                exact_batch_hints_module.__file__
+            ),
             "lean_derivation_source": _source_digest(
                 exact_batch_lean_module.__file__
             ),
@@ -725,6 +768,9 @@ _COMPONENT_CLOSURE_DIGEST: Final[str] = sha256_digest(
             "wire_source": _source_digest(str(Path(__file__).with_name("wire.py"))),
         }
     )
+)
+EXACT_SPIDER_COMPONENT_SOURCE_CLOSURE_DIGEST: Final[str] = (
+    _COMPONENT_CLOSURE_DIGEST
 )
 
 
@@ -868,6 +914,188 @@ def _stage_material(
     return request, manifest, instance, ordinal
 
 
+def _current_exploration_memo(payload: bytes) -> dict[str, Any]:
+    """Parse the current memo shape without importing the cyclic Codex module."""
+
+    try:
+        memo = decode_canonical_object(
+            payload, label="bounded DFS exploration memo"
+        )
+        require_exact_keys(
+            memo,
+            _EXPLORATION_MEMO_FIELDS,
+            label="bounded DFS exploration memo",
+        )
+    except (GraphSchemaError, KeyError, TypeError, ValueError) as exc:
+        raise ExactSpiderBatchComponentError(
+            "bounded DFS structured hint requires its exact exploration memo"
+        ) from exc
+    memo_constants: dict[str, object] = {
+        "authoritative_status_created": False,
+        "authority_effect": "none",
+        "closure_created": False,
+        "schema_version": SCHEMA_VERSION,
+        "type": _EXPLORATION_MEMO_TYPE,
+        "universal_claim_created": False,
+    }
+    if any(
+        type(memo.get(name)) is not type(expected)
+        or memo.get(name) != expected
+        for name, expected in memo_constants.items()
+    ):
+        _fail("bounded DFS exploration memo constants changed")
+    return memo
+
+
+def _bound_exploration_source_request(
+    *,
+    memo: Mapping[str, Any],
+    request: ExactSpiderBatchStageRequest,
+    workflow: ExactSpiderBatchWorkflow,
+    instance: SixArmSpiderInstance,
+    ordinal: int,
+    expected_candidate_digest: str | None,
+    expected_hint_digest: str | None,
+) -> ExactSpiderBatchStageRequest:
+    """Replay one current memo's live request and fallback-route bindings."""
+
+    raw_inputs = memo.get("ordered_input_digests")
+    if type(raw_inputs) is not list:
+        _fail("bounded DFS exploration memo inputs must be an array")
+    try:
+        source_request = ExactSpiderBatchStageRequest(
+            stage=STAGE_LIVE_EXPLORATION,
+            scope=LEAF_SCOPES[ordinal],
+            subject_claim_digest=memo["subject_claim_digest"],
+            subject_payload_digest=memo["instance_payload_digest"],
+            manifest_payload_digest=memo["manifest_payload_digest"],
+            workflow_payload_digest=memo["workflow_payload_digest"],
+            ordered_input_digests=tuple(raw_inputs),
+        )
+        source_request.require_matches(workflow)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ExactSpiderBatchComponentError(
+            "bounded DFS exploration memo request binding is malformed"
+        ) from exc
+    expected_memo_bindings = (
+        source_request.payload_digest,
+        request.manifest_payload_digest,
+        request.workflow_payload_digest,
+        ordinal,
+        instance.payload_digest,
+        request.subject_claim_digest,
+    )
+    observed_memo_bindings = (
+        memo.get("request_payload_digest"),
+        memo.get("manifest_payload_digest"),
+        memo.get("workflow_payload_digest"),
+        memo.get("leaf_ordinal"),
+        memo.get("instance_payload_digest"),
+        memo.get("subject_claim_digest"),
+    )
+    if observed_memo_bindings != expected_memo_bindings:
+        _fail("bounded DFS exploration memo was cross-spliced")
+    if memo.get("candidate_certificate_payload_digest") != expected_candidate_digest:
+        if expected_candidate_digest is None:
+            _fail(
+                "bounded DFS exploration memo names a live candidate for promotion"
+            )
+        _fail("promotion exploration memo or candidate was cross-spliced")
+    if memo.get("near_labeling_hint_payload_digest") != expected_hint_digest:
+        if expected_hint_digest is None:
+            _fail("bounded DFS request omitted its memo-bound near-labeling hint")
+        _fail("bounded DFS exploration memo or hint was cross-spliced")
+    return source_request
+
+
+def _bounded_dfs_hint(
+    *,
+    request: ExactSpiderBatchStageRequest,
+    workflow: ExactSpiderBatchWorkflow,
+    instance: SixArmSpiderInstance,
+    ordinal: int,
+    inputs: Mapping[str, bytes],
+) -> ExactSpiderNearLabelingHint | None:
+    """Replay the optional memo-bound hint without importing the Codex module."""
+
+    memo_digest = request.ordered_input_digests[3]
+    if len(request.ordered_input_digests) == 4:
+        # Old/opaque memos remain valid inputs for the original fallback route.
+        # A current canonical memo, however, is the sole binder of its separate
+        # hint blob and therefore cannot silently lose a non-null hint digest.
+        try:
+            decoded = decode_canonical_object(
+                inputs[memo_digest], label="bounded DFS exploration memo"
+            )
+        except (GraphSchemaError, TypeError, ValueError):
+            return None
+        if decoded.get("type") != _EXPLORATION_MEMO_TYPE:
+            return None
+        memo = _current_exploration_memo(inputs[memo_digest])
+        _bound_exploration_source_request(
+            memo=memo,
+            request=request,
+            workflow=workflow,
+            instance=instance,
+            ordinal=ordinal,
+            expected_candidate_digest=None,
+            expected_hint_digest=None,
+        )
+        return None
+    if len(request.ordered_input_digests) != 5:
+        _fail("bounded DFS request must name one memo and at most one hint")
+    _, hint_digest = request.ordered_input_digests[3:]
+    memo = _current_exploration_memo(inputs[memo_digest])
+    source_request = _bound_exploration_source_request(
+        memo=memo,
+        request=request,
+        workflow=workflow,
+        instance=instance,
+        ordinal=ordinal,
+        expected_candidate_digest=None,
+        expected_hint_digest=hint_digest,
+    )
+    try:
+        hint = ExactSpiderNearLabelingHint.from_bytes(inputs[hint_digest])
+        hint.require_for(source_request, workflow, instance)
+    except Exception as exc:
+        raise ExactSpiderBatchComponentError(
+            "bounded DFS near-labeling hint failed exact replay"
+        ) from exc
+    return hint
+
+
+def _require_promotion_memo(
+    *,
+    request: ExactSpiderBatchStageRequest,
+    workflow: ExactSpiderBatchWorkflow,
+    instance: SixArmSpiderInstance,
+    ordinal: int,
+    memo_payload: bytes,
+    candidate_digest: str,
+) -> None:
+    """Bind current memos while preserving the legacy opaque promotion route."""
+
+    try:
+        decoded = decode_canonical_object(
+            memo_payload, label="promotion exploration memo"
+        )
+    except (GraphSchemaError, TypeError, ValueError):
+        return
+    if decoded.get("type") != _EXPLORATION_MEMO_TYPE:
+        return
+    memo = _current_exploration_memo(memo_payload)
+    _bound_exploration_source_request(
+        memo=memo,
+        request=request,
+        workflow=workflow,
+        instance=instance,
+        ordinal=ordinal,
+        expected_candidate_digest=candidate_digest,
+        expected_hint_digest=None,
+    )
+
+
 def _dual_verify(
     instance: SixArmSpiderInstance, payload: bytes
 ) -> GracefulLabelingCertificate:
@@ -994,6 +1222,14 @@ class ExactSpiderCandidatePromotionWorker:
         if len(request.ordered_input_digests) != 5:
             _fail("promotion request must name memo and candidate bytes")
         memo_digest, candidate_digest = request.ordered_input_digests[3:]
+        _require_promotion_memo(
+            request=request,
+            workflow=self.workflow,
+            instance=instance,
+            ordinal=ordinal,
+            memo_payload=inputs[memo_digest],
+            candidate_digest=candidate_digest,
+        )
         candidate_payload = inputs[candidate_digest]
         receipt, route = _candidate_receipt_and_route(
             request=request,
@@ -1058,6 +1294,14 @@ class ExactSpiderCandidatePromotionChecker:
             ):
                 _fail("promotion submission routing changed")
             memo_digest, candidate_digest = request.ordered_input_digests[3:]
+            _require_promotion_memo(
+                request=request,
+                workflow=self.workflow,
+                instance=instance,
+                ordinal=ordinal,
+                memo_payload=inputs[memo_digest],
+                candidate_digest=candidate_digest,
+            )
             candidate_output, receipt_output, route_output = submission.outputs
             if (
                 candidate_output.payload != inputs[candidate_digest]
@@ -1126,10 +1370,24 @@ class ExactSpiderBoundedDFSWorker:
             action_kind=BOUNDED_DFS_ACTION_KIND,
         )
         assert instance is not None and ordinal is not None
-        if len(request.ordered_input_digests) != 4:
-            _fail("bounded DFS request must name exactly one exploration memo")
         memo_digest = request.ordered_input_digests[3]
-        result = self.finder(instance, node_limit=self.workflow.dfs_node_limit)
+        hint = _bounded_dfs_hint(
+            request=request,
+            workflow=self.workflow,
+            instance=instance,
+            ordinal=ordinal,
+            inputs=inputs,
+        )
+        if hint is None:
+            result = self.finder(
+                instance, node_limit=self.workflow.dfs_node_limit
+            )
+        else:
+            result = self.finder(
+                instance,
+                node_limit=self.workflow.dfs_node_limit,
+                preferred_vertex_labels=hint.vertex_labels,
+            )
         if type(result) is not SpiderSearchResult:
             _fail("bounded DFS finder returned another result type")
         result.__post_init__()
@@ -1167,6 +1425,9 @@ class ExactSpiderBoundedDFSWorker:
             configured_dfs_node_limit=self.workflow.dfs_node_limit,
             dfs_nodes_visited=result.nodes_visited,
             status=result.status.value,
+            near_labeling_hint_payload_digest=(
+                None if hint is None else hint.payload_digest
+            ),
         )
         return ((DFS_OBSERVATION_MEDIA_TYPE, observation.to_bytes()),)
 
@@ -1218,10 +1479,17 @@ class ExactSpiderBoundedDFSChecker:
             if (
                 submission.worker_identity_digest
                 != self.expected_worker_identity_digest
-                or len(request.ordered_input_digests) != 4
             ):
                 _fail("bounded DFS submission routing changed")
             memo_digest = request.ordered_input_digests[3]
+            hint = _bounded_dfs_hint(
+                request=request,
+                workflow=self.workflow,
+                instance=instance,
+                ordinal=ordinal,
+                inputs=inputs,
+            )
+            hint_digest = None if hint is None else hint.payload_digest
             media = tuple(output.media_type for output in submission.outputs)
             if media == (DFS_OBSERVATION_MEDIA_TYPE,):
                 observation = ExactSpiderDFSObservation.from_bytes(
@@ -1236,6 +1504,7 @@ class ExactSpiderBoundedDFSChecker:
                     spider_graph(instance).payload_digest,
                     memo_digest,
                     self.workflow.dfs_node_limit,
+                    hint_digest,
                 )
                 observed_common = (
                     observation.request_payload_digest,
@@ -1246,6 +1515,7 @@ class ExactSpiderBoundedDFSChecker:
                     observation.graph_payload_digest,
                     observation.exploration_memo_payload_digest,
                     observation.configured_dfs_node_limit,
+                    observation.near_labeling_hint_payload_digest,
                 )
                 if observed_common != expected_common:
                     _fail("bounded DFS observation changed package bindings")
@@ -2625,6 +2895,7 @@ __all__ = [
     "EXACT_SPIDER_ASSEMBLY_RECEIPT_TYPE",
     "EXACT_SPIDER_CANDIDATE_CHECK_RECEIPT_TYPE",
     "EXACT_SPIDER_CHECKED_LEAN_RECEIPT_TYPE",
+    "EXACT_SPIDER_COMPONENT_SOURCE_CLOSURE_DIGEST",
     "EXACT_SPIDER_DFS_OBSERVATION_TYPE",
     "EXACT_SPIDER_FINAL_AUDIT_REPORT_TYPE",
     "EXACT_SPIDER_LEAN_GOAL_PREPARATION_TYPE",
