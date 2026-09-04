@@ -24,9 +24,10 @@ closure.
 
 Only the native Darwin ARM64 candidate currently has the workload-specific
 generated GF(2) canary; Darwin x86-64 has the generic framework and native CI
-lane but no equivalent production canary. That canary and every other V2
-candidate remain `PREAPPROVAL` until the exact deployment completes external
-review, owner approval, and authenticated state enablement.
+lane but no equivalent production canary. All V2 deployment candidates remain
+authority-inert and unapproved. Separately, the historical generated-GF(2)
+source package remains `PREAPPROVAL`; deployment review, owner approval, and
+authenticated state enablement do not change that package status.
 
 The adaptive runtime is a working single-host POC, not yet a multi-host
 service. A separate fixed four-worker Total Coloring portfolio also exercises
@@ -53,7 +54,7 @@ implicit promotion across the dashed edge.
 
 ## Install
 
-ProofGraph requires Python 3.11 or newer. The domain-neutral runtime has no
+ProofGraph requires Python 3.14 or newer. The domain-neutral runtime has no
 mandatory third-party Python dependencies.
 
 ```sh
@@ -181,6 +182,10 @@ make check-cubic3dc-solver  # optional NumPy/SciPy solver route
 make check                  # complete default repository test discovery
 ```
 
+The portable, installed-package, and reference V2 live-qualification lanes run
+on Python 3.14. Exact verifier deployments additionally bind their specific
+interpreter/runtime identity in retained evidence.
+
 `make doctor` reports which development prerequisite profiles are available.
 The V2 lanes additionally perform their own architecture- and runtime-specific
 checks. Required lanes fail rather than silently downgrading to a skipped or
@@ -224,7 +229,8 @@ These are product directions, not claims about the current implementation.
 - [Distributed control plane](docs/DISTRIBUTED_CONTROL_PLANE.md) and [readiness](docs/DISTRIBUTED_READINESS.md) — implemented topology and remaining multi-host work.
 - [Cross-platform verification](docs/CROSS_PLATFORM_VERIFICATION.md) and [V2 operator runbook](docs/VERIFIER_V2_OPERATOR_RUNBOOK.md) — Linux, native Darwin, and Mac-hosted Linux VM qualification and authority boundaries.
 - [Implementation status](IMPLEMENTATION_STATUS.md) — detailed framework state and open gates.
-- [Proof Atlas comparison](docs/PROOF_ATLAS_COMPARISON.md) — product and architecture comparison.
+- [Proof Atlas comparison](docs/PROOF_ATLAS_COMPARISON.md) — historical
+  2026-08-24 product and architecture snapshot.
 - [Problem tournament](docs/PROBLEM_TOURNAMENT_2026_08_29.md) — retained target-selection evidence.
 - [Design source](plan.md) — original authority/evidence architecture.
 - [Archived former README](docs/history/README_IMPLEMENTATION_RECORD_2026-09-04.md) — the full historical implementation and experiment record formerly kept here.

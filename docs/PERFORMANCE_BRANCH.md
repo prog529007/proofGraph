@@ -10,8 +10,9 @@ distributed-ready research baseline and became the original home of the
 experimental distributed-runtime prototype and cross-platform verifier V2
 work. The shared distributed substrate was merged into mainline through
 `f72d6db`. This branch now composes the 17 later verifier-bringup commits and
-their CI-integrity follow-up with mainline through `30b2756`; it is an
-integration line, not a stability or approval signal. See
+their subsequent CI-integrity and reconciliation follow-ups with mainline
+through `30b2756`; it is an integration line, not a stability or approval
+signal. See
 [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) and
 [`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md) for the exact
 scope and nonclaims.
@@ -21,9 +22,9 @@ scope and nonclaims.
 The measured hot-path and compatible distributed substrate from this line are
 already in mainline through `f72d6db`. The 17 bringup commits after `360a636`
 that add the experimental verifier-V2 and native-Darwin authority work, plus
-their CI-integrity follow-up, remain additive on `dev/framework-performance`;
-this reconciliation does not promote them into mainline or confer production
-authority. Mainline's backend-neutral research
+their subsequent integration follow-ups, remain additive on
+`dev/framework-performance`; this reconciliation does not promote them into
+mainline or confer production authority. Mainline's backend-neutral research
 coordinator, broker schema, HTTP worker contract, durable control plane,
 completion outbox, and adaptive/theorem-scale composition are retained without
 a verifier-specific overload.

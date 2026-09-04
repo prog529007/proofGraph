@@ -4,16 +4,14 @@ The complete default `make check` target remains available. Mainline also has
 explicit focused lanes so a missing platform prerequisite cannot be mistaken
 for a passing test:
 
-The package retains mainline's Python 3.11-or-newer compatibility contract,
-including import and installed-command smoke coverage. The current reference
-V2 live-qualification lanes use and enforce Python 3.14 or newer; this is a CI
-and candidate-profile floor, not a claim that every packaged V2 command needs
-3.14 merely to import. An exact deployment still binds one specific reviewed
-interpreter and runtime rather than trusting either open-ended lower-bound
-declaration.
+The composed package requires Python 3.14 or newer. This makes the declared
+floor match the slotted model runtime used throughout the current research and
+verifier code, as well as the version exercised by every CI lane. An exact
+verifier deployment still binds one specific reviewed interpreter and runtime
+rather than trusting the open-ended package lower-bound declaration.
 
 - `make doctor` reports all detected profiles as JSON without requiring them.
-- `make check-python-version` checks the package-wide Python 3.11 floor.
+- `make check-python-version` checks the package-wide Python 3.14 floor.
 - `make check-verifier-v2-python-version` checks the Python 3.14 reference floor
   used by the live Linux and native-Darwin V2 qualification targets.
 - `make check-package-entry-points` builds a wheel in a disposable directory,
@@ -29,6 +27,7 @@ declaration.
   -I -m ...` startup required by the production operator runbooks.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
   compiles Python sources, and runs the platform-independent research suite.
+  CI runs this lane at the package and reference-verifier floor, Python 3.14.
   The target creates a fresh mode-0700 fixture root beneath an explicitly
   supplied `TMPDIR`, or beneath the canonical checkout when `TMPDIR` is
   absent. It never defaults verifier fixtures to `/tmp`; the verifier's normal

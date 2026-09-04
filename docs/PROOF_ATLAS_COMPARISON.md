@@ -8,16 +8,26 @@ ProofGraph post-repair software checkpoint: `c4c94b6` (2026-08-24)
 
 The reported public counts were rechecked unchanged on 2026-08-24.
 
+> **Historical snapshot.** All uses of “current,” “today,” and “next” below
+> refer to the named 2026-08-24 ProofGraph checkpoints and the ProofAtlas
+> public surface observed on that date, not to the present repository. Current
+> ProofGraph mainline has since implemented an authority-inert, epoch-fenced,
+> authenticated single-host distributed POC with a durable broker, control
+> plane, completion outboxes, and archive/reopen. Production multi-host shared
+> storage, managed enrollment, and automatic coordinator failover remain open.
+> See [distributed readiness](DISTRIBUTED_READINESS.md) for current status.
+
 Two deterministic post-campaign repairs--the native solver runtime closure and
 distinct-store source-handoff acceptance--passed the repeated repository-wide
 gate at the post-repair checkpoint: 1,776 tests in 4,394.719 seconds, `OK`, with
 two deliberate opt-in skips.
 
-Status: product and architecture comparison based on ProofAtlas's public site,
-downloadable evidence records, one external primary corroboration, and the
-current ProofGraph repository. Statements about ProofAtlas's private backend
-are deliberately avoided: where the public material is silent, this report
-says "not publicly documented or demonstrated," not "does not exist."
+Status: historical product and architecture comparison based on ProofAtlas's
+public site, downloadable evidence records, one external primary
+corroboration, and the named ProofGraph checkpoints. Statements about
+ProofAtlas's private backend are deliberately avoided: where the public
+material is silent, this report says "not publicly documented or demonstrated,"
+not "does not exist."
 
 ## Executive conclusion
 

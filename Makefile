@@ -316,7 +316,7 @@ check-portable: check-frozen-rounds check-lean-declarations
 			$(PORTABLE_TEST_MODULES)
 
 check-python-version:
-	python3 -c 'import sys; required = (3, 11); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
+	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
 
 check-verifier-v2-python-version:
 	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph verifier V2 reference qualification lanes require Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'

@@ -154,9 +154,10 @@ class CIEnvironmentPreflightTests(unittest.TestCase):
         self.assertNotIn("--protect-python", portable)
         self.assertNotIn("--protect-python", darwin)
         self.assertNotIn("continue-on-error", workflow)
-        self.assertIn('python: ["3.11", "3.14"]', package)
-        self.assertIn("python-version: ${{ matrix.python }}", package)
+        self.assertIn('python-version: "3.14"', package)
         self.assertIn("make check-package-entry-points", package)
+        self.assertIn('python-version: "3.14"', portable)
+        self.assertIn("make check-portable", portable)
 
         staging = (
             root / "tools" / "prepare_ci_verification_environment.sh"
@@ -183,7 +184,9 @@ class CIEnvironmentPreflightTests(unittest.TestCase):
             'unresolved_temporary_parent="$${TMPDIR:-$$(pwd -P)}"', target
         )
         self.assertIn("Path(sys.argv[1]).resolve(strict=True)", target)
-        self.assertIn("proofgraph-portable.XXXXXX", target)
+        self.assertIn(
+            'mktemp -d "$$temporary_parent/proofgraph-portable.XXXXXX"', target
+        )
         self.assertNotIn("$${TMPDIR:-/tmp}", target)
         self.assertIn('TMPDIR="$$temporary"', target)
 
