@@ -100,6 +100,10 @@ from .adaptive_runtime import (
     AdaptiveNodeCampaignFactory,
     adaptive_semantic_dedup_key,
 )
+from .adaptive_steering import (
+    AdaptiveSteeringJournal,
+    AdaptiveSteeringService,
+)
 from .campaign import ResearchAttemptExecutor, ResearchCampaignRunner
 from .codex_executor import CodexCliResearchExecutor
 from .codex_worker import (
@@ -109,6 +113,7 @@ from .codex_worker import (
 )
 from .distributed_control import (
     CONTROL_SCOPES,
+    CONTROL_SCOPE_NODES_STEER,
     DistributedControlOperator,
     DistributedControlOperatorCredential,
     ExperimentalDistributedControlPlane,
@@ -123,6 +128,10 @@ from .distributed_http import (
 from .distributed_runtime import (
     CoordinatorFence,
     FencedDistributedResearchCoordinator,
+)
+from .distributed_recovery import (
+    CoordinatorRecoveryManager,
+    SQLiteCoordinatorRecoveryRegistry,
 )
 from .distributed_worker import (
     DistributedWorkerAgent,
@@ -294,6 +303,7 @@ class AdaptiveLocalPaths:
     store: Path
     broker: Path
     fence: Path
+    recovery: Path
     scratch: Path
     workers: Path
     manifest: Path
@@ -314,6 +324,7 @@ class AdaptiveLocalPaths:
             store=root / "objects",
             broker=root / "broker.sqlite3",
             fence=root / "coordinator-fence",
+            recovery=root / "coordinator-recovery.sqlite3",
             scratch=root / "scratch",
             workers=root / "workers",
             manifest=root / "launch.json",
@@ -321,6 +332,47 @@ class AdaptiveLocalPaths:
             operator_secret=root / "operator.token",
             worker_secret=root / "worker.token",
         )
+
+
+def _require_fenced_fresh_root(paths: AdaptiveLocalPaths) -> None:
+    """Revalidate the fresh-run precondition after acquiring its fence.
+
+    Directory creation happens before fence acquisition so the fence itself
+    has somewhere to live.  Two launchers can nevertheless both observe an
+    empty root before either creates those directories.  The winner may then
+    initialize and close before the delayed process acquires the next epoch;
+    this second check prevents that delayed process from treating retained
+    authority as a fresh run and replacing its finite deadline.
+    """
+
+    expected = frozenset((paths.store, paths.scratch, paths.workers, paths.fence))
+    try:
+        entries = frozenset(paths.run_root.iterdir())
+    except OSError as exc:
+        raise AdaptiveLocalLaunchError(
+            "fresh run root could not be revalidated under its fence"
+        ) from exc
+    if entries != expected:
+        raise AdaptiveLocalLaunchError(
+            "fresh run root changed before fenced initialization"
+        )
+    if paths.fence.is_symlink() or not paths.fence.is_dir():
+        raise AdaptiveLocalLaunchError("fresh coordinator fence is not a directory")
+    for directory in (paths.store, paths.scratch, paths.workers):
+        if directory.is_symlink() or not directory.is_dir():
+            raise AdaptiveLocalLaunchError(
+                "fresh run bootstrap directory changed before initialization"
+            )
+        try:
+            populated = any(directory.iterdir())
+        except OSError as exc:
+            raise AdaptiveLocalLaunchError(
+                "fresh run bootstrap directory could not be inspected"
+            ) from exc
+        if populated:
+            raise AdaptiveLocalLaunchError(
+                "fresh run bootstrap directory is not empty"
+            )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1018,7 +1070,12 @@ class AdaptiveLocalRunResult:
 
 
 class AdaptiveLocalRuntime:
-    """Opened local resources and the coordinator reconciliation loop."""
+    """Opened local resources and the coordinator reconciliation loop.
+
+    Callers must construct this runtime with :func:`open_adaptive_local_runtime`.
+    Direct construction is an internal composition seam whose required
+    collaborators may change.
+    """
 
     def __init__(
         self,
@@ -1031,6 +1088,10 @@ class AdaptiveLocalRuntime:
         broker: ExperimentalSQLiteResearchBroker,
         fence: CoordinatorFence,
         control: ExperimentalDistributedControlPlane,
+        steering: AdaptiveSteeringService,
+        steering_journal: AdaptiveSteeringJournal,
+        recovery: CoordinatorRecoveryManager,
+        recovery_registry: SQLiteCoordinatorRecoveryRegistry,
         adaptive_journal: AdaptiveJournal,
         fleet: ExperimentalAdaptiveDistributedFleet,
         components: AdaptiveLocalComponents,
@@ -1046,6 +1107,10 @@ class AdaptiveLocalRuntime:
         self.broker = broker
         self.fence = fence
         self.control = control
+        self.steering = steering
+        self.steering_journal = steering_journal
+        self.recovery = recovery
+        self.recovery_registry = recovery_registry
         self.adaptive_journal = adaptive_journal
         self.fleet = fleet
         self.components = components
@@ -1113,8 +1178,13 @@ class AdaptiveLocalRuntime:
 
     def _settled(self) -> bool:
         state = self.adaptive_journal.resume(self.manifest.exploration_digest)
+        steering_state = self.steering_journal.resume(
+            self.manifest.exploration_digest,
+            adaptive_state=state,
+        )
         return (
             not state.pending_proposals
+            and steering_state.pending_proposal is None
             and not state.active_node_digests
             and len(state.activations) == len(state.materialized_nodes)
             and len(state.node_terminals) == len(state.materialized_nodes)
@@ -1145,7 +1215,9 @@ class AdaptiveLocalRuntime:
             self.fence,
             object_service=self.store,
             claim_admission_open=lambda: (
-                not self._stop.is_set() and not self.run_deadline.expired
+                self.recovery.gate()
+                and not self._stop.is_set()
+                and not self.run_deadline.expired
             ),
         )
         self._transport_server = create_distributed_server(
@@ -1169,6 +1241,7 @@ class AdaptiveLocalRuntime:
             ),
             distributed_state_path=self.paths.broker,
             control_plane=self.control,
+            adaptive_steering_service=self.steering,
             host=self.config.ui_host,
             port=self.config.ui_port,
         )
@@ -1204,7 +1277,11 @@ class AdaptiveLocalRuntime:
 
             def worker_loop(selected: DistributedWorkerAgent = agent) -> None:
                 def admission_open() -> bool:
-                    return not self._stop.is_set() and not self.run_deadline.expired
+                    return (
+                        self.recovery.gate()
+                        and not self._stop.is_set()
+                        and not self.run_deadline.expired
+                    )
 
                 closed_replay_failures = 0
                 try:
@@ -1311,7 +1388,9 @@ class AdaptiveLocalRuntime:
                 self.fleet.tick(
                     self.manifest.exploration_digest,
                     admission_open=lambda: (
-                        not self._stop.is_set() and not self.run_deadline.expired
+                        self.recovery.gate()
+                        and not self._stop.is_set()
+                        and not self.run_deadline.expired
                     ),
                 )
                 if self.broker.counts.dead_letter:
@@ -1453,6 +1532,8 @@ class AdaptiveLocalRuntime:
         if self._transport_thread is not None:
             self._transport_thread.join(timeout=5)
         self.control.close()
+        self.recovery.gate.close()
+        self.recovery_registry.close()
         self.fence.close()
         self.broker.close()
         self.ledger.close()
@@ -1540,11 +1621,19 @@ def open_adaptive_local_runtime(
     broker: ExperimentalSQLiteResearchBroker | None = None
     fence: CoordinatorFence | None = None
     control: ExperimentalDistributedControlPlane | None = None
+    recovery_registry: SQLiteCoordinatorRecoveryRegistry | None = None
     try:
+        # Acquire the single-writer boundary before the first CAS, journal, or
+        # manifest mutation.  Two fresh launchers can both observe an empty
+        # directory, but only the fenced owner may initialize authority state.
+        fence = CoordinatorFence.acquire(paths.fence)
+        if not config.resume:
+            _require_fenced_fresh_root(paths)
         store = FilesystemContentAddressedStore(paths.store)
         ledger = SQLiteLedger(paths.ledger)
         research_journal = ResearchJournal(ledger, store)
         adaptive_journal = AdaptiveJournal(ledger)
+        steering_journal = AdaptiveSteeringJournal(adaptive_journal)
         retained_manifest: AdaptiveLocalRunManifest | None = None
         if config.resume:
             retained_manifest = AdaptiveLocalRunManifest.from_bytes(
@@ -1591,6 +1680,7 @@ def open_adaptive_local_runtime(
             adaptive_journal,
             research_journal,
             policy,
+            steering_journal,
         )
 
         if config.resume:
@@ -1662,65 +1752,40 @@ def open_adaptive_local_runtime(
             )
             _write_atomic(paths.manifest, manifest.to_bytes())
 
-        state = adaptive_journal.resume(manifest.exploration_digest)
-        root_activation = next(
-            (
-                item
-                for item in state.activations
-                if item.node_digest == manifest.root_node_digest
-            ),
-            None,
-        )
-        # Establish only a missing root campaign here.  In particular, opening
-        # an expired retained run must not opportunistically activate another
-        # ready node before ``run()`` gets a chance to enforce the immutable
-        # deadline.  Normal successor activation belongs to the governed fleet
-        # tick, not to resource construction.
-        if root_activation is None:
-            if config.resume and run_deadline.expired:
-                raise AdaptiveLocalLaunchError(
-                    "expired adaptive run has no root campaign activation"
-                )
-            adaptive_coordinator.activate_ready(
-                manifest.exploration_digest,
-                components.campaign_factory,
-                max_new_activations=1,
-            )
-            state = adaptive_journal.resume(manifest.exploration_digest)
-            root_activation = next(
-                (
-                    item
-                    for item in state.activations
-                    if item.node_digest == manifest.root_node_digest
-                ),
-                None,
-            )
-        if root_activation is None:
-            raise AdaptiveLocalLaunchError("adaptive root campaign was not activated")
-
         broker = ExperimentalSQLiteResearchBroker(
             paths.broker,
             store,
             lease_duration_ns=120 * 1_000_000_000,
             max_deliveries=config.maximum_deliveries,
         )
-        fence = CoordinatorFence.acquire(paths.fence)
         operator_token = _secret(paths.operator_secret)
         worker_token = _secret(paths.worker_secret)
+        control_operator_credential = DistributedControlOperatorCredential(
+            DistributedControlOperator(
+                principal_id="adaptive-local-operator",
+                scopes=tuple(sorted(CONTROL_SCOPES)),
+            ),
+            operator_token,
+        )
+        steering_operator_credential = DistributedControlOperatorCredential(
+            DistributedControlOperator(
+                principal_id="adaptive-local-operator",
+                scopes=(CONTROL_SCOPE_NODES_STEER,),
+            ),
+            operator_token,
+        )
         control = ExperimentalDistributedControlPlane(
             coordinator_id="adaptive-local-coordinator",
             fence=fence,
-            operator_credentials=(
-                DistributedControlOperatorCredential(
-                    DistributedControlOperator(
-                        principal_id="adaptive-local-operator",
-                        scopes=tuple(sorted(CONTROL_SCOPES)),
-                    ),
-                    operator_token,
-                ),
-            ),
+            operator_credentials=(control_operator_credential,),
             campaign_digests=(),
             database_path=paths.broker,
+        )
+        steering = AdaptiveSteeringService(
+            coordinator_id="adaptive-local-coordinator",
+            fence=fence,
+            journal=steering_journal,
+            operator_credentials=(steering_operator_credential,),
         )
         research_runner = ResearchCampaignRunner(
             research_journal,
@@ -1737,9 +1802,101 @@ def open_adaptive_local_runtime(
             control,
             components.outcome_projector,
             max_deliveries=config.maximum_deliveries,
+            steering_service=steering,
         )
         broker.check_integrity()
         control.check_durable_integrity()
+        recovery_configuration_digest = sha256_digest(
+            canonical_json_bytes(
+                {
+                    "checker_identity_digest": manifest.checker_identity_digest,
+                    "coordinator_policy_digest": manifest.coordinator_policy_digest,
+                    "exploration_digest": manifest.exploration_digest,
+                    "profile": "proofgraph.research.adaptive-local-recovery-configuration/1",
+                    "schema_version": SCHEMA_VERSION,
+                    "worker_identity_digest": manifest.worker_identity_digest,
+                }
+            )
+        )
+        recovery_registry = SQLiteCoordinatorRecoveryRegistry(
+            paths.recovery,
+            coordinator_id="adaptive-local-coordinator",
+            configuration_digest=recovery_configuration_digest,
+            fence_domain_identity_digest=fence.domain_identity_digest,
+        )
+        recovery = CoordinatorRecoveryManager(
+            coordinator_id="adaptive-local-coordinator",
+            configuration_digest=recovery_configuration_digest,
+            fence=fence,
+            registry=recovery_registry,
+        )
+        recovery.recover(
+            trigger_reason=("coordinator_restart" if config.resume else "startup"),
+            integrity_checks=(
+                ("ledger.integrity", ledger.validate_integrity),
+                ("broker.integrity", broker.check_integrity),
+                ("control.integrity", control.check_durable_integrity),
+                (
+                    "adaptive.replay",
+                    lambda: adaptive_journal.resume(manifest.exploration_digest),
+                ),
+                (
+                    "steering.replay",
+                    lambda: steering_journal.resume(manifest.exploration_digest),
+                ),
+            ),
+            reconciliations=(
+                (
+                    "steering.resolve-pending",
+                    lambda: steering.recover_pending(manifest.exploration_digest),
+                ),
+                (
+                    "completion.import",
+                    lambda: fleet.reconcile_completed(manifest.exploration_digest),
+                ),
+            ),
+        )
+        state = adaptive_journal.resume(manifest.exploration_digest)
+        root_activation = next(
+            (
+                item
+                for item in state.activations
+                if item.node_digest == manifest.root_node_digest
+            ),
+            None,
+        )
+        # Establish only a missing root campaign after integrity recovery has
+        # opened this exact fenced term.  In particular, opening an expired
+        # retained run must not opportunistically activate another ready node.
+        # Normal successor activation belongs to the governed fleet tick, not
+        # to resource construction.
+        if root_activation is None:
+            if config.resume and run_deadline.expired:
+                raise AdaptiveLocalLaunchError(
+                    "expired adaptive run has no root campaign activation"
+                )
+            with fence.guard():
+                if not recovery.gate():
+                    raise AdaptiveLocalLaunchError(
+                        "adaptive root activation is closed during recovery"
+                    )
+                adaptive_coordinator.activate_ready(
+                    manifest.exploration_digest,
+                    components.campaign_factory,
+                    max_new_activations=1,
+                    admission_open=recovery.gate,
+                )
+            state = adaptive_journal.resume(manifest.exploration_digest)
+            root_activation = next(
+                (
+                    item
+                    for item in state.activations
+                    if item.node_digest == manifest.root_node_digest
+                ),
+                None,
+            )
+        if root_activation is None:
+            raise AdaptiveLocalLaunchError("adaptive root campaign was not activated")
         return AdaptiveLocalRuntime(
             config=config,
             paths=paths,
@@ -1749,6 +1906,10 @@ def open_adaptive_local_runtime(
             broker=broker,
             fence=fence,
             control=control,
+            steering=steering,
+            steering_journal=steering_journal,
+            recovery=recovery,
+            recovery_registry=recovery_registry,
             adaptive_journal=adaptive_journal,
             fleet=fleet,
             components=components,
@@ -1757,6 +1918,8 @@ def open_adaptive_local_runtime(
             worker_token=worker_token,
         )
     except BaseException:
+        if recovery_registry is not None:
+            recovery_registry.close()
         if control is not None:
             control.close()
         if fence is not None:
@@ -2236,6 +2399,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         def ready(opened: AdaptiveLocalRuntime) -> None:
             print(f"Adaptive exploration: {opened.manifest.exploration_digest}")
             print(f"UI: {opened.ui_url}")
+            print("Operator principal: adaptive-local-operator")
+            print(f"Operator bearer file: {opened.paths.operator_secret}")
             print(
                 "Ctrl-C stops new claims and waits for active finite nodes; "
                 "rerun with --resume to continue."

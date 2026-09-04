@@ -459,7 +459,7 @@ class ScopeRef(StrictModel):
     scope_payload: Mapping[str, Any]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "domain_pack_and_version")
         _require_digests(self, "normalized_scope_digest")
 
@@ -472,7 +472,7 @@ class CoverageObligation(StrictModel):
     relation: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "relation")
 
 
@@ -484,7 +484,7 @@ class CoverageCertificate(StrictModel):
     payload_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "certificate_type")
         _require_digests(self, "obligation_digest", "payload_digest")
 
@@ -501,7 +501,7 @@ class Claim(StrictModel):
     logical_scope: ScopeRef
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "problem_version", "kind")
         _require_digests(self, "claim_digest", "statement_artifact_digest")
 
@@ -520,7 +520,7 @@ class EvidenceEdge(StrictModel):
     coverage_obligation_digest: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "kind")
         _require_digests(
             self,
@@ -553,7 +553,7 @@ class ClosureRecord(StrictModel):
     timestamp: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "timestamp")
         _require_utc_timestamp(self, "timestamp")
         _require_digests(
@@ -598,7 +598,7 @@ class ClosureRouteSubject(StrictModel):
     closure_validator_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.derived_status not in {ClaimStatus.PROVED, ClaimStatus.DISPROVED}:
             raise SchemaValidationError(
                 "ClosureRouteSubject.derived_status must be proved or disproved"
@@ -630,7 +630,7 @@ class AttemptRecord(StrictModel):
     scheduled_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "attempt_id", "campaign_id", "scheduled_at")
         _require_utc_timestamp(self, "scheduled_at")
         _require_digests(
@@ -661,7 +661,7 @@ class AttemptEvent(StrictModel):
     resource_usage: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "attempt_id", "event_type", "timestamp")
         _require_utc_timestamp(self, "timestamp")
         if self.sequence_number < 0:
@@ -694,7 +694,7 @@ class Artifact(StrictModel):
     media_type: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(
             self,
             "problem_version",
@@ -726,7 +726,7 @@ class ValidationRecord(StrictModel):
     timestamp: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "timestamp")
         _require_utc_timestamp(self, "timestamp")
         _require_digests(
@@ -749,7 +749,7 @@ class ValidatorInputBinding(StrictModel):
     storage_class: ValidatorStorageClass
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_validator_token(self, "role")
         _validate_safe_relative_path(
             self.relative_path, path="ValidatorInputBinding.relative_path"
@@ -765,7 +765,7 @@ class ValidatorUpstreamBinding(StrictModel):
     channel: ValidatorUpstreamChannel
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_validator_token(self, "stage")
 
 
@@ -796,7 +796,7 @@ class ValidatorCommandSpec(StrictModel):
     network_policy: Mapping[str, Any]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_validator_token(self, "stage")
         _require_digests(
             self,
@@ -980,7 +980,7 @@ class ValidatorWorkflowSpec(StrictModel):
     command_spec_digests: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_digests(self, "digest", "validator_digest", "toolchain_digest")
         if not self.command_spec_digests:
             raise SchemaValidationError(
@@ -1031,7 +1031,7 @@ class ValidatorExecutionRecord(StrictModel):
     timestamp: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_validator_token(self, "stage")
         _require_trimmed_nonempty(
             self,
@@ -1125,7 +1125,7 @@ class ReproductionRecord(StrictModel):
     timestamp: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "timestamp")
         _require_utc_timestamp(self, "timestamp")
         _require_digests(
@@ -1184,7 +1184,7 @@ class ReproductionExecutionRecord(StrictModel):
     timestamp: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_trimmed_nonempty(
             self,
             "resolved_executable_path",
@@ -1262,7 +1262,7 @@ class AuditRecord(StrictModel):
     timestamp: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "timestamp")
         _require_utc_timestamp(self, "timestamp")
         _require_digests(
@@ -1293,7 +1293,7 @@ class HumanDecision(StrictModel):
     supersedes_decision_digest: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_trimmed_nonempty(
             self, "action", "reason", "decided_by", "timestamp"
         )
@@ -1321,7 +1321,7 @@ class PolicyVersionRecord(StrictModel):
     supersedes_policy_digest: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_trimmed_nonempty(
             self, "version", "action", "reason", "timestamp"
         )
@@ -1354,7 +1354,7 @@ class StalenessRecord(StrictModel):
     replacement_digest: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_trimmed_nonempty(self, "action", "reason", "timestamp")
         _require_utc_timestamp(self, "timestamp")
         _require_digests(
@@ -1385,7 +1385,7 @@ class CampaignTraceRecordRef(StrictModel):
     envelope_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_trimmed_nonempty(self, "label", "kind")
         if _TRACE_LABEL_RE.fullmatch(self.label) is None:
             raise SchemaValidationError(
@@ -1402,7 +1402,7 @@ class CampaignTraceBlobRef(StrictModel):
     digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_trimmed_nonempty(self, "label")
         if _TRACE_LABEL_RE.fullmatch(self.label) is None:
             raise SchemaValidationError(
@@ -1426,7 +1426,7 @@ class CampaignTraceIndex(StrictModel):
     created_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_utc_timestamp(self, "created_at")
         _require_digests(
             self, "digest", "campaign_spec_digest", "semantic_approval_digest"
@@ -1448,7 +1448,7 @@ class ArtifactValidationRequirement(StrictModel):
     required_capabilities: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         validate_artifact_kind(self.artifact_kind)
 
 
@@ -1461,7 +1461,7 @@ class ValidatorEntry(StrictModel):
     supported_trust_classification: TrustClassification
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "capability")
         _require_digests(
             self, "validator_digest", "implementation_digest", "toolchain_digest"
@@ -1477,7 +1477,7 @@ class ReproducerEntry(StrictModel):
     toolchain_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_digests(
             self, "runner_digest", "implementation_digest", "toolchain_digest"
         )
@@ -1494,7 +1494,7 @@ class ValidatorRegistry(StrictModel):
     reproducer_entries: tuple[ReproducerEntry, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_digests(self, "digest")
         capabilities = [entry.capability for entry in self.validator_entries]
         if len(capabilities) != len(set(capabilities)):
@@ -1523,7 +1523,7 @@ class AcceptancePolicy(StrictModel):
     independent_second_check_required: bool
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "version", "lean_version", "mathlib_revision")
         _require_digests(self, "digest", "validator_registry_digest")
         kinds = [entry.artifact_kind for entry in self.artifact_validation_requirements]
@@ -1547,7 +1547,7 @@ class PolicyComparisonRecord(StrictModel):
     field_comparisons: Mapping[str, PolicyComparison]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_digests(
             self, "digest", "baseline_policy_digest", "candidate_policy_digest"
         )
@@ -1570,7 +1570,7 @@ class NodeSpec(StrictModel):
     toolchain_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "id", "version", "domain_pack_and_version")
         _require_digests(self, "implementation_digest", "toolchain_digest")
         for artifact_kind in (*self.input_types, *self.output_types):
@@ -1590,7 +1590,7 @@ class ProblemManifest(StrictModel):
     symmetries: tuple[Any, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "id", "version")
         _require_digests(self, "acceptance_policy_digest")
 
@@ -1615,7 +1615,7 @@ class CampaignSpec(StrictModel):
     publication_policy: Mapping[str, Any]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(self, "campaign_id", "version", "problem_version")
         _require_digests(self, "digest", "acceptance_policy_digest")
 
@@ -1637,7 +1637,7 @@ class CampaignActivationRecord(StrictModel):
     activated_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_utc_timestamp(self, "activated_at")
         _require_digests(
             self,
@@ -1692,7 +1692,7 @@ class AttemptTelemetry(StrictModel):
     peak_memory: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _require_nonempty(
             self,
             "timestamp",

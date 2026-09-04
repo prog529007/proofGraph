@@ -225,7 +225,7 @@ class AdaptiveNodeBudget(StrictModel):
     max_output_bytes: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _bounded_int(
             self.max_wall_time_ms,
             "AdaptiveNodeBudget.max_wall_time_ms",
@@ -274,7 +274,7 @@ class AdaptiveExplorationBudget(StrictModel):
     handoff_reserve_nodes: int | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.max_nodes is not None:
             _bounded_int(
                 self.max_nodes,
@@ -391,7 +391,7 @@ class AdaptiveExplorationSpec(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(
             self.exploration_digest,
             "AdaptiveExplorationSpec.exploration_digest",
@@ -445,7 +445,7 @@ class AdaptiveNodeSpec(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.node_digest, "AdaptiveNodeSpec.node_digest", draft=True)
         _digest(self.exploration_digest, "AdaptiveNodeSpec.exploration_digest")
         _optional_digest(self.root_node_digest, "AdaptiveNodeSpec.root_node_digest")
@@ -547,7 +547,7 @@ class AdaptiveSuccessorProposal(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "proposal_digest",
             "exploration_digest",
@@ -613,7 +613,7 @@ class AdaptiveExpansionDecision(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "decision_digest",
             "exploration_digest",
@@ -670,7 +670,7 @@ class AdaptivePrerequisiteTerminal(StrictModel):
     campaign_terminal_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.node_digest, "AdaptivePrerequisiteTerminal.node_digest")
         _digest(
             self.campaign_digest,
@@ -702,7 +702,7 @@ class AdaptiveNodeActivation(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "activation_digest",
             "exploration_digest",
@@ -781,7 +781,7 @@ class AdaptiveNodeTerminal(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "terminal_digest",
             "exploration_digest",

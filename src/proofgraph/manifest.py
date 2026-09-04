@@ -117,7 +117,7 @@ class SemanticLockApproval(StrictModel):
     approved_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != SEMANTIC_APPROVAL_TYPE:
             raise SchemaValidationError(
                 f"SemanticLockApproval.type must be {SEMANTIC_APPROVAL_TYPE!r}"

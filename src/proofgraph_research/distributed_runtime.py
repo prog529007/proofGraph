@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Callable, Iterator
 
-from proofgraph.canonical import sha256_digest
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
 
 from ._experimental_distributed_runtime import (
     ExperimentalCoordinatorImport,
@@ -245,6 +245,25 @@ class CoordinatorFence:
     @property
     def epoch(self) -> CoordinatorEpoch:
         return self._epoch
+
+    @property
+    def domain_identity_digest(self) -> str:
+        """Public identity of this local durable fence namespace.
+
+        The resolved path itself is never serialized into protocol records.
+        Its digest distinguishes two independently advancing POSIX/SQLite
+        fence domains that happen to issue the same integer epoch.
+        """
+
+        return sha256_digest(
+            canonical_json_bytes(
+                {
+                    "interface_version": "proofgraph.research.local-fence-domain/1",
+                    "resolved_data_directory": str(self.data_directory.resolve()),
+                    "schema_version": 1,
+                }
+            )
+        )
 
     def require_current(self) -> CoordinatorEpoch:
         with self._lock:

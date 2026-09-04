@@ -140,8 +140,15 @@ ssh -N -L 8785:127.0.0.1:8785 root@<vm-host>
 
 Then open `http://127.0.0.1:8785/` locally. The UI is an observation and
 fleet-control surface, not mathematical authority. Campaign pause/priority or
-worker drain controls do not edit an agent's proof prompt; immutable node-level
-research steering remains future work.
+worker drain controls do not edit an agent's proof prompt. When the adaptive
+launcher is used, the same operator credential can submit append-only,
+auditable scheduling decisions for an unactivated node: defer, release, or set
+priority. This limited steering never rewrites a node or preempts a live lease;
+prompt-changing research steering remains future work. The launcher prints the
+non-secret principal `adaptive-local-operator` and the owner-only bearer path
+`<run-root>/operator.token`; paste those values into the UI when issuing a
+control or steering request. The browser keeps the bearer in DOM memory only
+and does not persist it.
 
 The durable machine-readable summary is `<run-root>/status.json`:
 
@@ -215,6 +222,8 @@ workflow in the theorem-scale runbook linked above.
 
 That path is not the adaptive launcher shown here, and neither is a physical
 multi-host service. PostgreSQL or another network broker, shared object
-storage, coordinator failover, managed elastic enrollment, an operator-ready
-external adaptive worker CLI, cross-theorem reuse, and arbitrary node-prompt
-steering remain outside the current operating boundary.
+storage deployment, coordinator failover/election, managed enrollment service,
+an operator-ready external adaptive worker CLI, cross-theorem reuse, and
+arbitrary node-prompt steering remain outside the current operating boundary.
+The implementation checkpoint and its exact nonclaims are recorded in
+[`NETWORKED_ADAPTIVE_RUNTIME.md`](NETWORKED_ADAPTIVE_RUNTIME.md).

@@ -169,7 +169,7 @@ class AdaptiveNodeObservation(StrictModel):
     pending_proposal_count: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for value, label in (
             (self.node_digest, "node_digest"),
             (self.exploration_digest, "exploration_digest"),
@@ -299,7 +299,7 @@ class AdaptiveEdgeObservation(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for value, label in (
             (self.edge_digest, "edge_digest"),
             (self.exploration_digest, "exploration_digest"),
@@ -348,7 +348,7 @@ class AdaptiveProposalObservation(StrictModel):
     reason_codes: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _nonnegative(self.ordinal, "AdaptiveProposalObservation.ordinal")
         for value, label in (
             (self.proposal_digest, "proposal_digest"),
@@ -410,7 +410,7 @@ class AdaptiveObservationCounts(StrictModel):
     failed: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in self.__dataclass_fields__:
             value = getattr(self, name)
             if name != "schema_version" and value is not None:
@@ -479,7 +479,7 @@ class AdaptiveExplorationObservation(StrictModel):
     proposals: tuple[AdaptiveProposalObservation, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != ADAPTIVE_EXPLORATION_OBSERVATION_TYPE:
             raise SchemaValidationError("adaptive exploration observation type changed")
         _authority(

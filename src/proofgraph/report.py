@@ -33,7 +33,7 @@ class ClaimAssessment(StrictModel):
     stale: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         validate_digest(self.claim_digest)
         validate_digest(self.acceptance_policy_digest)
         if self.eligible_closure_digest is not None:
@@ -64,7 +64,7 @@ class CampaignDossier(StrictModel):
     generated_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.digest:
             validate_digest(self.digest)
         validate_digest(self.campaign_spec_digest)
@@ -172,4 +172,3 @@ __all__ = [
     "MarkdownReporter",
     "derive_campaign_outcome",
 ]
-

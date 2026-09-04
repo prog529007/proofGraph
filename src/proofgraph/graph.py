@@ -63,7 +63,7 @@ class DependencyClosure(StrictModel):
     child_closure_digests: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "digest",
             "root_claim_digest",

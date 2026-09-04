@@ -216,7 +216,7 @@ class ResearchInitialGraph(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(
             self.initial_state_digest,
             "ResearchInitialGraph.initial_state_digest",
@@ -293,7 +293,7 @@ class ResearchCampaignSpec(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.campaign_digest, "ResearchCampaignSpec.campaign_digest", draft=True)
         _digest(self.root_question_digest, "ResearchCampaignSpec.root_question_digest")
         _digest(self.initial_state_digest, "ResearchCampaignSpec.initial_state_digest")
@@ -339,7 +339,7 @@ class ResearchStepDecision(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.decision_digest, "ResearchStepDecision.decision_digest", draft=True)
         _digest(self.campaign_digest, "ResearchStepDecision.campaign_digest")
         _digest(self.frontier_digest, "ResearchStepDecision.frontier_digest")
@@ -433,7 +433,7 @@ class ResearchStepTerminal(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "terminal_digest",
             "campaign_digest",
@@ -524,7 +524,7 @@ class ResearchCampaignTerminal(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(
             self.campaign_terminal_digest,
             "ResearchCampaignTerminal.campaign_terminal_digest",

@@ -247,6 +247,13 @@
               <span><b>0</b> imported</span>
               <span><b>0</b> exhausted</span>
             </div>
+            <div id="collaboration-recovery" class="collaboration-recovery" data-state="unconfigured">
+              <div>
+                <p class="eyebrow">Coordinator recovery</p>
+                <strong id="collaboration-recovery-state">Not reported</strong>
+              </div>
+              <p id="collaboration-recovery-detail">Recovery and shared-storage health appear when the active coordinator publishes them.</p>
+            </div>
             <div class="fleet-topology-block">
               <div class="fleet-topology-heading">
                 <div>
@@ -259,13 +266,25 @@
                 <svg
                   id="fleet-topology"
                   viewBox="0 0 900 180"
-                  role="img"
-                  aria-label="Distributed coordinator, assigned actions, and worker processes"
+                  role="group"
+                  aria-label="Distributed coordinator, physical hosts, enrolled workers, authenticated consumers, and assigned actions"
                 >
                   <g id="fleet-topology-links"></g>
                   <g id="fleet-topology-nodes"></g>
                 </svg>
               </div>
+            </div>
+            <div class="collaboration-host-block">
+              <div class="fleet-topology-heading">
+                <div>
+                  <h3>Physical hosts</h3>
+                  <p>Trusted enrollment bindings, authenticated consumers, and retained delivery counters</p>
+                </div>
+                <span id="collaboration-state" class="badge badge-neutral">Not configured</span>
+              </div>
+              <ul id="collaboration-hosts" class="collaboration-hosts">
+                <li class="fleet-empty">Host bindings are not configured for this observer.</li>
+              </ul>
             </div>
             <div class="fleet-columns">
               <div>
@@ -295,7 +314,7 @@
               <div class="control-auth-grid">
                 <label>
                   <span>Operator ID</span>
-                  <input id="control-operator" type="text" value="operator" autocomplete="off" spellcheck="false">
+                  <input id="control-operator" type="text" placeholder="Operator principal ID" autocomplete="off" spellcheck="false">
                 </label>
                 <label>
                   <span>Bearer (memory only)</span>
@@ -324,6 +343,46 @@
                     <li class="fleet-empty">Accepted transitions appear here.</li>
                   </ol>
                 </div>
+              </div>
+              <div id="steering-control" class="steering-control" data-state="unconfigured">
+                <div class="steering-heading">
+                  <div>
+                    <p class="eyebrow">Node scheduling · immutable audit</p>
+                    <h4>Adaptive steering</h4>
+                  </div>
+                  <span id="steering-state" class="badge badge-neutral">Not configured</span>
+                </div>
+                <p class="operator-control-copy">
+                  Defer, release, or reprioritize an unactivated adaptive node. Decisions affect scheduling only and grant no proof, closure, or certification authority.
+                </p>
+                <div class="steering-target-row">
+                  <span>Selected node</span>
+                  <strong id="steering-target">Select an unactivated exploration node</strong>
+                </div>
+                <div class="steering-input-grid">
+                  <label class="control-priority-label">
+                    <span>Node priority</span>
+                    <input id="steering-priority" type="number" min="0" max="1000" step="1" value="500">
+                  </label>
+                  <label class="steering-rationale-label">
+                    <span>Operator rationale</span>
+                    <textarea id="steering-rationale" rows="2" maxlength="4096" placeholder="Record why this scheduling change is needed."></textarea>
+                  </label>
+                </div>
+                <div class="control-command-row steering-command-row">
+                  <button id="steering-authenticate" class="graph-button" type="button" disabled>Load steering audit</button>
+                  <button id="steering-defer" class="graph-button" type="button" disabled>Defer node</button>
+                  <button id="steering-release" class="graph-button" type="button" disabled>Release defaults</button>
+                  <button id="steering-set-priority" class="graph-button control-primary" type="button" disabled>Set node priority</button>
+                </div>
+                <p id="steering-feedback" class="control-feedback" role="status" aria-live="polite">Adaptive steering is not configured.</p>
+                <div class="steering-audit-heading">
+                  <h4>Immutable proposals and decisions</h4>
+                  <small>Newest first · bounded to 100 pairs</small>
+                </div>
+                <ol id="steering-audits" class="control-list steering-audits">
+                  <li class="fleet-empty">Authenticate to inspect the bounded steering audit.</li>
+                </ol>
               </div>
             </div>
           </section>

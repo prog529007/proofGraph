@@ -8,6 +8,7 @@
   const MAX_GRAPH_SCALE = 20;
   const PAN_THRESHOLD_PX = 3;
   const CONTROL_REQUEST_PROFILE = "proofgraph.research.web-ui-control-request/1";
+  const STEERING_REQUEST_PROFILE = "proofgraph.research.web-ui-steering-request/1";
   const LEAN_CHECK_ACTION_KINDS = new Set([
     "check-cubic3dc-lean-assembly",
     "check-cubic3dc-lean-leaf",
@@ -23,6 +24,8 @@
     "control-audits", "control-feedback", "control-operator", "control-pause-resume",
     "control-priority", "control-set-priority", "control-state", "control-token",
     "control-workers",
+    "collaboration-hosts", "collaboration-recovery", "collaboration-recovery-detail",
+    "collaboration-recovery-state", "collaboration-state",
     "dossier-panel", "execution-lane", "filter-search", "filter-status",
     "filter-type", "fit-graph", "frontier-count", "frontier-list",
     "frontier-eyebrow", "frontier-heading", "frontier-toggle-detail",
@@ -37,6 +40,10 @@
     "load-error-message", "node-detail", "proof-graph", "refresh-button",
     "research-readiness-badge", "research-readiness-detail",
     "resource-meters", "resource-mini", "retry-button", "show-unselected",
+    "steering-audits", "steering-authenticate", "steering-control",
+    "steering-defer", "steering-feedback", "steering-priority",
+    "steering-rationale", "steering-release", "steering-set-priority",
+    "steering-state", "steering-target",
     "toast", "ui-mode-label", "zoom-in", "zoom-out"
   ].map((id) => [id, document.getElementById(id)]));
 
@@ -50,6 +57,11 @@
     control: null,
     controlBusy: false,
     controlFeedback: "",
+    collaboration: null,
+    steeringConfig: null,
+    steering: null,
+    steeringBusy: false,
+    steeringFeedback: "",
     fleet: null,
     events: [],
     eventCursor: 0,
@@ -113,6 +125,12 @@
     if (value < 60000) return `${(value / 1000).toFixed(1)} s`;
     if (value < 3600000) return `${(value / 60000).toFixed(1)} min`;
     return `${(value / 3600000).toFixed(1)} h`;
+  }
+
+  function formatTimestamp(unixMilliseconds) {
+    const value = Number(unixMilliseconds);
+    if (!Number.isSafeInteger(value) || value < 0 || value > 8640000000000000) return "—";
+    return new Date(value).toISOString();
   }
 
   function titleCase(value) {
@@ -263,18 +281,22 @@
     return digest ? actions.get(digest) || null : null;
   }
 
-  function terminalPollingComplete(snapshot, eventCursor, fleet, adaptive) {
+  function terminalPollingComplete(snapshot, eventCursor, fleet, adaptive, collaboration) {
     const snapshotCursor = snapshot?.cursor;
     const adaptiveComplete = !adaptive
       || adaptive.state === "unconfigured"
       || adaptive.polling_complete === true;
+    const collaborationComplete = !collaboration
+      || collaboration.state === "unconfigured"
+      || collaboration.polling_complete === true;
     return snapshot?.lifecycle_status === "terminal"
       && Number.isSafeInteger(snapshotCursor)
       && snapshotCursor >= 0
       && Number.isSafeInteger(eventCursor)
       && eventCursor >= snapshotCursor
       && (!fleet || fleet.polling_complete === true)
-      && adaptiveComplete;
+      && adaptiveComplete
+      && collaborationComplete;
   }
 
   function replace(node, ...children) {
@@ -363,6 +385,14 @@
       const activity = liveView.activity;
       const fleet = liveView.fleet;
       const control = liveView.control;
+      const collaboration = liveView.collaboration || {
+        configured: false,
+        state: "unconfigured"
+      };
+      const steeringConfig = liveView.steering || {
+        configured: false,
+        state: "unconfigured"
+      };
       const portfolio = liveView.portfolio;
       if (!snapshot || !activity || !fleet || !control || !portfolio || liveView.campaign_digest !== snapshot.campaign_digest) {
         throw new Error("live campaign view is malformed");
@@ -375,6 +405,9 @@
       state.activity = activity;
       state.fleet = fleet;
       state.control = control;
+      state.collaboration = collaboration;
+      state.steeringConfig = steeringConfig;
+      if (!steeringConfig.configured) state.steering = null;
       state.events.push(...eventResult.events);
       if (state.events.length > 3000) state.events.splice(0, state.events.length - 3000);
       state.eventCursor = eventResult.cursor;
@@ -1199,7 +1232,8 @@
 
   function renderFleet() {
     const fleet = state.fleet;
-    renderFleetTopology(fleet);
+    renderCollaboration();
+    renderFleetTopology(fleet, state.collaboration);
     if (!fleet || fleet.state !== "available") {
       const label = fleet && fleet.state === "unavailable" ? "Unavailable" : "Not configured";
       dom["fleet-state"].textContent = label;
@@ -1291,9 +1325,14 @@
   function renderControl() {
     const control = state.control;
     const available = Boolean(control && control.configured && control.state === "available");
+    const steeringConfigured = Boolean(
+      state.steeringConfig && state.steeringConfig.configured
+    );
     const panel = document.getElementById("operator-control");
-    panel.dataset.state = available ? "available" : control && control.state || "unconfigured";
-    dom["ui-mode-label"].textContent = available
+    panel.dataset.state = available || steeringConfigured
+      ? "available"
+      : control && control.state || "unconfigured";
+    dom["ui-mode-label"].textContent = available || steeringConfigured
       ? "Observer + authenticated coordinator control"
       : "Read-only observer";
     dom["control-state"].textContent = available
@@ -1375,6 +1414,7 @@
     if (state.controlFeedback) {
       dom["control-feedback"].textContent = state.controlFeedback;
     }
+    renderSteering();
   }
 
   function canonicalJSON(value) {
@@ -1468,6 +1508,275 @@
     }
   }
 
+  function currentSteeringNode() {
+    if (
+      state.graphMode !== "exploration"
+      || !state.selected
+      || !digestPattern.test(String(state.selected.graphId || ""))
+      || !state.adaptive
+      || !Array.isArray(state.adaptive.nodes)
+    ) return null;
+    return state.adaptive.nodes.find((node) => (
+      node.node_digest === state.selected.graphId
+    )) || null;
+  }
+
+  function steeringViewFor(nodeDigest) {
+    return state.steering && Array.isArray(state.steering.nodes)
+      ? state.steering.nodes.find((item) => item.node_digest === nodeDigest) || null
+      : null;
+  }
+
+  function renderSteering() {
+    const config = state.steeringConfig;
+    const configured = Boolean(config && config.configured);
+    const steering = state.steering;
+    const authenticated = Boolean(
+      steering && steering.configured && steering.state === "available"
+    );
+    const panel = dom["steering-control"];
+    panel.dataset.state = !configured
+      ? "unconfigured"
+      : authenticated ? "available" : steering && steering.state || "locked";
+    dom["steering-state"].textContent = !configured
+      ? "Not configured"
+      : authenticated
+        ? `Revision ${Number(steering.revision || 0)}`
+        : steering && steering.state === "unavailable"
+          ? "Unavailable"
+          : "Authentication required";
+    dom["steering-state"].className = `badge ${authenticated ? "badge-live" : "badge-neutral"}`;
+    dom["steering-authenticate"].disabled = !configured || state.steeringBusy;
+
+    const node = currentSteeringNode();
+    const nodeView = node ? steeringViewFor(node.node_digest) : null;
+    const steerable = Boolean(
+      node
+      && node.materialized === true
+      && ["ready", "waiting_dependencies"].includes(node.phase)
+    );
+    if (node) {
+      const effectivePriority = nodeView
+        ? nodeView.effective_priority
+        : node.priority;
+      dom["steering-target"].textContent = [
+        node.display_label,
+        titleCase(node.phase),
+        nodeView && nodeView.deferred ? "deferred" : `priority ${effectivePriority}`,
+      ].join(" · ");
+      if (document.activeElement !== dom["steering-priority"]) {
+        dom["steering-priority"].value = String(Number(effectivePriority || 0));
+      }
+    } else {
+      dom["steering-target"].textContent = "Select an unactivated exploration node";
+    }
+    const maySubmit = configured && authenticated && steerable && !state.steeringBusy;
+    dom["steering-defer"].disabled = !maySubmit || Boolean(nodeView && nodeView.deferred);
+    dom["steering-release"].disabled = !maySubmit || !Boolean(
+      nodeView && (nodeView.deferred || nodeView.priority_overridden)
+    );
+    dom["steering-set-priority"].disabled = !maySubmit;
+
+    if (state.steeringFeedback) {
+      dom["steering-feedback"].textContent = state.steeringFeedback;
+    } else if (!configured) {
+      dom["steering-feedback"].textContent = "Adaptive steering is not configured.";
+    } else if (!authenticated) {
+      dom["steering-feedback"].textContent = "Enter the coordinator operator credentials, then load the bounded immutable audit.";
+    } else if (!node) {
+      dom["steering-feedback"].textContent = "Select a node in the exploration graph to inspect its scheduling controls.";
+    } else if (!steerable) {
+      dom["steering-feedback"].textContent = "This node is already activated, terminal, or not materialized; scheduling controls are unavailable.";
+    } else {
+      dom["steering-feedback"].textContent = "Scheduling changes are fenced, append-only, and carry no mathematical authority.";
+    }
+
+    const proposals = authenticated && Array.isArray(steering.recent_proposals)
+      ? steering.recent_proposals
+      : [];
+    const decisions = authenticated && Array.isArray(steering.recent_decisions)
+      ? steering.recent_decisions
+      : [];
+    if (!proposals.length || proposals.length !== decisions.length) {
+      replace(dom["steering-audits"], element(
+        "li",
+        "fleet-empty",
+        authenticated
+          ? "No immutable steering decision is recorded."
+          : "Authenticate to inspect the bounded steering audit."
+      ));
+      return;
+    }
+    replace(dom["steering-audits"], ...proposals.map((proposal, index) => {
+      const decision = decisions[index];
+      const item = element("li", "steering-audit");
+      item.append(
+        element("strong", "", `${titleCase(proposal.action)} · ${titleCase(decision.disposition)}`),
+        element("span", "", `${shortDigest(proposal.node_digest, 14)} · priority ${decision.effective_priority}${decision.deferred ? " · deferred" : ""}`),
+        element("small", "", `r${decision.ordinal + 1} · ${proposal.operator_principal_id} · ${proposal.rationale}`)
+      );
+      item.tabIndex = 0;
+      item.setAttribute("role", "button");
+      item.setAttribute("aria-label", `Inspect ${proposal.action} steering decision`);
+      const inspect = () => select({
+        type: "node steering audit",
+        value: {
+          action: proposal.action,
+          decision_digest: decision.decision_digest,
+          disposition: decision.disposition,
+          node_digest: proposal.node_digest,
+          proposal_digest: proposal.proposal_digest,
+          steering_decision: decision,
+          steering_proposal: proposal,
+        },
+      });
+      item.addEventListener("click", inspect);
+      item.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          inspect();
+        }
+      });
+      return item;
+    }));
+  }
+
+  async function loadSteering() {
+    if (
+      state.steeringBusy
+      || !state.steeringConfig
+      || !state.steeringConfig.configured
+    ) return;
+    const operator = dom["control-operator"].value.trim();
+    const bearer = dom["control-token"].value;
+    if (!operator || !bearer) {
+      state.steeringFeedback = "Enter the operator ID and bearer kept by this coordinator.";
+      renderSteering();
+      return;
+    }
+    state.steeringBusy = true;
+    state.steeringFeedback = "Authenticating and loading the bounded steering audit…";
+    renderSteering();
+    try {
+      const response = await fetch("/api/v1/steering?audit_limit=100", {
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${bearer}`,
+          "X-ProofGraph-Operator": operator,
+        },
+      });
+      const value = await response.json();
+      if (!response.ok) {
+        throw new Error(value && value.error && value.error.message || `HTTP ${response.status}`);
+      }
+      if (
+        !value.configured
+        || value.state !== "available"
+        || value.authority_effect !== "none"
+        || !Array.isArray(value.recent_proposals)
+        || !Array.isArray(value.recent_decisions)
+      ) {
+        throw new Error("adaptive steering snapshot is malformed");
+      }
+      state.steering = value;
+      state.steeringFeedback = `Loaded ${value.recent_decisions.length} immutable steering decisions.`;
+    } catch (error) {
+      state.steering = null;
+      state.steeringFeedback = error instanceof Error ? error.message : String(error);
+    } finally {
+      state.steeringBusy = false;
+      renderSteering();
+    }
+  }
+
+  async function submitSteering(action) {
+    const node = currentSteeringNode();
+    if (
+      state.steeringBusy
+      || !node
+      || !state.steering
+      || state.steering.state !== "available"
+    ) return;
+    const operator = dom["control-operator"].value.trim();
+    const bearer = dom["control-token"].value;
+    const rationale = dom["steering-rationale"].value.trim();
+    if (!operator || !bearer || !rationale) {
+      state.steeringFeedback = "Operator ID, bearer, and a nonempty audit rationale are required.";
+      renderSteering();
+      return;
+    }
+    const selectedPriority = Number(dom["steering-priority"].value);
+    if (
+      action === "set_priority"
+      && (!Number.isInteger(selectedPriority) || selectedPriority < 0 || selectedPriority > 1000)
+    ) {
+      state.steeringFeedback = "Node priority must be an integer from 0 to 1000.";
+      renderSteering();
+      return;
+    }
+    const now = Date.now();
+    const envelope = {
+      action,
+      expected_revision: state.steering.revision,
+      expires_at_unix_ms: now + 60000,
+      idempotency_key: controlIdempotencyKey(),
+      issued_at_unix_ms: now,
+      node_digest: node.node_digest,
+      operator_principal_id: operator,
+      priority: action === "set_priority" ? selectedPriority : null,
+      profile: STEERING_REQUEST_PROFILE,
+      rationale,
+      schema_version: 1,
+    };
+    state.steeringBusy = true;
+    state.steeringFeedback = `Submitting ${titleCase(action)} as an authority-inert scheduling proposal…`;
+    renderSteering();
+    try {
+      const exactBody = canonicalJSON(envelope);
+      const postExactEnvelope = () => fetch("/api/v1/steering", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/json",
+        },
+        body: exactBody,
+      });
+      let response;
+      try {
+        response = await postExactEnvelope();
+      } catch (_ambiguousResponse) {
+        response = await postExactEnvelope();
+      }
+      const value = await response.json();
+      if (!response.ok) {
+        throw new Error(value && value.error && value.error.message || `HTTP ${response.status}`);
+      }
+      if (
+        !value.application
+        || !value.application.decision
+        || !value.steering
+        || value.authority_effect !== "none"
+      ) {
+        throw new Error("adaptive steering response is malformed");
+      }
+      state.steering = value.steering;
+      const decision = value.application.decision;
+      state.steeringFeedback = decision.disposition === "accepted"
+        ? `${titleCase(action)} accepted at steering revision ${state.steering.revision}.`
+        : `${titleCase(action)} recorded without effect · ${(decision.reason_codes || []).join(", ")}`;
+      showToast(state.steeringFeedback);
+    } catch (error) {
+      state.steering = null;
+      state.steeringFeedback = error instanceof Error ? error.message : String(error);
+    } finally {
+      state.steeringBusy = false;
+      renderSteering();
+    }
+  }
+
   function distributedActivityRows(fleet) {
     const activity = fleet && fleet.activity;
     return activity && activity.state === "available" && Array.isArray(activity.activity_rows)
@@ -1490,7 +1799,252 @@
     return parts.join(" · ");
   }
 
-  function renderFleetTopology(fleet) {
+  function renderCollaboration() {
+    const collaboration = state.collaboration;
+    const available = Boolean(
+      collaboration
+      && collaboration.configured
+      && collaboration.state === "available"
+    );
+    const recovery = dom["collaboration-recovery"];
+    const coordinator = available ? collaboration.coordinator || {} : {};
+    recovery.dataset.state = available ? coordinator.recovery_state || "not_reported" : "unconfigured";
+    if (!available) {
+      const unavailable = collaboration && collaboration.state === "unavailable";
+      dom["collaboration-state"].textContent = unavailable ? "Unavailable" : "Not configured";
+      dom["collaboration-state"].className = "badge badge-neutral";
+      dom["collaboration-recovery-state"].textContent = "Not reported";
+      dom["collaboration-recovery-detail"].textContent = unavailable
+        ? "The host collaboration sources cannot currently form an exact view."
+        : "Recovery and shared-storage health appear when the active coordinator publishes them.";
+      replace(
+        dom["collaboration-hosts"],
+        element("li", "fleet-empty", unavailable
+          ? "Host bindings or one of their operational sources are unavailable."
+          : "Host bindings are not configured for this observer.")
+      );
+      return;
+    }
+
+    const hosts = Array.isArray(collaboration.hosts) ? collaboration.hosts : [];
+    dom["collaboration-state"].textContent = `${Number(collaboration.host_count || 0)} hosts`;
+    dom["collaboration-state"].className = "badge badge-live";
+    const recoveryState = coordinator.recovery_state || "not_reported";
+    dom["collaboration-recovery-state"].textContent = recoveryState === "not_reported"
+      ? `Epoch ${Number(coordinator.coordinator_epoch || 0)} · recovery not reported`
+      : `${titleCase(recoveryState)} · epoch ${Number(coordinator.coordinator_epoch || 0)}`;
+    const recoveryFacts = [];
+    if (coordinator.coordinator_instance_id) recoveryFacts.push(`instance ${coordinator.coordinator_instance_id}`);
+    if (coordinator.storage_health && coordinator.storage_health !== "not_reported") {
+      recoveryFacts.push(`storage ${titleCase(coordinator.storage_health)}`);
+    }
+    if (coordinator.last_recovery_reason) recoveryFacts.push(coordinator.last_recovery_reason);
+    dom["collaboration-recovery-detail"].textContent = recoveryFacts.length
+      ? recoveryFacts.join(" · ")
+      : "The current control epoch is observed; leader lease, takeover, and storage health are not yet reported.";
+
+    const cards = hosts.map((host) => {
+      const item = element("li", "collaboration-host");
+      item.dataset.activityState = host.activity_state || "unobserved";
+      item.tabIndex = 0;
+      item.setAttribute("role", "button");
+      item.setAttribute("aria-label", `Inspect host ${host.display_label}`);
+      const heading = element("div", "collaboration-host-heading");
+      heading.append(
+        element("strong", "", host.display_label),
+        element("span", "fleet-status-label", titleCase(host.activity_state))
+      );
+      const delivery = host.delivery_counts || {};
+      const workerNames = (host.workers || []).map((worker) => (
+        `${worker.principal_id} · ${titleCase(worker.enrollment_state)}`
+      ));
+      item.append(
+        heading,
+        element("p", "", `${host.host_id} · ${Number(host.capacity_slots || 0)} declared slots`),
+        element("small", "", `${Number(host.worker_count || 0)} workers · ${Number(host.consumer_count || 0)} consumers · ${Number(delivery.leased || 0)} leased`),
+        element("span", "collaboration-worker-summary", workerNames.length
+          ? workerNames.join(" · ")
+          : `${Number(host.binding_count || 0)} trusted bindings · no matched enrollment view`)
+      );
+      const inspect = () => select({ type: "distributed host", value: host });
+      item.addEventListener("click", inspect);
+      item.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          inspect();
+        }
+      });
+      return item;
+    });
+    if (Number(collaboration.unbound_worker_count || 0) || Number(collaboration.unattributed_consumer_count || 0)) {
+      cards.push(element(
+        "li",
+        "collaboration-attribution-note",
+        `${Number(collaboration.unbound_worker_count || 0)} unbound workers · ${Number(collaboration.unattributed_consumer_count || 0)} unattributed consumers; labels were not guessed.`
+      ));
+    }
+    replace(
+      dom["collaboration-hosts"],
+      ...(cards.length ? cards : [element("li", "fleet-empty", "No trusted hosts are present in this bounded view.")])
+    );
+  }
+
+  function renderTrustedCollaborationTopology(collaboration) {
+    const hosts = Array.isArray(collaboration.hosts) ? collaboration.hosts : [];
+    dom["fleet-activity-summary"].textContent = [
+      `${Number(collaboration.host_count || 0)} trusted hosts`,
+      `${Number(collaboration.attributed_consumer_count || 0)} authenticated consumers`,
+    ].join(" · ");
+    const workers = [];
+    const consumers = [];
+    const actionsByDigest = new Map();
+    hosts.forEach((host) => {
+      (host.workers || []).forEach((worker) => {
+        const workerKey = `${host.host_id}\u0000${worker.principal_id}`;
+        workers.push({ host, worker, key: workerKey });
+        (worker.consumers || []).forEach((consumer) => {
+          const consumerKey = `${workerKey}\u0000${consumer.consumer_id}`;
+          consumers.push({ host, worker, consumer, key: consumerKey, workerKey });
+          (consumer.assignments || []).forEach((assignment) => {
+            const existing = actionsByDigest.get(assignment.action_digest);
+            if (!existing) {
+              actionsByDigest.set(assignment.action_digest, {
+                action: assignment,
+                consumerKeys: new Set([consumerKey]),
+                states: [assignment.state],
+              });
+            } else {
+              existing.consumerKeys.add(consumerKey);
+              existing.states.push(assignment.state);
+            }
+          });
+        });
+      });
+    });
+    const actions = [...actionsByDigest.entries()].sort(([left], [right]) => left.localeCompare(right));
+    const rowCount = Math.max(hosts.length, workers.length, consumers.length, actions.length, 1);
+    const height = Math.max(190, rowCount * 72 + 34);
+    const width = 1180;
+    dom["fleet-topology"].setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const coordinatorPosition = { x: 20, y: height / 2 - 29, width: 170, height: 58 };
+    const positions = (items, x, boxWidth) => new Map(items.map((item, index) => [item.key, {
+      x,
+      y: (height * (index + 1) / (items.length + 1)) - 27,
+      width: boxWidth,
+      height: 54,
+    }]));
+    const hostEntries = hosts.map((host) => ({ key: host.host_id, host }));
+    const actionEntries = actions.map(([digest, value]) => ({ key: digest, digest, ...value }));
+    const hostPositions = positions(hostEntries, 225, 175);
+    const workerPositions = positions(workers, 435, 185);
+    const consumerPositions = positions(consumers, 655, 205);
+    const actionPositions = positions(actionEntries, 905, 245);
+    const line = (from, to, className) => svgElement("path", {
+      class: className,
+      d: `M ${from.x + from.width} ${from.y + from.height / 2} C ${from.x + from.width + 28} ${from.y + from.height / 2}, ${to.x - 28} ${to.y + to.height / 2}, ${to.x} ${to.y + to.height / 2}`,
+    });
+    const links = [];
+    hostEntries.forEach(({ host, key }) => {
+      links.push(line(coordinatorPosition, hostPositions.get(key), `fleet-topology-link state-${host.activity_state}`));
+    });
+    workers.forEach(({ host, worker, key }) => {
+      links.push(line(hostPositions.get(host.host_id), workerPositions.get(key), `fleet-topology-link state-${worker.activity_state}`));
+    });
+    consumers.forEach(({ consumer, key, workerKey }) => {
+      links.push(line(workerPositions.get(workerKey), consumerPositions.get(key), `fleet-topology-link state-${consumer.activity_state}`));
+    });
+    actionEntries.forEach((entry) => {
+      entry.consumerKeys.forEach((consumerKey) => {
+        links.push(line(consumerPositions.get(consumerKey), actionPositions.get(entry.key), `fleet-topology-link state-${entry.states.includes("active") ? "active" : entry.states.includes("finishing") ? "finishing" : "stale"}`));
+      });
+    });
+
+    const topologyNode = ({ position, kicker, label, detail, kind, stateName, onSelect }) => {
+      const group = svgElement("g", {
+        class: "fleet-topology-node",
+        transform: `translate(${position.x} ${position.y})`,
+        tabindex: "0",
+        role: "button",
+        "data-kind": kind,
+        "data-state": stateName === "unobserved" ? "historical" : stateName,
+        "aria-label": `${kicker}: ${label}`,
+      });
+      group.append(svgElement("rect", { width: position.width, height: position.height, rx: 9 }));
+      const kickerText = svgElement("text", { class: "fleet-node-kicker", x: 12, y: 15 });
+      kickerText.textContent = kicker;
+      const labelText = svgElement("text", { class: "fleet-node-label", x: 12, y: 33 });
+      labelText.textContent = String(label).slice(0, 31);
+      const detailText = svgElement("text", { class: "fleet-node-detail", x: 12, y: 48 });
+      detailText.textContent = String(detail).slice(0, 38);
+      group.append(kickerText, labelText, detailText);
+      group.addEventListener("click", onSelect);
+      group.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onSelect();
+        }
+      });
+      return group;
+    };
+    const coordinator = collaboration.coordinator || {};
+    const nodes = [topologyNode({
+      position: coordinatorPosition,
+      kicker: "COORDINATOR",
+      label: coordinator.coordinator_id || "Coordinator",
+      detail: `epoch ${Number(coordinator.coordinator_epoch || 0)} · recovery ${titleCase(coordinator.recovery_state)}`,
+      kind: "coordinator",
+      stateName: "active",
+      onSelect: () => select({ type: "distributed coordinator", value: coordinator }),
+    })];
+    hostEntries.forEach(({ host, key }) => nodes.push(topologyNode({
+      position: hostPositions.get(key),
+      kicker: "PHYSICAL HOST",
+      label: host.display_label,
+      detail: `${host.worker_count} workers · ${host.consumer_count} consumers`,
+      kind: "host",
+      stateName: host.activity_state,
+      onSelect: () => select({ type: "distributed host", value: host }),
+    })));
+    workers.forEach(({ worker, key }) => nodes.push(topologyNode({
+      position: workerPositions.get(key),
+      kicker: `${String(worker.enrollment_state).toUpperCase()} WORKER`,
+      label: worker.principal_id,
+      detail: `${worker.consumer_count} consumers · ${worker.capability_count} capabilities`,
+      kind: "worker",
+      stateName: worker.activity_state,
+      onSelect: () => select({ type: "enrolled worker", value: worker }),
+    })));
+    consumers.forEach(({ consumer, key }) => nodes.push(topologyNode({
+      position: consumerPositions.get(key),
+      kicker: `${String(consumer.activity_state).toUpperCase()} CONSUMER`,
+      label: consumer.consumer_id,
+      detail: `${consumer.assignments.length} assignments · ${consumer.delivery_counts.leased} leased`,
+      kind: "consumer",
+      stateName: consumer.activity_state,
+      onSelect: () => select({ type: "authenticated consumer", value: consumer }),
+    })));
+    actionEntries.forEach((entry) => {
+      const action = (state.snapshot && state.snapshot.actions || [])
+        .find((candidate) => candidate.action_digest === entry.digest);
+      nodes.push(topologyNode({
+        position: actionPositions.get(entry.key),
+        kicker: "ASSIGNED ACTION",
+        label: action ? actionLabel(action) : shortDigest(entry.digest, 20),
+        detail: shortDigest(entry.digest, 28),
+        kind: "action",
+        stateName: entry.states.includes("active") ? "active" : entry.states.includes("finishing") ? "finishing" : "stale",
+        onSelect: () => select({ type: "distributed action assignment", value: action || entry.action }),
+      }));
+    });
+    replace(dom["fleet-topology-links"], ...links);
+    replace(dom["fleet-topology-nodes"], ...nodes);
+  }
+
+  function renderFleetTopology(fleet, collaboration) {
+    if (collaboration && collaboration.state === "available") {
+      renderTrustedCollaborationTopology(collaboration);
+      return;
+    }
     const reports = distributedActivityRows(fleet);
     const historical = fleet && Array.isArray(fleet.observed_consumers)
       ? fleet.observed_consumers
@@ -1498,7 +2052,8 @@
     const workers = new Map();
     historical.forEach((consumer) => workers.set(consumer.consumer_id, {
       consumerId: consumer.consumer_id,
-      principalId: String(consumer.consumer_id || "").split(":", 1)[0] || "worker",
+      // A broker consumer label is not an authenticated principal or host.
+      principalId: "unattributed",
       report: null,
       value: consumer,
     }));
@@ -1898,6 +2453,44 @@
       section.append(list);
       children.push(section);
     }
+    if (
+      value.steering_proposal
+      && typeof value.steering_proposal === "object"
+      && value.steering_decision
+      && typeof value.steering_decision === "object"
+    ) {
+      const proposal = value.steering_proposal;
+      const decision = value.steering_decision;
+      const proposalSection = element("section", "detail-section steering-audit-detail");
+      proposalSection.append(
+        element("h4", "", "Immutable operator proposal"),
+        keyValueGrid([
+          ["action", titleCase(proposal.action)],
+          ["operator", proposal.operator_principal_id],
+          ["rationale", proposal.rationale],
+          ["expected revision", proposal.expected_revision],
+          ["issued", formatTimestamp(proposal.issued_at_unix_ms)],
+          ["expires", formatTimestamp(proposal.expires_at_unix_ms)],
+          ["coordinator epoch", proposal.coordinator_epoch],
+          ["proposal digest", shortDigest(proposal.proposal_digest, 22)],
+        ])
+      );
+      const decisionSection = element("section", "detail-section steering-audit-detail");
+      decisionSection.append(
+        element("h4", "", "Immutable coordinator decision"),
+        keyValueGrid([
+          ["disposition", titleCase(decision.disposition)],
+          ["reasons", Array.isArray(decision.reason_codes) ? decision.reason_codes.join(", ") : "—"],
+          ["effective priority", decision.effective_priority],
+          ["priority overridden", decision.priority_overridden],
+          ["deferred", decision.deferred],
+          ["decided", formatTimestamp(decision.decided_at_unix_ms)],
+          ["coordinator epoch", decision.coordinator_epoch],
+          ["decision digest", shortDigest(decision.decision_digest, 22)],
+        ])
+      );
+      children.push(proposalSection, decisionSection);
+    }
     if (Array.isArray(value.failure_facts) && value.failure_facts.length) {
       const section = element("section", "detail-section");
       section.append(element("h4", "", "Failure facts"));
@@ -1931,6 +2524,7 @@
     renderDetails(selection);
     renderFrontier();
     renderGraph();
+    renderSteering();
     if (selection.previewDigest) loadPreview(selection.previewDigest);
   }
 
@@ -1944,6 +2538,7 @@
     replace(dom["node-detail"], empty);
     renderFrontier();
     renderGraph();
+    renderSteering();
   }
 
   function applyHashSelection() {
@@ -2094,6 +2689,10 @@
       state.runWindow = null;
       state.activity = null;
       state.control = null;
+      state.collaboration = null;
+      state.steeringConfig = null;
+      state.steering = null;
+      state.steeringFeedback = "";
       state.fleet = null;
       state.events = [];
       state.eventCursor = 0;
@@ -2136,6 +2735,18 @@
         priority,
         schema_version: 1,
       }, `Campaign priority set to ${priority}`);
+    });
+    dom["steering-authenticate"].addEventListener("click", loadSteering);
+    dom["steering-defer"].addEventListener("click", () => submitSteering("defer"));
+    dom["steering-release"].addEventListener("click", () => submitSteering("release"));
+    dom["steering-set-priority"].addEventListener("click", () => submitSteering("set_priority"));
+    [dom["control-operator"], dom["control-token"]].forEach((credential) => {
+      credential.addEventListener("input", () => {
+        if (!state.steering) return;
+        state.steering = null;
+        state.steeringFeedback = "Credentials changed; authenticate again to load steering state.";
+        renderSteering();
+      });
     });
 
     dom["graph-viewport"].addEventListener("wheel", (event) => {
@@ -2242,7 +2853,13 @@
       // caught up to the exact snapshot prefix. Snapshot and event requests
       // run concurrently, so the terminal snapshot can legitimately arrive
       // with an older event page during the same refresh.
-      if (!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet, state.adaptive)) refresh();
+      if (!terminalPollingComplete(
+        state.snapshot,
+        state.eventCursor,
+        state.fleet,
+        state.adaptive,
+        state.collaboration
+      )) refresh();
     }, POLL_MS);
   }
 

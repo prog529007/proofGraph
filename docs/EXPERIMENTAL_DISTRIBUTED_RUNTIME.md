@@ -1,5 +1,10 @@
 # Experimental distributed research runtime
 
+The follow-on multi-host research and first implementation checkpoint are
+tracked in [`NETWORKED_ADAPTIVE_RUNTIME.md`](NETWORKED_ADAPTIVE_RUNTIME.md).
+That checkpoint preserves the boundaries in this document and does not turn
+the single-host POC into a production or high-availability claim.
+
 Status: the first single-host, process-split distributed POC, its pinned
 Exact-Spider campaign launcher, restart-safe worker completion outbox, and
 focused crash-boundary regressions were implemented by 2026-08-28. The

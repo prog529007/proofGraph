@@ -13,7 +13,7 @@ budgets, chooses an execution route, and makes a node runnable.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Protocol, runtime_checkable
+from typing import Callable, Mapping, Protocol, runtime_checkable
 
 from proofgraph.canonical import (
     SCHEMA_VERSION,
@@ -38,6 +38,7 @@ from .adaptive import (
     AdaptiveSuccessorProposal,
     _budget_violations,
 )
+from .adaptive_steering import AdaptiveNodeSteeringView, AdaptiveSteeringJournal
 from .campaign import ResearchCampaignResult
 from .distributed_campaign_fleet import DistributedCampaignSlot
 from .journal import ResearchJournal
@@ -250,9 +251,10 @@ class AdaptiveExpansionPolicy:
     def _global_ready_rank(
         node: AdaptiveNodeSpec,
         creation_rank: dict[str, int],
+        effective_priority: int,
     ) -> tuple[int, int, str]:
         return (
-            -node.priority,
+            -effective_priority,
             creation_rank[node.node_digest],
             node.node_digest,
         )
@@ -261,6 +263,8 @@ class AdaptiveExpansionPolicy:
         self,
         state: AdaptiveReplayState,
         candidates: tuple[AdaptiveNodeSpec, ...],
+        *,
+        priority_overrides: Mapping[str, int] | None = None,
     ) -> AdaptiveNodeSpec:
         """Select one ready node under the pinned work-conserving scheduler.
 
@@ -275,10 +279,23 @@ class AdaptiveExpansionPolicy:
             item.node_digest: rank
             for rank, item in enumerate(state.materialized_nodes)
         }
+        overrides = {} if priority_overrides is None else dict(priority_overrides)
+        candidate_ids = {item.node_digest for item in candidates}
+        if any(
+            key not in candidate_ids
+            or type(value) is not int
+            or not 0 <= value <= 1_000
+            for key, value in overrides.items()
+        ):
+            raise AdaptiveRuntimeError("adaptive priority overrides are invalid")
         ordered = tuple(
             sorted(
                 candidates,
-                key=lambda item: self._global_ready_rank(item, creation_rank),
+                key=lambda item: self._global_ready_rank(
+                    item,
+                    creation_rank,
+                    overrides.get(item.node_digest, item.priority),
+                ),
             )
         )
         if self.scheduling_profile is None:
@@ -296,20 +313,30 @@ class AdaptiveExpansionPolicy:
                 return causal[0]
         return ordered[0]
 
-    def effective_campaign_priority(self, node: AdaptiveNodeSpec) -> int:
+    def effective_campaign_priority(
+        self,
+        node: AdaptiveNodeSpec,
+        *,
+        node_priority: int | None = None,
+    ) -> int:
         """Map a model hint and coordinator causal class to control priority."""
 
         if type(node) is not AdaptiveNodeSpec:
             raise AdaptiveRuntimeError("adaptive scheduling node has wrong type")
+        explicitly_steered = node_priority is not None
+        priority = node.priority if node_priority is None else node_priority
+        if type(priority) is not int or not 0 <= priority <= 1_000:
+            raise AdaptiveRuntimeError("adaptive effective node priority is invalid")
         if self.scheduling_profile is None:
             # Legacy fleets registered every campaign at priority zero.  Keep
-            # that exact claim ordering when no scheduling profile is pinned.
-            return 0
+            # that exact claim ordering when no scheduling profile or explicit
+            # immutable steering decision is present.
+            return priority if explicitly_steered else 0
         if self.scheduling_profile != ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE:
             raise AdaptiveRuntimeError("adaptive scheduling profile is unsupported")
         if self.is_causal_lane_node(node):
-            return 500 + (node.priority * 500 // 1_000)
-        return node.priority * 499 // 1_000
+            return 500 + (priority * 500 // 1_000)
+        return priority * 499 // 1_000
 
     def decide(
         self,
@@ -468,6 +495,7 @@ class AdaptiveExplorationCoordinator:
         adaptive_journal: AdaptiveJournal,
         research_journal: ResearchJournal,
         policy: AdaptiveExpansionPolicy,
+        steering_journal: AdaptiveSteeringJournal | None = None,
     ) -> None:
         if type(adaptive_journal) is not AdaptiveJournal:
             raise AdaptiveRuntimeError("adaptive coordinator requires its journal")
@@ -480,9 +508,46 @@ class AdaptiveExplorationCoordinator:
         if type(policy) is not AdaptiveExpansionPolicy:
             raise AdaptiveRuntimeError("adaptive coordinator policy has wrong type")
         policy.__post_init__()
+        steering_configured = steering_journal is not None
+        if steering_journal is not None:
+            if type(steering_journal) is not AdaptiveSteeringJournal:
+                raise AdaptiveRuntimeError("adaptive steering journal has wrong type")
+            if steering_journal.adaptive_journal is not adaptive_journal:
+                raise AdaptiveRuntimeError("adaptive steering journal is cross-wired")
+        else:
+            # Always inspect the steering record kinds.  This prevents a
+            # restart accidentally constructed without the optional service
+            # wiring from ignoring a retained defer or pending proposal.
+            steering_journal = AdaptiveSteeringJournal(adaptive_journal)
         self.adaptive_journal = adaptive_journal
         self.research_journal = research_journal
         self.policy = policy
+        self.steering_journal = steering_journal
+        self.steering_service_required = steering_configured
+
+    def steering_view(
+        self,
+        exploration_digest: str,
+        node_digest: str,
+    ) -> AdaptiveNodeSteeringView | None:
+        """Return the replay-derived operational steering view, if touched."""
+
+        return self.steering_journal.effective_node_view(
+            exploration_digest,
+            node_digest,
+        )
+
+    def effective_node_priority(
+        self,
+        exploration_digest: str,
+        node: AdaptiveNodeSpec,
+    ) -> int:
+        """Return a node priority after replaying immutable steering records."""
+
+        if type(node) is not AdaptiveNodeSpec:
+            raise AdaptiveRuntimeError("adaptive scheduling node has wrong type")
+        view = self.steering_view(exploration_digest, node.node_digest)
+        return node.priority if view is None else view.effective_priority
 
     def initialize(
         self,
@@ -638,7 +703,13 @@ class AdaptiveExplorationCoordinator:
         max_new_activations: int | None = None,
         admission_open: Callable[[], bool] | None = None,
     ) -> tuple[AdaptiveActivatedSlot, ...]:
-        """Activate ready nodes up to concurrency while admission is open."""
+        """Activate ready nodes up to concurrency while admission is open.
+
+        The coordinator is a single-writer primitive.  Deployments accepting
+        concurrent steering must invoke it through the distributed fleet,
+        which composes scheduling and ``AdaptiveSteeringService`` under the
+        exact same coordinator fence.
+        """
 
         if not isinstance(factory, AdaptiveNodeCampaignFactory):
             raise AdaptiveRuntimeError("adaptive node factory has wrong interface")
@@ -665,8 +736,23 @@ class AdaptiveExplorationCoordinator:
                 item.node_digest: item for item in state.node_terminals
             }
             candidates = []
+            steering_state = self.steering_journal.resume(
+                exploration,
+                adaptive_state=state,
+            )
+            # A crash can occur after the immutable proposal append and before
+            # its decision append.  Never schedule through that ambiguity;
+            # recovery must resolve the sole pending proposal first.
+            if steering_state.pending_proposal is not None:
+                break
+            steering_views = {
+                item.node_digest: item for item in steering_state.node_views
+            }
             for node in state.materialized_nodes:
                 if node.node_digest in activation_by_node:
+                    continue
+                steering = steering_views.get(node.node_digest)
+                if steering is not None and steering.deferred:
                     continue
                 prerequisite_ids = {
                     *node.parent_node_digests,
@@ -677,7 +763,15 @@ class AdaptiveExplorationCoordinator:
                 candidates.append(node)
             if not candidates:
                 break
-            node = self.policy.select_ready_node(state, tuple(candidates))
+            node = self.policy.select_ready_node(
+                state,
+                tuple(candidates),
+                priority_overrides={
+                    item.node_digest: steering_views[item.node_digest].effective_priority
+                    for item in candidates
+                    if item.node_digest in steering_views
+                },
+            )
             prerequisites = tuple(
                 AdaptivePrerequisiteTerminal(
                     node_digest=dependency,
@@ -699,6 +793,24 @@ class AdaptiveExplorationCoordinator:
             # can persist a child seed.  Do not make that child runnable if
             # the campaign deadline elapsed while reconstruction ran.
             if not _admission_is_open(admission_open):
+                break
+            # Materialization is an application callback.  It may re-enter
+            # the coordinator's RLock and durably append steering, so bind
+            # activation to the exact adaptive and steering heads observed
+            # when this node was selected.  A changed head is reconsidered on
+            # the next coordinator tick; an accepted DEFER can therefore
+            # never be crossed by this activation append.
+            latest_state = self.adaptive_journal.resume(exploration)
+            latest_steering_state = self.steering_journal.resume(
+                exploration,
+                adaptive_state=latest_state,
+            )
+            if (
+                latest_state != state
+                or latest_steering_state.proposals != steering_state.proposals
+                or latest_steering_state.decisions != steering_state.decisions
+                or latest_steering_state.pending_proposal is not None
+            ):
                 break
             previous = (
                 None
