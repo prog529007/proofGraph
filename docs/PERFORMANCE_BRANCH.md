@@ -1,17 +1,17 @@
 # ProofGraph performance branch
 
 `dev/framework-performance` began from
-`origin/dev/research-poc-integrated` at `76c7f0c`. It is an experimental,
-standalone performance line for the current research framework. It does not
+`origin/dev/research-poc-integrated` at `76c7f0c`. It began as an experimental,
+standalone performance line for the current research framework and did not
 merge the older local compatibility/calibration branches.
 
 After the measured performance work, this branch merged the newer
 distributed-ready research baseline and became the original home of the
 experimental distributed-runtime prototype and cross-platform verifier V2
 work. The shared distributed substrate was merged into mainline through
-`f72d6db`. This branch now composes the 17 later verifier commits with mainline
-through `30b2756`; it is an integration line, not a stability or approval
-signal. See
+`f72d6db`. This branch now composes the 17 later verifier-bringup commits and
+their CI-integrity follow-up with mainline through `30b2756`; it is an
+integration line, not a stability or approval signal. See
 [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) and
 [`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md) for the exact
 scope and nonclaims.
@@ -19,10 +19,11 @@ scope and nonclaims.
 ## Current integration disposition
 
 The measured hot-path and compatible distributed substrate from this line are
-already in mainline through `f72d6db`. The 17 commits after `360a636` that add
-the experimental verifier-V2 and native-Darwin authority work remain additive
-on `dev/framework-performance`; this reconciliation does not promote them into
-mainline or confer production authority. Mainline's backend-neutral research
+already in mainline through `f72d6db`. The 17 bringup commits after `360a636`
+that add the experimental verifier-V2 and native-Darwin authority work, plus
+their CI-integrity follow-up, remain additive on `dev/framework-performance`;
+this reconciliation does not promote them into mainline or confer production
+authority. Mainline's backend-neutral research
 coordinator, broker schema, HTTP worker contract, durable control plane,
 completion outbox, and adaptive/theorem-scale composition are retained without
 a verifier-specific overload.
@@ -251,12 +252,15 @@ not be hidden by relocking approved packages.
 1. Add a rebuildable per-campaign journal projection with explicit SQLite
    generation invalidation, prefix-by-prefix cold-replay parity, and crash and
    external-writer tests.  Never use it as evidence.
-2. This branch now rehearses the experimental at-least-once distributed control
-   plane with one statically exclusive coordinator, authority-inert workers, a
-   durable SQLite broker, idempotent completion import,
-   heartbeat/expiry/redelivery, and filesystem-CAS inputs and quarantine. The
-   production target is PostgreSQL plus S3/MinIO and pull-based HTTPS with mTLS
-   and authorization. Coordinator fencing and failover are not implemented.
+2. This branch carries mainline's experimental at-least-once distributed
+   control plane with one epoch-fenced coordinator, authority-inert static and
+   dynamic workers, a durable SQLite broker and control schema, controlled
+   claims, idempotent completion outboxes, heartbeat/expiry/redelivery, drain,
+   authenticated worker transport, and filesystem-CAS inputs and quarantine.
+   The implemented deployments remain within one host failure domain. The
+   production multi-host target still needs shared PostgreSQL and S3/MinIO,
+   managed worker enrollment, and automatic coordinator failover; fencing is
+   implemented, but failover is not.
 3. Qualify each versioned verifier deployment independently. Linux V1 remains
    the historical locked reference; the additive Linux V2 executor, authority
    runtime, evidence generations, and closure successor provide an isolated

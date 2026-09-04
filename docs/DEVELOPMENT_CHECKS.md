@@ -4,15 +4,18 @@ The complete default `make check` target remains available. Mainline also has
 explicit focused lanes so a missing platform prerequisite cannot be mistaken
 for a passing test:
 
-The package retains mainline's Python 3.11-or-newer compatibility contract.
-Prospective V2 verifier live tooling currently requires Python 3.14 or newer;
-an exact deployment still binds one specific reviewed interpreter and runtime
-rather than trusting either open-ended lower-bound declaration.
+The package retains mainline's Python 3.11-or-newer compatibility contract,
+including import and installed-command smoke coverage. The current reference
+V2 live-qualification lanes use and enforce Python 3.14 or newer; this is a CI
+and candidate-profile floor, not a claim that every packaged V2 command needs
+3.14 merely to import. An exact deployment still binds one specific reviewed
+interpreter and runtime rather than trusting either open-ended lower-bound
+declaration.
 
 - `make doctor` reports all detected profiles as JSON without requiring them.
 - `make check-python-version` checks the package-wide Python 3.11 floor.
-- `make check-verifier-v2-python-version` checks the Python 3.14 floor used by
-  the live Linux and native-Darwin V2 targets.
+- `make check-verifier-v2-python-version` checks the Python 3.14 reference floor
+  used by the live Linux and native-Darwin V2 qualification targets.
 - `make check-package-entry-points` builds a wheel in a disposable directory,
   from a staged copy of the tracked and intended untracked source, installs it
   into a fresh virtual environment, runs `--help` through the core command and

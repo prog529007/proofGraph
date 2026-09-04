@@ -119,6 +119,9 @@ class CIEnvironmentPreflightTests(unittest.TestCase):
         workflow = (
             root / ".github" / "workflows" / "framework-hardening.yml"
         ).read_text(encoding="utf-8")
+        package = workflow.split(
+            "  package-entry-points:\n", maxsplit=1
+        )[1].split("  portable:\n", maxsplit=1)[0]
         portable = workflow.split("  portable:\n", maxsplit=1)[1].split(
             "  darwin:\n", maxsplit=1
         )[0]
@@ -151,6 +154,9 @@ class CIEnvironmentPreflightTests(unittest.TestCase):
         self.assertNotIn("--protect-python", portable)
         self.assertNotIn("--protect-python", darwin)
         self.assertNotIn("continue-on-error", workflow)
+        self.assertIn('python: ["3.11", "3.14"]', package)
+        self.assertIn("python-version: ${{ matrix.python }}", package)
+        self.assertIn("make check-package-entry-points", package)
 
         staging = (
             root / "tools" / "prepare_ci_verification_environment.sh"
@@ -173,7 +179,10 @@ class CIEnvironmentPreflightTests(unittest.TestCase):
         target = makefile.split("check-portable:", maxsplit=1)[1].split(
             "\ncheck-python-version:", maxsplit=1
         )[0]
-        self.assertIn('temporary_parent="$${TMPDIR:-$$(pwd -P)}"', target)
+        self.assertIn(
+            'unresolved_temporary_parent="$${TMPDIR:-$$(pwd -P)}"', target
+        )
+        self.assertIn("Path(sys.argv[1]).resolve(strict=True)", target)
         self.assertIn("proofgraph-portable.XXXXXX", target)
         self.assertNotIn("$${TMPDIR:-/tmp}", target)
         self.assertIn('TMPDIR="$$temporary"', target)

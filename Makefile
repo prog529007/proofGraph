@@ -303,7 +303,8 @@ check-lean-declarations:
 
 check-portable: check-frozen-rounds check-lean-declarations
 	@set -eu; \
-		temporary_parent="$${TMPDIR:-$$(pwd -P)}"; \
+		unresolved_temporary_parent="$${TMPDIR:-$$(pwd -P)}"; \
+		temporary_parent="$$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$$unresolved_temporary_parent")"; \
 		test -d "$$temporary_parent"; \
 		temporary="$$(mktemp -d "$$temporary_parent/proofgraph-portable.XXXXXX")"; \
 		trap 'chmod -R u+w "$$temporary" 2>/dev/null || true; rm -rf "$$temporary"' EXIT HUP INT TERM; \
@@ -318,7 +319,7 @@ check-python-version:
 	python3 -c 'import sys; required = (3, 11); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
 
 check-verifier-v2-python-version:
-	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph verifier V2 live tooling requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
+	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph verifier V2 reference qualification lanes require Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
 
 check-package-entry-points: check-python-version
 	@set -eu; \

@@ -22,6 +22,12 @@ closure.
 | Certification | A separate evidence kernel supports frozen problem packages, independent validators, reproduction, Lean checks, and policy-relative proof or refutation closure. |
 | Verifier V2 candidates | Additive Linux x86-64/ARM64, native Darwin ARM64/x86-64, and Mac-hosted Linux VM qualification/authority paths are implemented, but no exact V2 deployment is live reviewed, owner approved, and enabled. |
 
+Only the native Darwin ARM64 candidate currently has the workload-specific
+generated GF(2) canary; Darwin x86-64 has the generic framework and native CI
+lane but no equivalent production canary. That canary and every other V2
+candidate remain `PREAPPROVAL` until the exact deployment completes external
+review, owner approval, and authenticated state enablement.
+
 The adaptive runtime is a working single-host POC, not yet a multi-host
 service. A separate fixed four-worker Total Coloring portfolio also exercises
 the distributed process machinery on one VM.
@@ -175,8 +181,10 @@ make check-cubic3dc-solver  # optional NumPy/SciPy solver route
 make check                  # complete default repository test discovery
 ```
 
-`make doctor` reports which platform profiles are available. Required lanes
-fail rather than silently downgrading to a skipped or weaker environment. The
+`make doctor` reports which development prerequisite profiles are available.
+The V2 lanes additionally perform their own architecture- and runtime-specific
+checks. Required lanes fail rather than silently downgrading to a skipped or
+weaker environment. The
 adaptive and Linux gates include a real host-capacity preflight, so do not run
 either while a live campaign is holding the standard node envelope.
 

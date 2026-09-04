@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import stat
 import tempfile
 import time
 import unittest
@@ -26,6 +27,10 @@ from proofgraph_research.distributed_runtime import (
 )
 from proofgraph_research.journal import ResearchJournal
 from proofgraph_research.models import CheckedResearchAttempt
+from proofgraph_spider_research.end_to_end_live import (
+    SpiderLiveCodexBoundaryManifest,
+    SpiderLiveRuntimeRootIdentity,
+)
 from proofgraph_target_pilots.distributed_campaign import (
     TOTAL_COLORING_DISTRIBUTED_REPORT_PROFILE,
     TOTAL_COLORING_OPERATOR_STOP_FAILURE_KIND,
@@ -36,7 +41,6 @@ from proofgraph_target_pilots.distributed_campaign import (
     _coordinator_report_for_tick,
     _partial_failure_report,
     _preserve_or_write_terminal_report,
-    build_total_coloring_live_boundary_config,
 )
 
 
@@ -79,9 +83,7 @@ class TotalColoringDistributedFailureTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
         self.store = FilesystemContentAddressedStore(self.root / "objects")
-        boundary = build_total_coloring_live_boundary_config(
-            model_scratch_root=self.root / "model-scratch"
-        ).manifest()
+        boundary = self._boundary_manifest()
         target = (
             REPOSITORY / "problems/total_coloring_delta6_pilot/target.json"
         ).read_bytes()[:-1]
@@ -107,6 +109,48 @@ class TotalColoringDistributedFailureTests(unittest.TestCase):
             max_deliveries=1,
         )
         self.addCleanup(self.broker.close)
+
+    def _boundary_manifest(self) -> SpiderLiveCodexBoundaryManifest:
+        runtime = self.root / "runtime"
+        runtime.mkdir()
+        codex = runtime / "codex"
+        codex.write_bytes(b"#!/bin/sh\nexit 0\n")
+        codex.chmod(codex.stat().st_mode | stat.S_IXUSR)
+        bubblewrap = runtime / "bwrap"
+        bubblewrap.write_bytes(b"fixture-bwrap")
+        bubblewrap.chmod(bubblewrap.stat().st_mode | stat.S_IXUSR)
+        codex_payload = codex.read_bytes()
+        bubblewrap_payload = bubblewrap.read_bytes()
+        return SpiderLiveCodexBoundaryManifest(
+            model="gpt-5.6-sol",
+            codex_executable_path=codex.as_posix(),
+            codex_executable_digest=sha256_digest(codex_payload),
+            codex_executable_size_bytes=len(codex_payload),
+            bubblewrap_executable_path=bubblewrap.as_posix(),
+            bubblewrap_executable_digest=sha256_digest(bubblewrap_payload),
+            bubblewrap_executable_size_bytes=len(bubblewrap_payload),
+            ripgrep_executable_path=codex.as_posix(),
+            read_only_runtime_roots=(codex.as_posix(),),
+            read_only_runtime_root_identities=(
+                SpiderLiveRuntimeRootIdentity(
+                    path=codex.as_posix(),
+                    kind="file",
+                    mode=stat.S_IMODE(codex.stat().st_mode),
+                    payload_digest=sha256_digest(codex_payload),
+                    entry_count=1,
+                    total_bytes=len(codex_payload),
+                ),
+            ),
+            lean_toolchain_root_path=None,
+            lean_toolchain_digest=None,
+            lean_toolchain_identity_profile=None,
+            lean_launcher_root_path=None,
+            lean_launcher_root_identity=None,
+            lean_launcher_manifest_digest=None,
+            lean_launcher_identity_profile=None,
+            codex_home_path=(self.root / "codex-home").as_posix(),
+            scratch_root_path=(self.root / "scratch").as_posix(),
+        )
 
     def _report(self, results=()):  # type: ignore[no-untyped-def]
         return _partial_failure_report(

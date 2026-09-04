@@ -336,8 +336,9 @@ authorization.
 
 This experimental branch does not provide:
 
-- a production multi-host service, authenticated transport, or coordinator
-  fencing;
+- a production multi-host service, shared network storage, or automatic
+  coordinator failover (the single-host research POC already has authenticated
+  worker transport and epoch fencing);
 - an approved and state-enabled native Darwin or Mac-hosted Linux verifier;
 - a claim that a worker environment is attested;
 - a cryptographically authenticated acceptance receipt;
@@ -346,7 +347,7 @@ This experimental branch does not provide:
   packages.
 
 The current result is narrower: the trust domains and terminology match the
-implementation; the distributed acceptance sequence places trusted replay
+implementation; the verifier V2 acceptance sequence places trusted replay
 before authority-owned state; Linux V2, native Darwin V2, and a Mac-hosted
 Linux VM share the same generation-separated baseline evidence/closure
 boundary; and the older Darwin research executor remains a measurable shadow
