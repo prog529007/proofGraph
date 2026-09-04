@@ -284,10 +284,10 @@ ADAPTIVE_TEST_MODULES := \
 	tests.test_research_adaptive_runtime \
 	tests.test_research_web_ui_adaptive
 
-test: bootstrap-spider-universal-fixtures
+test: check-python-version bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -m unittest discover -s tests -v
 
-check: calibration-registry bootstrap-spider-universal-fixtures
+check: check-python-version calibration-registry bootstrap-spider-universal-fixtures
 	PYTHONPATH=src python3 -m compileall -q src tests
 	PYTHONPATH=src python3 -m unittest discover -s tests -v
 
@@ -301,7 +301,7 @@ check-lean-declarations:
 	PYTHONPATH=src python3 -B tools/check_lean_projects.py \
 		--root . --declarations-only
 
-check-portable: check-frozen-rounds check-lean-declarations
+check-portable: check-python-version check-frozen-rounds check-lean-declarations
 	@set -eu; \
 		unresolved_temporary_parent="$${TMPDIR:-$$(pwd -P)}"; \
 		temporary_parent="$$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$$unresolved_temporary_parent")"; \
@@ -489,7 +489,7 @@ check-cubic3dc-solver:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require lean
 	PYTHONPATH=src python3 -m unittest -v $(CUBIC3DC_SOLVER_TEST_MODULES)
 
-check-distributed-poc:
+check-distributed-poc: check-python-version
 	PYTHONPATH=src python3 -m compileall -q src tests tools
 	PYTHONPATH=src python3 -m unittest -v $(DISTRIBUTED_POC_TEST_MODULES)
 

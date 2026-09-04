@@ -154,6 +154,12 @@ class CIEnvironmentPreflightTests(unittest.TestCase):
         self.assertNotIn("--protect-python", portable)
         self.assertNotIn("--protect-python", darwin)
         self.assertNotIn("continue-on-error", workflow)
+        setup_python_count = workflow.count("uses: actions/setup-python@v5")
+        self.assertGreater(setup_python_count, 0)
+        self.assertEqual(
+            workflow.count('python-version: "3.14"'),
+            setup_python_count,
+        )
         self.assertIn('python-version: "3.14"', package)
         self.assertIn("make check-package-entry-points", package)
         self.assertIn('python-version: "3.14"', portable)

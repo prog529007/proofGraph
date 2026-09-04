@@ -32,8 +32,19 @@ class DevelopmentDoctorTests(unittest.TestCase):
     def test_python_floor_matches_packaging_and_current_runtime_contract(self) -> None:
         root = Path(__file__).resolve().parents[1]
         metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        makefile = (root / "Makefile").read_text(encoding="utf-8")
+        version_target = makefile.split("\ncheck-python-version:\n", maxsplit=1)[
+            1
+        ].split("\n\n", maxsplit=1)[0]
         self.assertEqual(MINIMUM_PYTHON_VERSION, (3, 14))
         self.assertEqual(metadata["project"]["requires-python"], ">=3.14")
+        self.assertIn("required = (3, 14)", version_target)
+        for target in ("test", "check", "check-portable", "check-distributed-poc"):
+            with self.subTest(make_target=target):
+                prerequisites = makefile.split(
+                    f"\n{target}:", maxsplit=1
+                )[1].split("\n", maxsplit=1)[0]
+                self.assertIn("check-python-version", prerequisites)
 
     def test_check_names_are_unique_and_profile_references_are_closed(self) -> None:
         checks = collect_checks()

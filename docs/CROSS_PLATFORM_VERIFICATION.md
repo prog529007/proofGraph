@@ -1,7 +1,7 @@
 # Cross-platform verification
 
 Status: experimental V2 implementation and deployment-qualification work as
-of 2026-09-01. Linux x86-64 V1 remains the only historical locked
+of 2026-09-04. Linux x86-64 V1 remains the only historical locked
 certification runtime. The additive V2 authority and closure path is
 implemented but no V2 deployment has received a live owner approval and
 authenticated state enablement. This document does not approve a Mac, VM,
