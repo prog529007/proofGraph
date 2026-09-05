@@ -196,6 +196,14 @@ Resume never resets or extends the retained absolute deadline. It also cannot
 silently migrate a campaign whose worker, checker, source closure, compiler,
 containment, or policy identity changed.
 
+`--resume` is same-build crash recovery, not an upgrade mechanism. Reopen a
+run only with its exact retained source build and persistence/wire profiles.
+Do not hot-replace the coordinator, workers, or UI assets during a campaign,
+and do not use a newer checkout to open an older run root. After a version or
+schema change, start a new campaign unless a version-specific migration tool
+explicitly authorizes that transition; this checkpoint provides no such
+migration tool.
+
 ## Continue after an expired campaign
 
 An expired run cannot be extended with `--resume`. A continuation is a **new

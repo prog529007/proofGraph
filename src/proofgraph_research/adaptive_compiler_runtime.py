@@ -66,6 +66,10 @@ _LDD_ABSOLUTE_PATH = re.compile(r"(?P<path>/[^\s(]+)")
 _GCC_DEFAULT_PIE_STARTFILE_PATH = re.compile(
     r"(?P<path>/[^\s\"']*/Scrt1\.o)(?=[\s\"']|$)"
 )
+_GCC_HELPER_LAYOUTS: tuple[tuple[str, str], ...] = (
+    ("lib", "gcc"),
+    ("libexec", "gcc"),
+)
 
 
 class AdaptiveCompilerRuntimeError(ValueError):
@@ -161,6 +165,7 @@ def _reported_path(
     option: str,
     *,
     directory: bool = False,
+    bare_program_name: str | None = None,
 ) -> tuple[str, Path]:
     completed = _probe(compiler, (option,))
     try:
@@ -170,10 +175,25 @@ def _reported_path(
             "standard compiler returned a non-UTF-8 runtime path"
         ) from exc
     candidate = Path(reported)
-    if not reported or not candidate.is_absolute():
+    if not reported:
         raise AdaptiveCompilerRuntimeError(
             f"standard compiler did not resolve {option!r} to an absolute path"
         )
+    if not candidate.is_absolute():
+        # GCC documents that -print-prog-name may return the unchanged program
+        # basename when the driver will find that helper through PATH.  Resolve
+        # only that exact basename through the same fixed PATH used by probes;
+        # never broaden -print-file-name or accept a relative path containing
+        # directories.
+        if bare_program_name is None or reported != bare_program_name:
+            raise AdaptiveCompilerRuntimeError(
+                f"standard compiler did not resolve {option!r} to an absolute path"
+            )
+        candidate = _which(bare_program_name)
+        if not candidate.is_absolute():  # pragma: no cover - _which contract.
+            raise AdaptiveCompilerRuntimeError(
+                f"standard compiler path for {option!r} is not absolute"
+            )
     try:
         resolved = candidate.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
@@ -185,7 +205,82 @@ def _reported_path(
         raise AdaptiveCompilerRuntimeError(
             f"standard compiler path for {option!r} has the wrong type"
         )
+    if bare_program_name is not None and not os.access(resolved, os.X_OK):
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler program for {option!r} is not executable"
+        )
     return reported, resolved
+
+
+def _gcc_helper_root(path: Path) -> Path:
+    """Return the narrow GCC helper directory for a canonical frontend."""
+
+    parts = path.parts
+    if not any(
+        tuple(parts[index : index + 2]) in _GCC_HELPER_LAYOUTS
+        for index in range(len(parts) - 1)
+    ):
+        raise AdaptiveCompilerRuntimeError(
+            "host GCC frontend is outside a recognized GCC helper layout"
+        )
+    return path.parent
+
+
+def _require_worker_program_selection(
+    *,
+    c_compiler: Path,
+    cxx_compiler: Path,
+    command_search_paths: tuple[Path, ...],
+) -> None:
+    """Require worker PATH to select each GCC helper reported as a basename."""
+
+    if (
+        type(command_search_paths) is not tuple
+        or not command_search_paths
+        or len(command_search_paths) > 16
+        or len(set(command_search_paths)) != len(command_search_paths)
+    ):
+        raise AdaptiveCompilerRuntimeError(
+            "worker command search paths must be a bounded unique tuple"
+        )
+    for path in command_search_paths:
+        if (
+            type(path) is not type(Path())
+            or not path.is_absolute()
+            or Path(os.path.normpath(path.as_posix())) != path
+        ):
+            raise AdaptiveCompilerRuntimeError(
+                "worker command search path is not canonical and absolute"
+            )
+    search_path = os.pathsep.join(path.as_posix() for path in command_search_paths)
+    for compiler, program_name in (
+        (c_compiler, "as"),
+        (c_compiler, "cc1"),
+        (cxx_compiler, "cc1plus"),
+        (c_compiler, "ld"),
+    ):
+        reported, captured = _reported_path(
+            compiler,
+            f"-print-prog-name={program_name}",
+            bare_program_name=program_name,
+        )
+        if reported != program_name:
+            continue
+        selected = shutil.which(program_name, path=search_path)
+        if selected is None:
+            raise AdaptiveCompilerRuntimeError(
+                f"worker command path does not expose bound GCC program {program_name!r}"
+            )
+        try:
+            worker_program = Path(selected).resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise AdaptiveCompilerRuntimeError(
+                f"worker command path program {program_name!r} does not resolve"
+            ) from exc
+        if worker_program != captured:
+            raise AdaptiveCompilerRuntimeError(
+                f"worker command path shadows bound GCC program {program_name!r}"
+            )
 
 
 def _default_pie_startfile(compiler: Path) -> Path:
@@ -449,13 +544,20 @@ def _capture(
 
     programs: list[dict[str, object]] = []
     program_paths: list[Path] = [canonical_c, canonical_cxx]
-    for role, compiler, option in (
-        ("assembler", canonical_c, "-print-prog-name=as"),
-        ("c_frontend", canonical_c, "-print-prog-name=cc1"),
-        ("cxx_frontend", canonical_cxx, "-print-prog-name=cc1plus"),
-        ("linker", canonical_c, "-print-prog-name=ld"),
+    program_paths_by_role: dict[str, Path] = {}
+    for role, compiler, program_name in (
+        ("assembler", canonical_c, "as"),
+        ("c_frontend", canonical_c, "cc1"),
+        ("cxx_frontend", canonical_cxx, "cc1plus"),
+        ("linker", canonical_c, "ld"),
     ):
-        reported, resolved = _reported_path(compiler, option)
+        option = f"-print-prog-name={program_name}"
+        reported, resolved = _reported_path(
+            compiler,
+            option,
+            bare_program_name=program_name,
+        )
+        program_paths_by_role[role] = resolved
         programs.append(
             {
                 "identity": _file_identity(resolved),
@@ -473,9 +575,8 @@ def _capture(
     )
     private_roots = {c_private_include.parent, cxx_private_include.parent}
     helper_roots = {
-        path.parent
-        for path in program_paths[2:]
-        if "/libexec/" in path.as_posix()
+        _gcc_helper_root(program_paths_by_role[role])
+        for role in ("c_frontend", "cxx_frontend")
     }
     include_paths = {
         *_include_search_paths(canonical_c, "c"),
@@ -590,6 +691,19 @@ class AdaptiveStandardCCxxRuntime:
                 "identity-bound standard C/C++ runtime changed after discovery"
             )
 
+    def require_worker_program_selection(
+        self,
+        command_search_paths: tuple[Path, ...],
+    ) -> None:
+        """Require worker PATH to select every identity-bound bare GCC helper."""
+
+        self.__post_init__()
+        _require_worker_program_selection(
+            c_compiler=self.c_compiler,
+            cxx_compiler=self.cxx_compiler,
+            command_search_paths=command_search_paths,
+        )
+
 
 def verify_nested_standard_c_cxx_runtime(
     *,
@@ -603,6 +717,7 @@ def verify_nested_standard_c_cxx_runtime(
     """Compile and execute C/C++ through outer bwrap and inner Codex policy."""
 
     runtime.require_current_identity()
+    runtime.require_worker_program_selection(toolchain.command_search_paths)
     c_source = """\
 #include <stdint.h>
 #include <stdio.h>

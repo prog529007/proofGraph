@@ -599,6 +599,9 @@ events are also not implemented. Multi-host storage and transport later need
 connection loss, clock skew, database failover, object-store
 error/consistency, certificate, and rolling-version tests.
 
+Every restart fixture reopens state with the same source and schema
+implementation; these are recovery tests, not upgrade or migration tests.
+
 ## Explicit nonclaims
 
 This experiment does not claim:
@@ -614,7 +617,9 @@ This experiment does not claim:
   ProofGraph claims;
 - automatic trust from bearer/TLS identity, a successful upload, or a
   completed lease;
-- compatibility guarantees for the experimental persistence or wire schema;
+- compatibility guarantees, hot or rolling upgrades, mixed-version operation,
+  or automatic migration for experimental persistence, wire, or projection
+  schemas;
 - remote solver/toolchain interchangeability without a versioned,
   toolchain-bound component identity;
 - a universal or root-conjunction proof merely because V2 completed its

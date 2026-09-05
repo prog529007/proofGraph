@@ -125,6 +125,62 @@ class AdaptiveCompilerRuntimeAttemptGuardTests(unittest.TestCase):
 
         self.assertEqual(events, ["delegate"])
 
+    def test_worker_helper_shadow_created_during_node_is_rejected(self) -> None:
+        events: list[str] = []
+        runtime_bin = self.runtime.c_compiler.parent
+        shadow_bin = runtime_bin / "shadow-bin"
+        shadow_bin.mkdir()
+        captured_assembler = runtime_bin / "as"
+        captured_assembler.write_bytes(b"captured-assembler")
+        captured_assembler.chmod(0o755)
+
+        class _ShadowingAttemptExecutor:
+            def execute(inner_self, action, resolved_inputs):  # type: ignore[no-untyped-def]
+                del inner_self, action, resolved_inputs
+                events.append("delegate")
+                shadow = shadow_bin / "as"
+                shadow.write_bytes(b"shadow-assembler")
+                shadow.chmod(0o755)
+                return object()
+
+        reports = {
+            "-print-prog-name=as": ("as", captured_assembler),
+            "-print-prog-name=cc1": ("/gcc/cc1", Path("/gcc/cc1")),
+            "-print-prog-name=cc1plus": (
+                "/gcc/cc1plus",
+                Path("/gcc/cc1plus"),
+            ),
+            "-print-prog-name=ld": ("/usr/bin/ld", Path("/usr/bin/ld")),
+        }
+
+        with (
+            mock.patch.object(
+                compiler_runtime,
+                "_capture",
+                return_value=(
+                    self.runtime.model_read_only_roots,
+                    self.runtime.identity_digest,
+                ),
+            ),
+            mock.patch.object(
+                compiler_runtime,
+                "_reported_path",
+                side_effect=lambda _compiler, option, **_kwargs: reports[option],
+            ),
+        ):
+            executor = AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+                delegate=_ShadowingAttemptExecutor(),
+                runtime=self.runtime,
+                command_search_paths=(shadow_bin, runtime_bin),
+            )
+            with self.assertRaisesRegex(
+                AdaptiveCompilerRuntimeError,
+                "shadows bound GCC program 'as'",
+            ):
+                executor.execute(object(), {})  # type: ignore[arg-type]
+
+        self.assertEqual(events, ["delegate"])
+
 
 if __name__ == "__main__":
     unittest.main()

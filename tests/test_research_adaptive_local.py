@@ -36,6 +36,7 @@ from proofgraph_research.adaptive_local import (
     AdaptiveLocalLiveComponentBuilder,
     AdaptiveLocalLaunchConfig,
     AdaptiveLocalLaunchError,
+    AdaptiveLocalRuntime,
     AdaptiveLocalRunManifest,
     AdaptiveRunDeadline,
     _default_outer_bubblewrap,
@@ -627,6 +628,10 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             )
             self.assertIs(type(executor.delegate), CodexCliResearchExecutor)
             self.assertIs(executor.runtime, compiler_runtime)
+            self.assertEqual(
+                executor.command_search_paths,
+                builder.toolchain.command_search_paths,
+            )
             self.assertIsNotNone(
                 executor.delegate._worker._wall_time_limit_ms,
             )
@@ -864,6 +869,71 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             ui_port=0,
             coordinator_poll_seconds=0.02,
         )
+
+    def test_direct_runtime_constructor_keeps_legacy_collaborators_optional(
+        self,
+    ) -> None:
+        signature = __import__("inspect").signature(AdaptiveLocalRuntime)
+        for name in (
+            "steering",
+            "steering_journal",
+            "recovery",
+            "recovery_registry",
+        ):
+            with self.subTest(parameter=name):
+                self.assertIsNone(signature.parameters[name].default)
+
+    def test_direct_runtime_constructor_recovers_without_steering_authority(
+        self,
+    ) -> None:
+        opened = open_adaptive_local_runtime(
+            self.config(resume=False),
+            _FakeComponentBuilder(self.toolchain),
+        )
+        legacy_arguments = {
+            "config": opened.config,
+            "paths": replace(
+                opened.paths,
+                recovery=opened.paths.run_root / "legacy-constructor-recovery.sqlite3",
+            ),
+            "manifest": opened.manifest,
+            "ledger": opened.ledger,
+            "store": opened.store,
+            "broker": opened.broker,
+            "fence": opened.fence,
+            "control": opened.control,
+            "adaptive_journal": opened.adaptive_journal,
+            "fleet": opened.fleet,
+            "components": opened.components,
+            "run_deadline": opened.run_deadline,
+            "root_campaign_digest": opened.root_campaign_digest,
+            "worker_token": opened.worker_token,
+        }
+        compatible = None
+        try:
+            with self.assertRaisesRegex(
+                AdaptiveLocalLaunchError,
+                "must be supplied together",
+            ):
+                AdaptiveLocalRuntime(
+                    **legacy_arguments,
+                    steering=opened.steering,
+                )
+            compatible = AdaptiveLocalRuntime(**legacy_arguments)
+            self.assertIsNone(compatible.steering)
+            self.assertTrue(compatible.recovery.gate())
+            self.assertEqual(
+                tuple(
+                    item.phase
+                    for item in compatible.recovery_registry.records()
+                ),
+                ("started", "ready"),
+            )
+        finally:
+            if compatible is not None:
+                compatible.recovery.gate.close()
+                compatible.recovery_registry.close()
+            opened.close()
 
     def test_root_activation_follows_fenced_recovery(self) -> None:
         events: list[str] = []

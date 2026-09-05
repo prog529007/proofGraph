@@ -174,6 +174,28 @@ launcher (the local launcher deliberately does not synthesize enrollment
 facts), define remote UI authentication/session policy, and exercise steering
 plus coordinator replacement in browser and multi-host fault tests.
 
+## Upgrade and rollout boundary
+
+This checkpoint does not support hot or rolling upgrades, mixed-version
+coordinator/worker traffic, or general cross-version persistence, wire, or
+projection migration. Crash recovery and version rollout are separate paths.
+Retained in-flight work or replayable completions may be reconciled only by the
+identical old build and campaign identity. For an upgrade, the old build must
+close admission and either drain, import, and acknowledge that work or archive
+it explicitly as unresolved before every old-version process stops. Validate
+the archive, then start a fresh campaign under the new version; never import
+old-campaign completions into it. Shared storage does not relax this
+requirement, and safe coordinated version negotiation remains future work.
+
+`ExperimentalResearchFleetSnapshot@2` adds the exact `campaign_digest` required
+by trusted collaboration projection. Legacy `@1` snapshots are derived,
+authority-inert observations and lack that binding. Do not infer it from a URL,
+consumer label, activity text, or surrounding UI selection. Reject cached or
+mixed-version `@1` input. This checkpoint has no trusted `@1`-to-`@2`
+conversion tool: archive the old observation, and obtain trusted collaboration
+views only from a fresh campaign created by the new version. Do not reopen an
+old run with a new build merely to regenerate its projection.
+
 ## Next acceptance gates
 
 - Two physical hosts complete distinct adaptive nodes through the private mTLS

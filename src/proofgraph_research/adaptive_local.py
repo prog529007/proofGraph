@@ -924,6 +924,7 @@ class AdaptiveLocalLiveComponentBuilder:
         executor = AdaptiveCompilerRuntimeGuardedAttemptExecutor(
             delegate=base_executor,
             runtime=self.standard_c_cxx_runtime,
+            command_search_paths=self.toolchain.command_search_paths,
         )
         return AdaptiveLocalComponents(
             campaign_factory=factory,
@@ -1088,10 +1089,10 @@ class AdaptiveLocalRuntime:
         broker: ExperimentalSQLiteResearchBroker,
         fence: CoordinatorFence,
         control: ExperimentalDistributedControlPlane,
-        steering: AdaptiveSteeringService,
-        steering_journal: AdaptiveSteeringJournal,
-        recovery: CoordinatorRecoveryManager,
-        recovery_registry: SQLiteCoordinatorRecoveryRegistry,
+        steering: AdaptiveSteeringService | None = None,
+        steering_journal: AdaptiveSteeringJournal | None = None,
+        recovery: CoordinatorRecoveryManager | None = None,
+        recovery_registry: SQLiteCoordinatorRecoveryRegistry | None = None,
         adaptive_journal: AdaptiveJournal,
         fleet: ExperimentalAdaptiveDistributedFleet,
         components: AdaptiveLocalComponents,
@@ -1099,6 +1100,103 @@ class AdaptiveLocalRuntime:
         root_campaign_digest: str,
         worker_token: str,
     ) -> None:
+        if type(run_deadline) is not AdaptiveRunDeadline:
+            raise AdaptiveLocalLaunchError("runtime deadline has another type")
+        optional_collaborators = (
+            steering,
+            steering_journal,
+            recovery,
+            recovery_registry,
+        )
+        if any(item is None for item in optional_collaborators) and not all(
+            item is None for item in optional_collaborators
+        ):
+            raise AdaptiveLocalLaunchError(
+                "steering and recovery collaborators must be supplied together"
+            )
+        if all(item is None for item in optional_collaborators):
+            # Preserve the pre-steering/recovery direct-construction surface
+            # without inventing either authority.  The compatibility path owns
+            # a normal durable recovery registry and opens admission only after
+            # the same exact named plan used by the launcher.  Pending steering
+            # cannot be decided without an authenticated steering service, so
+            # it fails closed instead of being silently ignored.
+            compatibility_steering_journal = AdaptiveSteeringJournal(
+                adaptive_journal
+            )
+            recovery_configuration_digest = sha256_digest(
+                canonical_json_bytes(
+                    {
+                        "checker_identity_digest": manifest.checker_identity_digest,
+                        "coordinator_policy_digest": (
+                            manifest.coordinator_policy_digest
+                        ),
+                        "exploration_digest": manifest.exploration_digest,
+                        "profile": (
+                            "proofgraph.research."
+                            "adaptive-local-recovery-configuration/1"
+                        ),
+                        "schema_version": SCHEMA_VERSION,
+                        "worker_identity_digest": manifest.worker_identity_digest,
+                    }
+                )
+            )
+            compatibility_recovery_registry = SQLiteCoordinatorRecoveryRegistry(
+                paths.recovery,
+                coordinator_id="adaptive-local-coordinator",
+                configuration_digest=recovery_configuration_digest,
+                fence_domain_identity_digest=fence.domain_identity_digest,
+            )
+
+            def require_no_pending_steering() -> bool:
+                state = compatibility_steering_journal.resume(
+                    manifest.exploration_digest
+                )
+                return state.pending_proposal is None
+
+            try:
+                compatibility_recovery = CoordinatorRecoveryManager(
+                    coordinator_id="adaptive-local-coordinator",
+                    configuration_digest=recovery_configuration_digest,
+                    fence=fence,
+                    registry=compatibility_recovery_registry,
+                )
+                compatibility_recovery.recover(
+                    trigger_reason="legacy_constructor",
+                    integrity_checks=(
+                        ("ledger.integrity", ledger.validate_integrity),
+                        ("broker.integrity", broker.check_integrity),
+                        ("control.integrity", control.check_durable_integrity),
+                        (
+                            "adaptive.replay",
+                            lambda: adaptive_journal.resume(
+                                manifest.exploration_digest
+                            ),
+                        ),
+                        (
+                            "steering.replay",
+                            lambda: compatibility_steering_journal.resume(
+                                manifest.exploration_digest
+                            ),
+                        ),
+                    ),
+                    reconciliations=(
+                        ("steering.resolve-pending", require_no_pending_steering),
+                        (
+                            "completion.import",
+                            lambda: fleet.reconcile_completed(
+                                manifest.exploration_digest
+                            ),
+                        ),
+                    ),
+                )
+            except BaseException:
+                compatibility_recovery_registry.close()
+                raise
+            steering_journal = compatibility_steering_journal
+            recovery = compatibility_recovery
+            recovery_registry = compatibility_recovery_registry
+
         self.config = config
         self.paths = paths
         self.manifest = manifest
@@ -1114,8 +1212,6 @@ class AdaptiveLocalRuntime:
         self.adaptive_journal = adaptive_journal
         self.fleet = fleet
         self.components = components
-        if type(run_deadline) is not AdaptiveRunDeadline:
-            raise AdaptiveLocalLaunchError("runtime deadline has another type")
         self.run_deadline = run_deadline
         self.root_campaign_digest = root_campaign_digest
         self.worker_token = worker_token
