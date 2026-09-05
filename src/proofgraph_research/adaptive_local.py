@@ -71,6 +71,7 @@ from .adaptive_compiler_runtime import (
     verify_nested_standard_c_cxx_runtime,
 )
 from .adaptive_linux_platform import (
+    ADAPTIVE_LINUX_X86_64_PROFILE,
     AdaptiveLinuxPlatformError,
     resolve_adaptive_linux_profile,
 )
@@ -761,19 +762,25 @@ class AdaptiveLocalLiveComponentBuilder:
                 "live standard C/C++ runtime has the wrong type"
             )
         platform_identities: tuple[tuple[str, str], ...] = ()
-        if self.linux_profile is not None:
-            try:
-                platform = resolve_adaptive_linux_profile(self.linux_profile)
-                platform.require_current_host()
-                if self.standard_c_cxx_runtime.architecture != platform.architecture:
-                    raise AdaptiveLinuxPlatformError("compiler and worker architectures differ")
-                for executable in self.native_executables():
-                    platform.require_executable(executable)
+        try:
+            platform = resolve_adaptive_linux_profile(
+                ADAPTIVE_LINUX_X86_64_PROFILE
+                if self.linux_profile is None
+                else self.linux_profile
+            )
+            platform.require_current_host()
+            if self.standard_c_cxx_runtime.architecture != platform.architecture:
+                raise AdaptiveLinuxPlatformError(
+                    "compiler and worker architectures differ"
+                )
+            for executable in self.native_executables():
+                platform.require_executable(executable)
+            if self.linux_profile is not None:
                 platform_identities = ((platform.profile, platform.identity_digest),)
-            except AdaptiveLinuxPlatformError as exc:
-                raise AdaptiveLocalLaunchError(f"adaptive Linux profile rejected: {exc}") from exc
-        elif self.standard_c_cxx_runtime.architecture != "x86_64":
-            raise AdaptiveLocalLaunchError("ARM64 live components require an explicit Linux profile")
+        except AdaptiveLinuxPlatformError as exc:
+            raise AdaptiveLocalLaunchError(
+                f"adaptive Linux profile rejected: {exc}"
+            ) from exc
         try:
             self.standard_c_cxx_runtime.require_current_identity()
         except AdaptiveCompilerRuntimeError as exc:
@@ -964,9 +971,7 @@ class AdaptiveLocalLiveComponentBuilder:
             runtime=self.standard_c_cxx_runtime,
             command_search_paths=self.toolchain.command_search_paths,
             linux_profile=self.linux_profile,
-            native_executables=(
-                self.native_executables() if self.linux_profile is not None else ()
-            ),
+            native_executables=self.native_executables(),
         )
         return AdaptiveLocalComponents(
             campaign_factory=factory,
@@ -2371,7 +2376,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         )
     except AdaptiveCompilerRuntimeError as exc:
         raise AdaptiveLocalLaunchError(
-            "the standard C/C++ research runtime failed nested verification"
+            f"the standard C/C++ research runtime failed nested verification: {exc}"
         ) from exc
     return builder
 

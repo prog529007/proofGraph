@@ -5,6 +5,8 @@ from pathlib import Path
 import shlex
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -369,15 +371,18 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
             )
         self.assertIn("libmvec.so.1", [item["name"] for item in identities])
 
-    def test_aarch64_nested_canary_checks_lean_lake_and_private_auth(self) -> None:
+    def test_aarch64_nested_canary_checks_python_lean_lake_and_private_auth(self) -> None:
         runtime = mock.Mock()
         runtime.architecture = "aarch64"
         shell = mock.Mock()
         shell.name = "shell"
         shell.executable_path = Path("/runtime/bin/sh")
+        python = mock.Mock()
+        python.name = "python"
+        python.executable_path = Path("/runtime/custom python/bin/python3")
         toolchain = mock.Mock()
         toolchain.command_search_paths = (Path("/runtime/bin"),)
-        toolchain.tools = (shell,)
+        toolchain.tools = (shell, python)
         permission_key = (
             "permissions."
             f"{compiler_runtime.CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
@@ -388,7 +393,7 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
         worker.build_argv.return_value = ("outer-sandbox", codex.as_posix())
         completed = mock.Mock(
             returncode=0,
-            stdout=b"c:42\ncxx:7\n",
+            stdout=b"c:42\ncxx:7\npython:ok\n",
             stderr=b"",
         )
         with tempfile.TemporaryDirectory(
@@ -431,6 +436,8 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
         argv = run.call_args.args[0]
         command = argv[argv.index("-c") + 1]
         self.assertIn("test ! -r /proc/self/status", command)
+        self.assertIn("proofgraph_canary_phase=proc-denial", command)
+        self.assertIn("proofgraph-arm64-canary:", command)
         self.assertIn(
             "test ! -r /proofgraph-state/auth.json",
             command,
@@ -440,9 +447,39 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
             command,
         )
         self.assertNotIn("cat ", command)
+        self.assertIn(
+            shlex.quote(python.executable_path.as_posix())
+            + " -I -S -B /workspace/canary.py", command,
+        )
         self.assertIn("lean /workspace/canary.lean", command)
         self.assertIn("lake --version > /workspace/lake-version.txt", command)
         self.assertIn("test -s /workspace/lake-version.txt", command)
+        # Exercise the exact generated diagnostic trap with a silent failing
+        # command. It reports static phase/exit facts and no auth-file content.
+        shell = shutil.which("sh")
+        self.assertIsNotNone(shell)
+        diagnostic_command = "\n".join((
+            *command.splitlines()[:3],
+            "proofgraph_canary_phase=python-stdlib",
+            "false",
+        ))
+        failed = subprocess.run(
+            (shell, "-c", diagnostic_command),
+            check=False, capture_output=True, timeout=10,
+        )
+        self.assertEqual(failed.returncode, 1)
+        self.assertEqual(failed.stdout, b"")
+        self.assertEqual(failed.stderr, b"proofgraph-arm64-canary:python-stdlib:exit=1\n")
+
+    def test_arm64_python_canary_runs_real_stdlib_and_native_extensions(self) -> None:
+        completed = subprocess.run(
+            (sys.executable, "-I", "-S", "-B", "-c",
+             compiler_runtime._ARM64_PYTHON_CANARY_SOURCE),
+            check=False, capture_output=True, timeout=10,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, b"python:ok\n")
+        self.assertEqual(completed.stderr, b"")
 
     def test_host_gcc_identity_is_stable_narrow_and_content_bound(self) -> None:
         architecture = self.require_host_gcc()

@@ -1199,6 +1199,26 @@ class AdaptiveStandardCCxxRuntime:
         )
 
 
+_ARM64_PYTHON_CANARY_SOURCE = """\
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import ssl
+import zlib
+
+payload = json.dumps({"answer": 42}, sort_keys=True).encode("ascii")
+assert json.loads(payload)["answer"] == 42
+assert zlib.decompress(zlib.compress(payload)) == payload
+assert len(hashlib.sha256(payload).digest()) == 32
+assert ssl.OPENSSL_VERSION
+assert Path("/workspace").is_absolute()
+with sqlite3.connect(":memory:") as database:
+    assert database.execute("SELECT 6 * 7").fetchone() == (42,)
+print("python:ok")
+"""
+
+
 def verify_nested_standard_c_cxx_runtime(
     *,
     runtime: AdaptiveStandardCCxxRuntime,
@@ -1208,7 +1228,7 @@ def verify_nested_standard_c_cxx_runtime(
     toolchain: AdaptiveCodexToolchain,
     isolation_read_only_paths: tuple[Path, ...],
 ) -> None:
-    """Compile and execute C/C++ through outer bwrap and inner Codex policy."""
+    """Exercise C/C++ and ARM Python/Lean through outer bwrap and inner policy."""
 
     runtime.require_current_identity()
     runtime.require_worker_program_selection(toolchain.command_search_paths)
@@ -1255,6 +1275,9 @@ int main() {
                     "theorem adaptiveCanary : 1 + 1 = 2 := by decide\n",
                     encoding="utf-8",
                 )
+                (scratch / "canary.py").write_text(
+                    _ARM64_PYTHON_CANARY_SOURCE, encoding="utf-8",
+                )
             isolation = CodexFilesystemIsolation(
                 mode="bubblewrap",
                 bubblewrap_executable=bubblewrap_executable,
@@ -1292,16 +1315,37 @@ int main() {
                 "/workspace/cxx-canary",
             ]
             if runtime.architecture == "aarch64":
-                commands.extend(
-                    (
-                        "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT),
-                        "test ! -r "
-                        + shlex.quote(auth_source.as_posix()),
-                        "lean /workspace/canary.lean",
-                        "lake --version > /workspace/lake-version.txt",
-                        "test -s /workspace/lake-version.txt",
-                    )
+                base_commands = commands[1:]
+                commands = [
+                    "set -eu",
+                    "proofgraph_canary_phase=start",
+                    "trap 'proofgraph_canary_exit=$?; "
+                    'if test "$proofgraph_canary_exit" -ne 0; then '
+                    'printf "%s\\n" "proofgraph-arm64-canary:'
+                    '${proofgraph_canary_phase}:exit=${proofgraph_canary_exit}" >&2; '
+                    "fi' EXIT",
+                ]
+                for phase, phase_command in zip(
+                    ("proc-denial", "c-compile", "c-execute", "cxx-compile", "cxx-execute"),
+                    base_commands, strict=True,
+                ):
+                    commands.extend((f"proofgraph_canary_phase={phase}", phase_command))
+                python = next(
+                    tool.executable_path
+                    for tool in toolchain.tools
+                    if tool.name == "python"
                 )
+                for phase, phase_command in (
+                    ("auth-mount-denial", "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT)),
+                    ("auth-source-denial", "test ! -r " + shlex.quote(auth_source.as_posix())),
+                    ("python-stdlib", " ".join(shlex.quote(item) for item in (
+                            python.as_posix(), "-I", "-S", "-B", "/workspace/canary.py",
+                        ))),
+                    ("lean-theorem", "lean /workspace/canary.lean"),
+                    ("lake-version", "lake --version > /workspace/lake-version.txt"),
+                    ("lake-output", "test -s /workspace/lake-version.txt"),
+                ):
+                    commands.extend((f"proofgraph_canary_phase={phase}", phase_command))
             command = "\n".join(commands)
             sandbox_argv = (
                 codex_executable.as_posix(),
@@ -1332,12 +1376,15 @@ int main() {
             "nested standard C/C++ compiler canary could not run"
         ) from exc
     expected = b"c:42\ncxx:7\n"
+    if runtime.architecture == "aarch64":
+        expected += b"python:ok\n"
     if completed.returncode != 0 or completed.stdout != expected:
         diagnostic = (completed.stdout + b"\n" + completed.stderr)[-8192:].decode(
             "utf-8", errors="replace"
         )
         raise AdaptiveCompilerRuntimeError(
-            "nested standard C/C++ compiler canary failed: " + diagnostic
+            f"nested standard C/C++ compiler canary failed (exit {completed.returncode}): "
+            + diagnostic
         )
 
 

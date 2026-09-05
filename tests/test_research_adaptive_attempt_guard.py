@@ -35,6 +35,18 @@ class _RecordingAttemptExecutor:
 
 class AdaptiveCompilerRuntimeAttemptGuardTests(unittest.TestCase):
     def setUp(self) -> None:
+        native_host = mock.patch.object(
+            AdaptiveLinuxPlatformProfile,
+            "require_current_host",
+        )
+        native_executable = mock.patch.object(
+            AdaptiveLinuxPlatformProfile,
+            "require_executable",
+        )
+        native_host.start()
+        native_executable.start()
+        self.addCleanup(native_executable.stop)
+        self.addCleanup(native_host.stop)
         temporary = tempfile.TemporaryDirectory(
             prefix="proofgraph-adaptive-runtime-guard-"
         )
@@ -78,12 +90,12 @@ class AdaptiveCompilerRuntimeAttemptGuardTests(unittest.TestCase):
             )
         self.assertEqual(events, [])
 
-    def test_arm_runtime_requires_an_explicit_profile_before_delegate(self) -> None:
+    def test_unprofiled_arm_runtime_is_rejected_as_cross_architecture(self) -> None:
         events: list[str] = []
         arm_runtime = replace(self.runtime, architecture="aarch64")
         with self.assertRaisesRegex(
             AdaptiveLinuxPlatformError,
-            "ARM64 attempt requires an explicit Linux profile",
+            "compiler and worker architectures differ",
         ):
             AdaptiveCompilerRuntimeGuardedAttemptExecutor(
                 delegate=_RecordingAttemptExecutor(events),
@@ -135,6 +147,30 @@ class AdaptiveCompilerRuntimeAttemptGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 AdaptiveLinuxPlatformError,
                 "foreign executable",
+            ):
+                executor.execute(object(), {})
+        capture.assert_not_called()
+        self.assertEqual(events, [])
+
+    def test_unprofiled_guard_rejects_an_arm_host_before_delegate(self) -> None:
+        events: list[str] = []
+        executor = AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+            delegate=_RecordingAttemptExecutor(events),
+            runtime=self.runtime,
+        )
+        with (
+            mock.patch.object(
+                AdaptiveLinuxPlatformProfile,
+                "require_current_host",
+                side_effect=AdaptiveLinuxPlatformError(
+                    "Linux kernel architecture differs from the x86 profile"
+                ),
+            ),
+            mock.patch.object(compiler_runtime, "_capture") as capture,
+        ):
+            with self.assertRaisesRegex(
+                AdaptiveLinuxPlatformError,
+                "kernel architecture differs",
             ):
                 executor.execute(object(), {})
         capture.assert_not_called()

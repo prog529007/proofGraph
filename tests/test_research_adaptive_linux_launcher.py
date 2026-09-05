@@ -215,7 +215,7 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
             )
             self.assertEqual(codex.parent, client_root)
 
-    def test_legacy_builder_cannot_silently_construct_an_arm64_worker(self) -> None:
+    def test_legacy_builder_cannot_silently_construct_an_arm64_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
 
@@ -240,9 +240,15 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
                 memory_swap_max_bytes=0,
                 tasks_max=16,
             )
-            with self.assertRaisesRegex(
-                local.AdaptiveLocalLaunchError,
-                "ARM64 live components require an explicit Linux profile",
+            with (
+                patch.object(
+                    AdaptiveLinuxPlatformProfile,
+                    "require_current_host",
+                ),
+                self.assertRaisesRegex(
+                    local.AdaptiveLocalLaunchError,
+                    "compiler and worker architectures differ",
+                ),
             ):
                 local.AdaptiveLocalLiveComponentBuilder(
                     codex_executable=executable("codex"),
@@ -258,6 +264,63 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
                     maximum_parallel_nodes=1,
                     host_memory_reserve_bytes=512 * 1024 * 1024,
                 )
+
+    def test_unprofiled_builder_rejects_an_arm_host_before_native_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+
+            def executable(name: str) -> Path:
+                path = root / name
+                path.write_bytes(name.encode("ascii"))
+                path.chmod(path.stat().st_mode | stat.S_IXUSR)
+                return path
+
+            runtime = local.AdaptiveStandardCCxxRuntime(
+                c_compiler=executable("gcc"),
+                cxx_compiler=executable("g++"),
+                model_read_only_roots=(root,),
+                identity_digest=sha256_digest(b"legacy-x86-runtime"),
+            )
+            scope = local.CodexSystemdScopeConfig(
+                systemd_run_executable=executable("systemd-run"),
+                systemctl_executable=executable("systemctl"),
+                memory_high_bytes=64 * 1024 * 1024,
+                memory_max_bytes=64 * 1024 * 1024,
+                memory_swap_max_bytes=0,
+                tasks_max=16,
+            )
+            with (
+                patch.object(
+                    AdaptiveLinuxPlatformProfile,
+                    "require_current_host",
+                    side_effect=AdaptiveLinuxPlatformError(
+                        "Linux kernel architecture differs from the x86 profile"
+                    ),
+                ),
+                patch.object(
+                    AdaptiveLinuxPlatformProfile,
+                    "require_executable",
+                ) as native,
+                self.assertRaisesRegex(
+                    local.AdaptiveLocalLaunchError,
+                    "kernel architecture differs",
+                ),
+            ):
+                local.AdaptiveLocalLiveComponentBuilder(
+                    codex_executable=executable("codex"),
+                    bubblewrap_executable=executable("bwrap"),
+                    codex_home=root,
+                    toolchain=SimpleNamespace(),
+                    isolation_read_only_paths=(root,),
+                    lean_toolchain_root=root,
+                    lean_launcher_root=root,
+                    standard_c_cxx_runtime=runtime,
+                    runtime_identities=(),
+                    process_scope=scope,
+                    maximum_parallel_nodes=1,
+                    host_memory_reserve_bytes=512 * 1024 * 1024,
+                )
+            native.assert_not_called()
 
 
 if __name__ == "__main__":

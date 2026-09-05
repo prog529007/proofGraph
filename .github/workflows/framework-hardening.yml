@@ -227,6 +227,7 @@ jobs:
             --linux-profile linux-arm64 --preflight-only \
             --run-root "$RUNNER_TEMP/uncreated-adaptive-campaign" \
             --codex "$native_codex" --lean "$ADAPTIVE_CI_LEAN" \
+            --python /usr/bin/python3 \
             --codex-home "$RUNNER_TEMP/adaptive-auth-fixture" \
             --node-memory-high-bytes 3221225472 \
             --node-memory-bytes 4294967296 --node-swap-bytes 0 \

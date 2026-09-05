@@ -13,7 +13,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .adaptive_compiler_runtime import AdaptiveStandardCCxxRuntime
-from .adaptive_linux_platform import AdaptiveLinuxPlatformError, resolve_adaptive_linux_profile
+from .adaptive_linux_platform import (
+    ADAPTIVE_LINUX_X86_64_PROFILE,
+    AdaptiveLinuxPlatformError,
+    resolve_adaptive_linux_profile,
+)
 from .campaign import ResearchAttemptExecutor
 from .models import CheckedResearchAttempt, ProposedResearchAction
 
@@ -42,19 +46,25 @@ class AdaptiveCompilerRuntimeGuardedAttemptExecutor:
             raise TypeError("guarded attempt runtime has another type")
         if type(self.native_executables) is not tuple:
             raise TypeError("native executables must be a tuple")
-        if self.linux_profile is not None:
-            platform = resolve_adaptive_linux_profile(self.linux_profile)
-            if self.runtime.architecture != platform.architecture:
-                raise AdaptiveLinuxPlatformError("compiler and worker architectures differ")
-        elif self.runtime.architecture != "x86_64":
-            raise AdaptiveLinuxPlatformError("ARM64 attempt requires an explicit Linux profile")
+        platform = resolve_adaptive_linux_profile(
+            ADAPTIVE_LINUX_X86_64_PROFILE
+            if self.linux_profile is None
+            else self.linux_profile
+        )
+        if self.runtime.architecture != platform.architecture:
+            raise AdaptiveLinuxPlatformError(
+                "compiler and worker architectures differ"
+            )
 
     def _require_current_runtime(self) -> None:
-        if self.linux_profile is not None:
-            platform = resolve_adaptive_linux_profile(self.linux_profile)
-            platform.require_current_host()
-            for executable in self.native_executables:
-                platform.require_executable(executable)
+        platform = resolve_adaptive_linux_profile(
+            ADAPTIVE_LINUX_X86_64_PROFILE
+            if self.linux_profile is None
+            else self.linux_profile
+        )
+        platform.require_current_host()
+        for executable in self.native_executables:
+            platform.require_executable(executable)
         self.runtime.require_current_identity()
         if self.command_search_paths is not None:
             self.runtime.require_worker_program_selection(self.command_search_paths)

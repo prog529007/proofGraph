@@ -65,7 +65,11 @@ CI runs these kernel/compiler checks on both x86-64 and ARM64 with systemd
 required. A separate ARM64 job installs pinned Codex CLI 0.153.3 and the pinned
 Lean toolchain, then runs the actual worker preflight with an empty auth
 fixture. That job exercises nested sandbox execution without model requests;
-it does not establish that a real account can run a live campaign.
+it does not establish that a real account can run a live campaign. The launcher
+uses Python 3.14; the worker explicitly selects `/usr/bin/python3`, whose
+standard library and shared-library dependencies live in the declared system
+runtime mounts. This avoids selecting setup-python's separate tool-cache
+interpreter without its complete library tree.
 
 The matching x86 regression target is `make check-adaptive-linux-x86_64`.
 These focused targets do not broaden the historical `linux-sandbox` doctor
@@ -89,8 +93,9 @@ PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
 
 Preflight captures the real runtime, checks resource admission, prepares or
 revalidates the identity-bound Lean interposer, and executes the nested Codex
-sandbox canary. The ARM canary compiles/runs C/C++, checks a tiny Lean theorem
-and Lake, and checks that `/proc` and the owner auth file remain unreadable from
+sandbox canary. The ARM canary compiles/runs C/C++, executes the bound Python
+with isolated imports including SSL, SQLite, and compression, checks a tiny
+Lean theorem and Lake, and checks that `/proc` and the owner auth file remain unreadable from
 model commands. It makes no model request and does not create a campaign run
 root, but may build the retained Lean launcher runtime. Its successful JSON
 report is operational evidence only; retain it with the exact source commit.

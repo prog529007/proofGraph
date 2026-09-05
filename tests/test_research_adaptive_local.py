@@ -592,6 +592,14 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             patch(
                 "proofgraph_research.adaptive_local._require_scope_host_capacity"
             ),
+            patch(
+                "proofgraph_research.adaptive_linux_platform."
+                "AdaptiveLinuxPlatformProfile.require_current_host"
+            ),
+            patch(
+                "proofgraph_research.adaptive_linux_platform."
+                "AdaptiveLinuxPlatformProfile.require_executable"
+            ),
         ):
             builder = AdaptiveLocalLiveComponentBuilder(
                 codex_executable=executables["codex"],
@@ -1265,9 +1273,15 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         )
 
         changed = digest("drifted-synthetic-c-runtime")
-        with patch(
-            "proofgraph_research.adaptive_compiler_runtime._capture",
-            return_value=(compiler_runtime.model_read_only_roots, changed),
+        with (
+            patch(
+                "proofgraph_research.adaptive_compiler_runtime._capture",
+                return_value=(compiler_runtime.model_read_only_roots, changed),
+            ),
+            patch(
+                "proofgraph_research.adaptive_linux_platform."
+                "AdaptiveLinuxPlatformProfile.require_current_host"
+            ),
         ):
             result = runtime.run(install_signal_handlers=False)
 
@@ -1329,9 +1343,15 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             except BaseException as exc:  # pragma: no cover - assertion reports it
                 returned["error"] = exc
 
-        with patch(
-            "proofgraph_research.adaptive_compiler_runtime._capture",
-            side_effect=capture,
+        with (
+            patch(
+                "proofgraph_research.adaptive_compiler_runtime._capture",
+                side_effect=capture,
+            ),
+            patch(
+                "proofgraph_research.adaptive_linux_platform."
+                "AdaptiveLinuxPlatformProfile.require_current_host"
+            ),
         ):
             thread = threading.Thread(target=run, name="adaptive-postflight-drift")
             thread.start()
