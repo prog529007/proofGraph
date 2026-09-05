@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -30,7 +31,18 @@ from proofgraph.canonical import (
 from proofgraph_spider_research import end_to_end_live as _spider_live
 
 from .adaptive_codex import AdaptiveCodexToolchain, adaptive_codex_worker_config
+from .adaptive_linux_platform import (
+    ADAPTIVE_LINUX_ARM64_PROFILE,
+    ADAPTIVE_LINUX_X86_64_PROFILE,
+    AdaptiveLinuxPlatformError,
+    AdaptiveLinuxPlatformProfile,
+    ET_DYN,
+    ET_EXEC,
+    ET_REL,
+    resolve_adaptive_linux_profile,
+)
 from .codex_worker import (
+    CODEX_BUBBLEWRAP_AUTH_MOUNT,
     CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
     CodexCliResearchWorker,
     CodexFilesystemIsolation,
@@ -39,6 +51,9 @@ from .codex_worker import (
 
 ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE = (
     "proofgraph.research.adaptive-standard-c-cxx-runtime/1"
+)
+ADAPTIVE_STANDARD_C_CXX_RUNTIME_AARCH64_PROFILE = (
+    "proofgraph.research.adaptive-standard-c-cxx-runtime-aarch64/1"
 )
 
 _STANDARD_LINK_INPUTS: tuple[str, ...] = (
@@ -60,6 +75,31 @@ _STANDARD_LINK_INPUTS: tuple[str, ...] = (
     "libstdc++.so",
     "libstdc++.so.6",
 )
+_STANDARD_LINK_INPUTS_BY_ARCHITECTURE: dict[str, tuple[str, ...]] = {
+    "x86_64": _STANDARD_LINK_INPUTS,
+    "aarch64": tuple(
+        "ld-linux-aarch64.so.1" if name == "ld-linux-x86-64.so.2" else name
+        for name in _STANDARD_LINK_INPUTS
+        if name != "libmvec.so.1"
+    ),
+}
+_OPTIONAL_STANDARD_LINK_INPUTS_BY_ARCHITECTURE: dict[str, tuple[str, ...]] = {
+    "x86_64": (),
+    "aarch64": ("libmvec.so.1",),
+}
+_LINUX_PROFILE_BY_ARCHITECTURE = {
+    "x86_64": ADAPTIVE_LINUX_X86_64_PROFILE,
+    "aarch64": ADAPTIVE_LINUX_ARM64_PROFILE,
+}
+_RUNTIME_PROFILE_BY_ARCHITECTURE = {
+    "x86_64": ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+    "aarch64": ADAPTIVE_STANDARD_C_CXX_RUNTIME_AARCH64_PROFILE,
+}
+_ELF_MAGIC = b"\x7fELF"
+_ARCHIVE_MAGIC = b"!<arch>\n"
+_COMPILER_TARGET = re.compile(
+    r"(?P<architecture>x86_64|aarch64)(?:-[A-Za-z0-9_+.]+)+"
+)
 _MAX_DEPENDENCY_FILES = 256
 _MAX_DEPENDENCY_BYTES = 512 * 1024 * 1024
 _MAX_STANDARD_COMPILER_RUNTIME_ROOTS = 32
@@ -80,6 +120,167 @@ _GCC_HELPER_LAYOUTS: tuple[tuple[str, str], ...] = (
 
 class AdaptiveCompilerRuntimeError(ValueError):
     """The selected host compiler runtime is unavailable, changed, or unsafe."""
+
+
+def _architecture_profile(architecture: str) -> AdaptiveLinuxPlatformProfile:
+    if type(architecture) is not str:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler architecture must be an exact string"
+        )
+    profile_name = _LINUX_PROFILE_BY_ARCHITECTURE.get(architecture)
+    if profile_name is None:
+        raise AdaptiveCompilerRuntimeError(
+            f"unsupported standard compiler architecture {architecture!r}"
+        )
+    try:
+        return resolve_adaptive_linux_profile(profile_name)
+    except AdaptiveLinuxPlatformError as exc:  # pragma: no cover - frozen mapping.
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler architecture profile is unavailable"
+        ) from exc
+
+
+def _runtime_profile(architecture: str) -> str:
+    _architecture_profile(architecture)
+    return _RUNTIME_PROFILE_BY_ARCHITECTURE[architecture]
+
+
+def _require_executable_architecture(
+    path: Path,
+    *,
+    architecture: str,
+    label: str,
+) -> None:
+    _require_path_architecture(
+        path,
+        architecture=architecture,
+        executable=True,
+        allowed_types=frozenset({ET_EXEC, ET_DYN}),
+        label=label,
+    )
+
+
+def _require_path_architecture(
+    path: Path,
+    *,
+    architecture: str,
+    executable: bool,
+    allowed_types: frozenset[int],
+    label: str,
+) -> None:
+    try:
+        _architecture_profile(architecture).require_elf(
+            path,
+            executable=executable,
+            allowed_types=allowed_types,
+        )
+    except AdaptiveLinuxPlatformError as exc:
+        raise AdaptiveCompilerRuntimeError(
+            f"{label} does not match standard compiler architecture "
+            f"{architecture!r}: {exc}"
+        ) from exc
+
+
+def _require_elf_payload(
+    payload: bytes,
+    *,
+    architecture: str,
+    allowed_types: tuple[int, ...],
+    label: str,
+) -> None:
+    profile = _architecture_profile(architecture)
+    if (
+        len(payload) < 64
+        or payload[:4] != _ELF_MAGIC
+        or payload[4] != 2
+        or payload[5] != 1
+        or payload[6] != 1
+        or int.from_bytes(payload[20:24], "little") != 1
+        or int.from_bytes(payload[52:54], "little") != 64
+    ):
+        raise AdaptiveCompilerRuntimeError(
+            f"{label} is not a well-formed little-endian ELF64 file"
+        )
+    elf_type = int.from_bytes(payload[16:18], "little")
+    machine = int.from_bytes(payload[18:20], "little")
+    if machine != profile.elf_machine:
+        raise AdaptiveCompilerRuntimeError(
+            f"{label} ELF architecture does not match {architecture!r}"
+        )
+    if elf_type not in allowed_types:
+        raise AdaptiveCompilerRuntimeError(
+            f"{label} has an unexpected ELF file type"
+        )
+
+
+def _require_archive_payload(
+    payload: bytes,
+    *,
+    architecture: str,
+    label: str,
+) -> None:
+    """Require every ELF member of one ordinary ar archive to match the target."""
+
+    if not payload.startswith(_ARCHIVE_MAGIC):
+        raise AdaptiveCompilerRuntimeError(f"{label} is not an ordinary ar archive")
+    offset = len(_ARCHIVE_MAGIC)
+    elf_members = 0
+    while offset < len(payload):
+        if len(payload) - offset < 60:
+            raise AdaptiveCompilerRuntimeError(f"{label} has a truncated ar header")
+        header = payload[offset : offset + 60]
+        if header[58:60] != b"`\n":
+            raise AdaptiveCompilerRuntimeError(f"{label} has a malformed ar header")
+        try:
+            member_size = int(header[48:58].decode("ascii").strip())
+            member_name = header[:16].decode("ascii").strip()
+        except (UnicodeError, ValueError) as exc:
+            raise AdaptiveCompilerRuntimeError(
+                f"{label} has malformed ar metadata"
+            ) from exc
+        member_start = offset + 60
+        member_end = member_start + member_size
+        if member_size < 0 or member_end > len(payload):
+            raise AdaptiveCompilerRuntimeError(f"{label} has an invalid ar member size")
+        member = payload[member_start:member_end]
+        if member_name.startswith("#1/"):
+            try:
+                name_bytes = int(member_name[3:])
+            except ValueError as exc:
+                raise AdaptiveCompilerRuntimeError(
+                    f"{label} has malformed extended ar metadata"
+                ) from exc
+            if name_bytes < 0 or name_bytes > len(member):
+                raise AdaptiveCompilerRuntimeError(
+                    f"{label} has an invalid extended ar name"
+                )
+            member = member[name_bytes:]
+        if member.startswith(_ELF_MAGIC):
+            _require_elf_payload(
+                member,
+                architecture=architecture,
+                allowed_types=(ET_REL,),
+                label=f"{label} member",
+            )
+            elf_members += 1
+        offset = member_end + (member_size % 2)
+    if offset != len(payload) or elf_members == 0:
+        raise AdaptiveCompilerRuntimeError(
+            f"{label} has no complete architecture-bearing ELF member"
+        )
+
+
+def _require_linker_script_payload(payload: bytes, *, label: str) -> None:
+    if len(payload) > 1024 * 1024 or b"\x00" in payload:
+        raise AdaptiveCompilerRuntimeError(f"{label} is not a bounded linker script")
+    try:
+        text = payload.decode("ascii", errors="strict")
+    except UnicodeError as exc:
+        raise AdaptiveCompilerRuntimeError(f"{label} is not an ASCII linker script") from exc
+    if "GNU ld script" not in text or not any(
+        directive in text for directive in ("GROUP", "INPUT")
+    ):
+        raise AdaptiveCompilerRuntimeError(f"{label} is not a recognized linker script")
 
 
 def _environment() -> dict[str, str]:
@@ -106,7 +307,15 @@ def _which(name: str) -> Path:
         ) from exc
 
 
-def _file_identity(path: Path) -> dict[str, object]:
+def _file_identity(
+    path: Path,
+    *,
+    architecture: str | None = None,
+    allowed_elf_types: tuple[int, ...] = (),
+    archive: bool = False,
+    allow_linker_script: bool = False,
+    label: str | None = None,
+) -> dict[str, object]:
     try:
         resolved = path.resolve(strict=True)
         before = resolved.stat(follow_symlinks=False)
@@ -129,6 +338,27 @@ def _file_identity(path: Path) -> dict[str, object]:
         raise AdaptiveCompilerRuntimeError(
             f"standard compiler runtime file {path} is not stable and regular"
         )
+    if architecture is not None:
+        selected_label = path.as_posix() if label is None else label
+        if archive:
+            _require_archive_payload(
+                payload,
+                architecture=architecture,
+                label=selected_label,
+            )
+        elif allow_linker_script and not payload.startswith(_ELF_MAGIC):
+            _require_linker_script_payload(payload, label=selected_label)
+        else:
+            if not allowed_elf_types:
+                raise AdaptiveCompilerRuntimeError(
+                    "architecture-bound file identity omitted its ELF type"
+                )
+            _require_elf_payload(
+                payload,
+                architecture=architecture,
+                allowed_types=allowed_elf_types,
+                label=selected_label,
+            )
     return {
         "declared_path": path.as_posix(),
         "mode": stat.S_IMODE(before.st_mode),
@@ -164,6 +394,77 @@ def _probe(
             f"standard compiler probe failed for {compiler}: {diagnostic}"
         )
     return completed
+
+
+def _reported_compiler_target(compiler: Path) -> tuple[str, str]:
+    completed = _probe(compiler, ("-dumpmachine",))
+    try:
+        target = completed.stdout.decode("ascii", errors="strict").strip()
+    except UnicodeError as exc:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler returned a non-ASCII target"
+        ) from exc
+    match = _COMPILER_TARGET.fullmatch(target)
+    if match is None or len(target) > 255:
+        raise AdaptiveCompilerRuntimeError(
+            f"standard compiler returned an unsupported target {target!r}"
+        )
+    return target, match.group("architecture")
+
+
+def _require_compiler_target_and_output(
+    c_compiler: Path,
+    cxx_compiler: Path,
+    *,
+    architecture: str,
+) -> None:
+    c_target, c_architecture = _reported_compiler_target(c_compiler)
+    cxx_target, cxx_architecture = _reported_compiler_target(cxx_compiler)
+    if c_target != cxx_target:
+        raise AdaptiveCompilerRuntimeError(
+            "standard C and C++ compilers report different target triples"
+        )
+    if c_architecture != architecture or cxx_architecture != architecture:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler target architecture differs from the selected "
+            f"runtime architecture {architecture!r}"
+        )
+
+    sources = (
+        ("c", c_compiler, b"int main(void) { return 0; }\n"),
+        ("c++", cxx_compiler, b"int main() { return 0; }\n"),
+    )
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="proofgraph-adaptive-compiler-target-"
+        ) as temporary:
+            root = Path(temporary).resolve(strict=True)
+            for language, compiler, source in sources:
+                output = root / ("c-output" if language == "c" else "cxx-output")
+                _probe(
+                    compiler,
+                    ("-x", language, "-", "-o", output.as_posix()),
+                    input_bytes=source,
+                )
+                _require_path_architecture(
+                    output,
+                    architecture=architecture,
+                    executable=True,
+                    allowed_types=frozenset({ET_EXEC, ET_DYN}),
+                    label=f"standard {language} compiler output",
+                )
+                _file_identity(
+                    output,
+                    architecture=architecture,
+                    allowed_elf_types=(ET_EXEC, ET_DYN),
+                    label=f"standard {language} compiler output",
+                )
+    except AdaptiveCompilerRuntimeError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler target output could not be inspected"
+        ) from exc
 
 
 def _reported_path(
@@ -558,19 +859,61 @@ def _aliases(
 def _captured_link_inputs(
     c_compiler: Path,
     cxx_compiler: Path,
+    *,
+    architecture: str = "x86_64",
 ) -> tuple[list[dict[str, object]], dict[str, Path]]:
     """Capture the named standard-link inputs and their canonical paths."""
 
+    _architecture_profile(architecture)
     identities: list[dict[str, object]] = []
     paths: dict[str, Path] = {}
-    for name in _STANDARD_LINK_INPUTS:
+    names = list(_STANDARD_LINK_INPUTS_BY_ARCHITECTURE[architecture])
+    for optional_name in _OPTIONAL_STANDARD_LINK_INPUTS_BY_ARCHITECTURE[architecture]:
+        completed = _probe(c_compiler, (f"-print-file-name={optional_name}",))
+        try:
+            reported = completed.stdout.decode("utf-8", errors="strict").strip()
+        except UnicodeError as exc:
+            raise AdaptiveCompilerRuntimeError(
+                "standard compiler returned a non-UTF-8 optional runtime path"
+            ) from exc
+        # GCC returns the input basename unchanged when this optional target
+        # library is absent.  Any other value is processed by the same strict
+        # absolute-path capture below (and cannot silently become optional).
+        if reported != optional_name:
+            names.append(optional_name)
+    for name in names:
         compiler = cxx_compiler if name.startswith("libstdc++") else c_compiler
         reported, resolved = _reported_path(
             compiler, f"-print-file-name={name}"
         )
+        if name.endswith(".a"):
+            identity = _file_identity(
+                resolved,
+                architecture=architecture,
+                archive=True,
+                label=f"standard link input {name!r}",
+            )
+        else:
+            allowed_types = (ET_REL,) if name.endswith(".o") else (ET_DYN,)
+            allow_linker_script = name in {"libc.so", "libm.so"}
+            if not allow_linker_script:
+                _require_path_architecture(
+                    resolved,
+                    architecture=architecture,
+                    executable=False,
+                    allowed_types=frozenset(allowed_types),
+                    label=f"standard link input {name!r}",
+                )
+            identity = _file_identity(
+                resolved,
+                architecture=architecture,
+                allowed_elf_types=allowed_types,
+                allow_linker_script=allow_linker_script,
+                label=f"standard link input {name!r}",
+            )
         identities.append(
             {
-                "identity": _file_identity(resolved),
+                "identity": identity,
                 "name": name,
                 "reported_path": reported,
             }
@@ -582,7 +925,10 @@ def _captured_link_inputs(
 def _capture(
     c_compiler: Path,
     cxx_compiler: Path,
+    *,
+    architecture: str = "x86_64",
 ) -> tuple[tuple[Path, ...], str]:
+    _architecture_profile(architecture)
     try:
         canonical_c = c_compiler.resolve(strict=True)
         canonical_cxx = cxx_compiler.resolve(strict=True)
@@ -595,6 +941,17 @@ def _capture(
             raise AdaptiveCompilerRuntimeError(
                 f"standard {label} compiler is not a canonical executable"
             )
+        _require_executable_architecture(
+            compiler,
+            architecture=architecture,
+            label=f"standard {label} compiler",
+        )
+
+    _require_compiler_target_and_output(
+        canonical_c,
+        canonical_cxx,
+        architecture=architecture,
+    )
 
     programs: list[dict[str, object]] = []
     program_paths: list[Path] = [canonical_c, canonical_cxx]
@@ -611,10 +968,20 @@ def _capture(
             option,
             bare_program_name=program_name,
         )
+        _require_executable_architecture(
+            resolved,
+            architecture=architecture,
+            label=f"standard compiler {role}",
+        )
         program_paths_by_role[role] = resolved
         programs.append(
             {
-                "identity": _file_identity(resolved),
+                "identity": _file_identity(
+                    resolved,
+                    architecture=architecture,
+                    allowed_elf_types=(ET_EXEC, ET_DYN),
+                    label=f"standard compiler {role}",
+                ),
                 "reported_path": reported,
                 "role": role,
             }
@@ -645,10 +1012,17 @@ def _capture(
             "host GCC did not expose its helper and standard include roots"
         )
 
-    link_inputs, link_input_paths = _captured_link_inputs(
-        canonical_c,
-        canonical_cxx,
-    )
+    if architecture == "x86_64":
+        link_inputs, link_input_paths = _captured_link_inputs(
+            canonical_c,
+            canonical_cxx,
+        )
+    else:
+        link_inputs, link_input_paths = _captured_link_inputs(
+            canonical_c,
+            canonical_cxx,
+            architecture=architecture,
+        )
     default_pie_startfile = _default_pie_startfile(canonical_c)
     if link_input_paths["Scrt1.o"] != default_pie_startfile:
         raise AdaptiveCompilerRuntimeError(
@@ -658,15 +1032,42 @@ def _capture(
 
     dependencies = _dynamic_dependencies((*program_paths, *link_paths))
     tree_identities = _runtime_tree_identities(roots)
+    dynamic_dependency_identities: list[dict[str, object]] = []
+    for path in dependencies:
+        _require_path_architecture(
+            path,
+            architecture=architecture,
+            executable=False,
+            allowed_types=frozenset({ET_DYN}),
+            label="standard compiler dynamic dependency",
+        )
+        dynamic_dependency_identities.append(
+            _file_identity(
+                path,
+                architecture=architecture,
+                allowed_elf_types=(ET_DYN,),
+                label="standard compiler dynamic dependency",
+            )
+        )
     manifest = {
         "aliases": aliases,
-        "c_compiler": _file_identity(canonical_c),
-        "cxx_compiler": _file_identity(canonical_cxx),
+        "c_compiler": _file_identity(
+            canonical_c,
+            architecture=architecture,
+            allowed_elf_types=(ET_EXEC, ET_DYN),
+            label="standard C compiler",
+        ),
+        "cxx_compiler": _file_identity(
+            canonical_cxx,
+            architecture=architecture,
+            allowed_elf_types=(ET_EXEC, ET_DYN),
+            label="standard C++ compiler",
+        ),
         "default_pie_startfile": default_pie_startfile.as_posix(),
-        "dynamic_dependencies": [_file_identity(path) for path in dependencies],
+        "dynamic_dependencies": dynamic_dependency_identities,
         "link_inputs": link_inputs,
         "model_read_only_roots": [path.as_posix() for path in roots],
-        "profile": ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+        "profile": _runtime_profile(architecture),
         "programs": programs,
         "schema_version": SCHEMA_VERSION,
         "tree_identities": tree_identities,
@@ -682,10 +1083,27 @@ class AdaptiveStandardCCxxRuntime:
     cxx_compiler: Path
     model_read_only_roots: tuple[Path, ...]
     identity_digest: str
+    architecture: str = "x86_64"
 
     @classmethod
-    def capture_host_gcc(cls) -> "AdaptiveStandardCCxxRuntime":
-        return cls.capture(c_compiler=_which("gcc"), cxx_compiler=_which("g++"))
+    def capture_host_gcc(
+        cls,
+        *,
+        architecture: str = "x86_64",
+    ) -> "AdaptiveStandardCCxxRuntime":
+        _architecture_profile(architecture)
+        c_compiler = _which("gcc")
+        cxx_compiler = _which("g++")
+        if architecture == "x86_64":
+            return cls.capture(
+                c_compiler=c_compiler,
+                cxx_compiler=cxx_compiler,
+            )
+        return cls.capture(
+            c_compiler=c_compiler,
+            cxx_compiler=cxx_compiler,
+            architecture=architecture,
+        )
 
     @classmethod
     def capture(
@@ -693,16 +1111,38 @@ class AdaptiveStandardCCxxRuntime:
         *,
         c_compiler: Path,
         cxx_compiler: Path,
+        architecture: str = "x86_64",
     ) -> "AdaptiveStandardCCxxRuntime":
-        roots, identity = _capture(c_compiler, cxx_compiler)
+        _architecture_profile(architecture)
+        if architecture == "x86_64":
+            roots, identity = _capture(c_compiler, cxx_compiler)
+        else:
+            roots, identity = _capture(
+                c_compiler,
+                cxx_compiler,
+                architecture=architecture,
+            )
+        if architecture == "x86_64":
+            return cls(
+                c_compiler=c_compiler.resolve(strict=True),
+                cxx_compiler=cxx_compiler.resolve(strict=True),
+                model_read_only_roots=roots,
+                identity_digest=identity,
+            )
         return cls(
             c_compiler=c_compiler.resolve(strict=True),
             cxx_compiler=cxx_compiler.resolve(strict=True),
             model_read_only_roots=roots,
             identity_digest=identity,
+            architecture=architecture,
         )
 
+    @property
+    def profile(self) -> str:
+        return _runtime_profile(self.architecture)
+
     def __post_init__(self) -> None:
+        _architecture_profile(self.architecture)
         validate_digest(self.identity_digest)
         if (
             type(self.model_read_only_roots) is not tuple
@@ -732,7 +1172,14 @@ class AdaptiveStandardCCxxRuntime:
 
     def require_current_identity(self) -> None:
         self.__post_init__()
-        roots, identity = _capture(self.c_compiler, self.cxx_compiler)
+        if self.architecture == "x86_64":
+            roots, identity = _capture(self.c_compiler, self.cxx_compiler)
+        else:
+            roots, identity = _capture(
+                self.c_compiler,
+                self.cxx_compiler,
+                architecture=self.architecture,
+            )
         if roots != self.model_read_only_roots or identity != self.identity_digest:
             raise AdaptiveCompilerRuntimeError(
                 "identity-bound standard C/C++ runtime changed after discovery"
@@ -765,6 +1212,18 @@ def verify_nested_standard_c_cxx_runtime(
 
     runtime.require_current_identity()
     runtime.require_worker_program_selection(toolchain.command_search_paths)
+    auth_source = codex_home / "auth.json"
+    if runtime.architecture == "aarch64":
+        try:
+            auth_metadata = auth_source.stat(follow_symlinks=False)
+        except OSError as exc:
+            raise AdaptiveCompilerRuntimeError(
+                "outer Codex authentication file is unavailable for the ARM64 canary"
+            ) from exc
+        if not stat.S_ISREG(auth_metadata.st_mode) or not os.access(auth_source, os.R_OK):
+            raise AdaptiveCompilerRuntimeError(
+                "outer Codex authentication file is not a readable regular file"
+            )
     c_source = """\
 #include <stdint.h>
 #include <stdio.h>
@@ -791,6 +1250,11 @@ int main() {
             scratch = Path(temporary).resolve(strict=True)
             (scratch / "canary.c").write_text(c_source, encoding="utf-8")
             (scratch / "canary.cc").write_text(cxx_source, encoding="utf-8")
+            if runtime.architecture == "aarch64":
+                (scratch / "canary.lean").write_text(
+                    "theorem adaptiveCanary : 1 + 1 = 2 := by decide\n",
+                    encoding="utf-8",
+                )
             isolation = CodexFilesystemIsolation(
                 mode="bubblewrap",
                 bubblewrap_executable=bubblewrap_executable,
@@ -819,16 +1283,26 @@ int main() {
                 for tool in toolchain.tools
                 if tool.name == "shell"
             )
-            command = "\n".join(
-                (
-                    "set -eu",
-                    "test ! -r /proc/self/status",
-                    "cc -std=c17 -O0 /workspace/canary.c -o /workspace/c-canary",
-                    "/workspace/c-canary",
-                    "c++ -std=c++17 -O0 /workspace/canary.cc -o /workspace/cxx-canary",
-                    "/workspace/cxx-canary",
+            commands = [
+                "set -eu",
+                "test ! -r /proc/self/status",
+                "cc -std=c17 -O0 /workspace/canary.c -o /workspace/c-canary",
+                "/workspace/c-canary",
+                "c++ -std=c++17 -O0 /workspace/canary.cc -o /workspace/cxx-canary",
+                "/workspace/cxx-canary",
+            ]
+            if runtime.architecture == "aarch64":
+                commands.extend(
+                    (
+                        "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT),
+                        "test ! -r "
+                        + shlex.quote(auth_source.as_posix()),
+                        "lean /workspace/canary.lean",
+                        "lake --version > /workspace/lake-version.txt",
+                        "test -s /workspace/lake-version.txt",
+                    )
                 )
-            )
+            command = "\n".join(commands)
             sandbox_argv = (
                 codex_executable.as_posix(),
                 "sandbox",
@@ -868,6 +1342,7 @@ int main() {
 
 
 __all__ = [
+    "ADAPTIVE_STANDARD_C_CXX_RUNTIME_AARCH64_PROFILE",
     "ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE",
     "AdaptiveCompilerRuntimeError",
     "AdaptiveStandardCCxxRuntime",

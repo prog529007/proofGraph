@@ -142,6 +142,97 @@ jobs:
             /etc/apparmor.d/bwrap-userns-restrict
       - run: make check-linux
 
+  adaptive-linux:
+    name: Adaptive native Linux / ${{ matrix.architecture }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: x86_64
+            target: check-adaptive-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            architecture: aarch64
+            target: check-adaptive-linux-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Require the advertised native architecture
+        run: test "$(uname -m)" = "${{ matrix.architecture }}"
+      - run: sudo apt-get update
+      - name: Install adaptive compiler and namespace prerequisites
+        run: |
+          sudo apt-get install --yes gcc g++ bubblewrap libseccomp2 apparmor-profiles
+          sudo install -o root -g root -m 0644 \
+            /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+            /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser --replace /etc/apparmor.d/bwrap-userns-restrict
+      - name: Exercise native tools, deny boundaries, and real systemd scopes
+        run: >-
+          sudo env "PATH=$PATH" PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1
+          make ${{ matrix.target }}
+
+  adaptive-arm64-toolchain:
+    name: Adaptive ARM64 / real Codex and Lean preflight
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+      - name: Install native compiler and namespace prerequisites
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install --yes gcc g++ cadical bubblewrap libseccomp2 apparmor-profiles
+          sudo install -o root -g root -m 0644 \
+            /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+            /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser --replace /etc/apparmor.d/bwrap-userns-restrict
+      - name: Install the pinned native Codex sandbox dependency
+        run: npm install --prefix "$RUNNER_TEMP/adaptive-codex" --ignore-scripts @openai/codex@0.153.3
+      - name: Stage the pinned native Lean runtime
+        run: |
+          toolchain="$(tr -d '\r\n' < lean-toolchain)"
+          toolchain_directory="${toolchain//\//--}"
+          toolchain_directory="${toolchain_directory//:/---}"
+          source_lean="$(readlink -f "$(elan which lean)")"
+          source_root="$(dirname "$(dirname "$source_lean")")"
+          test "$(basename "$source_root")" = "$toolchain_directory"
+          sudo install -d -m 0755 /root/.elan/bin /root/.elan/toolchains
+          sudo test ! -e "/root/.elan/toolchains/$toolchain_directory"
+          sudo cp -a "$source_root" "/root/.elan/toolchains/$toolchain_directory"
+          sudo install -m 0755 "$(command -v elan)" /root/.elan/bin/elan
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lake
+          sudo ln -sfn /root/.elan/bin/elan /usr/local/bin/lean
+          printf 'ADAPTIVE_CI_LEAN=/root/.elan/toolchains/%s/bin/lean\n' "$toolchain_directory" >> "$GITHUB_ENV"
+      - name: Exercise the actual ARM worker preflight without model calls
+        run: |
+          native_codex="$RUNNER_TEMP/adaptive-codex/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex"
+          test -x "$native_codex"
+          install -d -m 0700 "$RUNNER_TEMP/adaptive-auth-fixture"
+          printf '{}\n' > "$RUNNER_TEMP/adaptive-auth-fixture/auth.json"
+          chmod 0600 "$RUNNER_TEMP/adaptive-auth-fixture/auth.json"
+          sudo env "PATH=$PATH" PYTHONPATH=src python3 -B \
+            -m proofgraph_research.adaptive_local \
+            --linux-profile linux-arm64 --preflight-only \
+            --run-root "$RUNNER_TEMP/uncreated-adaptive-campaign" \
+            --codex "$native_codex" --lean "$ADAPTIVE_CI_LEAN" \
+            --codex-home "$RUNNER_TEMP/adaptive-auth-fixture" \
+            --node-memory-high-bytes 3221225472 \
+            --node-memory-bytes 4294967296 --node-swap-bytes 0 \
+            --host-memory-reserve-bytes 1073741824
+          test ! -e "$RUNNER_TEMP/uncreated-adaptive-campaign"
+
   linux-v2-experimental:
     name: Linux executor V2 / x86-64 experimental
     runs-on: ubuntu-24.04

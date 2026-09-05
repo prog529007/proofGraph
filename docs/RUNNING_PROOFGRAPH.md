@@ -26,6 +26,11 @@ separate fixed-portfolio Total Coloring launcher is documented in
 [`THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md`](THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md).
 There is not yet an operator-ready multi-host adaptive launcher.
 
+The default live profile is `linux-x86_64`. Native ARM64 Linux guests use the
+explicit experimental `--linux-profile linux-arm64` profile and its separate
+[preflight and acceptance gates](ADAPTIVE_LINUX_ARM64.md). This is adaptive
+research support, independent of the restricted Mac-hosted verifier VM.
+
 ## Install and check the checkout
 
 Use the Python version declared by [`pyproject.toml`](../pyproject.toml). A
@@ -50,7 +55,7 @@ the headless browser test lane, not to serve or view the ordinary UI.
 
 Before a live model-backed run, use a clean, retained checkout and verify:
 
-- root-owned x86-64 Linux with the system systemd manager and cgroup-v2 memory
+- root-owned native Linux (x86-64 by default, or explicit `linux-arm64`) with the system systemd manager and cgroup-v2 memory
   and pids controllers;
 - working Bubblewrap, Landlock, libseccomp, and ordinary resource limits;
 - a Codex CLI installation and an authenticated, regular

@@ -78,7 +78,8 @@ python3 -m pip install -e '.[cubic3dc-solver]'
 
 ## Run an adaptive experiment
 
-Live adaptive execution currently requires a root-owned x86-64 Linux host with
+Live adaptive execution requires a root-owned native Linux host (x86-64 by
+default, or the explicit experimental `linux-arm64` profile) with
 systemd and cgroup v2, working Bubblewrap/Landlock/seccomp, an authenticated
 Codex CLI, internet access, the pinned Lean toolchain, CaDiCaL, GCC/G++, and
 enough available RAM and swap for the chosen node envelope.
@@ -152,8 +153,10 @@ loopback and share one host failure domain. The implemented fixed-portfolio
 path launches one coordinator, four persistent workers, and one UI process for
 the Total Coloring A/B/C workflow.
 
-Verifier V2 platform support does not broaden the adaptive launcher: adaptive
-execution remains root-owned x86-64 Linux. Research worker/control identities
+Verifier V2 platform support is separate from the adaptive launcher. Adaptive
+execution defaults to root-owned x86-64 Linux; the experimental explicit
+[`linux-arm64` worker profile](docs/ADAPTIVE_LINUX_ARM64.md) adds native ARM64
+Linux guest preflight and runtime binding. Research worker/control identities
 are authority-inert and are never interpreted as verifier deployment approval
 or authenticated authority state.
 

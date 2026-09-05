@@ -70,6 +70,10 @@ from .adaptive_compiler_runtime import (
     AdaptiveStandardCCxxRuntime,
     verify_nested_standard_c_cxx_runtime,
 )
+from .adaptive_linux_platform import (
+    AdaptiveLinuxPlatformError,
+    resolve_adaptive_linux_profile,
+)
 from .adaptive_codex import (
     ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
     ADAPTIVE_CODEX_MAX_PROCESSES,
@@ -689,6 +693,23 @@ class AdaptiveLocalLiveComponentBuilder:
     process_scope: CodexSystemdScopeConfig
     maximum_parallel_nodes: int
     host_memory_reserve_bytes: int
+    linux_profile: str | None = None
+    lean_runtime_compiler: Path = SPIDER_LEAN_ROLE_RUNTIME_COMPILER
+
+    def native_executables(self) -> tuple[Path, ...]:
+        # The Lean tool binding is a reviewed shell wrapper; qualify the real
+        # Lean/Lake ELF files behind it as well as its native build compiler.
+        return tuple(sorted({
+            self.codex_executable,
+            self.bubblewrap_executable,
+            self.process_scope.systemd_run_executable,
+            self.process_scope.systemctl_executable,
+            self.lean_runtime_compiler,
+            self.lean_toolchain_root / "bin" / "lean",
+            self.lean_toolchain_root / "bin" / "lake",
+            *(tool.executable_path for tool in self.toolchain.tools
+              if tool.name != "lean"),
+        }, key=lambda path: path.as_posix()))
 
     def __post_init__(self) -> None:
         if type(self.process_scope) is not CodexSystemdScopeConfig:
@@ -739,6 +760,20 @@ class AdaptiveLocalLiveComponentBuilder:
             raise AdaptiveLocalLaunchError(
                 "live standard C/C++ runtime has the wrong type"
             )
+        platform_identities: tuple[tuple[str, str], ...] = ()
+        if self.linux_profile is not None:
+            try:
+                platform = resolve_adaptive_linux_profile(self.linux_profile)
+                platform.require_current_host()
+                if self.standard_c_cxx_runtime.architecture != platform.architecture:
+                    raise AdaptiveLinuxPlatformError("compiler and worker architectures differ")
+                for executable in self.native_executables():
+                    platform.require_executable(executable)
+                platform_identities = ((platform.profile, platform.identity_digest),)
+            except AdaptiveLinuxPlatformError as exc:
+                raise AdaptiveLocalLaunchError(f"adaptive Linux profile rejected: {exc}") from exc
+        elif self.standard_c_cxx_runtime.architecture != "x86_64":
+            raise AdaptiveLocalLaunchError("ARM64 live components require an explicit Linux profile")
         try:
             self.standard_c_cxx_runtime.require_current_identity()
         except AdaptiveCompilerRuntimeError as exc:
@@ -754,7 +789,7 @@ class AdaptiveLocalLiveComponentBuilder:
                 toolchain_root=self.lean_toolchain_root,
                 toolchain_digest=toolchain_digest,
                 toolchain_identity_profile=toolchain_profile,
-                compiler=SPIDER_LEAN_ROLE_RUNTIME_COMPILER,
+                compiler=self.lean_runtime_compiler,
             )
         except (LeanRoleRuntimeError, OSError, RuntimeError, ValueError) as exc:
             raise AdaptiveLocalLaunchError(
@@ -763,10 +798,11 @@ class AdaptiveLocalLiveComponentBuilder:
         if tuple(
             sorted(
                 (
+                    *platform_identities,
                     (toolchain_profile, toolchain_digest),
                     (launcher_profile, launcher_digest),
                     (
-                        ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+                        self.standard_c_cxx_runtime.profile,
                         self.standard_c_cxx_runtime.identity_digest,
                     ),
                 )
@@ -854,6 +890,7 @@ class AdaptiveLocalLiveComponentBuilder:
                         CodexCliResearchWorker,
                         CodexCliResearchExecutor,
                         verify_nested_standard_c_cxx_runtime,
+                        resolve_adaptive_linux_profile,
                     ),
                     "profile": ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE,
                     "process_scope": self.process_scope.identity_dict(),
@@ -887,6 +924,7 @@ class AdaptiveLocalLiveComponentBuilder:
                         list(item) for item in worker_config.effective_config
                     ],
                     "isolation": "bubblewrap",
+                    "linux_profile": self.linux_profile,
                     "process_scope": self.process_scope.identity_dict(),
                     "profile": "proofgraph.research.adaptive-local-sandbox/1",
                     "schema_version": SCHEMA_VERSION,
@@ -925,6 +963,10 @@ class AdaptiveLocalLiveComponentBuilder:
             delegate=base_executor,
             runtime=self.standard_c_cxx_runtime,
             command_search_paths=self.toolchain.command_search_paths,
+            linux_profile=self.linux_profile,
+            native_executables=(
+                self.native_executables() if self.linux_profile is not None else ()
+            ),
         )
         return AdaptiveLocalComponents(
             campaign_factory=factory,
@@ -2090,6 +2132,9 @@ def _default_lean() -> Path:
 
 def _prepare_lean_runtime(
     lean_executable: Path,
+    *,
+    compiler: Path = SPIDER_LEAN_ROLE_RUNTIME_COMPILER,
+    linux_profile: str = "linux-x86_64",
 ) -> tuple[Path, Path, Path, tuple[tuple[str, str], ...]]:
     """Prepare the exact launcher needed when model commands cannot read /proc."""
 
@@ -2108,7 +2153,13 @@ def _prepare_lean_runtime(
         toolchain_profile, toolchain_digest = _spider_live._lean_toolchain_identity(
             toolchain_root
         )
-        if toolchain_root == _spider_live.SPIDER_LIVE_PINNED_LEAN_TOOLCHAIN_ROOT:
+        if linux_profile == "linux-arm64":
+            launcher_root = (
+                SPIDER_LEAN_ROLE_RUNTIME_ROOT.parent
+                / "adaptive-lean-role-runtimes-arm64"
+                / toolchain_digest.removeprefix("sha256:")
+            )
+        elif toolchain_root == _spider_live.SPIDER_LIVE_PINNED_LEAN_TOOLCHAIN_ROOT:
             launcher_root = SPIDER_LEAN_ROLE_RUNTIME_ROOT
         else:
             launcher_root = (
@@ -2121,7 +2172,7 @@ def _prepare_lean_runtime(
             toolchain_root=toolchain_root,
             toolchain_digest=toolchain_digest,
             toolchain_identity_profile=toolchain_profile,
-            compiler=SPIDER_LEAN_ROLE_RUNTIME_COMPILER,
+            compiler=compiler,
         )
         launcher = (launcher_root / "bin" / "lean").resolve(strict=True)
     except (LeanRoleRuntimeError, OSError, RuntimeError, ValueError) as exc:
@@ -2140,6 +2191,11 @@ def _prepare_lean_runtime(
 
 
 def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiveComponentBuilder:
+    try:
+        platform = resolve_adaptive_linux_profile(args.linux_profile)
+        platform.require_current_host()
+    except AdaptiveLinuxPlatformError as exc:
+        raise AdaptiveLocalLaunchError(f"adaptive Linux profile rejected: {exc}") from exc
     codex = (
         _default_codex()
         if args.codex is None
@@ -2189,21 +2245,41 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         host_memory_reserve_bytes=args.host_memory_reserve_bytes,
     )
 
-    lean_launcher, lean_root, lean_launcher_root, lean_runtime_identities = (
-        _prepare_lean_runtime(lean)
-    )
     try:
-        standard_c_cxx_runtime = AdaptiveStandardCCxxRuntime.capture_host_gcc()
+        standard_c_cxx_runtime = AdaptiveStandardCCxxRuntime.capture_host_gcc(
+            architecture=platform.architecture,
+        )
     except AdaptiveCompilerRuntimeError as exc:
         raise AdaptiveLocalLaunchError(
             "the standard C/C++ research runtime is unavailable"
         ) from exc
+    lean_runtime_compiler = (
+        standard_c_cxx_runtime.c_compiler
+        if platform.architecture == "aarch64"
+        else SPIDER_LEAN_ROLE_RUNTIME_COMPILER
+    )
+    try:
+        for executable in (
+            codex, bwrap, python, shell, lean, cadical, lean_runtime_compiler,
+            lean.parent / "lake",
+            process_scope.systemd_run_executable,
+            process_scope.systemctl_executable,
+        ):
+            platform.require_executable(executable)
+    except AdaptiveLinuxPlatformError as exc:
+        raise AdaptiveLocalLaunchError(f"adaptive native executable rejected: {exc}") from exc
+    lean_launcher, lean_root, lean_launcher_root, lean_runtime_identities = (
+        _prepare_lean_runtime(
+            lean, compiler=lean_runtime_compiler, linux_profile=args.linux_profile,
+        )
+    )
     runtime_identities = tuple(
         sorted(
             (
+                (platform.profile, platform.identity_digest),
                 *lean_runtime_identities,
                 (
-                    ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+                    standard_c_cxx_runtime.profile,
                     standard_c_cxx_runtime.identity_digest,
                 ),
             )
@@ -2281,6 +2357,8 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         process_scope=process_scope,
         maximum_parallel_nodes=min(args.workers, args.max_concurrent),
         host_memory_reserve_bytes=args.host_memory_reserve_bytes,
+        linux_profile=args.linux_profile,
+        lean_runtime_compiler=lean_runtime_compiler,
     )
     try:
         verify_nested_standard_c_cxx_runtime(
@@ -2457,6 +2535,17 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--lean", type=Path)
     parser.add_argument("--cadical", type=Path)
     parser.add_argument(
+        "--linux-profile",
+        choices=("linux-x86_64", "linux-arm64"),
+        default="linux-x86_64",
+        help="native adaptive worker architecture; ARM64 requires explicit selection",
+    )
+    parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="validate native tools, containment, and nested compiler/Lean probes without starting a campaign",
+    )
+    parser.add_argument(
         "--runtime-root",
         action="append",
         default=[],
@@ -2490,6 +2579,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             ui_port=args.ui_port,
         )
         builder = default_live_component_builder(args)
+        if args.preflight_only:
+            print(canonical_json_bytes({
+                "authority_effect": NO_AUTHORITY,
+                "campaign_started": False,
+                "compiler_runtime_digest": builder.standard_c_cxx_runtime.identity_digest,
+                "linux_profile": args.linux_profile,
+                "runtime_identities": [
+                    {"profile": profile, "payload_digest": digest}
+                    for profile, digest in builder.runtime_identities
+                ],
+                "schema_version": SCHEMA_VERSION,
+                "type": "proofgraph.research.adaptive-linux-preflight/1",
+            }).decode("utf-8"))
+            return 0
         runtime = open_adaptive_local_runtime(config, builder)
 
         def ready(opened: AdaptiveLocalRuntime) -> None:

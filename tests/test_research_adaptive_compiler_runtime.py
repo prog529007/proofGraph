@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import tempfile
@@ -11,23 +12,443 @@ from unittest import mock
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_research import adaptive_compiler_runtime as compiler_runtime
 from proofgraph_research.adaptive_compiler_runtime import (
+    ADAPTIVE_STANDARD_C_CXX_RUNTIME_AARCH64_PROFILE,
     ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
     AdaptiveCompilerRuntimeError,
     AdaptiveStandardCCxxRuntime,
 )
 
 
+def _elf64(architecture: str, elf_type: int) -> bytes:
+    machine = {"x86_64": 62, "aarch64": 183}[architecture]
+    payload = bytearray(64)
+    payload[:4] = b"\x7fELF"
+    payload[4:7] = bytes((2, 1, 1))
+    payload[16:18] = elf_type.to_bytes(2, "little")
+    payload[18:20] = machine.to_bytes(2, "little")
+    payload[20:24] = (1).to_bytes(4, "little")
+    payload[52:54] = (64).to_bytes(2, "little")
+    return bytes(payload)
+
+
+def _archive(*members: tuple[str, bytes]) -> bytes:
+    payload = bytearray(b"!<arch>\n")
+    for name, member in members:
+        header = (
+            f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{0o644:<8o}"
+            f"{len(member):<10}`\n"
+        ).encode("ascii")
+        if len(header) != 60:
+            raise AssertionError("test ar header has the wrong size")
+        payload.extend(header)
+        payload.extend(member)
+        if len(member) % 2:
+            payload.extend(b"\n")
+    return bytes(payload)
+
+
 class AdaptiveCompilerRuntimeTests(unittest.TestCase):
-    def require_host_gcc(self) -> None:
+    def require_host_gcc(self) -> str:
         if any(
             shutil.which(name) is None
             for name in ("c++", "cc", "g++", "gcc", "ldd")
         ):
             self.skipTest("host GCC/G++ runtime is unavailable")
+        architecture = {"x86_64": "x86_64", "aarch64": "aarch64"}.get(
+            os.uname().machine
+        )
+        if architecture is None:
+            self.skipTest("host GCC architecture is unsupported")
+        return architecture
+
+    def test_architecture_profiles_are_explicit_distinct_and_strict(self) -> None:
+        self.assertEqual(
+            compiler_runtime._runtime_profile("x86_64"),
+            ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+        )
+        self.assertEqual(
+            compiler_runtime._runtime_profile("aarch64"),
+            ADAPTIVE_STANDARD_C_CXX_RUNTIME_AARCH64_PROFILE,
+        )
+        self.assertNotEqual(
+            ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
+            ADAPTIVE_STANDARD_C_CXX_RUNTIME_AARCH64_PROFILE,
+        )
+        for invalid in ("arm64", "amd64", "x86-64", "", True, None):
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaisesRegex(
+                    AdaptiveCompilerRuntimeError,
+                    "architecture",
+                ),
+            ):
+                compiler_runtime._architecture_profile(invalid)  # type: ignore[arg-type]
+        with (
+            mock.patch.object(compiler_runtime, "_capture") as capture,
+            self.assertRaisesRegex(
+                AdaptiveCompilerRuntimeError,
+                "unsupported.*architecture",
+            ),
+        ):
+            AdaptiveStandardCCxxRuntime.capture(
+                c_compiler=Path("/compiler/gcc"),
+                cxx_compiler=Path("/compiler/g++"),
+                architecture="arm64",
+            )
+        capture.assert_not_called()
+
+    def test_default_capture_and_recheck_keep_two_argument_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-gcc-default-api-") as root:
+            directory = Path(root).resolve(strict=True)
+            c_compiler = directory / "gcc"
+            cxx_compiler = directory / "g++"
+            for compiler in (c_compiler, cxx_compiler):
+                compiler.write_bytes(_elf64("x86_64", 2))
+                compiler.chmod(0o755)
+            identity = sha256_digest(b"default-x86-runtime")
+
+            def capture(first: Path, second: Path):
+                self.assertEqual((first, second), (c_compiler, cxx_compiler))
+                return (directory,), identity
+
+            with mock.patch.object(compiler_runtime, "_capture", new=capture):
+                runtime = AdaptiveStandardCCxxRuntime.capture(
+                    c_compiler=c_compiler,
+                    cxx_compiler=cxx_compiler,
+                )
+                runtime.require_current_identity()
+
+            self.assertEqual(runtime.architecture, "x86_64")
+            self.assertEqual(runtime.profile, ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE)
+
+    def test_aarch64_capture_and_recheck_retain_architecture(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-gcc-arm-api-") as root:
+            directory = Path(root).resolve(strict=True)
+            c_compiler = directory / "gcc"
+            cxx_compiler = directory / "g++"
+            for compiler in (c_compiler, cxx_compiler):
+                compiler.write_bytes(_elf64("aarch64", 2))
+                compiler.chmod(0o755)
+            identity = sha256_digest(b"aarch64-runtime")
+            with mock.patch.object(
+                compiler_runtime,
+                "_capture",
+                return_value=((directory,), identity),
+            ) as capture:
+                runtime = AdaptiveStandardCCxxRuntime.capture(
+                    c_compiler=c_compiler,
+                    cxx_compiler=cxx_compiler,
+                    architecture="aarch64",
+                )
+                runtime.require_current_identity()
+
+            self.assertEqual(runtime.architecture, "aarch64")
+            self.assertEqual(
+                runtime.profile,
+                ADAPTIVE_STANDARD_C_CXX_RUNTIME_AARCH64_PROFILE,
+            )
+            self.assertEqual(
+                capture.call_args_list,
+                [
+                    mock.call(
+                        c_compiler,
+                        cxx_compiler,
+                        architecture="aarch64",
+                    ),
+                    mock.call(
+                        c_compiler,
+                        cxx_compiler,
+                        architecture="aarch64",
+                    ),
+                ],
+            )
+
+    def test_compiler_targets_must_be_known_consistent_and_selected(self) -> None:
+        compiler = Path("/compiler/gcc")
+        with mock.patch.object(
+            compiler_runtime,
+            "_probe",
+            return_value=mock.Mock(stdout=b"aarch64-linux-gnu\n"),
+        ):
+            self.assertEqual(
+                compiler_runtime._reported_compiler_target(compiler),
+                ("aarch64-linux-gnu", "aarch64"),
+            )
+        for target in (b"arm64-linux-gnu\n", b"riscv64-linux-gnu\n", b"aarch64\n"):
+            with (
+                self.subTest(target=target),
+                mock.patch.object(
+                    compiler_runtime,
+                    "_probe",
+                    return_value=mock.Mock(stdout=target),
+                ),
+                self.assertRaisesRegex(
+                    AdaptiveCompilerRuntimeError,
+                    "unsupported target",
+                ),
+            ):
+                compiler_runtime._reported_compiler_target(compiler)
+
+        with (
+            mock.patch.object(
+                compiler_runtime,
+                "_reported_compiler_target",
+                side_effect=(
+                    ("x86_64-linux-gnu", "x86_64"),
+                    ("aarch64-linux-gnu", "aarch64"),
+                ),
+            ),
+            self.assertRaisesRegex(
+                AdaptiveCompilerRuntimeError,
+                "different target triples",
+            ),
+        ):
+            compiler_runtime._require_compiler_target_and_output(
+                compiler,
+                Path("/compiler/g++"),
+                architecture="aarch64",
+            )
+        with (
+            mock.patch.object(
+                compiler_runtime,
+                "_reported_compiler_target",
+                side_effect=(
+                    ("x86_64-linux-gnu", "x86_64"),
+                    ("x86_64-linux-gnu", "x86_64"),
+                ),
+            ),
+            self.assertRaisesRegex(
+                AdaptiveCompilerRuntimeError,
+                "differs from the selected",
+            ),
+        ):
+            compiler_runtime._require_compiler_target_and_output(
+                compiler,
+                Path("/compiler/g++"),
+                architecture="aarch64",
+            )
+
+    def test_compiler_output_and_archives_reject_mixed_architecture(self) -> None:
+        with mock.patch.object(
+            compiler_runtime,
+            "_reported_compiler_target",
+            return_value=("aarch64-linux-gnu", "aarch64"),
+        ):
+
+            def wrong_output(
+                _compiler: Path,
+                arguments: tuple[str, ...],
+                *,
+                input_bytes: bytes | None = None,
+            ) -> mock.Mock:
+                del input_bytes
+                output = Path(arguments[-1])
+                output.write_bytes(_elf64("x86_64", 3))
+                output.chmod(0o755)
+                return mock.Mock(stdout=b"")
+
+            with (
+                mock.patch.object(
+                    compiler_runtime,
+                    "_probe",
+                    side_effect=wrong_output,
+                ),
+                self.assertRaisesRegex(
+                    AdaptiveCompilerRuntimeError,
+                    "architecture",
+                ),
+            ):
+                compiler_runtime._require_compiler_target_and_output(
+                    Path("/compiler/gcc"),
+                    Path("/compiler/g++"),
+                    architecture="aarch64",
+                )
+
+        matching = _archive(
+            ("first.o", _elf64("aarch64", 1)),
+            ("second.o", _elf64("aarch64", 1)),
+        )
+        compiler_runtime._require_archive_payload(
+            matching,
+            architecture="aarch64",
+            label="matching archive",
+        )
+        mixed = _archive(
+            ("first.o", _elf64("aarch64", 1)),
+            ("second.o", _elf64("x86_64", 1)),
+        )
+        with self.assertRaisesRegex(
+            AdaptiveCompilerRuntimeError,
+            "architecture",
+        ):
+            compiler_runtime._require_archive_payload(
+                mixed,
+                architecture="aarch64",
+                label="mixed archive",
+            )
+
+    def test_architecture_validation_preserves_file_identity_shape(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-gcc-identity-") as root:
+            executable = Path(root).resolve(strict=True) / "compiler"
+            executable.write_bytes(_elf64("x86_64", 2))
+            executable.chmod(0o755)
+            original = compiler_runtime._file_identity(executable)
+            validated = compiler_runtime._file_identity(
+                executable,
+                architecture="x86_64",
+                allowed_elf_types=(2, 3),
+            )
+            self.assertEqual(validated, original)
+
+    def test_architecture_specific_loader_and_optional_arm_libmvec(self) -> None:
+        c_compiler = Path("/runtime/gcc")
+        cxx_compiler = Path("/runtime/g++")
+
+        def reported(_compiler: Path, option: str, **_kwargs: object):
+            name = option.removeprefix("-print-file-name=")
+            return f"/runtime/{name}", Path(f"/runtime/{name}")
+
+        with (
+            mock.patch.object(
+                compiler_runtime,
+                "_probe",
+                return_value=mock.Mock(stdout=b"libmvec.so.1\n"),
+            ),
+            mock.patch.object(
+                compiler_runtime,
+                "_reported_path",
+                side_effect=reported,
+            ),
+            mock.patch.object(
+                compiler_runtime,
+                "_require_path_architecture",
+            ),
+            mock.patch.object(
+                compiler_runtime,
+                "_file_identity",
+                return_value={"captured": True},
+            ),
+        ):
+            identities, _paths = compiler_runtime._captured_link_inputs(
+                c_compiler,
+                cxx_compiler,
+                architecture="aarch64",
+            )
+        names = [item["name"] for item in identities]
+        self.assertIn("ld-linux-aarch64.so.1", names)
+        self.assertNotIn("ld-linux-x86-64.so.2", names)
+        self.assertNotIn("libmvec.so.1", names)
+
+        with (
+            mock.patch.object(
+                compiler_runtime,
+                "_probe",
+                return_value=mock.Mock(
+                    stdout=b"/usr/lib/aarch64-linux-gnu/libmvec.so.1\n"
+                ),
+            ),
+            mock.patch.object(
+                compiler_runtime,
+                "_reported_path",
+                side_effect=reported,
+            ),
+            mock.patch.object(
+                compiler_runtime,
+                "_require_path_architecture",
+            ),
+            mock.patch.object(
+                compiler_runtime,
+                "_file_identity",
+                return_value={"captured": True},
+            ),
+        ):
+            identities, _paths = compiler_runtime._captured_link_inputs(
+                c_compiler,
+                cxx_compiler,
+                architecture="aarch64",
+            )
+        self.assertIn("libmvec.so.1", [item["name"] for item in identities])
+
+    def test_aarch64_nested_canary_checks_lean_lake_and_private_auth(self) -> None:
+        runtime = mock.Mock()
+        runtime.architecture = "aarch64"
+        shell = mock.Mock()
+        shell.name = "shell"
+        shell.executable_path = Path("/runtime/bin/sh")
+        toolchain = mock.Mock()
+        toolchain.command_search_paths = (Path("/runtime/bin"),)
+        toolchain.tools = (shell,)
+        permission_key = (
+            "permissions."
+            f"{compiler_runtime.CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
+        )
+        config = mock.Mock(effective_config=((permission_key, '"read-only"'),))
+        codex = Path("/runtime/bin/codex")
+        worker = mock.Mock()
+        worker.build_argv.return_value = ("outer-sandbox", codex.as_posix())
+        completed = mock.Mock(
+            returncode=0,
+            stdout=b"c:42\ncxx:7\n",
+            stderr=b"",
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="proofgraph private credentials "
+        ) as private:
+            codex_home = Path(private).resolve(strict=True) / "codex home"
+            codex_home.mkdir()
+            (codex_home / "auth.json").write_bytes(b"test credential")
+            with (
+                mock.patch.object(compiler_runtime, "CodexFilesystemIsolation"),
+                mock.patch.object(
+                    compiler_runtime,
+                    "adaptive_codex_worker_config",
+                    return_value=config,
+                ),
+                mock.patch.object(
+                    compiler_runtime,
+                    "CodexCliResearchWorker",
+                    return_value=worker,
+                ),
+                mock.patch.object(
+                    compiler_runtime.subprocess,
+                    "run",
+                    return_value=completed,
+                ) as run,
+            ):
+                compiler_runtime.verify_nested_standard_c_cxx_runtime(
+                    runtime=runtime,
+                    codex_executable=codex,
+                    bubblewrap_executable=Path("/runtime/bin/bwrap"),
+                    codex_home=codex_home,
+                    toolchain=toolchain,
+                    isolation_read_only_paths=(Path("/runtime"),),
+                )
+
+        runtime.require_current_identity.assert_called_once_with()
+        runtime.require_worker_program_selection.assert_called_once_with(
+            toolchain.command_search_paths
+        )
+        argv = run.call_args.args[0]
+        command = argv[argv.index("-c") + 1]
+        self.assertIn("test ! -r /proc/self/status", command)
+        self.assertIn(
+            "test ! -r /proofgraph-state/auth.json",
+            command,
+        )
+        self.assertIn(
+            "test ! -r " + shlex.quote((codex_home / "auth.json").as_posix()),
+            command,
+        )
+        self.assertNotIn("cat ", command)
+        self.assertIn("lean /workspace/canary.lean", command)
+        self.assertIn("lake --version > /workspace/lake-version.txt", command)
+        self.assertIn("test -s /workspace/lake-version.txt", command)
 
     def test_host_gcc_identity_is_stable_narrow_and_content_bound(self) -> None:
-        self.require_host_gcc()
-        runtime = AdaptiveStandardCCxxRuntime.capture_host_gcc()
+        architecture = self.require_host_gcc()
+        runtime = AdaptiveStandardCCxxRuntime.capture_host_gcc(
+            architecture=architecture
+        )
         runtime.require_current_identity()
 
         self.assertIn(Path("/etc/alternatives"), runtime.model_read_only_roots)
@@ -49,14 +470,17 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
         self.assertNotIn(Path("/usr"), runtime.model_read_only_roots)
         self.assertNotIn(Path("/usr/lib"), runtime.model_read_only_roots)
         self.assertTrue(runtime.identity_digest.startswith("sha256:"))
+        self.assertEqual(runtime.architecture, architecture)
         self.assertEqual(
             ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
             "proofgraph.research.adaptive-standard-c-cxx-runtime/1",
         )
 
     def test_runtime_recheck_rejects_same_paths_with_changed_content_identity(self) -> None:
-        self.require_host_gcc()
-        runtime = AdaptiveStandardCCxxRuntime.capture_host_gcc()
+        architecture = self.require_host_gcc()
+        runtime = AdaptiveStandardCCxxRuntime.capture_host_gcc(
+            architecture=architecture
+        )
         changed = sha256_digest(b"changed-standard-compiler-runtime")
         with mock.patch.object(
             compiler_runtime,
@@ -404,7 +828,7 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
             )
 
     def test_host_gcc_default_pie_startfile_is_a_captured_link_input(self) -> None:
-        self.require_host_gcc()
+        architecture = self.require_host_gcc()
         c_compiler = Path(shutil.which("gcc") or "").resolve(strict=True)
         cxx_compiler = Path(shutil.which("g++") or "").resolve(strict=True)
 
@@ -412,6 +836,7 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
         identities, paths = compiler_runtime._captured_link_inputs(
             c_compiler,
             cxx_compiler,
+            architecture=architecture,
         )
 
         self.assertEqual(default_startfile.name, "Scrt1.o")

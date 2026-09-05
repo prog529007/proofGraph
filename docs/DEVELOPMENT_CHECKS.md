@@ -110,6 +110,15 @@ rather than trusting the open-ended package lower-bound declaration.
   and an operational Bubblewrap namespace before running isolation tests. The
   doctor executes a bounded namespace probe; finding the binary alone is not
   sufficient.
+- `make check-adaptive-linux-arm64` and `make check-adaptive-linux-x86_64`
+  exercise explicit native adaptive profiles, real C/C++ compilation, and
+  Bubblewrap read/write/network deny boundaries plus adaptive regressions.
+  The matching architecture and namespace prerequisites are mandatory. Set
+  `PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1` as root to require real scope limit,
+  accounting, and descendant checks; the native CI jobs do so on both
+  architectures. These gates do not call a model or exercise Codex's inner
+  policy. See [ARM64 worker preflight](ADAPTIVE_LINUX_ARM64.md) for the separate
+  actual Codex/Lean nested gate and VM requirements.
 - `make check-linux-v2-experimental` is a strict gate for the additive,
   authority-ineligible Linux executor-successor candidate. It requires a
   Linux x86-64 process, rejects known qemu-user indicators, and requires

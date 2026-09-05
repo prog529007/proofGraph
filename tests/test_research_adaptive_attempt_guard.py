@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import stat
 import tempfile
@@ -15,6 +16,10 @@ from proofgraph_research.adaptive_attempt_guard import (
 from proofgraph_research.adaptive_compiler_runtime import (
     AdaptiveCompilerRuntimeError,
     AdaptiveStandardCCxxRuntime,
+)
+from proofgraph_research.adaptive_linux_platform import (
+    AdaptiveLinuxPlatformError,
+    AdaptiveLinuxPlatformProfile,
 )
 
 
@@ -46,6 +51,94 @@ class AdaptiveCompilerRuntimeAttemptGuardTests(unittest.TestCase):
             model_read_only_roots=(root,),
             identity_digest=sha256_digest(b"captured-runtime"),
         )
+
+    def test_native_profile_is_rechecked_after_attempt_before_return(self) -> None:
+        events: list[str] = []
+        executor = AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+            delegate=_RecordingAttemptExecutor(events),
+            runtime=self.runtime,
+            linux_profile="linux-x86_64",
+        )
+        with (
+            mock.patch.object(compiler_runtime, "_capture", return_value=(self.runtime.model_read_only_roots, self.runtime.identity_digest)),
+            mock.patch.object(AdaptiveLinuxPlatformProfile, "require_current_host", side_effect=(None, AdaptiveLinuxPlatformError("native profile drift"))) as native,
+        ):
+            with self.assertRaisesRegex(AdaptiveLinuxPlatformError, "native profile drift"):
+                executor.execute(object(), {})
+        self.assertEqual(native.call_count, 2)
+        self.assertEqual(events, ["delegate"])
+
+    def test_cross_architecture_profile_is_rejected_before_delegate(self) -> None:
+        events: list[str] = []
+        with self.assertRaisesRegex(AdaptiveLinuxPlatformError, "architectures differ"):
+            AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+                delegate=_RecordingAttemptExecutor(events),
+                runtime=self.runtime,
+                linux_profile="linux-arm64",
+            )
+        self.assertEqual(events, [])
+
+    def test_arm_runtime_requires_an_explicit_profile_before_delegate(self) -> None:
+        events: list[str] = []
+        arm_runtime = replace(self.runtime, architecture="aarch64")
+        with self.assertRaisesRegex(
+            AdaptiveLinuxPlatformError,
+            "ARM64 attempt requires an explicit Linux profile",
+        ):
+            AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+                delegate=_RecordingAttemptExecutor(events),
+                runtime=arm_runtime,
+            )
+        self.assertEqual(events, [])
+
+    def test_arm_profile_rechecks_every_native_executable_around_attempt(self) -> None:
+        events: list[str] = []
+        arm_runtime = replace(self.runtime, architecture="aarch64")
+        native_executables = (arm_runtime.c_compiler, arm_runtime.cxx_compiler)
+        executor = AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+            delegate=_RecordingAttemptExecutor(events),
+            runtime=arm_runtime,
+            linux_profile="linux-arm64",
+            native_executables=native_executables,
+        )
+        with (
+            mock.patch.object(compiler_runtime, "_capture", return_value=(arm_runtime.model_read_only_roots, arm_runtime.identity_digest)),
+            mock.patch.object(AdaptiveLinuxPlatformProfile, "require_current_host") as host,
+            mock.patch.object(AdaptiveLinuxPlatformProfile, "require_executable") as native,
+        ):
+            executor.execute(object(), {})
+        self.assertEqual(events, ["delegate"])
+        self.assertEqual(host.call_count, 2)
+        self.assertEqual(
+            [item.args[0] for item in native.call_args_list],
+            [*native_executables, *native_executables],
+        )
+
+    def test_native_architecture_rejection_precedes_runtime_and_delegate(self) -> None:
+        events: list[str] = []
+        arm_runtime = replace(self.runtime, architecture="aarch64")
+        executor = AdaptiveCompilerRuntimeGuardedAttemptExecutor(
+            delegate=_RecordingAttemptExecutor(events),
+            runtime=arm_runtime,
+            linux_profile="linux-arm64",
+            native_executables=(arm_runtime.c_compiler,),
+        )
+        with (
+            mock.patch.object(AdaptiveLinuxPlatformProfile, "require_current_host"),
+            mock.patch.object(
+                AdaptiveLinuxPlatformProfile,
+                "require_executable",
+                side_effect=AdaptiveLinuxPlatformError("foreign executable"),
+            ),
+            mock.patch.object(compiler_runtime, "_capture") as capture,
+        ):
+            with self.assertRaisesRegex(
+                AdaptiveLinuxPlatformError,
+                "foreign executable",
+            ):
+                executor.execute(object(), {})
+        capture.assert_not_called()
+        self.assertEqual(events, [])
 
     def test_exact_runtime_recheck_precedes_delegate(self) -> None:
         events: list[str] = []

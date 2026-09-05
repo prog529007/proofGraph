@@ -4,6 +4,7 @@
 	check-frozen-rounds check-lean-declarations check-portable \
 	check-package-entry-points \
 	check-adaptive check-distributed-poc \
+	check-adaptive-linux-arm64 check-adaptive-linux-x86_64 \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
 	check-darwin-seatbelt-experimental check-darwin-v2-experimental \
 	check-macos-verifier-vm-runner \
@@ -137,6 +138,8 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_distributed_runtime \
 	tests.test_research_distributed_recovery \
 	tests.test_research_adaptive_network \
+	tests.test_research_adaptive_linux_platform \
+	tests.test_research_adaptive_linux_launcher \
 	tests.test_research_networked_elastic_integration \
 	tests.test_research_adaptive_steering \
 	tests.test_research_web_ui_steering \
@@ -294,6 +297,8 @@ ADAPTIVE_TEST_MODULES := \
 	tests.test_research_adaptive_end_to_end \
 	tests.test_research_adaptive_local \
 	tests.test_research_adaptive_network \
+	tests.test_research_adaptive_linux_platform \
+	tests.test_research_adaptive_linux_launcher \
 	tests.test_research_networked_elastic_integration \
 	tests.test_research_adaptive_node_campaign \
 	tests.test_research_adaptive_node_campaign_adversarial \
@@ -384,6 +389,28 @@ check-package-entry-points: check-python-version
 			proofgraph-macos-vm-deployment-review-v3; do \
 			test ! -e "$$temporary/venv/bin/$$retired"; \
 		done
+
+ADAPTIVE_LINUX_TEST_MODULES := \
+	tests.test_research_adaptive_linux_platform \
+	tests.test_research_adaptive_linux_launcher \
+	tests.test_research_adaptive_linux_native \
+	tests.test_research_adaptive_compiler_runtime \
+	tests.test_research_adaptive_attempt_guard \
+	tests.test_research_adaptive_local \
+	tests.test_research_adaptive_runtime \
+	tests.test_research_adaptive_distributed \
+	tests.test_research_adaptive_steering \
+	tests.test_research_adaptive_network \
+	tests.test_research_distributed_recovery \
+	tests.test_research_web_ui_steering
+
+# Explicit native profiles make a missing kernel/tool prerequisite a failure.
+# PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1 also exercises the root scope boundary.
+check-adaptive-linux-arm64: check-python-version
+	PROOFGRAPH_REQUIRE_ADAPTIVE_LINUX=linux-arm64 PYTHONPATH=src python3 -B -m unittest -v $(ADAPTIVE_LINUX_TEST_MODULES)
+
+check-adaptive-linux-x86_64: check-python-version
+	PROOFGRAPH_REQUIRE_ADAPTIVE_LINUX=linux-x86_64 PYTHONPATH=src python3 -B -m unittest -v $(ADAPTIVE_LINUX_TEST_MODULES)
 
 check-adaptive:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require linux-sandbox
