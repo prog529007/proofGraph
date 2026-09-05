@@ -42,11 +42,22 @@ from .adaptive_observer import (
     AdaptiveExplorationObserver,
     AdaptiveObservationError,
 )
+from .adaptive_steering import (
+    MAX_STEERING_AUDIT_LIMIT,
+    AdaptiveSteeringAction,
+    AdaptiveSteeringApplication,
+    AdaptiveSteeringConflict,
+    AdaptiveSteeringError,
+    AdaptiveSteeringReplayRejected,
+    AdaptiveSteeringService,
+    AdaptiveSteeringUnauthorized,
+)
 from .distributed_activity import (
     DistributedActivityError,
     ExperimentalSQLiteDistributedActivityObserver,
 )
 from .distributed_control import (
+    OPERATIONAL_CONTROL_AUTHORITY,
     ControlWorkerCapability,
     DistributedControlApplication,
     DistributedControlConflict,
@@ -60,6 +71,11 @@ from .distributed_control import (
     PauseCampaignCommand,
     PrioritizeCampaignCommand,
     ResumeCampaignCommand,
+)
+from .distributed_collaboration import (
+    DistributedCollaborationError,
+    DistributedCollaborationProjector,
+    DistributedHostBinding,
 )
 from .distributed_wire import _decode_canonical_object
 from .distributed_runtime import CoordinatorFenceLost
@@ -89,6 +105,9 @@ MAX_STATIC_ASSET_BYTES = 4 * 1024 * 1024
 MAX_WEB_UI_CONTROL_REQUEST_BYTES = 64 * 1024
 WEB_UI_CONTROL_REQUEST_PROFILE = "proofgraph.research.web-ui-control-request/1"
 WEB_UI_CONTROL_RECEIPT_PROFILE = "proofgraph.research.web-ui-control-receipt/1"
+MAX_WEB_UI_STEERING_REQUEST_BYTES = 64 * 1024
+WEB_UI_STEERING_REQUEST_PROFILE = "proofgraph.research.web-ui-steering-request/1"
+WEB_UI_STEERING_RECEIPT_PROFILE = "proofgraph.research.web-ui-steering-receipt/1"
 
 _DECIMAL_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\Z")
 _PREVIEW_PATH_RE = re.compile(r"\A/api/v1/preview/(sha256:[0-9a-f]{64})\Z")
@@ -207,6 +226,8 @@ class ResearchWebUIApplication:
         adaptive_observer: AdaptiveExplorationObserver | None = None,
         adaptive_run_window: AdaptiveRunWindow | None = None,
         control_plane: ExperimentalDistributedControlPlane | None = None,
+        collaboration_projector: DistributedCollaborationProjector | None = None,
+        adaptive_steering_service: AdaptiveSteeringService | None = None,
     ) -> None:
         if type(observer) is not ResearchObserver:
             raise TypeError("observer must be an exact ResearchObserver")
@@ -322,6 +343,39 @@ class ResearchWebUIApplication:
         ) is not ExperimentalDistributedControlPlane:
             raise TypeError("distributed control plane has wrong type")
         self.control_plane = control_plane
+        if collaboration_projector is not None and type(
+            collaboration_projector
+        ) is not DistributedCollaborationProjector:
+            raise TypeError("distributed collaboration projector has wrong type")
+        self.collaboration_projector = collaboration_projector
+        if adaptive_steering_service is not None and type(
+            adaptive_steering_service
+        ) is not AdaptiveSteeringService:
+            raise TypeError("adaptive steering service has wrong type")
+        if adaptive_steering_service is not None and adaptive_observer is None:
+            raise ResearchWebUIError(
+                "adaptive steering requires an adaptive exploration observer"
+            )
+        if adaptive_steering_service is not None:
+            if adaptive_observer is None:  # Defensive for optimized interpreters.
+                raise ResearchWebUIError(
+                    "adaptive steering requires an adaptive exploration observer"
+                )
+            steering_ledger = adaptive_steering_service.journal.ledger
+            observer_ledger = adaptive_observer.journal.ledger
+            if steering_ledger.path != observer_ledger.path:
+                raise ResearchWebUIError(
+                    "adaptive steering and observation ledgers differ"
+                )
+            if control_plane is not None and (
+                adaptive_steering_service.fence is not control_plane.fence
+                or adaptive_steering_service.coordinator_id
+                != control_plane.coordinator_id
+            ):
+                raise ResearchWebUIError(
+                    "adaptive steering and control coordinator bindings differ"
+                )
+        self.adaptive_steering_service = adaptive_steering_service
 
     def _observer_for(self, campaign_digest: str | None) -> ResearchObserver:
         if campaign_digest is None:
@@ -355,6 +409,12 @@ class ResearchWebUIApplication:
             "adaptive_exploration_configured": self.adaptive_observer is not None,
             "adaptive_run_window_configured": self.adaptive_run_window is not None,
             "distributed_control_configured": self.control_plane is not None,
+            "distributed_collaboration_configured": (
+                self.collaboration_projector is not None
+            ),
+            "adaptive_steering_configured": (
+                self.adaptive_steering_service is not None
+            ),
             "schema_version": SCHEMA_VERSION,
             "service": WEB_UI_SERVICE,
             "version": WEB_UI_VERSION,
@@ -428,6 +488,8 @@ class ResearchWebUIApplication:
             "run_window": self.run_window(),
             "fleet": fleet,
             "control": self.control_snapshot(),
+            "collaboration": self.collaboration(observer.campaign_digest),
+            "steering": self.steering_status(),
             "portfolio": self.portfolio(),
         }
 
@@ -464,6 +526,144 @@ class ResearchWebUIApplication:
         return {
             **snapshot.to_dict(),
             "reason_code": "",
+        }
+
+    def steering_status(self) -> dict[str, Any]:
+        """Describe the locked steering surface without exposing its audit."""
+
+        observer = self.adaptive_observer
+        configured = self.adaptive_steering_service is not None
+        return {
+            "authority": OPERATIONAL_CONTROL_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "closure_created": False,
+            "configured": configured,
+            "exploration_digest": (
+                None if observer is None else observer.exploration_digest
+            ),
+            "operational_only": True,
+            "reason_code": (
+                "adaptive_steering_authentication_required"
+                if configured
+                else "adaptive_steering_not_configured"
+            ),
+            "schema_version": SCHEMA_VERSION,
+            "state": "authentication_required" if configured else "unconfigured",
+        }
+
+    def steering_snapshot(
+        self,
+        *,
+        operator_principal_id: str,
+        bearer_token: str,
+        audit_limit: int,
+    ) -> dict[str, Any]:
+        """Return a bounded steering audit only after core authentication."""
+
+        service = self.adaptive_steering_service
+        observer = self.adaptive_observer
+        if service is None or observer is None:
+            raise _HTTPError(
+                405,
+                "method_not_allowed",
+                "adaptive node steering is disabled",
+            )
+        try:
+            snapshot = service.snapshot_authenticated(
+                observer.exploration_digest,
+                operator_principal_id=operator_principal_id,
+                bearer_token=bearer_token,
+                audit_limit=audit_limit,
+            )
+        except AdaptiveSteeringUnauthorized:
+            raise
+        except (CoordinatorFenceLost, AdaptiveSteeringError, OSError):
+            return {
+                **self.steering_status(),
+                "configured": True,
+                "reason_code": "adaptive_steering_unavailable",
+                "state": "unavailable",
+            }
+        return {
+            **snapshot.to_dict(),
+            "configured": True,
+            "reason_code": "",
+            "state": "available",
+        }
+
+    def apply_steering(
+        self,
+        value: object,
+        *,
+        bearer_token: str,
+    ) -> tuple[AdaptiveSteeringApplication, dict[str, Any]]:
+        """Validate a strict UI envelope and submit through the core service."""
+
+        service = self.adaptive_steering_service
+        observer = self.adaptive_observer
+        if service is None or observer is None:
+            raise _HTTPError(
+                405,
+                "method_not_allowed",
+                "adaptive node steering is disabled",
+            )
+        raw = _exact_steering_mapping(
+            value,
+            frozenset(
+                {
+                    "action",
+                    "expected_revision",
+                    "expires_at_unix_ms",
+                    "idempotency_key",
+                    "issued_at_unix_ms",
+                    "node_digest",
+                    "operator_principal_id",
+                    "priority",
+                    "profile",
+                    "rationale",
+                    "schema_version",
+                }
+            ),
+            "adaptive steering request",
+        )
+        if (
+            raw["profile"] != WEB_UI_STEERING_REQUEST_PROFILE
+            or raw["schema_version"] != SCHEMA_VERSION
+            or type(raw["action"]) is not str
+        ):
+            raise _HTTPError(
+                400,
+                "steering_profile_mismatch",
+                "adaptive steering request profile changed",
+            )
+        try:
+            action = AdaptiveSteeringAction(raw["action"])
+        except ValueError as exc:
+            raise _HTTPError(
+                400,
+                "invalid_steering_request",
+                "adaptive steering action is unsupported",
+            ) from exc
+        application = service.submit(
+            exploration_digest=observer.exploration_digest,
+            node_digest=raw["node_digest"],  # type: ignore[arg-type]
+            operator_principal_id=raw["operator_principal_id"],  # type: ignore[arg-type]
+            bearer_token=bearer_token,
+            idempotency_key=raw["idempotency_key"],  # type: ignore[arg-type]
+            expected_revision=raw["expected_revision"],  # type: ignore[arg-type]
+            issued_at_unix_ms=raw["issued_at_unix_ms"],  # type: ignore[arg-type]
+            expires_at_unix_ms=raw["expires_at_unix_ms"],  # type: ignore[arg-type]
+            action=action,
+            priority=raw["priority"],  # type: ignore[arg-type]
+            rationale=raw["rationale"],  # type: ignore[arg-type]
+        )
+        snapshot = service.snapshot(observer.exploration_digest)
+        return application, {
+            **snapshot.to_dict(),
+            "configured": True,
+            "reason_code": "",
+            "state": "available",
         }
 
     def run_window(self) -> dict[str, Any]:
@@ -619,6 +819,88 @@ class ResearchWebUIApplication:
             "cross_store_atomic": False,
             "polling_complete": (
                 counts.pending == 0 and counts.leased == 0 and counts.completed == 0
+            ),
+            "reason_code": "",
+            "state": "available",
+        }
+
+    def collaboration(self, campaign_digest: str | None = None) -> dict[str, Any]:
+        """Return an explicit host/worker join over non-atomic public sources."""
+
+        observer = self._observer_for(campaign_digest)
+        common: dict[str, Any] = {
+            "authority": RESEARCH_OBSERVATION_AUTHORITY,
+            "authority_effect": "none",
+            "authoritative_status_created": False,
+            "campaign_digest": observer.campaign_digest,
+            "closure_created": False,
+            "configured": self.collaboration_projector is not None,
+            "cross_store_atomic": False,
+            "operational_only": True,
+            "schema_version": SCHEMA_VERSION,
+        }
+        projector = self.collaboration_projector
+        if projector is None:
+            return {
+                **common,
+                "polling_complete": True,
+                "reason_code": "distributed_collaboration_not_configured",
+                "state": "unconfigured",
+            }
+        if (
+            self.control_plane is None
+            or self.fleet_observer is None
+            or self.distributed_activity_observer is None
+        ):
+            return {
+                **common,
+                "configured": True,
+                "polling_complete": False,
+                "reason_code": "distributed_collaboration_source_not_configured",
+                "state": "unavailable",
+            }
+        try:
+            # Each component is a detached snapshot.  Host attribution remains
+            # exact, but the combined view intentionally makes no atomicity
+            # claim across the control, broker, and activity stores.
+            control = self.control_plane.snapshot()
+            fleet = self.fleet_observer.observe(
+                campaign_digest=observer.campaign_digest
+            )
+            activity = self.distributed_activity_observer.observe(
+                campaign_digest=observer.campaign_digest
+            )
+            snapshot = projector.project(
+                campaign_digest=observer.campaign_digest,
+                control=control,
+                fleet=fleet,
+                activity=activity,
+            )
+        except (
+            CoordinatorFenceLost,
+            DistributedCollaborationError,
+            DistributedControlError,
+            DistributedActivityError,
+            ExperimentalFleetProjectionError,
+            OSError,
+        ):
+            return {
+                **common,
+                "configured": True,
+                "polling_complete": False,
+                "reason_code": "distributed_collaboration_unavailable",
+                "state": "unavailable",
+            }
+        counts = snapshot.delivery_counts
+        return {
+            **common,
+            **snapshot.to_dict(),
+            "configured": True,
+            "cross_store_atomic": False,
+            "polling_complete": (
+                counts.pending == 0
+                and counts.leased == 0
+                and counts.completed == 0
             ),
             "reason_code": "",
             "state": "available",
@@ -786,6 +1068,13 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
         self._dispatch(head_only=True)
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
+        path = urlsplit(self.path).path
+        if path == "/api/v1/steering":
+            if self.server.application.adaptive_steering_service is None:
+                self._method_not_allowed()
+                return
+            self._dispatch_steering()
+            return
         if self.server.application.control_plane is None:
             self._method_not_allowed()
             return
@@ -810,7 +1099,10 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
         self._method_not_allowed()
 
     def _method_not_allowed(self) -> None:
-        control_enabled = self.server.application.control_plane is not None
+        control_enabled = (
+            self.server.application.control_plane is not None
+            or self.server.application.adaptive_steering_service is not None
+        )
         allowed = "GET, HEAD, POST" if control_enabled else "GET, HEAD"
         self._json_error(
             _HTTPError(
@@ -831,6 +1123,32 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                 "operator bearer authentication is required",
             )
         return authorization[7:]
+
+    def _steering_bearer(self) -> str:
+        authorization = self.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer ") or not authorization[7:]:
+            raise _HTTPError(
+                401,
+                "steering_authentication_required",
+                "operator bearer authentication is required",
+            )
+        return authorization[7:]
+
+    def _steering_principal(self) -> str:
+        principal = self.headers.get("X-ProofGraph-Operator", "")
+        if not principal:
+            raise _HTTPError(
+                401,
+                "steering_authentication_required",
+                "operator principal authentication is required",
+            )
+        if len(principal.encode("utf-8")) > 128:
+            raise _HTTPError(
+                400,
+                "invalid_steering_request",
+                "operator principal exceeds its bound",
+            )
+        return principal
 
     def _control_body(self) -> object:
         if self.headers.get("Transfer-Encoding") is not None:
@@ -862,6 +1180,46 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                 400,
                 "invalid_control_request",
                 "control request must be canonical JSON",
+            ) from exc
+
+    def _steering_body(self) -> object:
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise _HTTPError(400, "bad_request", "transfer encoding is unsupported")
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != (
+            "application/json"
+        ):
+            raise _HTTPError(
+                415,
+                "unsupported_media_type",
+                "adaptive steering body must be JSON",
+            )
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length) if raw_length is not None else -1
+        except ValueError as exc:
+            raise _HTTPError(400, "bad_request", "content length is invalid") from exc
+        if length < 0:
+            raise _HTTPError(411, "length_required", "content length is required")
+        if length > MAX_WEB_UI_STEERING_REQUEST_BYTES:
+            raise _HTTPError(
+                413,
+                "request_too_large",
+                "adaptive steering request exceeds its cap",
+            )
+        payload = self.rfile.read(length)
+        if len(payload) != length:
+            raise _HTTPError(400, "bad_request", "adaptive steering request is truncated")
+        try:
+            return _decode_canonical_object(
+                payload,
+                label="web UI adaptive steering request",
+                maximum=MAX_WEB_UI_STEERING_REQUEST_BYTES,
+            )
+        except (TypeError, ValueError) as exc:
+            raise _HTTPError(
+                400,
+                "invalid_steering_request",
+                "adaptive steering request must be canonical JSON",
             ) from exc
 
     def _dispatch_control(self) -> None:
@@ -949,6 +1307,93 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                 head_only=False,
             )
 
+    def _dispatch_steering(self) -> None:
+        try:
+            try:
+                target_bytes = self.path.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise _HTTPError(
+                    400,
+                    "bad_request",
+                    "request target must be UTF-8",
+                ) from exc
+            if len(target_bytes) > MAX_REQUEST_TARGET_BYTES:
+                raise _HTTPError(
+                    414,
+                    "uri_too_long",
+                    "request target exceeds size cap",
+                )
+            target = urlsplit(self.path)
+            if (
+                target.scheme
+                or target.netloc
+                or target.fragment
+                or target.path != "/api/v1/steering"
+            ):
+                self._method_not_allowed()
+                return
+            _require_no_query(target.query)
+            application, snapshot = self.server.application.apply_steering(
+                self._steering_body(),
+                bearer_token=self._steering_bearer(),
+            )
+            self._send_json(
+                200,
+                {
+                    "application": {
+                        "decision": application.decision.to_dict(),
+                        "replayed": application.replayed,
+                    },
+                    "authority_effect": "none",
+                    "authoritative_status_created": False,
+                    "closure_created": False,
+                    "operational_only": True,
+                    "profile": WEB_UI_STEERING_RECEIPT_PROFILE,
+                    "schema_version": SCHEMA_VERSION,
+                    "steering": snapshot,
+                },
+                head_only=False,
+            )
+        except _HTTPError as exc:
+            self._json_error(exc, head_only=False)
+        except AdaptiveSteeringUnauthorized:
+            self._json_error(
+                _HTTPError(
+                    401,
+                    "steering_authentication_failed",
+                    "adaptive steering authentication failed",
+                ),
+                head_only=False,
+            )
+        except (
+            AdaptiveSteeringConflict,
+            AdaptiveSteeringReplayRejected,
+            CoordinatorFenceLost,
+        ):
+            self._json_error(
+                _HTTPError(
+                    409,
+                    "steering_conflict",
+                    "steering revision, replay window, or transition conflicted",
+                ),
+                head_only=False,
+            )
+        except (AdaptiveSteeringError, DigestValidationError, TypeError, ValueError):
+            self._json_error(
+                _HTTPError(
+                    400,
+                    "invalid_steering_request",
+                    "adaptive steering request was rejected",
+                ),
+                head_only=False,
+            )
+        except Exception:
+            self.log_error("unhandled web UI steering failure")
+            self._json_error(
+                _HTTPError(500, "internal_error", "adaptive steering request failed"),
+                head_only=False,
+            )
+
     def _dispatch(self, *, head_only: bool) -> None:
         try:
             target_bytes = self.path.encode("utf-8")
@@ -1002,6 +1447,21 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                     head_only=head_only,
                 )
                 return
+            if path == "/api/v1/steering":
+                if self.server.application.adaptive_steering_service is None:
+                    self._method_not_allowed()
+                    return
+                audit_limit = _steering_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.steering_snapshot(
+                        operator_principal_id=self._steering_principal(),
+                        bearer_token=self._steering_bearer(),
+                        audit_limit=audit_limit,
+                    ),
+                    head_only=head_only,
+                )
+                return
             if path == "/api/v1/portfolio":
                 _require_no_query(target.query)
                 self._send_json(
@@ -1015,6 +1475,14 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     200,
                     self.server.application.fleet(campaign),
+                    head_only=head_only,
+                )
+                return
+            if path == "/api/v1/collaboration":
+                campaign = _selection_query(target.query)
+                self._send_json(
+                    200,
+                    self.server.application.collaboration(campaign),
                     head_only=head_only,
                 )
                 return
@@ -1087,6 +1555,15 @@ class ResearchWebUIRequestHandler(BaseHTTPRequestHandler):
                     409,
                     "referenced_payload_unavailable",
                     "campaign-referenced payload is unavailable",
+                ),
+                head_only=head_only,
+            )
+        except AdaptiveSteeringUnauthorized:
+            self._json_error(
+                _HTTPError(
+                    401,
+                    "steering_authentication_failed",
+                    "adaptive steering authentication failed",
                 ),
                 head_only=head_only,
             )
@@ -1208,6 +1685,36 @@ def _selection_query(query: str) -> str | None:
         raise _HTTPError(400, "invalid_campaign", "campaign digest is invalid") from exc
 
 
+def _steering_query(query: str) -> int:
+    """Parse the sole bounded audit-window selector for authenticated reads."""
+
+    if not query:
+        return 100
+    if len(query.encode("utf-8")) > 64:
+        raise _HTTPError(400, "bad_request", "steering query exceeds size cap")
+    try:
+        parsed = parse_qs(
+            query,
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=1,
+        )
+    except ValueError as exc:
+        raise _HTTPError(400, "bad_request", "steering query is invalid") from exc
+    values = parsed.get("audit_limit")
+    if set(parsed) != {"audit_limit"} or values is None or len(values) != 1:
+        raise _HTTPError(
+            400,
+            "bad_request",
+            "steering query must contain one audit_limit selector",
+        )
+    return _parse_decimal(
+        values[0],
+        "audit_limit",
+        MAX_STEERING_AUDIT_LIMIT,
+    )
+
+
 def _exact_control_mapping(
     value: object,
     fields: frozenset[str],
@@ -1219,6 +1726,20 @@ def _exact_control_mapping(
         or any(type(key) is not str for key in value)
     ):
         raise _HTTPError(400, "invalid_control_request", f"{label} fields differ")
+    return value
+
+
+def _exact_steering_mapping(
+    value: object,
+    fields: frozenset[str],
+    label: str,
+) -> dict[str, object]:
+    if (
+        type(value) is not dict
+        or frozenset(value) != fields
+        or any(type(key) is not str for key in value)
+    ):
+        raise _HTTPError(400, "invalid_steering_request", f"{label} fields differ")
     return value
 
 
@@ -1402,6 +1923,8 @@ def create_server(
     adaptive_exploration_digest: str | None = None,
     adaptive_run_window: AdaptiveRunWindow | None = None,
     control_plane: ExperimentalDistributedControlPlane | None = None,
+    distributed_host_bindings: tuple[DistributedHostBinding, ...] = (),
+    adaptive_steering_service: AdaptiveSteeringService | None = None,
     static_root: str | Path | None = None,
     host: str = DEFAULT_WEB_UI_HOST,
     port: int = 0,
@@ -1411,6 +1934,8 @@ def create_server(
     validated_host = _validate_loopback_host(host)
     validated_port = _validate_port(port)
     validated_campaign = validate_digest(campaign_digest)
+    if type(distributed_host_bindings) is not tuple:
+        raise ResearchWebUIError("distributed host bindings must be an exact tuple")
     if (
         type(portfolio_campaign_digests) is not tuple
         or len(portfolio_campaign_digests) > 255
@@ -1474,6 +1999,14 @@ def create_server(
             ),
             adaptive_run_window=adaptive_run_window,
             control_plane=control_plane,
+            collaboration_projector=(
+                None
+                if not distributed_host_bindings
+                else DistributedCollaborationProjector(
+                    distributed_host_bindings
+                )
+            ),
+            adaptive_steering_service=adaptive_steering_service,
         )
         return ResearchWebUIServer(
             (validated_host, validated_port),
@@ -1600,11 +2133,14 @@ __all__ = [
     "DEFAULT_WEB_UI_PORT",
     "MAX_EVENT_PAGE_SIZE",
     "MAX_WEB_UI_CONTROL_REQUEST_BYTES",
+    "MAX_WEB_UI_STEERING_REQUEST_BYTES",
     "ResearchWebUIApplication",
     "ResearchWebUIError",
     "ResearchWebUIServer",
     "WEB_UI_CONTROL_RECEIPT_PROFILE",
     "WEB_UI_CONTROL_REQUEST_PROFILE",
+    "WEB_UI_STEERING_RECEIPT_PROFILE",
+    "WEB_UI_STEERING_REQUEST_PROFILE",
     "create_server",
     "main",
     "serve",

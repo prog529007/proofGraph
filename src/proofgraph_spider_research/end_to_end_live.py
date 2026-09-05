@@ -328,8 +328,108 @@ def _limits_dict() -> dict[str, int]:
     return dict(SPIDER_LIVE_CODEX_LIMITS)
 
 
-def _runtime_root_identity(path: Path) -> "SpiderLiveRuntimeRootIdentity":
-    """Capture all bytes exposed by one bounded read-only runtime root."""
+def _runtime_tree_file_digest(
+    path: Path,
+    expected: os.stat_result,
+) -> tuple[str, int]:
+    """Hash one already-inventoried regular file without following a swap."""
+
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor: int | None = None
+    try:
+        descriptor = os.open(path, flags)
+        before = os.fstat(descriptor)
+        expected_identity = (
+            expected.st_mode,
+            expected.st_dev,
+            expected.st_ino,
+            expected.st_nlink,
+            expected.st_size,
+            expected.st_mtime_ns,
+            expected.st_ctime_ns,
+        )
+        before_identity = (
+            before.st_mode,
+            before.st_dev,
+            before.st_ino,
+            before.st_nlink,
+            before.st_size,
+            before.st_mtime_ns,
+            before.st_ctime_ns,
+        )
+        if not stat.S_ISREG(before.st_mode) or before_identity != expected_identity:
+            _fail("live Codex runtime tree changed before a file was captured")
+        digest = hashlib.sha256()
+        observed = 0
+        while observed < before.st_size:
+            chunk = os.read(
+                descriptor,
+                min(1024 * 1024, before.st_size - observed),
+            )
+            if not chunk:
+                _fail("live Codex runtime tree file ended during capture")
+            observed += len(chunk)
+            digest.update(chunk)
+        if os.read(descriptor, 1):
+            _fail("live Codex runtime tree file grew during capture")
+        after = os.fstat(descriptor)
+        after_identity = (
+            after.st_mode,
+            after.st_dev,
+            after.st_ino,
+            after.st_nlink,
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        )
+        if observed != before.st_size or after_identity != before_identity:
+            _fail("live Codex runtime tree changed while a file was captured")
+        return f"sha256:{digest.hexdigest()}", observed
+    except OSError as exc:
+        raise SpiderLiveCodexBoundaryError(
+            "live Codex runtime tree file could not be captured safely"
+        ) from exc
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def _bounded_runtime_root_identity_dict(
+    path: Path,
+    *,
+    max_directory_entries: int,
+    max_directory_bytes: int,
+    max_identity_bytes: int | None,
+) -> dict[str, object]:
+    """Capture all bytes in one read-only tree under caller-owned bounds.
+
+    This raw form lets another fail-closed boundary reuse the exact same tree
+    scanner with its own explicit inventory limits.  Directory file payloads
+    and the canonical identity are hashed incrementally, so the byte caps are
+    real allocation bounds rather than post-allocation checks.  Standalone
+    file roots intentionally retain the pre-existing executable-file limit.
+    The Spider manifest wrapper below retains the original, narrower Spider
+    limits and schema.
+    """
+
+    if (
+        type(max_directory_entries) is not int
+        or max_directory_entries < 1
+        or type(max_directory_bytes) is not int
+        or max_directory_bytes < 1
+        or (
+            max_identity_bytes is not None
+            and (
+                type(max_identity_bytes) is not int
+                or max_identity_bytes < 1
+            )
+        )
+    ):
+        _fail("live Codex runtime capture bounds are invalid")
 
     if type(path) is not type(Path()) or not path.is_absolute():
         _fail("live Codex runtime root must be an absolute Path")
@@ -384,20 +484,44 @@ def _runtime_root_identity(path: Path) -> "SpiderLiveRuntimeRootIdentity":
             or metadata.st_ctime_ns != after.st_ctime_ns
         ):
             _fail("live Codex runtime file changed while it was captured")
-        return SpiderLiveRuntimeRootIdentity(
-            path=path.as_posix(),
-            kind="file",
-            mode=stat.S_IMODE(metadata.st_mode),
-            payload_digest=f"sha256:{digest.hexdigest()}",
-            entry_count=1,
-            total_bytes=observed,
-        )
+        return {
+            "entry_count": 1,
+            "kind": "file",
+            "mode": stat.S_IMODE(metadata.st_mode),
+            "path": path.as_posix(),
+            "payload_digest": f"sha256:{digest.hexdigest()}",
+            "total_bytes": observed,
+        }
     if not resolved.is_dir():
         _fail("live Codex runtime root must resolve to a file or directory")
 
     root_before = resolved.stat()
-    entries: list[dict[str, object]] = []
+    identity_digest = hashlib.sha256()
+    identity_digest.update(b"[")
+    identity_bytes = 1
+    entry_count = 0
     total_bytes = 0
+
+    def retain(entry: dict[str, object]) -> None:
+        nonlocal entry_count, identity_bytes
+        entry_count += 1
+        if entry_count > max_directory_entries:
+            _fail(
+                f"live Codex runtime directory {path} exceeds its entry bound: "
+                f"{entry_count} > {max_directory_entries}"
+            )
+        encoded = canonical_json_bytes(entry)
+        separator = b"" if entry_count == 1 else b","
+        projected = identity_bytes + len(separator) + len(encoded) + 1
+        if max_identity_bytes is not None and projected > max_identity_bytes:
+            _fail(
+                f"live Codex runtime directory {path} identity exceeds its "
+                f"byte bound: {projected} > {max_identity_bytes}"
+            )
+        identity_digest.update(separator)
+        identity_digest.update(encoded)
+        identity_bytes += len(separator) + len(encoded)
+
     for current, directory_names, file_names in os.walk(
         resolved,
         topdown=True,
@@ -412,7 +536,7 @@ def _runtime_root_identity(path: Path) -> "SpiderLiveRuntimeRootIdentity":
             child_metadata = child.lstat()
             relative = child.relative_to(resolved).as_posix()
             if stat.S_ISLNK(child_metadata.st_mode):
-                entries.append(
+                retain(
                     {
                         "kind": "symlink",
                         "mode": stat.S_IMODE(child_metadata.st_mode),
@@ -422,7 +546,7 @@ def _runtime_root_identity(path: Path) -> "SpiderLiveRuntimeRootIdentity":
                 )
             elif stat.S_ISDIR(child_metadata.st_mode):
                 retained_directories.append(name)
-                entries.append(
+                retain(
                     {
                         "kind": "directory",
                         "mode": stat.S_IMODE(child_metadata.st_mode),
@@ -445,32 +569,25 @@ def _runtime_root_identity(path: Path) -> "SpiderLiveRuntimeRootIdentity":
                 }
             elif stat.S_ISREG(child_metadata.st_mode):
                 total_bytes += child_metadata.st_size
-                if total_bytes > _MAX_RUNTIME_ROOT_BYTES:
-                    _fail("live Codex runtime directory exceeds its byte bound")
-                payload = child.read_bytes()
-                after = child.lstat()
-                if (
-                    len(payload) != child_metadata.st_size
-                    or child_metadata.st_dev != after.st_dev
-                    or child_metadata.st_ino != after.st_ino
-                    or child_metadata.st_size != after.st_size
-                    or child_metadata.st_mtime_ns != after.st_mtime_ns
-                ):
-                    _fail("live Codex runtime tree changed while it was captured")
+                if total_bytes > max_directory_bytes:
+                    _fail(
+                        f"live Codex runtime directory {path} exceeds its byte "
+                        f"bound: {total_bytes} > {max_directory_bytes}"
+                    )
+                payload_digest, observed = _runtime_tree_file_digest(
+                    child,
+                    child_metadata,
+                )
                 entry = {
                     "kind": "file",
                     "mode": stat.S_IMODE(child_metadata.st_mode),
                     "path": relative,
-                    "payload_digest": sha256_digest(payload),
-                    "size_bytes": len(payload),
+                    "payload_digest": payload_digest,
+                    "size_bytes": observed,
                 }
             else:
                 _fail("live Codex runtime tree has an unsafe file entry")
-            entries.append(entry)
-            if len(entries) > _MAX_RUNTIME_ROOT_ENTRIES:
-                _fail("live Codex runtime directory exceeds its entry bound")
-        if len(entries) > _MAX_RUNTIME_ROOT_ENTRIES:
-            _fail("live Codex runtime directory exceeds its entry bound")
+            retain(entry)
     root_after = resolved.stat()
     if (
         root_before.st_dev != root_after.st_dev
@@ -480,13 +597,32 @@ def _runtime_root_identity(path: Path) -> "SpiderLiveRuntimeRootIdentity":
         or root_before.st_ctime_ns != root_after.st_ctime_ns
     ):
         _fail("live Codex runtime directory changed while it was captured")
-    return SpiderLiveRuntimeRootIdentity(
-        path=path.as_posix(),
-        kind="directory",
-        mode=stat.S_IMODE(root_after.st_mode),
-        payload_digest=sha256_digest(canonical_json_bytes(entries)),
-        entry_count=len(entries),
-        total_bytes=total_bytes,
+    if max_identity_bytes is not None and identity_bytes + 1 > max_identity_bytes:
+        _fail(
+            f"live Codex runtime directory {path} identity exceeds its byte "
+            f"bound: {identity_bytes + 1} > {max_identity_bytes}"
+        )
+    identity_digest.update(b"]")
+    return {
+        "entry_count": entry_count,
+        "kind": "directory",
+        "mode": stat.S_IMODE(root_after.st_mode),
+        "path": path.as_posix(),
+        "payload_digest": f"sha256:{identity_digest.hexdigest()}",
+        "total_bytes": total_bytes,
+    }
+
+
+def _runtime_root_identity(path: Path) -> "SpiderLiveRuntimeRootIdentity":
+    """Capture one root under the unchanged Spider manifest limits."""
+
+    return SpiderLiveRuntimeRootIdentity.from_dict(
+        _bounded_runtime_root_identity_dict(
+            path,
+            max_directory_entries=_MAX_RUNTIME_ROOT_ENTRIES,
+            max_directory_bytes=_MAX_RUNTIME_ROOT_BYTES,
+            max_identity_bytes=None,
+        )
     )
 
 

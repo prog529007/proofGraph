@@ -1,5 +1,10 @@
 # Experimental distributed research runtime
 
+The follow-on multi-host research and first implementation checkpoint are
+tracked in [`NETWORKED_ADAPTIVE_RUNTIME.md`](NETWORKED_ADAPTIVE_RUNTIME.md).
+That checkpoint preserves the boundaries in this document and does not turn
+the single-host POC into a production or high-availability claim.
+
 Status: the first single-host, process-split distributed POC, its pinned
 Exact-Spider campaign launcher, restart-safe worker completion outbox, and
 focused crash-boundary regressions were implemented by 2026-08-28. The
@@ -603,6 +608,9 @@ events are also not implemented. Multi-host storage and transport later need
 connection loss, clock skew, database failover, object-store
 error/consistency, certificate, and rolling-version tests.
 
+Every restart fixture reopens state with the same source and schema
+implementation; these are recovery tests, not upgrade or migration tests.
+
 ## Explicit nonclaims
 
 This experiment does not claim:
@@ -618,7 +626,9 @@ This experiment does not claim:
   ProofGraph claims;
 - automatic trust from bearer/TLS identity, a successful upload, or a
   completed lease;
-- compatibility guarantees for the experimental persistence or wire schema;
+- compatibility guarantees, hot or rolling upgrades, mixed-version operation,
+  or automatic migration for experimental persistence, wire, or projection
+  schemas;
 - remote solver/toolchain interchangeability without a versioned,
   toolchain-bound component identity;
 - a universal or root-conjunction proof merely because V2 completed its

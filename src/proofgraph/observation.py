@@ -506,7 +506,7 @@ class ObservationRecordRef(StrictModel):
     identity_field: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         validate_digest(self.record_id)
         validate_digest(self.envelope_digest)
         _nonempty("ObservationRecordRef.kind", self.kind)
@@ -530,7 +530,7 @@ class CampaignChange(StrictModel):
     event_type: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != CAMPAIGN_CHANGE_TYPE:
             raise SchemaValidationError(
                 f"CampaignChange.type must equal {CAMPAIGN_CHANGE_TYPE!r}"
@@ -592,7 +592,7 @@ class ObservationRelationship(StrictModel):
     hyperedge_digest: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _nonempty("ObservationRelationship.relation", self.relation)
         _nonempty("ObservationRelationship.role", self.role)
         if self.ordinal < 0:
@@ -617,7 +617,7 @@ class ObservationBlocker(StrictModel):
     target_id: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _nonempty("ObservationBlocker.code", self.code)
         _nonempty("ObservationBlocker.relation", self.relation)
         _nonempty("ObservationBlocker.target_kind", self.target_kind)
@@ -643,7 +643,7 @@ class EvidenceHyperedgeView(StrictModel):
     coverage_obligation_digest: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _nonempty("EvidenceHyperedgeView.kind", self.kind)
         for digest in (
             self.edge_digest,
@@ -670,7 +670,7 @@ class ArtifactObservation(StrictModel):
     parent_artifact_digests: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         validate_digest(self.artifact_digest)
         validate_digest(self.payload_digest)
         _nonempty("ArtifactObservation.kind", self.kind)
@@ -707,7 +707,7 @@ class AttemptStatusView(StrictModel):
     resource_usage: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != ATTEMPT_STATUS_VIEW_TYPE:
             raise SchemaValidationError(
                 f"AttemptStatusView.type must equal {ATTEMPT_STATUS_VIEW_TYPE!r}"
@@ -762,7 +762,7 @@ class ClaimStatusView(StrictModel):
     staleness_reason_codes: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != CLAIM_STATUS_VIEW_TYPE:
             raise SchemaValidationError(
                 f"ClaimStatusView.type must equal {CLAIM_STATUS_VIEW_TYPE!r}"
@@ -833,7 +833,7 @@ class CampaignObservationSnapshot(StrictModel):
     opaque_record_kinds: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != CAMPAIGN_SNAPSHOT_TYPE:
             raise SchemaValidationError(
                 f"snapshot type must equal {CAMPAIGN_SNAPSHOT_TYPE!r}"

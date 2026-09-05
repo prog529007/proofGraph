@@ -29,16 +29,21 @@ The source-of-truth file currently has SHA-256
   supervision, archive/reopen, and authority-inert child-campaign joins are
   implemented and locally integration-tested. The adaptive local launcher uses
   this machinery over loopback on one host; the fixed Total Coloring path has a
-  separate four-worker single-VM operator flow. Concrete shared network
-  backends, an operator-ready multi-host adaptive launcher, managed elastic
-  enrollment, coordinator failover, and a physical multi-host canary remain
-  unimplemented. See
-  [`docs/DISTRIBUTED_CONTROL_PLANE.md`](docs/DISTRIBUTED_CONTROL_PLANE.md).
+  separate four-worker single-VM operator flow. The networked collaboration
+  checkpoint adds S3 object storage, a pinned external-worker factory,
+  authenticated enrollment, recovery admission gates, collaboration views,
+  and audited node steering. A shared transactional broker/ledger/fence,
+  deployed multi-host service, managed credential lifecycle, and physical
+  multi-host fault/failover validation remain open. Recovery assumes the same
+  build and environment; existing run roots are not migrated by this merge.
+  See [`docs/DISTRIBUTED_CONTROL_PLANE.md`](docs/DISTRIBUTED_CONTROL_PLANE.md)
+  and [`docs/NETWORKED_ADAPTIVE_RUNTIME.md`](docs/NETWORKED_ADAPTIVE_RUNTIME.md).
 - Production verifier V2: generation-separated Linux x86-64/ARM64, native
   Darwin ARM64/x86-64, and Mac-hosted Linux VM executor, qualification,
   deployment-review, approval/state, execution-evidence, archive, reproduction,
-  and closure surfaces are implemented as an additive subsystem. The research
-  broker and adaptive worker protocol remain unchanged and authority-inert.
+  and closure surfaces are implemented as an additive subsystem. The composed
+  branch retains the networked collaboration runtime and worker protocol
+  without verifier-specific changes; their records remain authority-inert.
   ARM64 Darwin has the first concrete generated-GF(2) canary; Intel Darwin has
   generic framework and native CI coverage but no equivalent workload-specific
   canary. No exact V2 deployment currently has the complete live external

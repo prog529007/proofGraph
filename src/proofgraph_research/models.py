@@ -249,7 +249,7 @@ class ResearchCampaignLimits(StrictModel):
     max_total_output_bytes: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         bounds = (
             (self.max_steps, 1, MAX_CAMPAIGN_STEPS, "max_steps"),
             (self.max_failures, 0, MAX_CAMPAIGN_FAILURES, "max_failures"),
@@ -298,7 +298,7 @@ class ResearchActionBinding(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.action_digest, "ResearchActionBinding.action_digest", draft=True)
         _digest(self.node_envelope_digest, "ResearchActionBinding.node_envelope_digest")
         _digest(self.worker_identity_digest, "ResearchActionBinding.worker_identity_digest")
@@ -408,7 +408,7 @@ class ResearchCheckResult(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.check_digest, "ResearchCheckResult.check_digest", draft=True)
         for name in (
             "action_digest",
@@ -520,7 +520,7 @@ class ResearchAssessment(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.assessment_digest, "ResearchAssessment.assessment_digest", draft=True)
         _digest(self.action_digest, "ResearchAssessment.action_digest")
         _digest(self.subject_claim_digest, "ResearchAssessment.subject_claim_digest")
@@ -589,7 +589,7 @@ class ResearchGraphDelta(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.delta_digest, "ResearchGraphDelta.delta_digest", draft=True)
         _digest(self.action_digest, "ResearchGraphDelta.action_digest")
         if self.check_result_digest is not None:
@@ -809,7 +809,7 @@ class ResearchStateView(StrictModel):
     opaque_observation_digests: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _digest(self.campaign_digest, "ResearchStateView.campaign_digest")
         _digest(self.root_question_digest, "ResearchStateView.root_question_digest")
         _digest(self.frontier_digest, "ResearchStateView.frontier_digest")

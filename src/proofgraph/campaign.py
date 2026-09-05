@@ -945,7 +945,7 @@ class NodeOutputSpec(StrictModel):
     media_type: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _token("NodeOutputSpec.role", self.role)
         validate_artifact_kind(self.artifact_kind)
         _relative_path("NodeOutputSpec.relative_path", self.relative_path)
@@ -968,7 +968,7 @@ class NodeCommandSpec(StrictModel):
     outputs: tuple[NodeOutputSpec, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.digest:
             validate_digest(self.digest)
         validate_digest(self.executable_digest)
@@ -1025,7 +1025,7 @@ class DeclaredProblemInputSpec(StrictModel):
     classification: str = _DECLARED_PROBLEM_INPUT_CLASSIFICATION
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _token("DeclaredProblemInputSpec.role", self.role)
         validate_artifact_kind(self.artifact_kind)
         validate_digest(self.artifact_digest)
@@ -1059,7 +1059,7 @@ class NodeCommandSpecV2(StrictModel):
     expected_exit_code: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.digest:
             validate_digest(self.digest)
         _token("NodeCommandSpecV2.strategy_id", self.strategy_id)
@@ -1180,7 +1180,7 @@ class CampaignRunPolicy(StrictModel):
     allowed_edge_kinds: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.digest:
             validate_digest(self.digest)
         _positive_int("CampaignRunPolicy.max_attempts", self.max_attempts)
@@ -1254,7 +1254,7 @@ class CampaignCandidateAction(StrictModel):
     correlation_penalty: float
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "action_digest",
             "campaign_plan_digest",
@@ -1330,7 +1330,7 @@ class CampaignSchedulingDecision(StrictModel):
     scheduled_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "digest",
             "campaign_plan_digest",
@@ -1394,7 +1394,7 @@ class AttemptOutputBinding(StrictModel):
     closure_record_digest: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "digest",
             "campaign_plan_digest",
@@ -1476,7 +1476,7 @@ class CampaignExecutionReceipt(StrictModel):
     issued_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "digest",
             "campaign_plan_digest",
@@ -1577,7 +1577,7 @@ class ProducerIsolationReceipt(StrictModel):
     issued_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "digest",
             "campaign_plan_digest",
@@ -1643,7 +1643,7 @@ class DeclaredProblemInputBinding(StrictModel):
     classification: str = _DECLARED_PROBLEM_INPUT_CLASSIFICATION
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _token("DeclaredProblemInputBinding.role", self.role)
         validate_artifact_kind(self.artifact_kind)
         for value in (
@@ -1703,7 +1703,7 @@ class ProducerIsolationReceiptV2(StrictModel):
     issued_at: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "digest",
             "campaign_plan_digest",

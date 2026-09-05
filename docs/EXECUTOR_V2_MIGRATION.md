@@ -46,7 +46,7 @@ or authority-inert qualification evidence only.
 
 The following identities are historical facts and must remain exact:
 
-| Component | Interface / backend | Current exact identity |
+| Component | Interface / backend | Historical exact identity |
 | --- | --- | --- |
 | `LocalExecutor` | `core.executor/1`; `linux-landlock-seccomp/1` | `sha256:3c18e7a4766b232d17966e0e83c554258e7e8123c8ab9dee06c70982439b6293` |
 | `BoundedLocalCampaignExecutor` | `core.campaign-executor/1`; `linux-landlock-seccomp/1` | `sha256:7c93ce8f99028d7fd7c157891640ebf1ecec2ae80e372a4bdfc89afda85f40a1` |
@@ -62,6 +62,14 @@ The following identities are historical facts and must remain exact:
 | `src/proofgraph/policy.py` | `3b1cff8f83cf5f56cff3f38e181b81cc204b1841af77f05df2ed32e6f24ee692` |
 | `src/proofgraph/closure.py` | `b5a4ef793ea6172b82ee44df94aabca74ed6507c8f3c724d3ba7e9d5638f8b94` |
 | `src/proofgraph/runtime.py` | `48384885b71c0ea8ea117318924b05ac8d280f6bb0f4362791b34c7e1446f975` |
+
+These values identify the retained V1 implementation, not every source file
+in the composed checkout. The networked-collaboration branch updates
+`bundle.py`, `models.py`, and other core sources. The historical source-hash
+test therefore cannot establish V1 runtime equivalence for this checkout;
+replay that runtime with its retained original build. Do not update the
+historical hash constants or package locks to bless the changed sources.
+New V2 deployments must bind and qualify the current composed source closure.
 
 Preservation therefore means all of the following:
 
@@ -164,8 +172,9 @@ authority issuance path accepts them directly.
 ## Implemented additive interfaces and records
 
 The names below now exist on the experimental branch. Their presence is not
-qualification evidence or an authority claim; they remain new modules so the
-V1 implementation closure is untouched.
+qualification evidence or an authority claim; they remain separate modules
+and do not widen the V1 authority gates. Current core sources also include the
+upstream changes described in the historical preservation boundary above.
 
 | Proposed module | Proposed exact surface | Purpose before approval enablement |
 | --- | --- | --- |
@@ -282,8 +291,9 @@ qualification evidence, owner, lifecycle, or validity window must fail closed.
 Implementation tests are necessary but do not themselves grant authority. The
 following gates must all pass before an approval request is considered:
 
-- the frozen V1 file hashes, executor identities, issuer identity, record
-  fixtures, and historical package locks remain byte-identical;
+- retained V1 source bytes, executor/issuer identities, record fixtures, and
+  historical package locks remain byte-identical in their historical build;
+  current V2 inputs bind and qualify the composed source closure separately;
 - V1 exact-type gates reject V2 executors, records, snapshots, and closures,
   while V2 gates reject every V1 counterpart;
 - record kinds and schema generations are distinct and canonical; no parser
@@ -332,7 +342,10 @@ not reuse or alter either the native Linux or Mac-hosted Linux-VM record type.
 Successor corpus and candidate records also separate a logical
 `ReproducerEntry.runner_digest` from the physical executable alias and digest
 used on one platform. The additive `verification_reproducer_binding_v2.py`
-model preserves that exact projection without changing frozen V1 `models.py`.
+model preserves that exact projection without adding verifier-specific fields
+to the V1 `ReproducerEntry` model. The composed networked branch updates other
+core model implementations; retained V1 source locks remain historical
+evidence and do not authorize those changed bytes.
 Producer, qualification, and reviewer cross-pair gates compare the complete
 mapping, so two aliases with identical executable bytes are not
 interchangeable unless the qualified corpus explicitly says so.

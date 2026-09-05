@@ -11,8 +11,8 @@ experimental distributed-runtime prototype and cross-platform verifier V2
 work. The shared distributed substrate was merged into mainline through
 `f72d6db`. This branch now composes the 17 later verifier-bringup commits and
 their subsequent CI-integrity and reconciliation follow-ups with mainline
-through `30b2756`; it is an integration line, not a stability or approval
-signal. See
+through `30b2756` and `feat/networked-elastic-collaboration` through `46892aa`.
+It is an integration line, not a stability or approval signal. See
 [`EXPERIMENTAL_DISTRIBUTED_RUNTIME.md`](EXPERIMENTAL_DISTRIBUTED_RUNTIME.md) and
 [`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md) for the exact
 scope and nonclaims.
@@ -24,10 +24,10 @@ already in mainline through `f72d6db`. The 17 bringup commits after `360a636`
 that add the experimental verifier-V2 and native-Darwin authority work, plus
 their subsequent integration follow-ups, remain additive on
 `dev/framework-performance`; this reconciliation does not promote them into
-mainline or confer production authority. Mainline's backend-neutral research
-coordinator, broker schema, HTTP worker contract, durable control plane,
-completion outbox, and adaptive/theorem-scale composition are retained without
-a verifier-specific overload.
+mainline or confer production authority. The networked-collaboration branch's
+backend-neutral research coordinator, broker schema, HTTP worker contract,
+durable control plane, completion outbox, enrollment, recovery, collaboration,
+and steering composition are retained without a verifier-specific overload.
 
 The earlier branch experiment that attached worker-environment assertions and
 acceptance receipts to the private research broker is intentionally left in
@@ -38,6 +38,32 @@ review, approval, authenticated-state, execution-evidence, and closure records.
 Any future remote verifier service needs its own versioned backend and wire
 protocol rather than reinterpreting the active research broker.
 
+This composition inherits the networked runtime's upgrade boundary: recovery
+is for the same build and campaign identity, with no hot upgrades,
+mixed-version traffic, or general persistence/projection migration. Existing
+runs must retain their original build; drain and acknowledge their work or
+archive it as unresolved before stopping that build and starting a fresh
+campaign. See the [upgrade and rollout boundary](NETWORKED_ADAPTIVE_RUNTIME.md#upgrade-and-rollout-boundary).
+
+The integration audit also reproduced these existing failures on the clean
+networked parent `46892aa` using Python 3.14.7 on Darwin ARM64:
+
+- `tests.test_campaign_runtime_support` rejects the synthetic package's
+  historical `graph.py` source lock against the changed upstream source.
+- The pinned-Lean fixture in that module compares an unresolved `/var` path
+  with its canonical `/private/var` path and fails on this Mac.
+- `tests.test_campaign_observation`'s authoritative V1 closure fixture fails
+  its validator stage execution on this host.
+- `tests.test_reproduction_v2`'s V1 preservation test is skipped normally on
+  this Mac for unavailable Linux isolation. Its source-hash assertions, when
+  checked separately, reject upstream `bundle.py` and `models.py` against
+  their historical constants; the Linux execution fixture was not run.
+
+These checks are outside `check-portable` and are not repaired by composing
+V2 with networking. A passing integration lane does not establish that the
+complete historical-runtime suite passes against current source files.
+Historical hash constants and package locks remain unchanged.
+
 ## Non-negotiable boundaries
 
 Performance work must preserve canonical bytes, deterministic proposal order,
@@ -47,12 +73,15 @@ campaign remains a single-writer coordinator.  Parallel action waves would
 change action identity because every action binds the mutable frontier; they
 require a versioned batch/lease protocol rather than an unreviewed thread pool.
 
-The approved certification core is also historical source evidence.  Current
+The approved certification core is also historical source evidence. Historical
 package locks bind `proofgraph` canonicalization, models, graph, closure,
 bundle, manifest, storage, runtime, executor, and SAT/LRAT verifier sources.
-Those files remain byte-for-byte unchanged on this branch.  Their hot paths
-should be optimized only in explicitly versioned successor modules and fresh
-approved packages.
+Those retained packages and locks are unchanged. Current source files inherit
+the networked branch's model-construction fixes and S3 CAS implementation;
+their bytes are not the historical locked runtime. Do not relock old evidence
+or reuse an old source-bound approval for this checkout. New V2 candidates
+must bind the composed source/runtime closure and complete fresh qualification
+and the normal review/approval chain.
 
 ## Implemented work
 
@@ -118,8 +147,9 @@ approved packages.
   identity. The review-input publisher cross-binds those bytes and the corpus,
   and the native-Darwin candidate bridge reauthors, reconstructs, publishes,
   reopens, and recaptures the exact candidate. All of this remains
-  authority-inert and leaves the historical PREAPPROVAL package and frozen
-  `models.py` bytes unchanged. Immutable deployment configuration, independent
+  authority-inert and leaves the historical PREAPPROVAL package unchanged.
+  The corpus binds current model sources, including upstream compatibility
+  fixes. Immutable deployment configuration, independent
   semantic/runtime review, live candidate capture and qualification, deployment
   review, owner approval, and authenticated state remain external gates in
   [`NATIVE_DARWIN_GF2_POSITIVE_CANARY.md`](NATIVE_DARWIN_GF2_POSITIVE_CANARY.md).
@@ -161,14 +191,17 @@ approved packages.
   valid colouring after this formulation change, so certificate bytes are not
   treated as stable across finder identities.
 
-These source-closure changes intentionally rotate new cubic finder/live/fallback
-identities and Spider/FourTwos-v5 live worker/checker identities.  Every
-pre-branch cubic plan fails closed if reopened for execution because its plan
-identities name the historical implementation; read-only observation remains
-available.  A Spider/FourTwos-v5 campaign with an old Codex action already open
-requires its historical code or a new campaign, while a state with no open
-action can propose newly versioned identities.  The performance branch does not
-rewrite or relock historical evidence.
+The original performance-pass source-closure changes intentionally rotate new
+cubic finder/live/fallback identities and Spider/FourTwos-v5 live worker/checker
+identities. Every pre-branch cubic plan fails closed if reopened for execution
+because its plan identities name the historical implementation; read-only
+observation remains available under that historical build. A Spider/FourTwos-v5
+campaign with an old Codex action already open requires its historical code or
+a new campaign, while a state with no open action could propose newly
+versioned identities within that performance-pass
+implementation. This historical compatibility description does not authorize
+opening an old campaign with the composed networked build. The performance
+branch does not rewrite or relock historical evidence.
 
 The signed-flow MILP follow-up rotates the finder identity once more.  A plan
 prepared by an earlier performance-branch commit therefore also fails closed
@@ -253,15 +286,18 @@ not be hidden by relocking approved packages.
 1. Add a rebuildable per-campaign journal projection with explicit SQLite
    generation invalidation, prefix-by-prefix cold-replay parity, and crash and
    external-writer tests.  Never use it as evidence.
-2. This branch carries mainline's experimental at-least-once distributed
-   control plane with one epoch-fenced coordinator, authority-inert static and
+2. This branch carries the networked branch's experimental at-least-once
+   distributed control plane with one epoch-fenced coordinator, authority-inert static and
    dynamic workers, a durable SQLite broker and control schema, controlled
    claims, idempotent completion outboxes, heartbeat/expiry/redelivery, drain,
-   authenticated worker transport, and filesystem-CAS inputs and quarantine.
-   The implemented deployments remain within one host failure domain. The
-   production multi-host target still needs shared PostgreSQL and S3/MinIO,
-   managed worker enrollment, and automatic coordinator failover; fencing is
-   implemented, but failover is not.
+   authenticated worker transport, and separate ordinary/quarantine storage.
+   The networked checkpoint adds an S3-compatible CAS, external-worker factory,
+   enrollment registry, recovery gate, trusted collaboration projection, and
+   auditable node steering. The shipped launcher remains within one host
+   failure domain. A production multi-host deployment still needs a shared
+   transactional broker/ledger/fence, deployed storage and coordinator service,
+   managed credential/enrollment lifecycle, and multi-host fault and failover
+   validation. See [`NETWORKED_ADAPTIVE_RUNTIME.md`](NETWORKED_ADAPTIVE_RUNTIME.md).
 3. Qualify each versioned verifier deployment independently. Linux V1 remains
    the historical locked reference; the additive Linux V2 executor, authority
    runtime, evidence generations, and closure successor provide an isolated

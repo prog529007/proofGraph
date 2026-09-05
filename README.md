@@ -19,6 +19,7 @@ closure.
 | Persistence and replay | SQLite journals, a content-addressed store, canonical records, checkpoints, deduplication, and restart-safe completion handling preserve the complete exploration history. |
 | Web UI | The live graph, causal dependencies, evidence, failures, worker activity, and resource/deadline state are visible from a loopback-only browser UI. |
 | Distributed substrate | Fenced coordination, durable claims, worker identities, control operations, child campaigns, process supervision, and archive/reopen are implemented on one Linux host. |
+| Networked collaboration | Experimental S3 object storage, a pinned external-worker factory, authenticated enrollment, coordinator recovery gates, collaboration views, and audited node steering are implemented; deployed multi-host operation remains unqualified. |
 | Certification | A separate evidence kernel supports frozen problem packages, independent validators, reproduction, Lean checks, and policy-relative proof or refutation closure. |
 | Verifier V2 candidates | Additive Linux x86-64/ARM64, native Darwin ARM64/x86-64, and Mac-hosted Linux VM qualification/authority paths are implemented, but no exact V2 deployment is live reviewed, owner approved, and enabled. |
 
@@ -158,8 +159,16 @@ or authenticated authority state.
 
 For that distinct path, see the
 [fixed-portfolio single-VM runbook](docs/THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md).
-There is not yet an operator-ready multi-host adaptive launcher, shared network
-database/object store, coordinator failover, or managed elastic worker join.
+The [networked collaboration checkpoint](docs/NETWORKED_ADAPTIVE_RUNTIME.md)
+adds S3 object storage, external-worker construction, enrollment, recovery,
+collaboration views, and node steering. An operator-ready multi-host service,
+shared transactional broker/ledger/fence, and qualified failover still require
+implementation and physical multi-host validation.
+
+Existing campaigns must continue with their original build and environment.
+Recovery tests cover that same-build restart path; they do not establish
+mixed-version operation or schema migration. Use a separate checkout and new
+run roots for the composed networked/V2 build, which requires Python 3.14.
 
 ## Test lanes
 
@@ -212,10 +221,11 @@ Near-term development is aimed at turning the working single-host adaptive POC
 into theorem-scale distributed discovery without weakening node capability or
 the evidence boundary. The principal missing pieces are:
 
-- physical multi-host transport and shared durable storage;
-- safe elastic worker enrollment and coordinator recovery;
-- distributed visualization of cross-host collaboration;
-- immutable, auditable node-level steering from the UI;
+- a deployed multi-host coordinator with a shared transactional broker,
+  ledger, and fence;
+- operational enrollment, credential rotation, and failover validation using
+  the implemented enrollment and recovery interfaces;
+- physical multi-host validation of collaboration views and audited steering;
 - a generic reusable theorem/lemma book and continuation importer; and
 - deliberate promotion of strong research candidates into certification and
   referee-ready proof artifacts.
@@ -225,6 +235,7 @@ These are product directions, not claims about the current implementation.
 ## Documentation
 
 - [Running ProofGraph](docs/RUNNING_PROOFGRAPH.md) — canonical adaptive operator guide.
+- [Networked adaptive runtime](docs/NETWORKED_ADAPTIVE_RUNTIME.md) — implemented collaboration interfaces, remaining deployment work, and same-build recovery limits.
 - [Adaptive ProofGraph contract](docs/ADAPTIVE_PROOFGRAPH_V1.md) — scheduling, replay, capability, and budget semantics.
 - [Distributed control plane](docs/DISTRIBUTED_CONTROL_PLANE.md) and [readiness](docs/DISTRIBUTED_READINESS.md) — implemented topology and remaining multi-host work.
 - [Cross-platform verification](docs/CROSS_PLATFORM_VERIFICATION.md) and [V2 operator runbook](docs/VERIFIER_V2_OPERATOR_RUNBOOK.md) — Linux, native Darwin, and Mac-hosted Linux VM qualification and authority boundaries.

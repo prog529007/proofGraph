@@ -97,6 +97,10 @@ CONTROL_SCOPE_WORKERS_DRAIN = "workers.drain"
 CONTROL_SCOPE_CAMPAIGNS_PAUSE = "campaigns.pause"
 CONTROL_SCOPE_CAMPAIGNS_RESUME = "campaigns.resume"
 CONTROL_SCOPE_CAMPAIGNS_PRIORITIZE = "campaigns.prioritize"
+CONTROL_SCOPE_NODES_STEER = "nodes.steer"
+# Keep this legacy grant set stable.  Node steering is a separate,
+# explicitly opted-in service; adding it here would silently broaden callers
+# that historically requested all distributed-control scopes.
 CONTROL_SCOPES = frozenset(
     {
         CONTROL_SCOPE_WORKERS_JOIN,
@@ -106,6 +110,7 @@ CONTROL_SCOPES = frozenset(
         CONTROL_SCOPE_CAMPAIGNS_PRIORITIZE,
     }
 )
+OPERATOR_SCOPES = CONTROL_SCOPES | {CONTROL_SCOPE_NODES_STEER}
 
 MAX_CONTROL_RECORD_BYTES = 256 * 1024
 MAX_CONTROL_REQUEST_TTL_MS = 10 * 60 * 1000
@@ -252,7 +257,7 @@ class ControlWorkerCapability(StrictModel):
     checker_identity_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         validate_digest(self.worker_identity_digest)
         validate_digest(self.checker_identity_digest)
 
@@ -282,7 +287,7 @@ class JoinWorkerCommand(StrictModel):
     capabilities: tuple[ControlWorkerCapability, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.command_kind != "join":
             raise SchemaValidationError("join command kind changed")
         _identifier(self.principal_id, "worker principal")
@@ -302,7 +307,7 @@ class DrainWorkerCommand(StrictModel):
     principal_id: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.command_kind != "drain":
             raise SchemaValidationError("drain command kind changed")
         _identifier(self.principal_id, "worker principal")
@@ -315,7 +320,7 @@ class PauseCampaignCommand(StrictModel):
     campaign_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.command_kind != "pause":
             raise SchemaValidationError("pause command kind changed")
         validate_digest(self.campaign_digest)
@@ -328,7 +333,7 @@ class ResumeCampaignCommand(StrictModel):
     campaign_digest: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.command_kind != "resume":
             raise SchemaValidationError("resume command kind changed")
         validate_digest(self.campaign_digest)
@@ -342,7 +347,7 @@ class PrioritizeCampaignCommand(StrictModel):
     priority: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.command_kind != "prioritize":
             raise SchemaValidationError("prioritize command kind changed")
         validate_digest(self.campaign_digest)
@@ -392,7 +397,7 @@ class DistributedControlRequest(StrictModel):
     command: DistributedControlCommand
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != CONTROL_REQUEST_TYPE or self.profile != CONTROL_REQUEST_PROFILE:
             raise SchemaValidationError("control request type/profile changed")
         if self.request_digest != "":
@@ -480,7 +485,7 @@ class DistributedWorkerActivationRequest(StrictModel):
     expires_at_unix_ms: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if (
             self.type != WORKER_ACTIVATION_REQUEST_TYPE
             or self.profile != WORKER_ACTIVATION_PROFILE
@@ -570,7 +575,7 @@ class DistributedWorkerDrainAcknowledgement(StrictModel):
     expires_at_unix_ms: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != WORKER_DRAIN_ACK_TYPE or self.profile != WORKER_DRAIN_ACK_PROFILE:
             raise SchemaValidationError("worker drain acknowledgement type/profile changed")
         if self.request_digest != "":
@@ -665,7 +670,7 @@ class DistributedControlAudit(StrictModel):
     occurred_at_unix_ms: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != CONTROL_AUDIT_TYPE or self.profile != CONTROL_AUDIT_PROFILE:
             raise SchemaValidationError("control audit type/profile changed")
         if self.audit_digest != "":
@@ -757,7 +762,7 @@ class DistributedControlReceipt(StrictModel):
     accepted_at_unix_ms: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != CONTROL_RECEIPT_TYPE or self.profile != CONTROL_RECEIPT_PROFILE:
             raise SchemaValidationError("control receipt type/profile changed")
         if self.receipt_digest != "":
@@ -821,13 +826,13 @@ class DistributedControlOperator(StrictModel):
     scopes: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _identifier(self.principal_id, "operator principal")
         if (
             type(self.scopes) is not tuple
             or not self.scopes
             or self.scopes != tuple(sorted(set(self.scopes)))
-            or any(scope not in CONTROL_SCOPES for scope in self.scopes)
+            or any(scope not in OPERATOR_SCOPES for scope in self.scopes)
         ):
             raise SchemaValidationError(
                 "operator scopes must be nonempty, sorted, unique, and known"
@@ -886,7 +891,7 @@ class DistributedControlWorkerView(StrictModel):
     drained_at_unix_ms: int | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _identifier(self.principal_id, "worker principal")
         validate_digest(self.enrollment_digest)
         if self.enrollment_source not in {"static", "dynamic"}:
@@ -928,7 +933,7 @@ class DistributedWorkerControlStatus(StrictModel):
     worker: DistributedControlWorkerView
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if (
             self.type != WORKER_CONTROL_STATUS_TYPE
             or self.profile != WORKER_CONTROL_STATUS_PROFILE
@@ -969,7 +974,7 @@ class DistributedControlCampaignView(StrictModel):
     updated_at_unix_ms: int | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         validate_digest(self.campaign_digest)
         if self.state not in {"active", "paused"}:
             raise SchemaValidationError("campaign control state is unsupported")
@@ -987,7 +992,7 @@ class DistributedActiveCampaignPriority(StrictModel):
     priority: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         validate_digest(self.campaign_digest)
         _priority(self.priority)
 
@@ -1012,7 +1017,7 @@ class DistributedActiveCampaignPriorityView(StrictModel):
     active_campaigns: tuple[DistributedActiveCampaignPriority, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if (
             self.type != ACTIVE_CAMPAIGN_PRIORITY_VIEW_TYPE
             or self.profile != ACTIVE_CAMPAIGN_PRIORITY_VIEW_PROFILE
@@ -1091,7 +1096,7 @@ class DistributedControlSnapshot(StrictModel):
     recent_audits: tuple[DistributedControlAudit, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != CONTROL_SNAPSHOT_TYPE or self.profile != CONTROL_SNAPSHOT_PROFILE:
             raise SchemaValidationError("control snapshot type/profile changed")
         _authority_constants(
@@ -2867,10 +2872,12 @@ __all__ = [
     "CONTROL_SCOPE_CAMPAIGNS_PAUSE",
     "CONTROL_SCOPE_CAMPAIGNS_PRIORITIZE",
     "CONTROL_SCOPE_CAMPAIGNS_RESUME",
+    "CONTROL_SCOPE_NODES_STEER",
     "CONTROL_SCOPE_WORKERS_DRAIN",
     "CONTROL_SCOPE_WORKERS_JOIN",
     "CONTROL_SNAPSHOT_PROFILE",
     "CONTROL_SNAPSHOT_TYPE",
+    "OPERATOR_SCOPES",
     "ControlWorkerCapability",
     "DistributedActiveCampaignPriority",
     "DistributedActiveCampaignPriorityView",

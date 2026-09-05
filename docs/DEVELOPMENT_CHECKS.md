@@ -4,14 +4,14 @@ The complete default `make check` target remains available. Mainline also has
 explicit focused lanes so a missing platform prerequisite cannot be mistaken
 for a passing test:
 
-Python 3.14 is the lowest qualified composed runtime. Direct audits on Python
-3.11 and 3.12 show that zero-argument `super()` calls in the slotted dataclass
-model hierarchy fail during ordinary model construction; correcting that would
-require a separately reviewed model-source migration. The declared floor
-therefore matches the current research and verifier runtime, as well as the
-version exercised by every CI lane. An exact verifier deployment still binds
-one specific reviewed interpreter and runtime rather than trusting the
-open-ended package lower-bound declaration.
+Python 3.14 is the lowest qualified composed runtime. The networked-collaboration
+branch fixes zero-argument `super()` in selected reachable slotted dataclass
+models. The V2 stack still contains this model-construction incompatibility
+on Python 3.11 and 3.12, so those upstream fixes do not establish a lower floor
+for the composed package. The declared floor matches the qualified research
+and verifier runtime and the version exercised by every CI lane. An exact
+verifier deployment still binds one specific reviewed interpreter and runtime
+rather than trusting the open-ended package lower-bound declaration.
 
 - `make doctor` reports all detected profiles as JSON without requiring them.
 - `make check-python-version` checks the package-wide Python 3.14 floor.

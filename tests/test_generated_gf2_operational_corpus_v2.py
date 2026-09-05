@@ -283,7 +283,10 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
         accepted = next(
             item
             for item in self.corpus.cases
-            if item.case_kind is OperationalQualificationCaseKindV2.ACCEPTED
+            if (
+                item.case_kind is OperationalQualificationCaseKindV2.ACCEPTED
+                and ".statement.primary." in item.case_id
+            )
         )
         retained = {item.role: self.blobs[item.payload_digest] for item in accepted.inputs}
         statement = self.inputs.statement_artifact

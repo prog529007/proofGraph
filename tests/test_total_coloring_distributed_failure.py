@@ -116,19 +116,19 @@ class TotalColoringDistributedFailureTests(unittest.TestCase):
         codex = runtime / "codex"
         codex.write_bytes(b"#!/bin/sh\nexit 0\n")
         codex.chmod(codex.stat().st_mode | stat.S_IXUSR)
-        bubblewrap = runtime / "bwrap"
+        bubblewrap = self.root / "bwrap"
         bubblewrap.write_bytes(b"fixture-bwrap")
         bubblewrap.chmod(bubblewrap.stat().st_mode | stat.S_IXUSR)
         codex_payload = codex.read_bytes()
-        bubblewrap_payload = bubblewrap.read_bytes()
+        bwrap_payload = bubblewrap.read_bytes()
         return SpiderLiveCodexBoundaryManifest(
             model="gpt-5.6-sol",
             codex_executable_path=codex.as_posix(),
             codex_executable_digest=sha256_digest(codex_payload),
             codex_executable_size_bytes=len(codex_payload),
             bubblewrap_executable_path=bubblewrap.as_posix(),
-            bubblewrap_executable_digest=sha256_digest(bubblewrap_payload),
-            bubblewrap_executable_size_bytes=len(bubblewrap_payload),
+            bubblewrap_executable_digest=sha256_digest(bwrap_payload),
+            bubblewrap_executable_size_bytes=len(bwrap_payload),
             ripgrep_executable_path=codex.as_posix(),
             read_only_runtime_roots=(codex.as_posix(),),
             read_only_runtime_root_identities=(

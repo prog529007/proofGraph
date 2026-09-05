@@ -1,7 +1,8 @@
 # Cross-platform verification
 
 Status: experimental V2 implementation and deployment-qualification work as
-of 2026-09-04. Linux x86-64 V1 remains the only historical locked
+of 2026-09-05, composed with `feat/networked-elastic-collaboration` at `46892aa`.
+Linux x86-64 V1 remains the only historical locked
 certification runtime. The additive V2 authority and closure path is
 implemented but no V2 deployment has received a live owner approval and
 authenticated state enablement. This document does not approve a Mac, VM,
@@ -152,11 +153,12 @@ than undisclosed baseline guarantees. The exact additive migration and approval 
 
 ## Separation from distributed research
 
-The adaptive/distributed research runtime remains authority-inert and keeps
-the current mainline broker, work/completion wire contract, and structural
-coordinator backend unchanged. Its worker and transport identities are not
-verifier environment identities, and its journal acceptance is not a
-`ReviewedVerifierDeploymentV4`, `VerifierApprovalV3`, or authenticated
+The adaptive/distributed research runtime remains authority-inert and inherits
+the networked-collaboration branch's broker, work/completion wire contract,
+coordinator backend, enrollment, recovery, and steering. The verifier
+integration does not alter those contracts. Its worker and transport
+identities are not verifier environment identities, and its journal acceptance
+is not a `ReviewedVerifierDeploymentV4`, `VerifierApprovalV3`, or authenticated
 authority-state transition.
 
 The production-verifier V2 path begins only after candidate material crosses
@@ -167,6 +169,16 @@ No adapter automatically converts a distributed research completion into any
 of those records. A future remote verifier transport must introduce its own
 versioned protocol rather than adding environment assertions to the active
 research broker schema.
+
+Composition does not provide a campaign upgrade or migration path. Retain the
+original build for an ongoing run and its same-build recovery; follow the
+[networked runtime rollout boundary](NETWORKED_ADAPTIVE_RUNTIME.md#upgrade-and-rollout-boundary)
+before starting a new campaign under this build. The upstream model/storage
+source changes also require any new V2 candidate to bind the composed source
+closure. Earlier candidate captures and qualification input do not qualify
+changed source/runtime bytes; reauthor, recapture, and qualify that exact
+deployment before seeking review, approval, and authenticated enablement.
+
 ## Native Darwin and Mac-hosted alternatives
 
 “Same level as Linux V2” means the same baseline authority lifecycle and
@@ -336,9 +348,10 @@ authorization.
 
 This experimental branch does not provide:
 
-- a production multi-host service, shared network storage, or automatic
-  coordinator failover (the single-host research POC already has authenticated
-  worker transport and epoch fencing);
+- a production multi-host service, deployed shared transactional broker/fence,
+  or automatic coordinator failover (the networked research checkpoint adds
+  experimental S3-compatible CAS, enrollment, recovery, collaboration, and
+  steering to the existing authenticated transport and epoch fencing);
 - an approved and state-enabled native Darwin or Mac-hosted Linux verifier;
 - a claim that a worker environment is attested;
 - a cryptographically authenticated acceptance receipt;

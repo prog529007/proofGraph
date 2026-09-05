@@ -36,6 +36,7 @@ from proofgraph_research.adaptive_local import (
     AdaptiveLocalLiveComponentBuilder,
     AdaptiveLocalLaunchConfig,
     AdaptiveLocalLaunchError,
+    AdaptiveLocalRuntime,
     AdaptiveLocalRunManifest,
     AdaptiveRunDeadline,
     _default_outer_bubblewrap,
@@ -52,6 +53,7 @@ from proofgraph_research.adaptive_node_campaign import (
 )
 from proofgraph_research.adaptive_runtime import (
     ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
+    AdaptiveExplorationCoordinator,
 )
 from proofgraph_research.adaptive_packet import (
     ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE,
@@ -73,6 +75,8 @@ from proofgraph_research.distributed_http import (
     DistributedHTTPClient,
     DistributedHTTPError,
 )
+from proofgraph_research.distributed_recovery import CoordinatorRecoveryManager
+from proofgraph_research.distributed_runtime import CoordinatorFence
 
 
 def digest(label: str) -> str:
@@ -624,6 +628,10 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             )
             self.assertIs(type(executor.delegate), CodexCliResearchExecutor)
             self.assertIs(executor.runtime, compiler_runtime)
+            self.assertEqual(
+                executor.command_search_paths,
+                builder.toolchain.command_search_paths,
+            )
             self.assertIsNotNone(
                 executor.delegate._worker._wall_time_limit_ms,
             )
@@ -790,8 +798,12 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
 
     def test_main_wires_resource_cli_into_manifest_bound_config(self) -> None:
         class _Runtime:
+            manifest = SimpleNamespace(exploration_digest=digest("cli-exploration"))
+            ui_url = "http://127.0.0.1:8785/"
+            paths = SimpleNamespace(operator_secret=self.run_root / "operator.token")
+
             def run(self, *, ready):  # type: ignore[no-untyped-def]
-                del ready
+                ready(self)
                 return SimpleNamespace(
                     status="interrupted",
                     terminal_nodes=0,
@@ -823,7 +835,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 "proofgraph_research.adaptive_local.open_adaptive_local_runtime",
                 return_value=_Runtime(),
             ) as opened,
-            redirect_stdout(io.StringIO()),
+            redirect_stdout(io.StringIO()) as output,
         ):
             self.assertEqual(main(argv), 0)
         config = opened.call_args.args[0]
@@ -832,6 +844,12 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(config.node_search_events, 160)
         self.assertEqual(config.node_output_bytes, 3 * 1024 * 1024)
         self.assertEqual(config.run_wall_time_ms, 700_000_000)
+        rendered = output.getvalue()
+        self.assertIn("Operator principal: adaptive-local-operator", rendered)
+        self.assertIn(
+            f"Operator bearer file: {self.run_root / 'operator.token'}",
+            rendered,
+        )
 
     def config(self, *, resume: bool) -> AdaptiveLocalLaunchConfig:
         return AdaptiveLocalLaunchConfig(
@@ -851,6 +869,100 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             ui_port=0,
             coordinator_poll_seconds=0.02,
         )
+
+    def test_direct_runtime_constructor_keeps_legacy_collaborators_optional(
+        self,
+    ) -> None:
+        signature = __import__("inspect").signature(AdaptiveLocalRuntime)
+        for name in (
+            "steering",
+            "steering_journal",
+            "recovery",
+            "recovery_registry",
+        ):
+            with self.subTest(parameter=name):
+                self.assertIsNone(signature.parameters[name].default)
+
+    def test_direct_runtime_constructor_recovers_without_steering_authority(
+        self,
+    ) -> None:
+        opened = open_adaptive_local_runtime(
+            self.config(resume=False),
+            _FakeComponentBuilder(self.toolchain),
+        )
+        legacy_arguments = {
+            "config": opened.config,
+            "paths": replace(
+                opened.paths,
+                recovery=opened.paths.run_root / "legacy-constructor-recovery.sqlite3",
+            ),
+            "manifest": opened.manifest,
+            "ledger": opened.ledger,
+            "store": opened.store,
+            "broker": opened.broker,
+            "fence": opened.fence,
+            "control": opened.control,
+            "adaptive_journal": opened.adaptive_journal,
+            "fleet": opened.fleet,
+            "components": opened.components,
+            "run_deadline": opened.run_deadline,
+            "root_campaign_digest": opened.root_campaign_digest,
+            "worker_token": opened.worker_token,
+        }
+        compatible = None
+        try:
+            with self.assertRaisesRegex(
+                AdaptiveLocalLaunchError,
+                "must be supplied together",
+            ):
+                AdaptiveLocalRuntime(
+                    **legacy_arguments,
+                    steering=opened.steering,
+                )
+            compatible = AdaptiveLocalRuntime(**legacy_arguments)
+            self.assertIsNone(compatible.steering)
+            self.assertTrue(compatible.recovery.gate())
+            self.assertEqual(
+                tuple(
+                    item.phase
+                    for item in compatible.recovery_registry.records()
+                ),
+                ("started", "ready"),
+            )
+        finally:
+            if compatible is not None:
+                compatible.recovery.gate.close()
+                compatible.recovery_registry.close()
+            opened.close()
+
+    def test_root_activation_follows_fenced_recovery(self) -> None:
+        events: list[str] = []
+        original_recover = CoordinatorRecoveryManager.recover
+        original_activate = AdaptiveExplorationCoordinator.activate_ready
+
+        def recover(opened, *args, **kwargs):  # type: ignore[no-untyped-def]
+            events.append("recover")
+            return original_recover(opened, *args, **kwargs)
+
+        def activate(opened, *args, **kwargs):  # type: ignore[no-untyped-def]
+            events.append("activate")
+            return original_activate(opened, *args, **kwargs)
+
+        with (
+            patch.object(CoordinatorRecoveryManager, "recover", new=recover),
+            patch.object(
+                AdaptiveExplorationCoordinator,
+                "activate_ready",
+                new=activate,
+            ),
+        ):
+            runtime = open_adaptive_local_runtime(
+                self.config(resume=False),
+                _FakeComponentBuilder(self.toolchain),
+            )
+            runtime.close()
+
+        self.assertEqual(events, ["recover", "activate"])
 
     def test_fake_full_transport_creates_dynamic_child_and_resumes_settled(self) -> None:
         builder = _FakeComponentBuilder(self.toolchain)
@@ -1017,6 +1129,79 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(AdaptiveLocalLaunchError, "differs"):
             open_adaptive_local_runtime(self.config(resume=True), builder)
         self.run_root = original
+
+    def test_delayed_fresh_launcher_cannot_replace_initialized_run(self) -> None:
+        self.run_root.mkdir()
+        initial_checks = threading.Barrier(2)
+        first_closed = threading.Event()
+        seen_threads: set[str] = set()
+        seen_lock = threading.Lock()
+        original_iterdir = Path.iterdir
+        original_acquire = CoordinatorFence.acquire
+        results: dict[str, object] = {}
+
+        def synchronized_iterdir(path: Path):  # type: ignore[no-untyped-def]
+            name = threading.current_thread().name
+            if path == self.run_root:
+                with seen_lock:
+                    first = name not in seen_threads
+                    if first:
+                        seen_threads.add(name)
+                if first:
+                    initial_checks.wait(timeout=10)
+                    # Both contenders observed the same empty directory before
+                    # either created its bootstrap roots.
+                    return iter(())
+            return original_iterdir(path)
+
+        def delayed_acquire(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if threading.current_thread().name == "stale-fresh-b":
+                if not first_closed.wait(timeout=10):
+                    raise AssertionError("winning fresh launcher did not close")
+            return original_acquire(path, *args, **kwargs)
+
+        def open_named(name: str) -> None:
+            runtime = None
+            try:
+                runtime = open_adaptive_local_runtime(
+                    self.config(resume=False),
+                    _FakeComponentBuilder(self.toolchain),
+                )
+                results[name] = runtime.manifest
+            except BaseException as exc:  # pragma: no cover - asserted below
+                results[name] = exc
+            finally:
+                if runtime is not None:
+                    runtime.close()
+                if name == "a":
+                    first_closed.set()
+
+        with (
+            patch.object(Path, "iterdir", synchronized_iterdir),
+            patch(
+                "proofgraph_research.adaptive_local.CoordinatorFence.acquire",
+                side_effect=delayed_acquire,
+            ),
+        ):
+            winner = threading.Thread(target=open_named, args=("a",), name="fresh-a")
+            delayed = threading.Thread(
+                target=open_named,
+                args=("b",),
+                name="stale-fresh-b",
+            )
+            winner.start()
+            delayed.start()
+            winner.join(timeout=20)
+            delayed.join(timeout=20)
+
+        self.assertFalse(winner.is_alive())
+        self.assertFalse(delayed.is_alive())
+        self.assertIs(type(results.get("a")), AdaptiveLocalRunManifest)
+        self.assertIs(type(results.get("b")), AdaptiveLocalLaunchError)
+        retained = AdaptiveLocalRunManifest.from_bytes(
+            (self.run_root / "launch.json").read_bytes()
+        )
+        self.assertEqual(retained, results["a"])
 
     def test_resume_rejects_changed_live_worker_identity(self) -> None:
         original = _FakeComponentBuilder(

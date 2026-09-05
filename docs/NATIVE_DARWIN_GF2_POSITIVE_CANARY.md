@@ -44,6 +44,13 @@ Artifact, current closure/reproduction bindings, and operational-corpus input.
 It reads the historical PREAPPROVAL generated-GF(2) package as source material
 but does not modify or relock it.
 
+The composed networked-collaboration branch updates current core model and
+storage sources. Historical package bytes remain retained evidence, but they
+do not identify this runtime. Rebuild the successor inputs against the
+composed source closure and reauthor, recapture, and qualify its exact
+deployment; earlier candidate or qualification records cannot authorize the
+changed runtime.
+
 The corpus has five one-stage workflows, five command specifications, and 15
 cases:
 

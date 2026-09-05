@@ -119,8 +119,10 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_distributed_contract \
 	tests.test_research_experimental_darwin_verifier \
 	$(VERIFIER_V2_PORTABLE_TEST_MODULES) \
+	tests.test_research_distributed_collaboration \
 	tests.test_research_distributed_control \
 	tests.test_research_distributed_control_durable \
+	tests.test_research_distributed_enrollment \
 	tests.test_research_distributed_controlled_claim \
 	tests.test_research_distributed_campaign_fleet \
 	tests.test_research_distributed_archive \
@@ -133,12 +135,18 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_distributed_process_smoke \
 	tests.test_research_distributed_portfolio_process \
 	tests.test_research_distributed_runtime \
+	tests.test_research_distributed_recovery \
+	tests.test_research_adaptive_network \
+	tests.test_research_networked_elastic_integration \
+	tests.test_research_adaptive_steering \
+	tests.test_research_web_ui_steering \
 	tests.test_research_distributed_wire \
 	tests.test_research_distributed_worker \
 	tests.test_research_experimental_fleet_projection \
 	tests.test_research_experimental_sqlite_broker \
 	tests.test_research_runtime_activity \
 	tests.test_research_schema_cache \
+	tests.test_s3_storage \
 	tests.test_research_strategy \
 	tests.test_problem_tournament \
 	tests.test_target_pilot_certificates \
@@ -228,8 +236,11 @@ DISTRIBUTED_POC_TEST_MODULES := \
 	tests.test_research_distributed_contract \
 	tests.test_research_distributed_wire \
 	tests.test_research_distributed_runtime \
+	tests.test_research_distributed_recovery \
+	tests.test_research_distributed_collaboration \
 	tests.test_research_distributed_control \
 	tests.test_research_distributed_control_durable \
+	tests.test_research_distributed_enrollment \
 	tests.test_research_distributed_controlled_claim \
 	tests.test_research_distributed_campaign_fleet \
 	tests.test_research_distributed_archive \
@@ -244,6 +255,11 @@ DISTRIBUTED_POC_TEST_MODULES := \
 	tests.test_research_distributed_portfolio_process \
 	tests.test_research_distributed_faults \
 	tests.test_research_experimental_fleet_projection \
+	tests.test_research_adaptive_network \
+	tests.test_research_networked_elastic_integration \
+	tests.test_research_adaptive_steering \
+	tests.test_research_web_ui_steering \
+	tests.test_s3_storage \
 	tests.test_spider_exact_batch_distributed_transport \
 	tests.test_spider_exact_batch_distributed_launch \
 	tests.test_research_web_ui \
@@ -277,11 +293,15 @@ ADAPTIVE_TEST_MODULES := \
 	tests.test_research_adaptive_distributed \
 	tests.test_research_adaptive_end_to_end \
 	tests.test_research_adaptive_local \
+	tests.test_research_adaptive_network \
+	tests.test_research_networked_elastic_integration \
 	tests.test_research_adaptive_node_campaign \
 	tests.test_research_adaptive_node_campaign_adversarial \
 	tests.test_research_adaptive_observer \
 	tests.test_research_adaptive_packet \
 	tests.test_research_adaptive_runtime \
+	tests.test_research_adaptive_steering \
+	tests.test_research_web_ui_steering \
 	tests.test_research_web_ui_adaptive
 
 test: check-python-version bootstrap-spider-universal-fixtures

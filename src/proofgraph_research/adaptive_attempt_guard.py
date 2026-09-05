@@ -10,6 +10,7 @@ is launched or before an attempt can cross into completion processing.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from .adaptive_compiler_runtime import AdaptiveStandardCCxxRuntime
 from .campaign import ResearchAttemptExecutor
@@ -27,6 +28,7 @@ class AdaptiveCompilerRuntimeGuardedAttemptExecutor:
 
     delegate: ResearchAttemptExecutor
     runtime: AdaptiveStandardCCxxRuntime
+    command_search_paths: tuple[Path, ...] | None = None
 
     interface_version = ADAPTIVE_COMPILER_RUNTIME_ATTEMPT_GUARD_PROFILE
 
@@ -35,6 +37,11 @@ class AdaptiveCompilerRuntimeGuardedAttemptExecutor:
             raise TypeError("guarded attempt delegate has another interface")
         if type(self.runtime) is not AdaptiveStandardCCxxRuntime:
             raise TypeError("guarded attempt runtime has another type")
+
+    def _require_current_runtime(self) -> None:
+        self.runtime.require_current_identity()
+        if self.command_search_paths is not None:
+            self.runtime.require_worker_program_selection(self.command_search_paths)
 
     def execute(
         self,
@@ -46,13 +53,13 @@ class AdaptiveCompilerRuntimeGuardedAttemptExecutor:
         # dynamic dependency closure.  It intentionally runs outside the
         # Codex executor so a mismatch propagates to the local supervisor
         # instead of becoming an ordinary failed-node terminal.
-        self.runtime.require_current_identity()
+        self._require_current_runtime()
         attempt = self.delegate.execute(action, resolved_inputs)
         # A long-running node can overlap an unattended package update after
         # its preflight.  Recheck before the attempt crosses this outer seam so
         # work produced across such drift cannot be bound or spooled under the
         # old worker identity.
-        self.runtime.require_current_identity()
+        self._require_current_runtime()
         return attempt
 
 

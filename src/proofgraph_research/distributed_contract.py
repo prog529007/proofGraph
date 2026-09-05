@@ -152,7 +152,7 @@ class ResearchWorkOrder(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "work_digest",
             "campaign_digest",
@@ -303,7 +303,7 @@ class ResearchWorkCompletion(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "completion_digest",
             "work_digest",

@@ -39,7 +39,7 @@ from ._experimental_sqlite_broker import (
 from .observer import RESEARCH_OBSERVATION_AUTHORITY
 
 
-EXPERIMENTAL_FLEET_SNAPSHOT_TYPE = "ExperimentalResearchFleetSnapshot@1"
+EXPERIMENTAL_FLEET_SNAPSHOT_TYPE = "ExperimentalResearchFleetSnapshot@2"
 DEFAULT_FLEET_WORK_LIMIT = 200
 DEFAULT_FLEET_CONSUMER_LIMIT = 100
 MAX_FLEET_WORK_LIMIT = 1_000
@@ -116,7 +116,7 @@ class ExperimentalFleetCounts(StrictModel):
     total: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "pending",
             "leased",
@@ -172,7 +172,7 @@ class ExperimentalFleetWorkObservation(StrictModel):
     expiry_transition_due: bool
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _positive(self.sequence, "fleet work sequence")
         if self.durable_status not in _STATUSES:
             raise SchemaValidationError("fleet work durable status is unsupported")
@@ -264,7 +264,7 @@ class ExperimentalObservedConsumer(StrictModel):
     latest_update_at_unix_ms: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if _CONSUMER_ID.fullmatch(self.consumer_id) is None:
             raise SchemaValidationError("observed consumer identity is malformed")
         for name in (
@@ -308,6 +308,7 @@ class ExperimentalFleetSnapshot(StrictModel):
     observation_source: str
     observed_at_unix_ms: int
     campaign_filtered: bool
+    campaign_digest: str | None
     counts: ExperimentalFleetCounts
     work_limit: int
     work_rows_truncated: bool
@@ -318,7 +319,7 @@ class ExperimentalFleetSnapshot(StrictModel):
     observed_consumers: tuple[ExperimentalObservedConsumer, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != EXPERIMENTAL_FLEET_SNAPSHOT_TYPE:
             raise SchemaValidationError("fleet snapshot type changed")
         _authority_constants(
@@ -331,6 +332,12 @@ class ExperimentalFleetSnapshot(StrictModel):
             raise SchemaValidationError("fleet observation source is unsupported")
         _nonnegative(self.observed_at_unix_ms, "fleet observation timestamp")
         _exact_bool(self.campaign_filtered, "fleet campaign_filtered")
+        if self.campaign_filtered != (self.campaign_digest is not None):
+            raise SchemaValidationError(
+                "fleet campaign filter marker differs from its identity"
+            )
+        if self.campaign_digest is not None:
+            validate_digest(self.campaign_digest)
         if not 0 <= self.work_limit <= MAX_FLEET_WORK_LIMIT:
             raise SchemaValidationError("fleet work limit is outside its bound")
         if not 0 <= self.consumer_limit <= MAX_FLEET_CONSUMER_LIMIT:
@@ -426,16 +433,18 @@ def _optional_milliseconds(value: object, label: str) -> int | None:
     return _milliseconds(value, label)
 
 
-def _campaign_filter(campaign_digest: str | None) -> tuple[str, tuple[object, ...]]:
+def _campaign_filter(
+    campaign_digest: str | None,
+) -> tuple[str, tuple[object, ...], str | None]:
     if campaign_digest is None:
-        return "", ()
+        return "", (), None
     try:
         campaign = validate_digest(campaign_digest)
     except (TypeError, ValueError) as exc:
         raise ExperimentalFleetProjectionError(
             "campaign filter must be a canonical digest"
         ) from exc
-    return " WHERE campaign_digest = ?", (campaign,)
+    return " WHERE campaign_digest = ?", (campaign,), campaign
 
 
 def _require_source_profile(connection: sqlite3.Connection) -> None:
@@ -572,7 +581,7 @@ def _project_connection(
 ) -> ExperimentalFleetSnapshot:
     _require_source_profile(connection)
     observed_ns = _clock_value(clock_ns)
-    where_sql, parameters = _campaign_filter(campaign_digest)
+    where_sql, parameters, selected_campaign = _campaign_filter(campaign_digest)
     lifecycle_columns = ", ".join(_LIFECYCLE_COLUMNS)
     try:
         count_row = connection.execute(
@@ -703,7 +712,8 @@ def _project_connection(
         return ExperimentalFleetSnapshot(
             observation_source=observation_source,
             observed_at_unix_ms=observed_ns // 1_000_000,
-            campaign_filtered=campaign_digest is not None,
+            campaign_filtered=selected_campaign is not None,
+            campaign_digest=selected_campaign,
             counts=counts,
             work_limit=work_limit,
             work_rows_truncated=counts.total > len(work_rows),

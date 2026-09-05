@@ -150,7 +150,7 @@ class BundleFile(StrictModel):
     executable: bool
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _validate_relative_posix_path(self.path, field="BundleFile.path")
         if self.path == MANIFEST_PATH:
             raise SchemaValidationError(
@@ -207,7 +207,7 @@ class BundleCommand(StrictModel):
     process_limit: int = 1
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _draft_or_valid_digest(self.command_digest, "BundleCommand.command_digest")
         try:
             validate_digest(self.executable_digest)
@@ -340,7 +340,7 @@ class ReproductionBundleManifest(StrictModel):
     license: Mapping[str, Any]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _draft_or_valid_digest(self.digest, "ReproductionBundleManifest.digest")
         for field, value in (
             ("subject_digest", self.subject_digest),

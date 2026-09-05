@@ -163,7 +163,7 @@ class DistributedActivityObservation(StrictModel):
     last_item_type: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _authority_constants(
             self.authority,
             self.authority_effect,
@@ -243,7 +243,7 @@ class DistributedActivityCounts(StrictModel):
     total: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in ("active", "finishing", "stale", "total"):
             _nonnegative(getattr(self, name), f"distributed activity count {name}")
         if self.total != self.active + self.finishing + self.stale:
@@ -269,7 +269,7 @@ class DistributedActivitySnapshot(StrictModel):
     activity_rows: tuple[DistributedActivityObservation, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != EXPERIMENTAL_DISTRIBUTED_ACTIVITY_SNAPSHOT_TYPE:
             raise SchemaValidationError("distributed activity snapshot type changed")
         _authority_constants(

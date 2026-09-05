@@ -23,6 +23,7 @@ from proofgraph_research._experimental_fleet_projection import (
 from proofgraph_research.distributed_activity import (
     ExperimentalDistributedActivityStore,
 )
+from proofgraph_research.distributed_collaboration import DistributedHostBinding
 from proofgraph_research.distributed_control import (
     CONTROL_SCOPES,
     DistributedControlOperator,
@@ -112,6 +113,7 @@ class _HTTPServerFixture:
         distributed_state_path: Path | None = None,
         distributed_activity_path: Path | None = None,
         control_plane: ExperimentalDistributedControlPlane | None = None,
+        distributed_host_bindings: tuple[DistributedHostBinding, ...] = (),
     ) -> None:
         self.server = create_server(
             ledger_path=ledger_path,
@@ -122,6 +124,7 @@ class _HTTPServerFixture:
             distributed_state_path=distributed_state_path,
             distributed_activity_path=distributed_activity_path,
             control_plane=control_plane,
+            distributed_host_bindings=distributed_host_bindings,
             host="127.0.0.1",
             port=0,
         )
@@ -272,7 +275,7 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         self.assertTrue(script_body)
         self.assertTrue(style_body)
         self.assertIn(
-            b"!terminalPollingComplete(state.snapshot, state.eventCursor, state.fleet, state.adaptive)",
+            b"state.collaboration\n      )) refresh()",
             script_body,
         )
         self.assertIn(b'"Post-integration reserve"', script_body)
@@ -347,12 +350,35 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             "control-feedback",
             "control-workers",
             "control-audits",
+            "collaboration-state",
+            "collaboration-hosts",
+            "collaboration-recovery",
+            "collaboration-recovery-state",
+            "collaboration-recovery-detail",
+            "steering-control",
+            "steering-state",
+            "steering-target",
+            "steering-priority",
+            "steering-rationale",
+            "steering-authenticate",
+            "steering-defer",
+            "steering-release",
+            "steering-set-priority",
+            "steering-feedback",
+            "steering-audits",
             "ui-mode-label",
         }
         self.assertTrue(expected_ids.issubset(inventory.ids))
         self.assertEqual(len(inventory.ids), len(set(inventory.ids)))
         self.assertEqual(tuple(inventory.scripts), ("/app.js",))
         self.assertEqual(tuple(inventory.stylesheets), ("/styles.css",))
+        for steering_button in (
+            b'<button id="steering-authenticate" class="graph-button" type="button" disabled>',
+            b'<button id="steering-defer" class="graph-button" type="button" disabled>',
+            b'<button id="steering-release" class="graph-button" type="button" disabled>',
+            b'<button id="steering-set-priority" class="graph-button control-primary" type="button" disabled>',
+        ):
+            self.assertIn(steering_button, index_body)
 
         lower_html = index_body.lower()
         for remote_prefix in (b"http://", b"https://", b"//cdn."):
@@ -365,6 +391,9 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"new function(",
         ):
             self.assertNotIn(unsafe_javascript_api, script_body.lower())
+        self.assertNotIn(b'.split(":", 1)', script_body)
+        self.assertIn(b"renderTrustedCollaborationTopology", script_body)
+        self.assertIn(b'principalId: "unattributed"', script_body)
         for interaction_contract in (
             b'"data-node-id"',
             b"dataset.eventCursor",
@@ -385,13 +414,24 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             b"attempt.failure_facts",
             b'"Failure facts"',
             b'fetch("/api/v1/control"',
+            b'fetch("/api/v1/steering"',
+            b'fetch("/api/v1/steering?audit_limit=100"',
             b'Authorization: `Bearer ${bearer}`',
+            b'"X-ProofGraph-Operator": operator',
             b'profile: CONTROL_REQUEST_PROFILE',
+            b'profile: STEERING_REQUEST_PROFILE',
+            b"function renderSteering()",
+            b"steering_proposal: proposal",
+            b"steering_decision: decision",
+            b'"Immutable operator proposal"',
+            b'"Immutable coordinator decision"',
             b'authority_effect !== "none"',
             b"const exactBody = canonicalJSON(envelope);",
             b"response = await postExactEnvelope();",
         ):
             self.assertIn(interaction_contract, script_body)
+        self.assertNotIn(b"localStorage", script_body)
+        self.assertNotIn(b"sessionStorage", script_body)
         self.assertNotIn(b'requestJson("/api/v1/activity")', script_body)
         for graph_navigation_contract in (
             b"const MIN_GRAPH_SCALE = 0.04;",
@@ -516,7 +556,9 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
                             'const fleetSettled = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true});',
                             'const adaptivePending = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true}, {state: "ready", polling_complete: false});',
                             'const adaptiveSettled = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true}, {state: "ready", polling_complete: true});',
-                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind, terminalCaughtUp, terminalEventsBehind, openCaughtUp, malformedCursor, fleetPending, fleetSettled, adaptivePending, adaptiveSettled}));',
+                            'const collaborationPending = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true}, undefined, {state: "unavailable", polling_complete: false});',
+                            'const collaborationSettled = terminalPollingComplete({lifecycle_status: "terminal", cursor: 10}, 10, {polling_complete: true}, undefined, {state: "available", polling_complete: true});',
+                            'console.log(JSON.stringify({nonLeanDisplayed: isLeanCheckAssessment(nonLean, actions) ? leanAssessmentVerdict(nonLean, checks) : null, v4Lean: isLeanCheckAssessment({action_digest: "v4"}, actions), v5Lean: isLeanCheckAssessment({action_digest: "v5"}, actions), cubicLeafLean: isLeanCheckAssessment({action_digest: "cubicLeaf"}, actions), cubicAssemblyLean: isLeanCheckAssessment({action_digest: "cubicAssembly"}, actions), compileError: leanAssessmentVerdict({check_result_digest: "bad", diagnostic: ""}, checks), latestKinds, blockerKinds, even, odd, finite, stable, candidateLabel: artifactLabel(candidateArtifact), candidateSubtitle: artifactSubtitle(candidateArtifact), parentLinks, provenance, readinessLabel: readiness.label, readinessTone: readiness.tone, blockedLabel: blockedReadiness.label, blockedTone: blockedReadiness.tone, blockedDetail: blockedReadiness.detail, resolvedEventAction: resolvedEventAction.action_kind, terminalCaughtUp, terminalEventsBehind, openCaughtUp, malformedCursor, fleetPending, fleetSettled, adaptivePending, adaptiveSettled, collaborationPending, collaborationSettled}));',
                         )
                     ),
                 ),
@@ -580,6 +622,8 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
             self.assertTrue(semantics["fleetSettled"])
             self.assertFalse(semantics["adaptivePending"])
             self.assertTrue(semantics["adaptiveSettled"])
+            self.assertFalse(semantics["collaborationPending"])
+            self.assertTrue(semantics["collaborationSettled"])
 
         head_status, head_headers, head_body = self.request("/", method="HEAD")
         self.assertEqual(head_status, 200)
@@ -681,6 +725,20 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         self.assertEqual(fleet["state"], "unconfigured")
         self.assertTrue(fleet["polling_complete"])
         self.assertEqual(fleet["authority_effect"], "none")
+        self.assertFalse(health["distributed_collaboration_configured"])
+        self.assertFalse(health["adaptive_steering_configured"])
+        steering_status, steering_headers, _ = self.request("/api/v1/steering")
+        self.assertEqual(steering_status, 405)
+        self.assertEqual(steering_headers["allow"], "GET, HEAD")
+        collaboration_status, _, collaboration_body = self.request(
+            "/api/v1/collaboration"
+        )
+        self.assertEqual(collaboration_status, 200)
+        collaboration = json.loads(collaboration_body)
+        self.assertEqual(collaboration["state"], "unconfigured")
+        self.assertTrue(collaboration["polling_complete"])
+        self.assertEqual(collaboration["authority_effect"], "none")
+        self.assertFalse(collaboration["cross_store_atomic"])
 
         self.server.application.fleet_observer = ExperimentalSQLiteFleetObserver(
             self.root / "missing-broker.sqlite3"
@@ -815,6 +873,209 @@ class ResearchWebUIFleetTests(_HTTPServerFixture, unittest.TestCase):
         )
         bad_status, _, _ = self.request("/api/v1/fleet?mutation=1")
         self.assertEqual(bad_status, 400)
+
+
+class ResearchWebUICollaborationTests(_HTTPServerFixture, unittest.TestCase):
+    OPERATOR_TOKEN = "C" * 64
+    WORKER_TOKEN = "H" * 64
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temporary.name) / "collaboration-ui-runtime"
+        cls.result = run_exact16_experiment(cls.root)
+        cls.ledger_path = cls.root / RUNTIME_LEDGER_NAME
+        cls.store_path = cls.root / RUNTIME_STORE_NAME
+        cls.observation_index_path = cls.root / "web-observation.sqlite3"
+
+        cls.fleet_fixture = fleet_fixtures.ExperimentalFleetProjectionTests(
+            methodName="runTest"
+        )
+        cls.fleet_fixture.setUp()
+        cls.fleet_work = replace(
+            cls.fleet_fixture.work,
+            work_digest="",
+            campaign_digest=cls.result.spec.campaign_digest,
+        ).with_digest()
+        cls.fleet_fixture.broker.publish(
+            cls.fleet_work,
+            cls.fleet_fixture.action,
+        )
+        cls.consumer_id = "opaque-consumer-instance"
+        cls.lease = cls.fleet_fixture.broker.claim(
+            cls.consumer_id,
+            cls.fleet_fixture.action.binding.worker_identity_digest,
+            cls.fleet_fixture.action.binding.checker_identity_digest,
+        )
+        assert cls.lease is not None
+
+        cls.activity_store = ExperimentalDistributedActivityStore(
+            cls.root / "distributed-activity.sqlite3"
+        )
+        cls.principal_id = "collaboration-worker"
+        cls.activity_store.record(
+            principal_id=cls.principal_id,
+            consumer_id=cls.consumer_id,
+            work_digest=cls.fleet_work.work_digest,
+            generation=cls.lease.generation,
+            activity=ResearchRuntimeActivityRecord(
+                campaign_digest=cls.result.spec.campaign_digest,
+                action_digest=cls.fleet_work.action_digest,
+                node_envelope_digest=cls.fleet_work.node_envelope_digest,
+                phase="model_running",
+                sequence=1,
+                started_at_unix_ms=1,
+                updated_at_unix_ms=2,
+                elapsed_ms=10,
+                event_count=2,
+                tool_calls=1,
+                network_requests=0,
+                stdout_bytes=10,
+                stderr_bytes=0,
+                active_tool_types=(),
+                last_event_type=None,
+                last_item_type=None,
+            ),
+        )
+
+        def digest(label: str) -> str:
+            return "sha256:" + hashlib.sha256(label.encode("utf-8")).hexdigest()
+
+        cls.fence = CoordinatorFence.acquire(cls.root / "control-fence")
+        enrollment = StaticWorkerEnrollment(
+            principal_id=cls.principal_id,
+            bootstrap_manifest_digest=digest("collaboration-bootstrap"),
+            client_certificate_digest=digest("collaboration-certificate"),
+            capabilities=(
+                (
+                    cls.fleet_fixture.action.binding.worker_identity_digest,
+                    cls.fleet_fixture.action.binding.checker_identity_digest,
+                ),
+            ),
+        )
+        operator = DistributedControlOperator(
+            principal_id="collaboration-operator",
+            scopes=tuple(sorted(CONTROL_SCOPES)),
+        )
+        cls.control = ExperimentalDistributedControlPlane(
+            coordinator_id="collaboration-coordinator",
+            fence=cls.fence,
+            operator_credentials=(
+                DistributedControlOperatorCredential(
+                    operator,
+                    cls.OPERATOR_TOKEN,
+                ),
+            ),
+            static_enrollments=(enrollment,),
+            static_worker_credentials={cls.principal_id: cls.WORKER_TOKEN},
+            campaign_digests=(cls.result.spec.campaign_digest,),
+        )
+        cls.binding = DistributedHostBinding(
+            host_id="host-a",
+            host_display_label="Compute host A",
+            principal_id=cls.principal_id,
+            enrollment_digest=enrollment.enrollment_digest,
+            capacity_slots=4,
+        ).with_digest()
+        cls.start_server(
+            cls,
+            ledger_path=cls.ledger_path,
+            store_path=cls.store_path,
+            campaign_digest=cls.result.spec.campaign_digest,
+            observation_index_path=cls.observation_index_path,
+            distributed_state_path=cls.fleet_fixture.database,
+            distributed_activity_path=cls.activity_store.database_path,
+            control_plane=cls.control,
+            distributed_host_bindings=(cls.binding,),
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.stop_server(cls)
+        cls.control.close()
+        cls.fence.close()
+        cls.fleet_fixture.tearDown()
+        cls.temporary.cleanup()
+
+    def test_collaboration_route_joins_only_trusted_authenticated_identity(self) -> None:
+        status, headers, body = self.request("/api/v1/collaboration")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["cache-control"], "no-store")
+        collaboration = json.loads(body)
+        self.assertEqual(collaboration["state"], "available")
+        self.assertTrue(collaboration["configured"])
+        self.assertFalse(collaboration["cross_store_atomic"])
+        self.assertTrue(collaboration["operational_only"])
+        self.assertEqual(collaboration["authority_effect"], "none")
+        self.assertFalse(collaboration["polling_complete"])
+        self.assertEqual(
+            collaboration["coordinator"]["coordinator_id"],
+            "collaboration-coordinator",
+        )
+        self.assertEqual(collaboration["host_count"], 1)
+        self.assertEqual(collaboration["bound_worker_count"], 1)
+        self.assertEqual(collaboration["unbound_worker_count"], 0)
+        self.assertEqual(collaboration["attributed_consumer_count"], 1)
+        host = collaboration["hosts"][0]
+        self.assertEqual(host["host_id"], "host-a")
+        self.assertEqual(host["display_label"], "Compute host A")
+        self.assertEqual(host["capacity_slots"], 4)
+        worker = host["workers"][0]
+        self.assertEqual(worker["principal_id"], self.principal_id)
+        self.assertEqual(worker["consumers"][0]["consumer_id"], self.consumer_id)
+        assignment = worker["consumers"][0]["assignments"][0]
+        self.assertEqual(assignment["action_digest"], self.fleet_work.action_digest)
+        self.assertEqual(assignment["state"], "active")
+
+        for private_name in (
+            b"bootstrap_manifest_digest",
+            b"client_certificate_digest",
+            b"binding_digest",
+            b"endpoint",
+            b"bucket",
+            b"key_prefix",
+        ):
+            self.assertNotIn(private_name, body)
+        self.assertNotIn(self.OPERATOR_TOKEN.encode("ascii"), body)
+        self.assertNotIn(self.WORKER_TOKEN.encode("ascii"), body)
+
+        live_status, _, live_body = self.request("/api/v1/live-view")
+        self.assertEqual(live_status, 200)
+        live = json.loads(live_body)
+        self.assertEqual(live["collaboration"]["state"], "available")
+        self.assertEqual(
+            live["collaboration"]["hosts"][0]["host_id"],
+            collaboration["hosts"][0]["host_id"],
+        )
+        self.assertEqual(
+            live["collaboration"]["attributed_assignment_count"],
+            collaboration["attributed_assignment_count"],
+        )
+        health_status, _, health_body = self.request("/api/v1/health")
+        self.assertEqual(health_status, 200)
+        self.assertTrue(
+            json.loads(health_body)["distributed_collaboration_configured"]
+        )
+        bad_status, _, _ = self.request("/api/v1/collaboration?mutation=1")
+        self.assertEqual(bad_status, 400)
+
+    def test_collaboration_source_gap_is_explicitly_unavailable(self) -> None:
+        activity_observer = self.server.application.distributed_activity_observer
+        self.server.application.distributed_activity_observer = None
+        try:
+            status, _, body = self.request("/api/v1/collaboration")
+        finally:
+            self.server.application.distributed_activity_observer = activity_observer
+        self.assertEqual(status, 200)
+        unavailable = json.loads(body)
+        self.assertEqual(unavailable["state"], "unavailable")
+        self.assertTrue(unavailable["configured"])
+        self.assertFalse(unavailable["polling_complete"])
+        self.assertFalse(unavailable["cross_store_atomic"])
+        self.assertEqual(
+            unavailable["reason_code"],
+            "distributed_collaboration_source_not_configured",
+        )
 
 
 class ResearchWebUIControlTests(_HTTPServerFixture, unittest.TestCase):

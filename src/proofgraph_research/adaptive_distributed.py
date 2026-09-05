@@ -39,6 +39,7 @@ from .adaptive_runtime import (
     AdaptiveNodeCampaignFactory,
     adaptive_semantic_dedup_key,
 )
+from .adaptive_steering import AdaptiveSteeringService
 from .campaign import ResearchCampaignResult
 from .distributed_campaign_fleet import (
     MAX_DISTRIBUTED_CAMPAIGNS,
@@ -450,6 +451,7 @@ class ExperimentalAdaptiveDistributedFleet:
         outcome_projector: AdaptiveCampaignOutcomeProjector,
         *,
         max_deliveries: int | None = None,
+        steering_service: AdaptiveSteeringService | None = None,
     ) -> None:
         if type(adaptive_coordinator) is not AdaptiveExplorationCoordinator:
             raise TypeError("adaptive distributed fleet requires its coordinator")
@@ -475,6 +477,21 @@ class ExperimentalAdaptiveDistributedFleet:
         if distributed_coordinator.fence is not control_plane.fence:
             raise AdaptiveDistributedError(
                 "adaptive fleet coordinator and control fences differ"
+            )
+        steering_journal = adaptive_coordinator.steering_journal
+        if not adaptive_coordinator.steering_service_required:
+            if steering_service is not None:
+                raise AdaptiveDistributedError(
+                    "adaptive fleet received an unconfigured steering service"
+                )
+        elif (
+            type(steering_service) is not AdaptiveSteeringService
+            or steering_service.journal is not steering_journal
+            or steering_service.fence is not distributed_coordinator.fence
+            or steering_service.coordinator_id != control_plane.coordinator_id
+        ):
+            raise AdaptiveDistributedError(
+                "adaptive steering, fleet, journal, and coordinator fence differ"
             )
         if (
             distributed_coordinator.coordinator.runner.journal
@@ -508,6 +525,7 @@ class ExperimentalAdaptiveDistributedFleet:
         self.outcome_projector = outcome_projector
         self.projector_identity_digest = projector_identity
         self.max_deliveries = max_deliveries
+        self.steering_service = steering_service
         # One full replay repairs a crash between recording a child terminal
         # and ensuring its successor proposals.  After that seam is repaired,
         # this process only projects newly recorded outcomes.  A new process
@@ -529,6 +547,11 @@ class ExperimentalAdaptiveDistributedFleet:
             )
         exploration = _digest(exploration_digest, "adaptive exploration")
         with self.distributed_coordinator.fence.guard() as epoch:
+            # Repair a same-process failure after an immutable proposal append
+            # before admitting work.  The service records a term/expiry
+            # rejection when the original decision can no longer be applied.
+            if self.steering_service is not None:
+                self.steering_service.recover_pending(exploration)
             initial = self.adaptive_coordinator.adaptive_journal.resume(exploration)
             self._require_distributed_bounds(initial)
             resolved_before = self.adaptive_coordinator.resolve_pending(
@@ -659,6 +682,13 @@ class ExperimentalAdaptiveDistributedFleet:
             for node in state.materialized_nodes
             if node.node_digest == activation.node_digest
         }
+        steering_by_node = {
+            item.node_digest: item
+            for item in self.adaptive_coordinator.steering_journal.resume(
+                exploration_digest,
+                adaptive_state=state,
+            ).node_views
+        }
         for activated in slots:
             campaign_digest = activated.slot.campaign_digest
             try:
@@ -667,14 +697,16 @@ class ExperimentalAdaptiveDistributedFleet:
                 raise AdaptiveDistributedError(
                     "runnable campaign has no adaptive node"
                 ) from exc
-            self.control_plane.register_campaign(
-                campaign_digest,
-                priority=(
-                    self.adaptive_coordinator.policy.effective_campaign_priority(
-                        node
-                    )
-                ),
+            steering = steering_by_node.get(node.node_digest)
+            priority = (
+                self.adaptive_coordinator.policy.effective_campaign_priority(node)
+                if steering is None
+                else self.adaptive_coordinator.policy.effective_campaign_priority(
+                    node,
+                    node_priority=steering.effective_priority,
+                )
             )
+            self.control_plane.register_campaign(campaign_digest, priority=priority)
 
     def reconcile_completed(
         self,

@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from proofgraph.canonical import sha256_digest
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.research import (
     ResearchNetworkPolicy,
     ResearchNodeEnvelope,
@@ -218,6 +218,29 @@ class ExperimentalFleetProjectionTests(unittest.TestCase):
         with self.assertRaises(ExperimentalFleetProjectionError):
             ExperimentalSQLiteFleetObserver(missing).observe()
         self.assertFalse(missing.exists())
+
+    def test_legacy_snapshot_without_campaign_binding_must_be_regenerated(
+        self,
+    ) -> None:
+        self.broker.publish(self.work, self.action)
+        snapshot = observe_experimental_broker_fleet(
+            self.broker,
+            campaign_digest=self.work.campaign_digest,
+        )
+        self.assertEqual(
+            ExperimentalFleetSnapshot.from_bytes(snapshot.to_bytes()),
+            snapshot,
+        )
+
+        legacy = snapshot.to_dict()
+        self.assertEqual(legacy["campaign_digest"], self.work.campaign_digest)
+        legacy["type"] = "ExperimentalResearchFleetSnapshot@1"
+        del legacy["campaign_digest"]
+        with self.assertRaisesRegex(
+            ExperimentalFleetProjectionError,
+            "fleet snapshot schema is invalid",
+        ):
+            ExperimentalFleetSnapshot.from_bytes(canonical_json_bytes(legacy))
 
     def test_expired_observation_reports_due_transition_without_mutating(self) -> None:
         self.broker.publish(self.work, self.action, max_deliveries=2)

@@ -201,7 +201,7 @@ class ResearchFailureObservation(StrictModel):
     retry_policy_effect: str = "none"
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.source != "telemetry_diagnostic":
             raise SchemaValidationError("research failure observation source changed")
         if self.stage not in _FAILURE_STAGES:
@@ -265,7 +265,7 @@ class ResearchResourceTotals(StrictModel):
     remaining_wall_time_ms: int
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         for name in (
             "completed_steps",
             "failed_steps",
@@ -321,7 +321,7 @@ class ResearchActionObservation(StrictModel):
     allowed_hosts: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _nonnegative(self.decision_ordinal, "ResearchActionObservation.decision_ordinal")
         _nonnegative(self.candidate_rank, "ResearchActionObservation.candidate_rank")
         if type(self.selected) is not bool:
@@ -386,7 +386,7 @@ class ResearchAttemptObservation(StrictModel):
     incomplete_reason: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _nonnegative(self.ordinal, "ResearchAttemptObservation.ordinal")
         validate_digest(self.decision_digest)
         validate_digest(self.action_digest)
@@ -455,7 +455,7 @@ class ResearchCheckObservation(StrictModel):
     journal_committed: bool
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _nonnegative(self.ordinal, "ResearchCheckObservation.ordinal")
         for value in (
             self.check_digest,
@@ -487,7 +487,7 @@ class ResearchDeltaObservation(StrictModel):
     journal_committed: bool
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         _nonnegative(self.ordinal, "ResearchDeltaObservation.ordinal")
         validate_digest(self.delta_digest)
         validate_digest(self.action_digest)
@@ -543,7 +543,7 @@ class ResearchTerminalDossier(StrictModel):
     authoritative_status_created: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.dossier_digest:
             validate_digest(self.dossier_digest)
         for value in (
@@ -632,7 +632,7 @@ class ResearchPayloadPreview(StrictModel):
     content: str
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != RESEARCH_PAYLOAD_PREVIEW_TYPE:
             raise SchemaValidationError("research payload preview type changed")
         _authority(
@@ -731,7 +731,7 @@ class ResearchObservationSnapshot(StrictModel):
     terminal_dossier: ResearchTerminalDossier | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != RESEARCH_SNAPSHOT_TYPE:
             raise SchemaValidationError("research snapshot type changed")
         _authority(
@@ -794,7 +794,7 @@ class ResearchObservationEvent(StrictModel):
     total_wall_time_ms: int | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         if self.type != RESEARCH_EVENT_TYPE or self.event_type not in _EVENT_TYPES:
             raise SchemaValidationError("research observation event type is unsupported")
         _authority(
@@ -838,7 +838,7 @@ class ResearchEventPage(StrictModel):
     events: tuple[ResearchObservationEvent, ...]
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        StrictModel.__post_init__(self)
         validate_digest(self.campaign_digest)
         for name in ("after_cursor", "next_cursor", "tail_cursor"):
             _nonnegative(getattr(self, name), f"ResearchEventPage.{name}")
