@@ -62,6 +62,12 @@ _STANDARD_LINK_INPUTS: tuple[str, ...] = (
 )
 _MAX_DEPENDENCY_FILES = 256
 _MAX_DEPENDENCY_BYTES = 512 * 1024 * 1024
+_MAX_STANDARD_COMPILER_RUNTIME_ROOTS = 32
+_MAX_STANDARD_COMPILER_RUNTIME_ROOT_ENTRIES = 65_536
+_MAX_STANDARD_COMPILER_RUNTIME_ROOT_BYTES = 1 << 30
+_MAX_STANDARD_COMPILER_RUNTIME_ROOT_IDENTITY_BYTES = 32 << 20
+_MAX_STANDARD_COMPILER_RUNTIME_TOTAL_ENTRIES = 131_072
+_MAX_STANDARD_COMPILER_RUNTIME_TOTAL_BYTES = 2 << 30
 _LDD_ABSOLUTE_PATH = re.compile(r"(?P<path>/[^\s(]+)")
 _GCC_DEFAULT_PIE_STARTFILE_PATH = re.compile(
     r"(?P<path>/[^\s\"']*/Scrt1\.o)(?=[\s\"']|$)"
@@ -378,6 +384,54 @@ def _minimal_nonempty_roots(paths: Sequence[Path]) -> tuple[Path, ...]:
     return tuple(sorted(retained, key=lambda item: item.as_posix()))
 
 
+def _runtime_tree_identities(roots: tuple[Path, ...]) -> list[dict[str, object]]:
+    """Capture every model-visible compiler byte under compiler-specific caps."""
+
+    if len(roots) > _MAX_STANDARD_COMPILER_RUNTIME_ROOTS:
+        raise AdaptiveCompilerRuntimeError(
+            "standard compiler runtime root count exceeds its bound: "
+            f"{len(roots)} > {_MAX_STANDARD_COMPILER_RUNTIME_ROOTS}"
+        )
+    identities: list[dict[str, object]] = []
+    total_entries = 0
+    total_bytes = 0
+    for root in roots:
+        try:
+            identity = _spider_live._bounded_runtime_root_identity_dict(
+                root,
+                max_directory_entries=(
+                    _MAX_STANDARD_COMPILER_RUNTIME_ROOT_ENTRIES
+                ),
+                max_directory_bytes=_MAX_STANDARD_COMPILER_RUNTIME_ROOT_BYTES,
+                max_identity_bytes=(
+                    _MAX_STANDARD_COMPILER_RUNTIME_ROOT_IDENTITY_BYTES
+                ),
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise AdaptiveCompilerRuntimeError(
+                f"standard compiler runtime root {root} could not be captured: {exc}"
+            ) from exc
+        entry_count = identity["entry_count"]
+        root_bytes = identity["total_bytes"]
+        if type(entry_count) is not int or type(root_bytes) is not int:
+            raise AdaptiveCompilerRuntimeError(
+                f"standard compiler runtime root {root} returned invalid counts"
+            )
+        total_entries += entry_count
+        total_bytes += root_bytes
+        if (
+            total_entries > _MAX_STANDARD_COMPILER_RUNTIME_TOTAL_ENTRIES
+            or total_bytes > _MAX_STANDARD_COMPILER_RUNTIME_TOTAL_BYTES
+        ):
+            raise AdaptiveCompilerRuntimeError(
+                "standard compiler runtime inventory exceeds its aggregate bounds: "
+                f"roots={len(identities) + 1}, entries={total_entries}, "
+                f"bytes={total_bytes}"
+            )
+        identities.append(identity)
+    return identities
+
+
 def _dynamic_dependencies(paths: Sequence[Path]) -> tuple[Path, ...]:
     ldd = _which("ldd")
     pending = list(paths)
@@ -603,14 +657,7 @@ def _capture(
     link_paths = list(link_input_paths.values())
 
     dependencies = _dynamic_dependencies((*program_paths, *link_paths))
-    try:
-        tree_identities = [
-            _spider_live._runtime_root_identity(root).to_dict() for root in roots
-        ]
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise AdaptiveCompilerRuntimeError(
-            "standard compiler runtime tree identity could not be captured"
-        ) from exc
+    tree_identities = _runtime_tree_identities(roots)
     manifest = {
         "aliases": aliases,
         "c_compiler": _file_identity(canonical_c),

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 import unittest
 from unittest import mock
 
-from proofgraph.canonical import sha256_digest
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_research import adaptive_compiler_runtime as compiler_runtime
 from proofgraph_research.adaptive_compiler_runtime import (
     ADAPTIVE_STANDARD_C_CXX_RUNTIME_PROFILE,
@@ -166,6 +168,193 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
                 ),
             ):
                 compiler_runtime._gcc_helper_root(path)
+
+    def test_compiler_tree_inventory_exceeds_only_the_unchanged_spider_cap(
+        self,
+    ) -> None:
+        spider_live = compiler_runtime._spider_live
+        self.assertEqual(spider_live._MAX_RUNTIME_ROOT_ENTRIES, 4096)
+        self.assertEqual(spider_live._MAX_RUNTIME_ROOT_BYTES, 128 * 1024 * 1024)
+        self.assertEqual(
+            compiler_runtime._MAX_STANDARD_COMPILER_RUNTIME_ROOT_ENTRIES,
+            65_536,
+        )
+        self.assertEqual(
+            compiler_runtime._MAX_STANDARD_COMPILER_RUNTIME_ROOT_BYTES,
+            1 << 30,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="proofgraph-gcc-tree-") as root:
+            tree = Path(root).resolve(strict=True)
+            for index in range(spider_live._MAX_RUNTIME_ROOT_ENTRIES + 1):
+                (tree / f"header-{index:05d}.h").touch()
+
+            with self.assertRaisesRegex(ValueError, "entry bound"):
+                spider_live._runtime_root_identity(tree)
+            identity = compiler_runtime._runtime_tree_identities((tree,))[0]
+
+            self.assertEqual(identity["entry_count"], 4097)
+            before = identity["payload_digest"]
+            (tree / "header-04096.h").write_bytes(b"changed")
+            after = compiler_runtime._runtime_tree_identities((tree,))[0]
+            self.assertNotEqual(before, after["payload_digest"])
+
+    def test_bounded_tree_scanner_enforces_exact_caps_and_matches_spider(
+        self,
+    ) -> None:
+        spider_live = compiler_runtime._spider_live
+        with tempfile.TemporaryDirectory(prefix="proofgraph-gcc-bounds-") as root:
+            tree = Path(root).resolve(strict=True)
+            nested = tree / "nested"
+            nested.mkdir()
+            (nested / "first.h").write_bytes(b"abc")
+            (tree / "second.h").write_bytes(b"de")
+            options = {
+                "max_directory_entries": 3,
+                "max_directory_bytes": 5,
+                "max_identity_bytes": 4096,
+            }
+
+            raw = spider_live._bounded_runtime_root_identity_dict(tree, **options)
+            uncapped = spider_live._bounded_runtime_root_identity_dict(
+                tree,
+                **{**options, "max_identity_bytes": None},
+            )
+            default = spider_live._runtime_root_identity(tree).to_dict()
+            self.assertEqual(raw, uncapped)
+            self.assertEqual(raw, default)
+            self.assertEqual(raw["entry_count"], 3)
+            self.assertEqual(raw["total_bytes"], 5)
+            expected_entries = [
+                {
+                    "kind": "directory",
+                    "mode": stat.S_IMODE(nested.lstat().st_mode),
+                    "path": "nested",
+                },
+                {
+                    "kind": "file",
+                    "mode": stat.S_IMODE((tree / "second.h").lstat().st_mode),
+                    "path": "second.h",
+                    "payload_digest": sha256_digest(b"de"),
+                    "size_bytes": 2,
+                },
+                {
+                    "kind": "file",
+                    "mode": stat.S_IMODE((nested / "first.h").lstat().st_mode),
+                    "path": "nested/first.h",
+                    "payload_digest": sha256_digest(b"abc"),
+                    "size_bytes": 3,
+                },
+            ]
+            self.assertEqual(
+                raw["payload_digest"],
+                sha256_digest(canonical_json_bytes(expected_entries)),
+            )
+
+            with self.assertRaisesRegex(ValueError, "entry bound"):
+                spider_live._bounded_runtime_root_identity_dict(
+                    tree,
+                    **{**options, "max_directory_entries": 2},
+                )
+            with self.assertRaisesRegex(ValueError, "byte bound"):
+                spider_live._bounded_runtime_root_identity_dict(
+                    tree,
+                    **{**options, "max_directory_bytes": 4},
+                )
+            with (
+                mock.patch.object(
+                    spider_live,
+                    "canonical_json_bytes",
+                    return_value=b"12345",
+                ),
+                self.assertRaisesRegex(ValueError, "identity.*byte bound"),
+            ):
+                spider_live._bounded_runtime_root_identity_dict(
+                    tree,
+                    **{**options, "max_identity_bytes": 4},
+                )
+            for bound_name in options:
+                for invalid in (0, -1, True, 1.5):
+                    with (
+                        self.subTest(bound_name=bound_name, invalid=invalid),
+                        self.assertRaisesRegex(ValueError, "bounds are invalid"),
+                    ):
+                        spider_live._bounded_runtime_root_identity_dict(
+                            tree,
+                            **{**options, bound_name: invalid},
+                        )
+
+    def test_tree_scanner_binds_symlinks_and_rejects_nonregular_entries(
+        self,
+    ) -> None:
+        spider_live = compiler_runtime._spider_live
+        with tempfile.TemporaryDirectory(prefix="proofgraph-gcc-tree-types-") as root:
+            tree = Path(root).resolve(strict=True)
+            (tree / "first.h").write_bytes(b"same")
+            (tree / "second.h").write_bytes(b"same")
+            selected = tree / "selected.h"
+            try:
+                selected.symlink_to("first.h")
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"symbolic links are unavailable: {exc}")
+
+            first = compiler_runtime._runtime_tree_identities((tree,))[0]
+            selected.unlink()
+            selected.symlink_to("second.h")
+            second = compiler_runtime._runtime_tree_identities((tree,))[0]
+            self.assertNotEqual(first["payload_digest"], second["payload_digest"])
+
+            if not hasattr(os, "mkfifo"):
+                self.skipTest("FIFO creation is unavailable")
+            os.mkfifo(tree / "unsafe.fifo")
+            with self.assertRaisesRegex(
+                AdaptiveCompilerRuntimeError,
+                f"{tree}.*unsafe file entry",
+            ):
+                compiler_runtime._runtime_tree_identities((tree,))
+
+    def test_compiler_tree_inventory_enforces_aggregate_bounds(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proofgraph-gcc-aggregate-") as root:
+            parent = Path(root).resolve(strict=True)
+            trees = tuple(parent / name for name in ("first", "second", "third"))
+            for tree in trees:
+                tree.mkdir()
+                (tree / "entry.h").write_bytes(b"x")
+
+            with (
+                mock.patch.object(
+                    compiler_runtime,
+                    "_MAX_STANDARD_COMPILER_RUNTIME_TOTAL_ENTRIES",
+                    2,
+                ),
+                mock.patch.object(
+                    compiler_runtime,
+                    "_MAX_STANDARD_COMPILER_RUNTIME_TOTAL_BYTES",
+                    2,
+                ),
+            ):
+                self.assertEqual(
+                    len(compiler_runtime._runtime_tree_identities(trees[:2])),
+                    2,
+                )
+                with self.assertRaisesRegex(
+                    AdaptiveCompilerRuntimeError,
+                    "roots=3, entries=3, bytes=3",
+                ):
+                    compiler_runtime._runtime_tree_identities(trees)
+
+            with (
+                mock.patch.object(
+                    compiler_runtime,
+                    "_MAX_STANDARD_COMPILER_RUNTIME_ROOTS",
+                    2,
+                ),
+                self.assertRaisesRegex(
+                    AdaptiveCompilerRuntimeError,
+                    "root count exceeds its bound: 3 > 2",
+                ),
+            ):
+                compiler_runtime._runtime_tree_identities(trees)
 
     def test_worker_path_cannot_shadow_a_bare_gcc_program(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-gcc-shadow-") as root:
