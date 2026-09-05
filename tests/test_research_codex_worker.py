@@ -1164,8 +1164,16 @@ class CodexWorkerTests(unittest.TestCase):
             f'"{CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE}"="read"',
             policy,
         )
+        self.assertIn(
+            f'{json.dumps(self.fake_codex.as_posix())}="read"',
+            policy,
+        )
         self.assertNotIn(
             f'"{CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY}"="read"',
+            policy,
+        )
+        self.assertNotIn(
+            f'{json.dumps(self.fake_codex.parent.as_posix())}="read"',
             policy,
         )
         self.assertIn(f'"{CODEX_BUBBLEWRAP_STATE_MOUNT}"="deny"', policy)
@@ -1224,6 +1232,35 @@ class CodexWorkerTests(unittest.TestCase):
                 read_only_paths=(host_root_alias,),
                 bind_codex_runtime_executable=True,
             )
+
+        bwrap = self.fake_codex
+        auth_home = self.root / "reserved-source-auth-home"
+        auth_home.mkdir()
+        auth = auth_home / "auth.json"
+        auth.write_bytes(b'{"token":"synthetic-test-secret"}\n')
+        auth.chmod(0o600)
+        isolation = CodexFilesystemIsolation(
+            mode="bubblewrap",
+            bubblewrap_executable=bwrap,
+            read_only_paths=(self.fake_codex,),
+            codex_home=auth_home,
+            bind_codex_runtime_executable=True,
+        )
+        for reserved_source in (
+            Path("/proc/proofgraph-codex"),
+            Path(f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/codex"),
+            Path("/workspace/codex"),
+        ):
+            with self.subTest(reserved_source=reserved_source):
+                with mock.patch.object(codex_worker_module, "_canonical_file"):
+                    with self.assertRaisesRegex(
+                        CodexWorkerConfigurationError,
+                        "cannot occupy a reserved sandbox path",
+                    ):
+                        self.config(
+                            codex_executable=reserved_source,
+                            filesystem_isolation=isolation,
+                        )
 
     def test_custom_runtime_path_is_exact_and_proc_and_loader_env_stay_closed(
         self,

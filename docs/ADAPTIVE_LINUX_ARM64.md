@@ -20,10 +20,11 @@ ARM uses its own GCC-runtime profile and dynamic loader. The Lean interposer
 uses the exact selected native GCC and a separate ARM runtime directory. The
 existing core x86 verifier sandbox and Verifier V2 admission remain unchanged.
 
-The ARM worker also binds the exact Codex executable read-only at
-`/proofgraph-runtime/codex-linux-sandbox`. Codex's second-stage sandbox helper
-can then execute without accessing its temporary alias under the denied
-credential/state directory. Only the helper file is additionally readable;
+The ARM worker exposes the exact Codex executable read-only at its original
+file path and at `/proofgraph-runtime/codex-linux-sandbox`. This supports both
+Bubblewrap's absolute-path and PATH-based helper launches without accessing
+the temporary alias under the denied credential/state directory. Only that
+same executable file is additionally readable, not its package directory;
 the credential/state directory and `/proc` remain denied to model commands.
 
 This does not implement external-worker orchestration, network enrollment,

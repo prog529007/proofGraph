@@ -850,6 +850,17 @@ class CodexWorkerConfig:
 
         isolation = self.filesystem_isolation
         if isolation.mode == "bubblewrap":
+            if isolation.bind_codex_runtime_executable and any(
+                _path_contains(reserved, self.codex_executable)
+                for reserved in (
+                    Path("/proc"),
+                    Path(CODEX_BUBBLEWRAP_STATE_MOUNT),
+                    Path("/workspace"),
+                )
+            ):
+                raise CodexWorkerConfigurationError(
+                    "Codex executable cannot occupy a reserved sandbox path"
+                )
             for path in self.model_read_only_paths:
                 if not any(
                     _path_contains(root, path)
@@ -935,10 +946,11 @@ class CodexWorkerConfig:
             return self.model_read_only_paths
         return tuple(
             sorted(
-                (
+                {
                     *self.model_read_only_paths,
+                    self.codex_executable,
                     Path(CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE),
-                ),
+                },
                 key=lambda path: path.as_posix(),
             )
         )
