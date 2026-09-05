@@ -74,6 +74,10 @@ CODEX_BUBBLEWRAP_PERMISSION_PROFILE = "proofgraph_worker"
 CODEX_BUBBLEWRAP_STATE_MOUNT = "/proofgraph-state"
 CODEX_BUBBLEWRAP_AUTH_MOUNT = f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/auth.json"
 CODEX_BUBBLEWRAP_RIPGREP_MOUNT = "/usr/local/bin/rg"
+CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY = "/proofgraph-runtime"
+CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE = (
+    f"{CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY}/codex-linux-sandbox"
+)
 CODEX_DEFAULT_COMMAND_SEARCH_PATHS: tuple[Path, ...] = (
     Path("/usr/local/bin"),
     Path("/usr/bin"),
@@ -327,6 +331,9 @@ class CodexFilesystemIsolation:
     implicitly.  In ``bubblewrap`` mode, ``codex_home`` is only the host-side
     source directory for the exact regular file ``auth.json``.  Other entries
     are not exposed and mutable Codex state lives on an outer-namespace tmpfs.
+    The optional ``bind_codex_runtime_executable`` mode gives Codex's sandbox
+    bootstrap one reserved-path, read-only bind of that same declared Codex
+    executable; it neither copies the executable nor exposes its parent.
     """
 
     mode: str = "scratch_cwd"
@@ -334,12 +341,18 @@ class CodexFilesystemIsolation:
     read_only_paths: tuple[Path, ...] = ()
     codex_home: Path | None = None
     ripgrep_executable: Path | None = None
+    bind_codex_runtime_executable: bool = False
 
     def __post_init__(self) -> None:
         if type(self.mode) is not str or self.mode not in _ISOLATION_MODES:
             raise CodexWorkerConfigurationError("unsupported filesystem isolation mode")
+        if type(self.bind_codex_runtime_executable) is not bool:
+            raise CodexWorkerConfigurationError(
+                "bind_codex_runtime_executable must be boolean"
+            )
         if type(self.read_only_paths) is not tuple:
             raise CodexWorkerConfigurationError("read_only_paths must be a tuple")
+        reserved_runtime = Path(CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY)
         for index, path in enumerate(self.read_only_paths):
             if type(path) is not type(Path()) or not path.is_absolute():
                 raise CodexWorkerConfigurationError(
@@ -349,12 +362,29 @@ class CodexFilesystemIsolation:
                 raise CodexWorkerConfigurationError(
                     "bubblewrap cannot expose the complete host root"
                 )
+            normalized_path = Path(
+                "/" + os.path.normpath(path.as_posix()).lstrip("/")
+            )
+            if self.bind_codex_runtime_executable and any(
+                _paths_overlap(candidate, reserved_runtime)
+                for candidate in (path, normalized_path)
+            ):
+                raise CodexWorkerConfigurationError(
+                    "read-only runtime path overlaps the reserved Codex alias"
+                )
             try:
-                path.resolve(strict=True)
+                resolved_path = path.resolve(strict=True)
             except (OSError, RuntimeError) as exc:
                 raise CodexWorkerConfigurationError(
                     f"read_only_paths[{index}] does not resolve"
                 ) from exc
+            if self.bind_codex_runtime_executable and _paths_overlap(
+                resolved_path,
+                reserved_runtime,
+            ):
+                raise CodexWorkerConfigurationError(
+                    "read-only runtime path overlaps the reserved Codex alias"
+                )
             if not path.is_file() and not path.is_dir():
                 raise CodexWorkerConfigurationError(
                     f"read_only_paths[{index}] must resolve to a file or directory"
@@ -376,6 +406,10 @@ class CodexFilesystemIsolation:
             if self.bubblewrap_executable is not None or self.read_only_paths:
                 raise CodexWorkerConfigurationError(
                     "scratch_cwd mode cannot carry bubblewrap bindings"
+                )
+            if self.bind_codex_runtime_executable:
+                raise CodexWorkerConfigurationError(
+                    "scratch_cwd mode cannot bind a Codex runtime alias"
                 )
             if self.ripgrep_executable is not None:
                 raise CodexWorkerConfigurationError(
@@ -660,7 +694,9 @@ class CodexWorkerConfig:
         if (
             type(self.command_search_paths) is not tuple
             or not self.command_search_paths
-            or len(self.command_search_paths) > 16
+            or len(self.command_search_paths)
+            + int(self.filesystem_isolation.bind_codex_runtime_executable)
+            > 16
         ):
             raise CodexWorkerConfigurationError(
                 "command_search_paths must be a nonempty bounded tuple"
@@ -864,7 +900,9 @@ class CodexWorkerConfig:
                 if self.internet_access
                 else _RUNNER_CONFIG
             )
-        search_path = ":".join(path.as_posix() for path in self.command_search_paths)
+        command_search_paths = self._effective_command_search_paths()
+        model_read_only_paths = self._effective_model_read_only_paths()
+        search_path = ":".join(path.as_posix() for path in command_search_paths)
         configured = tuple(
             (
                 key,
@@ -872,7 +910,7 @@ class CodexWorkerConfig:
                     json.dumps(search_path)
                     if key == "shell_environment_policy.set.PATH"
                     else codex_bubblewrap_filesystem_policy(
-                        self.model_read_only_paths,
+                        model_read_only_paths,
                     )
                     if key
                     == f"permissions.{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
@@ -883,6 +921,27 @@ class CodexWorkerConfig:
             for key, value in runner_config
         )
         return tuple(sorted((*configured, *self.config_overrides)))
+
+    def _effective_command_search_paths(self) -> tuple[Path, ...]:
+        if not self.filesystem_isolation.bind_codex_runtime_executable:
+            return self.command_search_paths
+        return (
+            Path(CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY),
+            *self.command_search_paths,
+        )
+
+    def _effective_model_read_only_paths(self) -> tuple[Path, ...]:
+        if not self.filesystem_isolation.bind_codex_runtime_executable:
+            return self.model_read_only_paths
+        return tuple(
+            sorted(
+                (
+                    *self.model_read_only_paths,
+                    Path(CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE),
+                ),
+                key=lambda path: path.as_posix(),
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1751,6 +1810,11 @@ class CodexCliResearchWorker:
                     if isolation.ripgrep_executable is not None
                     else ()
                 ),
+                *(
+                    (Path(CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE),)
+                    if isolation.bind_codex_runtime_executable
+                    else ()
+                ),
                 state_mount,
                 workspace,
             )
@@ -1785,6 +1849,14 @@ class CodexCliResearchWorker:
                     "--ro-bind",
                     str(isolation.ripgrep_executable),
                     CODEX_BUBBLEWRAP_RIPGREP_MOUNT,
+                )
+            )
+        if isolation.bind_codex_runtime_executable:
+            argv.extend(
+                (
+                    "--ro-bind",
+                    str(self.config.codex_executable),
+                    CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE,
                 )
             )
         argv.extend(
@@ -2262,7 +2334,8 @@ class CodexCliResearchWorker:
         """Return the validated command path shared by runner and model tools."""
 
         return ":".join(
-            path.as_posix() for path in self.config.command_search_paths
+            path.as_posix()
+            for path in self.config._effective_command_search_paths()
         )
 
     @staticmethod
@@ -2498,6 +2571,10 @@ class CodexCliResearchWorker:
             metadata["read_only_paths"] = [
                 str(path) for path in isolation.read_only_paths
             ]
+            if isolation.bind_codex_runtime_executable:
+                metadata["codex_runtime_executable_alias"] = (
+                    CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE
+                )
         else:
             metadata["bubblewrap_executable_digest"] = None
             metadata["host_network_for_model_service"] = "host"
@@ -3775,6 +3852,8 @@ __all__ = [
     "CODEX_BUBBLEWRAP_FILESYSTEM_POLICY",
     "CODEX_BUBBLEWRAP_PERMISSION_PROFILE",
     "CODEX_BUBBLEWRAP_RIPGREP_MOUNT",
+    "CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY",
+    "CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE",
     "CODEX_BUBBLEWRAP_STATE_MOUNT",
     "CODEX_COMMAND_TOOL",
     "CODEX_DISABLED_HOSTED_FEATURES",

@@ -868,6 +868,9 @@ class AdaptiveLocalLiveComponentBuilder:
             bubblewrap_executable=self.bubblewrap_executable,
             read_only_paths=self.isolation_read_only_paths,
             codex_home=self.codex_home,
+            bind_codex_runtime_executable=(
+                self.standard_c_cxx_runtime.architecture == "aarch64"
+            ),
         )
         worker_config = adaptive_codex_worker_config(
             codex_executable=self.codex_executable,

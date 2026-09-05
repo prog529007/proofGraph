@@ -217,22 +217,29 @@ jobs:
           printf 'ADAPTIVE_CI_LEAN=/root/.elan/toolchains/%s/bin/lean\n' "$toolchain_directory" >> "$GITHUB_ENV"
       - name: Exercise the actual ARM worker preflight without model calls
         run: |
-          native_codex="$RUNNER_TEMP/adaptive-codex/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex"
-          test -x "$native_codex"
+          native_bundle="$RUNNER_TEMP/adaptive-codex/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl"
+          test -x "$native_bundle/bin/codex"
+          # Root loses its host DAC override in the new user namespace. Keep
+          # runtime/auth sources outside private runner-owned ancestor paths.
+          adaptive_fixture="$(sudo mktemp -d /root/proofgraph-adaptive-ci.XXXXXX)"
+          sudo cp -a "$native_bundle" "$adaptive_fixture/codex"
+          native_codex="$adaptive_fixture/codex/bin/codex"
           install -d -m 0700 "$RUNNER_TEMP/adaptive-auth-fixture"
           printf '{}\n' > "$RUNNER_TEMP/adaptive-auth-fixture/auth.json"
           chmod 0600 "$RUNNER_TEMP/adaptive-auth-fixture/auth.json"
+          sudo install -d -m 0700 "$adaptive_fixture/auth"
+          sudo install -m 0600 "$RUNNER_TEMP/adaptive-auth-fixture/auth.json" "$adaptive_fixture/auth/auth.json"
           sudo env "PATH=$PATH" PYTHONPATH=src python3 -B \
             -m proofgraph_research.adaptive_local \
             --linux-profile linux-arm64 --preflight-only \
-            --run-root "$RUNNER_TEMP/uncreated-adaptive-campaign" \
+            --run-root "$adaptive_fixture/uncreated-adaptive-campaign" \
             --codex "$native_codex" --lean "$ADAPTIVE_CI_LEAN" \
             --python /usr/bin/python3 \
-            --codex-home "$RUNNER_TEMP/adaptive-auth-fixture" \
+            --codex-home "$adaptive_fixture/auth" \
             --node-memory-high-bytes 3221225472 \
             --node-memory-bytes 4294967296 --node-swap-bytes 0 \
             --host-memory-reserve-bytes 1073741824
-          test ! -e "$RUNNER_TEMP/uncreated-adaptive-campaign"
+          sudo test ! -e "$adaptive_fixture/uncreated-adaptive-campaign"
 
   linux-v2-experimental:
     name: Linux executor V2 / x86-64 experimental

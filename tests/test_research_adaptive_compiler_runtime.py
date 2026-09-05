@@ -380,9 +380,12 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
         python = mock.Mock()
         python.name = "python"
         python.executable_path = Path("/runtime/custom python/bin/python3")
+        cadical = mock.Mock()
+        cadical.name = "cadical"
+        cadical.executable_path = Path("/runtime/custom solver/bin/cadical")
         toolchain = mock.Mock()
         toolchain.command_search_paths = (Path("/runtime/bin"),)
-        toolchain.tools = (shell, python)
+        toolchain.tools = (shell, python, cadical)
         permission_key = (
             "permissions."
             f"{compiler_runtime.CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
@@ -396,6 +399,13 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
             stdout=b"c:42\ncxx:7\npython:ok\n",
             stderr=b"",
         )
+
+        def run_canary(*args: object, **kwargs: object) -> object:
+            self.assertEqual(
+                (kwargs["cwd"] / "canary.cnf").read_bytes(), b"p cnf 1 1\n1 0\n",
+            )
+            return completed
+
         with tempfile.TemporaryDirectory(
             prefix="proofgraph private credentials "
         ) as private:
@@ -403,7 +413,7 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
             codex_home.mkdir()
             (codex_home / "auth.json").write_bytes(b"test credential")
             with (
-                mock.patch.object(compiler_runtime, "CodexFilesystemIsolation"),
+                mock.patch.object(compiler_runtime, "CodexFilesystemIsolation") as isolation,
                 mock.patch.object(
                     compiler_runtime,
                     "adaptive_codex_worker_config",
@@ -417,7 +427,7 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
                 mock.patch.object(
                     compiler_runtime.subprocess,
                     "run",
-                    return_value=completed,
+                    side_effect=run_canary,
                 ) as run,
             ):
                 compiler_runtime.verify_nested_standard_c_cxx_runtime(
@@ -430,6 +440,7 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
                 )
 
         runtime.require_current_identity.assert_called_once_with()
+        self.assertIs(isolation.call_args.kwargs["bind_codex_runtime_executable"], True)
         runtime.require_worker_program_selection.assert_called_once_with(
             toolchain.command_search_paths
         )
@@ -452,6 +463,12 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
             + " -I -S -B /workspace/canary.py", command,
         )
         self.assertIn("lean /workspace/canary.lean", command)
+        self.assertIn(
+            shlex.quote(cadical.executable_path.as_posix())
+            + " -q /workspace/canary.cnf > /workspace/cadical-output.txt", command,
+        )
+        self.assertIn('test "$proofgraph_cadical_exit" -eq 10', command)
+        self.assertIn("grep -Fqx 's SATISFIABLE' /workspace/cadical-output.txt", command)
         self.assertIn("lake --version > /workspace/lake-version.txt", command)
         self.assertIn("test -s /workspace/lake-version.txt", command)
         # Exercise the exact generated diagnostic trap with a silent failing

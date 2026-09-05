@@ -1278,11 +1278,13 @@ int main() {
                 (scratch / "canary.py").write_text(
                     _ARM64_PYTHON_CANARY_SOURCE, encoding="utf-8",
                 )
+                (scratch / "canary.cnf").write_bytes(b"p cnf 1 1\n1 0\n")
             isolation = CodexFilesystemIsolation(
                 mode="bubblewrap",
                 bubblewrap_executable=bubblewrap_executable,
                 read_only_paths=isolation_read_only_paths,
                 codex_home=codex_home,
+                bind_codex_runtime_executable=(runtime.architecture == "aarch64"),
             )
             config = adaptive_codex_worker_config(
                 codex_executable=codex_executable,
@@ -1335,12 +1337,23 @@ int main() {
                     for tool in toolchain.tools
                     if tool.name == "python"
                 )
+                cadical = next(
+                    tool.executable_path
+                    for tool in toolchain.tools
+                    if tool.name == "cadical"
+                )
                 for phase, phase_command in (
                     ("auth-mount-denial", "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT)),
                     ("auth-source-denial", "test ! -r " + shlex.quote(auth_source.as_posix())),
                     ("python-stdlib", " ".join(shlex.quote(item) for item in (
                             python.as_posix(), "-I", "-S", "-B", "/workspace/canary.py",
                         ))),
+                    ("cadical-sat", "proofgraph_cadical_exit=0; "
+                     + shlex.quote(cadical.as_posix())
+                     + " -q /workspace/canary.cnf > /workspace/cadical-output.txt"
+                     + " || proofgraph_cadical_exit=$?; "
+                     + 'test "$proofgraph_cadical_exit" -eq 10'),
+                    ("cadical-output", "grep -Fqx 's SATISFIABLE' /workspace/cadical-output.txt"),
                     ("lean-theorem", "lean /workspace/canary.lean"),
                     ("lake-version", "lake --version > /workspace/lake-version.txt"),
                     ("lake-output", "test -s /workspace/lake-version.txt"),

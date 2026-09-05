@@ -391,6 +391,7 @@ check-package-entry-points: check-python-version
 		done
 
 ADAPTIVE_LINUX_TEST_MODULES := \
+	tests.test_research_codex_worker \
 	tests.test_research_adaptive_linux_platform \
 	tests.test_research_adaptive_linux_launcher \
 	tests.test_research_adaptive_linux_native \

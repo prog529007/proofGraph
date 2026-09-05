@@ -215,6 +215,68 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
             )
             self.assertEqual(codex.parent, client_root)
 
+    def test_live_builder_binds_codex_runtime_executable_only_for_aarch64(self) -> None:
+        class IsolationCaptured(RuntimeError):
+            pass
+
+        fixture_root = Path("/not-accessed-by-builder-wiring-test")
+        codex = fixture_root / "codex"
+        bubblewrap = fixture_root / "bwrap"
+        codex_home = fixture_root / "codex-home"
+        read_only_paths = (fixture_root / "runtime",)
+        deadline = local.AdaptiveRunDeadline(
+            1,
+            wall_clock_ms=lambda: 0,
+            monotonic_ns=lambda: 0,
+        )
+        context = local.AdaptiveLocalComponentContext(
+            adaptive_journal=SimpleNamespace(),
+            research_journal=SimpleNamespace(),
+            store=SimpleNamespace(),
+            scratch_root=fixture_root / "scratch",
+            run_deadline=deadline,
+        )
+
+        for architecture, expected_bind in (
+            ("x86_64", False),
+            ("aarch64", True),
+        ):
+            with (
+                self.subTest(architecture=architecture),
+                patch.object(local.AdaptiveLocalLiveComponentBuilder, "__post_init__"),
+            ):
+                builder = local.AdaptiveLocalLiveComponentBuilder(
+                    codex_executable=codex,
+                    bubblewrap_executable=bubblewrap,
+                    codex_home=codex_home,
+                    toolchain=SimpleNamespace(),
+                    isolation_read_only_paths=read_only_paths,
+                    lean_toolchain_root=fixture_root / "lean-toolchain",
+                    lean_launcher_root=fixture_root / "lean-launcher",
+                    standard_c_cxx_runtime=SimpleNamespace(
+                        architecture=architecture,
+                    ),
+                    runtime_identities=(),
+                    process_scope=SimpleNamespace(),
+                    maximum_parallel_nodes=1,
+                    host_memory_reserve_bytes=512 * 1024 * 1024,
+                )
+                with patch.object(
+                    local,
+                    "CodexFilesystemIsolation",
+                    side_effect=IsolationCaptured,
+                ) as isolation:
+                    with self.assertRaises(IsolationCaptured):
+                        builder(context, SimpleNamespace())
+
+                isolation.assert_called_once_with(
+                    mode="bubblewrap",
+                    bubblewrap_executable=bubblewrap,
+                    read_only_paths=read_only_paths,
+                    codex_home=codex_home,
+                    bind_codex_runtime_executable=expected_bind,
+                )
+
     def test_legacy_builder_cannot_silently_construct_an_arm64_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

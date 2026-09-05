@@ -25,6 +25,8 @@ from proofgraph_research.codex_worker import (
     CODEX_BUBBLEWRAP_AUTH_MOUNT,
     CODEX_BUBBLEWRAP_FILESYSTEM_POLICY,
     CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
+    CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY,
+    CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE,
     CODEX_BUBBLEWRAP_STATE_MOUNT,
     CODEX_BUBBLEWRAP_RIPGREP_MOUNT,
     CODEX_COMMAND_TOOL,
@@ -1068,6 +1070,11 @@ class CodexWorkerTests(unittest.TestCase):
             f"{CODEX_BUBBLEWRAP_FILESYSTEM_POLICY}",
             codex_argv,
         )
+        self.assertNotIn(CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY, argv)
+        self.assertNotIn(
+            "codex_runtime_executable_alias",
+            worker._execution_metadata(self.envelope("success")),
+        )
         self.assertIn(
             "permissions."
             f"{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.network.enabled=false",
@@ -1096,6 +1103,127 @@ class CodexWorkerTests(unittest.TestCase):
         ):
             self.assertEqual(codex_argv.count(runner_owned_setting), 1)
         self.assertEqual(codex_argv[codex_argv.index("--cd") + 1], "/workspace")
+
+    def test_opt_in_codex_runtime_alias_is_one_exact_read_only_bind(self) -> None:
+        bwrap = self.fake_codex
+        auth_home = self.root / "runtime-alias-auth-home"
+        auth_home.mkdir()
+        auth = auth_home / "auth.json"
+        auth.write_bytes(b'{"token":"synthetic-test-secret"}\n')
+        auth.chmod(0o600)
+        isolation = CodexFilesystemIsolation(
+            mode="bubblewrap",
+            bubblewrap_executable=bwrap,
+            read_only_paths=(self.fake_codex,),
+            codex_home=auth_home,
+            bind_codex_runtime_executable=True,
+        )
+        config = self.config(filesystem_isolation=isolation)
+        worker = CodexCliResearchWorker(config, environment={})
+        scratch = self.scratch_root / "runtime-alias-run"
+        scratch.mkdir()
+
+        argv = worker.build_argv(scratch)
+        triples = tuple(zip(argv, argv[1:], argv[2:]))
+        pairs = tuple(zip(argv, argv[1:]))
+        self.assertEqual(
+            triples.count(
+                (
+                    "--ro-bind",
+                    str(self.fake_codex),
+                    CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE,
+                )
+            ),
+            1,
+        )
+        self.assertIn(("--dir", CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY), pairs)
+        self.assertNotIn(
+            (
+                "--ro-bind",
+                str(self.fake_codex.parent),
+                CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY,
+            ),
+            triples,
+        )
+        outer_path = argv[argv.index("PATH") + 1]
+        self.assertEqual(
+            outer_path.split(":")[0],
+            CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY,
+        )
+        effective = dict(config.effective_config)
+        model_path = json.loads(effective["shell_environment_policy.set.PATH"])
+        self.assertEqual(
+            model_path.split(":")[0],
+            CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY,
+        )
+        filesystem_key = (
+            f"permissions.{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
+        )
+        policy = effective[filesystem_key]
+        self.assertIn(
+            f'"{CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE}"="read"',
+            policy,
+        )
+        self.assertNotIn(
+            f'"{CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY}"="read"',
+            policy,
+        )
+        self.assertIn(f'"{CODEX_BUBBLEWRAP_STATE_MOUNT}"="deny"', policy)
+        self.assertIn('"/proc"="deny"', policy)
+        metadata = worker._execution_metadata(self.envelope("success"))
+        self.assertEqual(
+            metadata["codex_runtime_executable_alias"],
+            CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE,
+        )
+        self.assertNotIn(
+            CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE,
+            metadata["read_only_paths"],
+        )
+
+    def test_codex_runtime_alias_rejects_nonboolean_mode_and_root_collision(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            CodexWorkerConfigurationError,
+            "must be boolean",
+        ):
+            CodexFilesystemIsolation(
+                bind_codex_runtime_executable=1,  # type: ignore[arg-type]
+            )
+        with self.assertRaisesRegex(
+            CodexWorkerConfigurationError,
+            "scratch_cwd mode cannot bind",
+        ):
+            CodexFilesystemIsolation(bind_codex_runtime_executable=True)
+        with self.assertRaisesRegex(
+            CodexWorkerConfigurationError,
+            "overlaps the reserved Codex alias",
+        ):
+            CodexFilesystemIsolation(
+                mode="bubblewrap",
+                read_only_paths=(Path(CODEX_BUBBLEWRAP_RUNTIME_DIRECTORY),),
+                bind_codex_runtime_executable=True,
+            )
+        with self.assertRaisesRegex(
+            CodexWorkerConfigurationError,
+            "overlaps the reserved Codex alias",
+        ):
+            CodexFilesystemIsolation(
+                mode="bubblewrap",
+                read_only_paths=(Path("/var/../proofgraph-runtime"),),
+                bind_codex_runtime_executable=True,
+            )
+        host_root_alias = self.root / "host-root-alias"
+        host_root_alias.symlink_to(Path("/"), target_is_directory=True)
+        with self.assertRaisesRegex(
+            CodexWorkerConfigurationError,
+            "overlaps the reserved Codex alias",
+        ):
+            CodexFilesystemIsolation(
+                mode="bubblewrap",
+                read_only_paths=(host_root_alias,),
+                bind_codex_runtime_executable=True,
+            )
 
     def test_custom_runtime_path_is_exact_and_proc_and_loader_env_stay_closed(
         self,

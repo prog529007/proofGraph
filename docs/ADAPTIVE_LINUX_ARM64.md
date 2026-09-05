@@ -20,6 +20,12 @@ ARM uses its own GCC-runtime profile and dynamic loader. The Lean interposer
 uses the exact selected native GCC and a separate ARM runtime directory. The
 existing core x86 verifier sandbox and Verifier V2 admission remain unchanged.
 
+The ARM worker also binds the exact Codex executable read-only at
+`/proofgraph-runtime/codex-linux-sandbox`. Codex's second-stage sandbox helper
+can then execute without accessing its temporary alias under the denied
+credential/state directory. Only the helper file is additionally readable;
+the credential/state directory and `/proc` remain denied to model commands.
+
 This does not implement external-worker orchestration, network enrollment,
 shared coordinator fencing, or multi-host failover. The shipped adaptive
 launcher still runs one coordinator and loopback workers on one managed host.
@@ -27,8 +33,8 @@ launcher still runs one coordinator and loopback workers on one managed host.
 ## Guest requirements
 
 Use a normal ARM64 Linux VM with its own writable Linux disk, native Python
-3.14+, systemd as the system manager, cgroup v2 memory/pids controllers, and
-working Bubblewrap user/mount/PID/network namespaces. Install native GCC/G++,
+3.14+ for the launcher, systemd as the system manager, cgroup v2 memory/pids
+controllers, and working Bubblewrap user/mount/PID/network namespaces. Install native GCC/G++,
 CaDiCaL, Bash, the native Linux ARM64 Codex package (including bundled outer
 Bubblewrap), and the repository's pinned Lean toolchain. Keep the production
 Lean installation at the documented `/root/.elan` layout; alternate complete
@@ -82,11 +88,16 @@ a systemd-booted VM and cannot satisfy `--require-systemd` by itself.
 
 ## Actual worker preflight and fresh run
 
-With the native Codex/Lean toolchain installed, run:
+With the native Codex/Lean toolchain installed, use the preflight below.
+Here `python3` must be the native Python 3.14+ launcher interpreter. The
+explicit `--python /usr/bin/python3` selects the system interpreter for model
+commands; it may be an older supported system Python. Custom-prefix worker
+Python installations are not automatically supplied with their library tree.
 
 ```sh
 PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
   --linux-profile linux-arm64 \
+  --python /usr/bin/python3 \
   --run-root /root/proofgraph-runs/arm64-preflight \
   --preflight-only
 ```
@@ -94,10 +105,11 @@ PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
 Preflight captures the real runtime, checks resource admission, prepares or
 revalidates the identity-bound Lean interposer, and executes the nested Codex
 sandbox canary. The ARM canary compiles/runs C/C++, executes the bound Python
-with isolated imports including SSL, SQLite, and compression, checks a tiny
-Lean theorem and Lake, and checks that `/proc` and the owner auth file remain unreadable from
-model commands. It makes no model request and does not create a campaign run
-root, but may build the retained Lean launcher runtime. Its successful JSON
+with isolated imports including SSL, SQLite, and compression, solves a tiny
+CaDiCaL SAT fixture, checks a Lean theorem and Lake, and checks that `/proc`
+and the owner auth file remain unreadable from model commands. It makes no
+model request and does not create a campaign run root, but may build the
+retained Lean launcher runtime. Its successful JSON
 report is operational evidence only; retain it with the exact source commit.
 
 Then start a fresh campaign with the same profile and resource flags:
@@ -105,6 +117,7 @@ Then start a fresh campaign with the same profile and resource flags:
 ```sh
 PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
   --linux-profile linux-arm64 \
+  --python /usr/bin/python3 \
   --run-root /root/proofgraph-runs/arm64-canary-001 \
   --problem /root/problems/canary.txt
 ```
