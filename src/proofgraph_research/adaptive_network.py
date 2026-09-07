@@ -886,6 +886,7 @@ class AdaptiveNetworkWorkerFactory:
         cache: ContentAddressedStore,
         spool_directory: str | Path,
         timeout_seconds: float = 30.0,
+        alternate_endpoints: tuple[StaticCoordinatorEndpoint, ...] = (),
         heartbeat_interval_seconds: float = 10.0,
         runtime_activity_path: str | Path | None = None,
         activity_report_interval_seconds: float = 1.0,
@@ -926,6 +927,7 @@ class AdaptiveNetworkWorkerFactory:
             bearer_token,
             timeout_seconds=timeout_seconds,
             tls_context=tls_context,
+            alternate_endpoints=alternate_endpoints,
         )
         agent = DistributedWorkerAgent(
             client,

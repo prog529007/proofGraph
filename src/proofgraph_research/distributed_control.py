@@ -48,7 +48,7 @@ from proofgraph.canonical import (
 from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY
 
-from .distributed_runtime import CoordinatorFence
+from .distributed_runtime import CoordinatorFence, CoordinatorTermFence
 from .distributed_control_sqlite_schema import (
     DURABLE_CONTROL_REGISTRY_INTERFACE,
     DURABLE_CONTROL_REGISTRY_SCHEMA_VERSION,
@@ -2002,8 +2002,8 @@ class ExperimentalDistributedControlPlane:
         busy_timeout_ms: int = 30_000,
     ) -> None:
         self.coordinator_id = _identifier(coordinator_id, "coordinator ID")
-        if type(fence) is not CoordinatorFence:
-            raise TypeError("distributed control requires an exact coordinator fence")
+        if not isinstance(fence, CoordinatorTermFence):
+            raise TypeError("distributed control requires a coordinator term fence")
         fence.require_current()
         if not callable(clock_ns):
             raise TypeError("distributed control clock must be callable")

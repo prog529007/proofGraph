@@ -65,7 +65,7 @@ from .distributed_control import (
     DistributedWorkerDrainAcknowledgement,
     ExperimentalDistributedControlPlane,
 )
-from .distributed_runtime import CoordinatorFence, CoordinatorFenceLost
+from .distributed_runtime import CoordinatorFence, CoordinatorFenceLost, CoordinatorTermFence
 from .distributed_static import (
     DISTRIBUTED_PRINCIPAL_PATTERN,
     StaticCoordinatorEndpoint,
@@ -366,11 +366,13 @@ class FencedBrokerService:
         activity_recorder: DistributedActivityRecorder | None = None,
         control_plane: ExperimentalDistributedControlPlane | None = None,
         claim_admission_open: Callable[[], bool] | None = None,
+        worker_admission_check: Callable[[str, str], None] | None = None,
+        resume_prior_term_leases: bool = False,
     ) -> None:
         if not isinstance(broker, DistributedLeaseBrokerBackend):
             raise TypeError("distributed service requires a lease broker backend")
-        if type(fence) is not CoordinatorFence:
-            raise TypeError("distributed service requires an exact coordinator fence")
+        if not isinstance(fence, CoordinatorTermFence):
+            raise TypeError("distributed service requires a coordinator term fence")
         selected_objects = (
             getattr(broker, "store", None)
             if object_service is None
@@ -422,7 +424,17 @@ class FencedBrokerService:
         self._activity_recorder = activity_recorder
         self.control_plane = control_plane
         self._claim_admission_open = claim_admission_open
+        if worker_admission_check is not None and not callable(worker_admission_check):
+            raise TypeError("worker admission check is not callable")
+        self._worker_admission_check = worker_admission_check
+        if type(resume_prior_term_leases) is not bool:
+            raise TypeError("prior-term lease policy must be boolean")
+        self._resume_prior_term_leases = resume_prior_term_leases
         self._fence = fence
+
+    def require_worker_admission(self, principal_id: str, certificate_digest: str) -> None:
+        if self._worker_admission_check is not None:
+            self._worker_admission_check(principal_id, certificate_digest)
 
     def worker_control_status(self, bearer_token: str) -> DistributedWorkerControlStatus:
         control = self.control_plane
@@ -467,6 +479,7 @@ class FencedBrokerService:
             worker = control.resolve_worker_for_transport(bearer_token)
         except DistributedControlUnauthorized as exc:
             raise DistributedHTTPError(401, "authentication_failed") from exc
+        self.require_worker_admission(worker.principal_id, worker.client_certificate_digest)
         return DistributedWorkerPrincipal(
             principal_id=worker.principal_id,
             bearer_token=bearer_token,
@@ -624,7 +637,14 @@ class FencedBrokerService:
         *,
         allow_completed: bool = False,
     ):
-        if credential.coordinator_epoch != coordinator_epoch:
+        # A recovered shared broker may retain the same lease across terms.
+        # The serving coordinator is still fenced for every operation, and
+        # resume_lease independently verifies generation, token, owner and
+        # expiry against durable state. Never admit a future-term credential.
+        if credential.coordinator_epoch > coordinator_epoch or (
+            credential.coordinator_epoch != coordinator_epoch
+            and not self._resume_prior_term_leases
+        ):
             raise CoordinatorFenceLost("worker lease belongs to another epoch")
         return self._broker.resume_lease(
             credential.consumer_id,
@@ -831,6 +851,7 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
         )
         if len(matching) != 1 or matching[0].state not in allowed_states:
             raise DistributedHTTPError(409, "worker_control_conflict")
+        self.server.service.require_worker_admission(principal_id, matching[0].client_certificate_digest)
         certificate = self._peer_certificate()
         if (
             type(certificate) is not bytes
@@ -1306,6 +1327,7 @@ class DistributedHTTPClient:
         *,
         timeout_seconds: float = 30.0,
         tls_context: ssl.SSLContext | None = None,
+        alternate_endpoints: tuple[StaticCoordinatorEndpoint, ...] = (),
     ) -> None:
         endpoint: StaticCoordinatorEndpoint | None = None
         if type(base_url) is StaticCoordinatorEndpoint:
@@ -1363,6 +1385,21 @@ class DistributedHTTPClient:
         self.bearer_token = bearer_token
         self.timeout_seconds = float(timeout_seconds)
         self.tls_context = tls_context
+        if type(alternate_endpoints) is not tuple or len(alternate_endpoints) > 7:
+            raise DistributedHTTPError(400, "invalid_alternate_endpoints")
+        for alternate in alternate_endpoints:
+            if endpoint is None or type(alternate) is not StaticCoordinatorEndpoint:
+                raise DistributedHTTPError(400, "pinned_endpoint_required")
+            alternate.__post_init__()
+            if (alternate.coordinator_id != endpoint.coordinator_id
+                or alternate.coordinator_identity_digest != endpoint.coordinator_identity_digest
+                or alternate.server_certificate_digest != endpoint.server_certificate_digest):
+                raise DistributedHTTPError(400, "alternate_coordinator_identity_mismatch")
+        self._origins = (self.base_url,) + tuple(item.base_url for item in alternate_endpoints)
+        if len(set(self._origins)) != len(self._origins):
+            raise DistributedHTTPError(400, "duplicate_coordinator_origin")
+        self._origin_index = 0
+        self._origin_lock = threading.Lock()
         handlers: list[urllib.request.BaseHandler] = [_NoRedirectHandler()]
         if endpoint is not None:
             if tls_context is None:  # pragma: no cover - guarded above
@@ -1432,8 +1469,10 @@ class DistributedHTTPClient:
     ) -> bytes | None:
         if type(payload) is not bytes:
             raise DistributedHTTPError(400, "invalid_request_payload")
+        with self._origin_lock:
+            origin = self._origins[self._origin_index]
         request = urllib.request.Request(
-            self.base_url + path,
+            origin + path,
             data=payload,
             method="POST",
             headers={
@@ -1472,9 +1511,23 @@ class DistributedHTTPClient:
                 pass
             finally:
                 exc.close()
+            if exc.code in (502, 503, 504) or (exc.code == 409 and reason == "lease_lost"):
+                self._advance_origin(origin)
             raise DistributedHTTPError(exc.code, reason) from exc
-        except urllib.error.URLError as exc:
+        except DistributedHTTPError as exc:
+            if exc.status in (502, 503, 504):
+                self._advance_origin(origin)
+            raise
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            self._advance_origin(origin)
             raise DistributedHTTPError(503, "transport_unavailable") from exc
+
+    def _advance_origin(self, failed_origin: str) -> None:
+        # Do not replay a POST here: the worker's existing outbox/retry policy
+        # owns ambiguous completions. Keep its logical coordinator binding.
+        with self._origin_lock:
+            if self._origins[self._origin_index] == failed_origin:
+                self._origin_index = (self._origin_index + 1) % len(self._origins)
 
     @staticmethod
     def _worker_control_application(payload: bytes) -> DistributedControlApplication:

@@ -3,7 +3,7 @@
 	doctor check-python-version check-verifier-v2-python-version \
 	check-frozen-rounds check-lean-declarations check-portable \
 	check-package-entry-points \
-	check-adaptive check-distributed-poc \
+	check-adaptive check-distributed-poc check-network-runtime \
 	check-adaptive-linux-arm64 check-adaptive-linux-x86_64 \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
 	check-darwin-seatbelt-experimental check-darwin-v2-experimental \
@@ -365,6 +365,7 @@ check-package-entry-points: check-python-version
 			--disable-pip-version-check --no-index "$$1"; \
 		for command in \
 			proofgraph \
+			proofgraph-network \
 			proofgraph-native-linux-qualification-v2 \
 			proofgraph-native-linux-deployment-review-v4 \
 			proofgraph-native-linux-runtime-closure-trace-v2 \
@@ -418,6 +419,9 @@ check-adaptive:
 	PYTHONPATH=src python3 -m compileall -q src tests tools
 	node --check src/proofgraph_research/web_ui_static/app.js
 	PYTHONPATH=src python3 -m unittest -v $(ADAPTIVE_TEST_MODULES)
+
+check-network-runtime:
+	PYTHONPATH=src python3 -B tools/check_network_runtime.py
 
 check-browser:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require browser

@@ -12,7 +12,7 @@ they do not implement automatic coordinator failover.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 import fcntl
 import os
@@ -21,7 +21,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Protocol, runtime_checkable
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 
@@ -73,6 +73,28 @@ class CoordinatorEpoch:
             )
         if type(self.owner_pid) is not int or self.owner_pid <= 0:
             raise DistributedRuntimeError("coordinator owner PID is invalid")
+
+
+@runtime_checkable
+class CoordinatorTermFence(Protocol):
+    """Owner-supplied term boundary, enforced at every durable mutation.
+
+    Structural conformance is not proof of cross-host safety. The PostgreSQL
+    implementation binds the guard to the transaction committing shared state;
+    the existing local implementation continues to use POSIX/SQLite only.
+    """
+
+    @property
+    def epoch(self) -> CoordinatorEpoch: ...
+
+    @property
+    def domain_identity_digest(self) -> str: ...
+
+    def require_current(self) -> CoordinatorEpoch: ...
+
+    def guard(self) -> AbstractContextManager[CoordinatorEpoch]: ...
+
+    def lease_guard(self) -> AbstractContextManager[CoordinatorEpoch]: ...
 
 
 class CoordinatorFence:
@@ -366,8 +388,8 @@ class FencedDistributedResearchCoordinator:
             raise TypeError(
                 "fenced coordinator requires the exact experimental coordinator"
             )
-        if type(fence) is not CoordinatorFence:
-            raise TypeError("fenced coordinator requires an exact coordinator fence")
+        if not isinstance(fence, CoordinatorTermFence):
+            raise TypeError("fenced coordinator requires a coordinator term fence")
         fence.require_current()
         self.coordinator = coordinator
         self.fence = fence

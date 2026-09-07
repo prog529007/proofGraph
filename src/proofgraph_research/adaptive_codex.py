@@ -256,6 +256,17 @@ def _canonical_existing_directory(path: Path, label: str) -> None:
 def _canonical_executable(path: Path, label: str) -> None:
     if type(path) is not type(Path()) or not path.is_absolute() or path.is_symlink():
         _fail(f"{label} must be an absolute canonical executable")
+    try:
+        resolved = path.resolve(strict=True)
+        metadata = path.stat(follow_symlinks=False)
+    except (OSError, RuntimeError) as exc:
+        raise AdaptiveCodexError(f"{label} does not resolve") from exc
+    if (
+        resolved != path
+        or not stat.S_ISREG(metadata.st_mode)
+        or not os.access(path, os.X_OK)
+    ):
+        _fail(f"{label} must be an absolute canonical executable")
 
 
 def _declared_absolute_path(path: Path, label: str) -> None:
@@ -268,17 +279,6 @@ def _declared_absolute_path(path: Path, label: str) -> None:
         or path == Path("/")
     ):
         _fail(f"{label} must be a normalized absolute path")
-    try:
-        resolved = path.resolve(strict=True)
-        metadata = path.stat(follow_symlinks=False)
-    except (OSError, RuntimeError) as exc:
-        raise AdaptiveCodexError(f"{label} does not resolve") from exc
-    if (
-        resolved != path
-        or not stat.S_ISREG(metadata.st_mode)
-        or not os.access(path, os.X_OK)
-    ):
-        _fail(f"{label} must be an absolute canonical executable")
 
 
 def _contains(root: Path, path: Path) -> bool:
@@ -338,6 +338,7 @@ class AdaptiveCodexToolBinding:
 
     def require_current_identity(self) -> None:
         self.__post_init__()
+        _canonical_executable(self.executable_path, f"{self.name} executable")
         digest, size = _file_digest(self.executable_path)
         if digest != self.executable_digest or size != self.executable_size_bytes:
             _fail(f"declared {self.name} executable identity changed")
@@ -458,6 +459,42 @@ def adaptive_codex_resource_budget() -> ResearchResourceBudget:
         max_tool_calls=ADAPTIVE_CODEX_MAX_TOOL_CALLS,
         max_network_requests=ADAPTIVE_CODEX_MAX_NETWORK_REQUESTS,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class AdaptiveDeclaredToolchain:
+    """Coordinator-only declarations, never installed-runtime qualification.
+
+    This type cannot construct a live worker. It allows a coordinator on a
+    different OS to materialize envelopes pinned to a separately qualified
+    worker's tools without weakening AdaptiveCodexToolchain's local checks.
+    """
+
+    tools: tuple[AdaptiveCodexToolBinding, ...]
+    read_only_runtime_roots: tuple[Path, ...]
+
+    def __post_init__(self) -> None:
+        if type(self.tools) is not tuple or len(self.tools) != len(_ADAPTIVE_TOOL_NAMES):
+            _fail("declared toolchain must bind the four exact research tools")
+        if tuple(tool.name for tool in self.tools if type(tool) is AdaptiveCodexToolBinding) != _ADAPTIVE_TOOL_NAMES:
+            _fail("declared toolchain has an invalid tool binding")
+        roots = self.read_only_runtime_roots
+        if type(roots) is not tuple or not roots or roots != tuple(sorted(set(roots), key=lambda path: path.as_posix())):
+            _fail("declared runtime roots must be sorted and unique")
+        for index, root in enumerate(roots):
+            _declared_absolute_path(root, "declared runtime root")
+            if root in {Path('/'), Path('/proc'), Path('/workspace')}:
+                _fail("declared runtime root is too broad or private")
+            if any(_overlaps(root, other) for other in roots[index + 1:]):
+                _fail("declared runtime roots overlap")
+        for tool in self.tools:
+            tool.__post_init__()
+            if not any(_contains(root, tool.executable_path) for root in roots):
+                _fail("declared executable is outside runtime roots")
+
+    def to_dicts(self) -> list[dict[str, Any]]:
+        self.__post_init__()
+        return [tool.to_dict() for tool in self.tools]
 
 
 def adaptive_codex_tool_policy(sandbox_policy_digest: str) -> ResearchToolPolicy:

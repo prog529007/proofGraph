@@ -38,7 +38,7 @@ from .distributed_control import (
     OPERATIONAL_CONTROL_AUTHORITY,
     DistributedControlOperatorCredential,
 )
-from .distributed_runtime import CoordinatorFence
+from .distributed_runtime import CoordinatorFence, CoordinatorTermFence
 from .distributed_wire import _decode_canonical_object
 
 
@@ -1012,8 +1012,8 @@ class AdaptiveSteeringService:
         clock_ns: Callable[[], int] = time.time_ns,
     ) -> None:
         self.coordinator_id = _identifier(coordinator_id, "steering coordinator ID")
-        if type(fence) is not CoordinatorFence:
-            raise TypeError("adaptive steering requires an exact CoordinatorFence")
+        if not isinstance(fence, CoordinatorTermFence):
+            raise TypeError("adaptive steering requires a coordinator term fence")
         fence.require_current()
         if type(journal) is not AdaptiveSteeringJournal:
             raise TypeError("adaptive steering requires an exact steering journal")

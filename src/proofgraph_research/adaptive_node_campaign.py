@@ -53,6 +53,7 @@ from .adaptive_codex import (
     ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
     ADAPTIVE_CODEX_PROFILE,
     AdaptiveCodexToolchain,
+    AdaptiveDeclaredToolchain,
     AdaptiveGraphContextManifest,
     AdaptiveGraphPayloadBinding,
     AdaptiveWorkspaceCheckpointManifest,
@@ -186,7 +187,7 @@ class AdaptiveNodeExecutionProfile:
         _digest(self.sandbox_policy_digest, "adaptive sandbox policy")
         _digest(self.packet_contract_digest, "adaptive packet contract")
         _digest(self.packet_emitter_digest, "adaptive packet emitter")
-        if type(self.toolchain) is not AdaptiveCodexToolchain:
+        if type(self.toolchain) not in (AdaptiveCodexToolchain, AdaptiveDeclaredToolchain):
             raise AdaptiveNodeCampaignError(
                 "adaptive execution profile toolchain has wrong type"
             )
@@ -792,7 +793,7 @@ class AdaptiveCodexNodeCampaignFactory:
             raise AdaptiveNodeCampaignError("factory requires a research journal")
         if adaptive_journal.ledger is not research_journal.ledger:
             raise AdaptiveNodeCampaignError("factory journals do not share a ledger")
-        if type(toolchain) is not AdaptiveCodexToolchain:
+        if type(toolchain) not in (AdaptiveCodexToolchain, AdaptiveDeclaredToolchain):
             raise AdaptiveNodeCampaignError("factory toolchain has wrong type")
         toolchain.__post_init__()
         if not isinstance(research_journal.store, ContentAddressedStore):
