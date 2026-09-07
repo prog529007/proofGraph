@@ -32,9 +32,16 @@ The source-of-truth file currently has SHA-256
   separate four-worker single-VM operator flow. The networked collaboration
   checkpoint adds S3 object storage, a pinned external-worker factory,
   authenticated enrollment, recovery admission gates, collaboration views,
-  and audited node steering. A shared transactional broker/ledger/fence,
-  deployed multi-host service, managed credential lifecycle, and physical
-  multi-host fault/failover validation remain open. Recovery assumes the same
+  and audited node steering. The opt-in network infrastructure adds shared
+  PostgreSQL transactional state/CAS, database-clock fencing, a coordinator
+  service, private enrollment and revocation, and pinned endpoint failover.
+  A three-node live-model campaign on two independently qualified ARM64 Linux
+  VMs passed late enrollment, coordinator SIGKILL/recovery, checkpoint handoff,
+  authenticated steering and retained revocation. Both VMs used one physical
+  Mac and one active node at a time; production load, database HA, long
+  partitions and physical-host failover remain unqualified. See the
+  [live acceptance record](docs/NETWORK_RUNTIME_LIVE_ACCEPTANCE.md).
+  Recovery assumes the same
   build and environment; existing run roots are not migrated by this merge.
   See [`docs/DISTRIBUTED_CONTROL_PLANE.md`](docs/DISTRIBUTED_CONTROL_PLANE.md)
   and [`docs/NETWORKED_ADAPTIVE_RUNTIME.md`](docs/NETWORKED_ADAPTIVE_RUNTIME.md).

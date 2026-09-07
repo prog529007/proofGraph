@@ -19,7 +19,7 @@ closure.
 | Persistence and replay | SQLite journals, a content-addressed store, canonical records, checkpoints, deduplication, and restart-safe completion handling preserve the complete exploration history. |
 | Web UI | The live graph, causal dependencies, evidence, failures, worker activity, and resource/deadline state are visible from a loopback-only browser UI. |
 | Distributed substrate | Fenced coordination, durable claims, worker identities, control operations, child campaigns, process supervision, and archive/reopen are implemented on one Linux host. |
-| Networked collaboration | Experimental S3 object storage, a pinned external-worker factory, authenticated enrollment, coordinator recovery gates, collaboration views, and audited node steering are implemented; deployed multi-host operation remains unqualified. |
+| Networked collaboration | Opt-in PostgreSQL-backed coordination and storage, authenticated enrollment, coordinator recovery, collaboration views, and audited steering passed a bounded live campaign across two Linux VMs; physical-host HA and production scale remain unqualified. |
 | Certification | A separate evidence kernel supports frozen problem packages, independent validators, reproduction, Lean checks, and policy-relative proof or refutation closure. |
 | Verifier V2 candidates | Additive Linux x86-64/ARM64, native Darwin ARM64/x86-64, and Mac-hosted Linux VM qualification/authority paths are implemented, but no exact V2 deployment is live reviewed, owner approved, and enabled. |
 
@@ -30,9 +30,11 @@ authority-inert and unapproved. Separately, the historical generated-GF(2)
 source package remains `PREAPPROVAL`; deployment review, owner approval, and
 authenticated state enablement do not change that package status.
 
-The adaptive runtime is a working single-host POC, not yet a multi-host
-service. A separate fixed four-worker Total Coloring portfolio also exercises
-the distributed process machinery on one VM.
+The default adaptive runtime is a working single-host POC. The opt-in
+[network runtime](docs/network-runtime-infrastructure.md) has a
+[two-VM live acceptance result](docs/NETWORK_RUNTIME_LIVE_ACCEPTANCE.md), not
+production multi-host qualification. A separate fixed four-worker Total
+Coloring portfolio also exercises the distributed process machinery on one VM.
 
 ## How the pieces fit
 
@@ -164,9 +166,13 @@ For that distinct path, see the
 [fixed-portfolio single-VM runbook](docs/THEOREM_SCALE_DISTRIBUTED_CAMPAIGN_RUNBOOK.md).
 The [networked collaboration checkpoint](docs/NETWORKED_ADAPTIVE_RUNTIME.md)
 adds S3 object storage, external-worker construction, enrollment, recovery,
-collaboration views, and node steering. An operator-ready multi-host service,
-shared transactional broker/ledger/fence, and qualified failover still require
-implementation and physical multi-host validation.
+collaboration views, and node steering. The subsequent opt-in
+[network infrastructure](docs/network-runtime-infrastructure.md) supplies
+PostgreSQL-backed transactional state and CAS, a fenced coordinator service,
+private enrollment, revocation and pinned endpoint failover. A bounded live
+three-node campaign passed on two ARM64 Linux VMs, including coordinator
+SIGKILL and standby recovery. Both VMs shared one physical Mac and only one
+node executed at a time; production and physical-host qualification remain open.
 
 Existing campaigns must continue with their original build and environment.
 Recovery tests cover that same-build restart path; they do not establish
@@ -224,10 +230,10 @@ Near-term development is aimed at turning the working single-host adaptive POC
 into theorem-scale distributed discovery without weakening node capability or
 the evidence boundary. The principal missing pieces are:
 
-- a deployed multi-host coordinator with a shared transactional broker,
-  ledger, and fence;
-- operational enrollment, credential rotation, and failover validation using
-  the implemented enrollment and recovery interfaces;
+- production qualification of the opt-in shared transactional coordinator,
+  including concurrent workers, long partitions and database outage/restore;
+- broader credential-lifecycle and physical-host failover validation beyond
+  the bounded two-VM enrollment/revocation/recovery canary;
 - physical multi-host validation of collaboration views and audited steering;
 - a generic reusable theorem/lemma book and continuation importer; and
 - deliberate promotion of strong research candidates into certification and
@@ -239,6 +245,7 @@ These are product directions, not claims about the current implementation.
 
 - [Running ProofGraph](docs/RUNNING_PROOFGRAPH.md) — canonical adaptive operator guide.
 - [Networked adaptive runtime](docs/NETWORKED_ADAPTIVE_RUNTIME.md) — implemented collaboration interfaces, remaining deployment work, and same-build recovery limits.
+- [Network infrastructure](docs/network-runtime-infrastructure.md) and [live acceptance](docs/NETWORK_RUNTIME_LIVE_ACCEPTANCE.md) — opt-in PostgreSQL/mTLS runtime, two-VM model results, and qualification limits.
 - [Adaptive ProofGraph contract](docs/ADAPTIVE_PROOFGRAPH_V1.md) — scheduling, replay, capability, and budget semantics.
 - [Distributed control plane](docs/DISTRIBUTED_CONTROL_PLANE.md) and [readiness](docs/DISTRIBUTED_READINESS.md) — implemented topology and remaining multi-host work.
 - [Cross-platform verification](docs/CROSS_PLATFORM_VERIFICATION.md) and [V2 operator runbook](docs/VERIFIER_V2_OPERATOR_RUNBOOK.md) — Linux, native Darwin, and Mac-hosted Linux VM qualification and authority boundaries.

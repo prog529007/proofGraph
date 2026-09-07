@@ -3,8 +3,11 @@
 This opt-in research prototype is on `feat/networked-runtime-infrastructure`,
 based on the tested ARM64 branch at `d1de35f`. It does not migrate local runs or
 change their launcher. It is separate from `dev/framework-performance`; that
-branch and the original ARM64 worktree were not modified. This is not production
-HA qualification or a live two-worker-host model result.
+branch and the original ARM64 worktree were not modified. A bounded live-model
+campaign on two independently qualified ARM64 Linux VMs passed on September 6,
+2026, including late enrollment and coordinator failover. Both VMs ran on one
+physical Mac with one active research node at a time. This is not production
+HA qualification. See the [live acceptance record](NETWORK_RUNTIME_LIVE_ACCEPTANCE.md).
 
 ## Deployment boundary
 
@@ -50,7 +53,7 @@ primary identity remains the worker completion-outbox binding.
 - [x] Optional-dependency CI job with mandatory PostgreSQL integration tests, executed locally on Mac and Linux.
 - [x] Existing collaboration UI and authenticated, replayable steering over shared state.
 - [x] Owner commands and worker profile/enrollment commands exercised.
-- [ ] Live model campaign with independently qualified workers on two Linux hosts.
+- [x] Live three-node model campaign with independently qualified workers on two Linux VMs, one active node at a time.
 - [ ] Database outage/restore qualification, long-running load tests, hosted GitHub CI.
 
 Database transaction and locking semantics follow the
@@ -225,8 +228,10 @@ service and optional dependencies, without model/account credentials.
   Timeout/disconnection and payload-size faults are explicitly injected; the
   PostgreSQL, certificate, HTTPS, enrollment and killed-process paths are real.
 - `make check-portable` passed: 1,502 tests ran, 1,461 passed and 41 skipped.
-  Skips require other native qualification targets, a different filesystem,
-  the pinned eight-vCPU VM or the optional solver probe.
+  Skips cover native/VM-specific qualification targets, unavailable OS or
+  filesystem primitives, and the optional solver probe.
+  The full suite was rerun after the live campaign on source commit `4254816`
+  with the same result (694.973 seconds, zero failures).
 - 123 selected existing transport, fencing, control, enrollment, recovery,
   collaboration, adaptive-network, Codex and worker/outbox regressions passed
   on Mac after the final transport change.
@@ -244,6 +249,18 @@ service and optional dependencies, without model/account credentials.
   passed; case 003 used the final implementation. This used one Linux worker
   host and a deterministic fixture executor, zero model calls—not two physical
   worker hosts, a live Lean proof, database failover or a production load test.
+- A subsequent live-model campaign on infrastructure commit `4254816` used
+  two independently qualified ARM64 Linux VMs. The first worker completed the
+  root; the second enrolled with successor work pending and completed both
+  children. The Mac coordinator was killed during its critic execution, and
+  the Linux standby recovered in 8.169 seconds under an eight-second lease.
+  All three work items had one delivery and one acknowledged completion.
+  Actual Lean checking, restored checkpoint bytes, authenticated steering
+  replay, host attribution, retained revocation, and empty pending/quarantine
+  outboxes passed independent checks. Observer-script errors required clean
+  coordinator restarts, but no production changes, model retries, manual
+  result imports, or deadline extension. See the
+  [full scope and retained evidence](NETWORK_RUNTIME_LIVE_ACCEPTANCE.md).
 
 Cross-host evidence and replay material are ignored local artifacts under
 `runtime/cross-host-003/` (earlier cases 001 and 002 are also retained).
@@ -254,9 +271,11 @@ the previous successful live canary's unchanged source and retained runs.
 The final code identity for this measurement is
 `sha256:4bd52c09fdbf703e832a930a795589dd473ea0dc5692b4a51db49d0b797ff5e3`.
 
-The next qualification step is a fresh, bounded live-model campaign with two
-independently qualified Linux worker hosts: enroll the second while work is
-available, kill the active coordinator during execution, verify completion
-replay on the standby, and inspect retained host/steering/revocation audits.
-The prior three-node live ARM64 canary predates this infrastructure and is
-not evidence that this combined live topology has passed.
+The combined live campaign's evidence is retained separately under
+`runtime/live-multihost-002/`; its private owner/PKI/bundle directories must
+also not be published. The next qualification steps are concurrent live
+workers, separate physical hosts, long network partitions, database
+outage/restore, and sustained load. These results are local CI runs, not a
+hosted GitHub Actions result.
+The prior three-node ARM64 canary predates this infrastructure and is not used
+as evidence for the new combined topology.

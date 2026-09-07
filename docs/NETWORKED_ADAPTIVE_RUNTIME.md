@@ -5,6 +5,12 @@ Status: experimental implementation checkpoint on
 not a production deployment, a multi-host correctness claim, or a new source
 of mathematical authority.
 
+This document records the earlier collaboration checkpoint. The subsequent
+[opt-in network infrastructure](network-runtime-infrastructure.md) implements
+its shared transactional backend, coordinator service and private enrollment
+plumbing. See the [live two-VM acceptance record](NETWORK_RUNTIME_LIVE_ACCEPTANCE.md)
+for the measured result and remaining physical-host/production limits.
+
 The verifier-bringup integration in `dev/framework-performance` composes this
 checkpoint through `46892aa` and raises the package floor from this branch's
 declared Python 3.11 to Python 3.14, matching the qualified V2 runtime. The
