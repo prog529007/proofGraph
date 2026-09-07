@@ -45,24 +45,32 @@ runs must retain their original build; drain and acknowledge their work or
 archive it as unresolved before stopping that build and starting a fresh
 campaign. See the [upgrade and rollout boundary](NETWORKED_ADAPTIVE_RUNTIME.md#upgrade-and-rollout-boundary).
 
-The integration audit also reproduced these existing failures on the clean
-networked parent `46892aa` using Python 3.14.7 on Darwin ARM64:
+The earlier integration audit found that historical-source tests were being
+applied to current source and that one real Linux V1 closure fixture was being
+run on Darwin. The September 7 test-boundary follow-up separates them:
 
-- `tests.test_campaign_runtime_support` rejects the synthetic package's
-  historical `graph.py` source lock against the changed upstream source.
-- The pinned-Lean fixture in that module compares an unresolved `/var` path
-  with its canonical `/private/var` path and fails on this Mac.
-- `tests.test_campaign_observation`'s authoritative V1 closure fixture fails
-  its validator stage execution on this host.
-- `tests.test_reproduction_v2`'s V1 preservation test is skipped normally on
-  this Mac for unavailable Linux isolation. Its source-hash assertions, when
-  checked separately, reject upstream `bundle.py` and `models.py` against
-  their historical constants; the Linux execution fixture was not run.
+- Frozen synthetic components are read from exact commit `ca187cc`, and V1
+  core/issuer bytes from `30b2756`. Missing Git history fails the test; it does
+  not skip or fetch implicitly. Frozen locks and constants remain unchanged.
+- The frozen parser test uses declared historical executable identities only
+  as an explicit unit fixture. It does not qualify or execute those old
+  Python/Lean binaries. Separate unmocked tests require current-source use of
+  the old locks to fail closed.
+- The pinned-Lean path fixture uses a canonical temporary directory on macOS.
+- Portable CI now includes the source-boundary, campaign-runtime-support and
+  campaign-observation modules. The one Linux closure execution test is
+  guarded on other hosts and required by `make check-historical-runtime-linux`.
+- That dedicated Linux CI target executes current-build V1 closure and V1/V2
+  reproduction regressions and rejects every skip. It excludes only the
+  original host-bound frozen receipt fixture, whose unchanged source and issuer
+  constants are checked read-only. Reissuing that exact old receipt requires
+  its original source and host runtime; explicit
+  `PROOFGRAPH_RUN_FROZEN_V1_RECEIPT=1` refuses successor source bytes.
 
-These checks are outside `check-portable` and are not repaired by composing
-V2 with networking. A passing integration lane does not establish that the
-complete historical-runtime suite passes against current source files.
-Historical hash constants and package locks remain unchanged.
+These tests preserve historical evidence without pretending that a current
+checkout or a current Python executable is the old approved runtime. Passing
+the selected CI matrix is not a claim that every legacy live-campaign fixture
+can be executed on arbitrary hardware.
 
 ## Non-negotiable boundaries
 

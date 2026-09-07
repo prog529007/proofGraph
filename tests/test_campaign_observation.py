@@ -46,6 +46,7 @@ from proofgraph.observation import (
 )
 from proofgraph.report import CampaignDossier, ClaimAssessment
 from proofgraph.runtime import RuntimeWorkspace
+from proofgraph.sandbox import sandbox_capabilities
 
 
 def digest(label: str) -> str:
@@ -690,6 +691,9 @@ class CampaignObservationTests(unittest.TestCase):
         self.assertEqual(observer.dossier(dossier.digest), dossier)
 
     def test_exact_closure_repository_can_derive_truth(self) -> None:
+        capabilities = sandbox_capabilities()
+        if not capabilities.filesystem_isolation or not capabilities.network_isolation:
+            self.skipTest("real Linux V1 closure execution is required by check-historical-runtime-linux")
         # Reuse the core closure suite's factory because its resolver snapshots
         # can only be created by real validator/reproduction executions.
         from proofgraph.manifest import (

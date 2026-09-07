@@ -19,6 +19,10 @@ from proofgraph.manifest import (
 )
 from proofgraph.models import Claim, ClaimStatus, EvidenceEdge, ScopeRef
 from proofgraph.runtime import RuntimeWorkspace
+from tests.historical_source_test_support import (
+    SYNTHETIC_SOURCE_COMMIT,
+    historical_source_bytes,
+)
 from tools.campaign_runtime_support import (
     CampaignRuntimeSupportError,
     LockedFileComponent,
@@ -89,7 +93,7 @@ class StrictInputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="proofgraph-support-lean-"
         ) as directory:
-            temporary = Path(directory)
+            temporary = Path(directory).resolve(strict=True)
             declaration = temporary / "lean-toolchain"
             declaration.write_bytes(b"leanprover/lean4:v4.32.2\n")
             pinned = (
@@ -162,22 +166,53 @@ class LockedPackageTests(unittest.TestCase):
         )
         return package
 
-    def test_existing_package_locks_parse_and_resolve_exactly(self) -> None:
-        loaded = load_problem_package(SYNTHETIC_FALSE)
-        validators = parse_validator_workflow_lock(
-            SYNTHETIC_FALSE,
-            loaded,
-            repository_root=ROOT,
-            required_capabilities=SYNTHETIC_CAPABILITIES,
-            expected_interface_version=SYNTHETIC_INTERFACE,
+    def test_frozen_lock_structure_resolves_with_historical_source_and_declared_tools(self) -> None:
+        temporary = tempfile.TemporaryDirectory(prefix="proofgraph-historical-source-")
+        self.addCleanup(temporary.cleanup)
+        historical_root = Path(temporary.name)
+        value = strict_json_object_bytes(
+            (SYNTHETIC_FALSE / "validator_implementations.lock.json").read_bytes(),
+            label="frozen validator lock",
         )
+        for component in value["components"]:
+            payload = historical_source_bytes(SYNTHETIC_SOURCE_COMMIT, component["path"])
+            self.assertEqual(len(payload), component["byte_length"])
+            self.assertEqual(sha256_digest(payload), component["digest"])
+            target = historical_root / component["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+        historical_package = historical_root / "problems/synthetic_false"
+        for name in ("validator_implementations.lock.json", "reproduction_commands.lock.json"):
+            (historical_package / name).write_bytes(historical_source_bytes(
+                SYNTHETIC_SOURCE_COMMIT, "problems/synthetic_false/" + name,
+            ))
+        declared_tools = {}
+        for command in value["command_specs"]:
+            alias, digest = command["executable_alias"], command["executable_digest"]
+            self.assertEqual(declared_tools.setdefault(alias, digest), digest)
+        self.assertEqual(set(declared_tools), {"python3", "lean"})
+        # This is a structural parser test, not execution or qualification of
+        # the old binaries. Real host identities remain mandatory in the
+        # production parser; the current-source rejection test does not mock it.
+        def declared_executable(alias, _toolchain_payloads):
+            return declared_tools[alias]
+
+        loaded = load_problem_package(SYNTHETIC_FALSE)
+        with patch("tools.campaign_runtime_support._resolved_executable_digest", side_effect=declared_executable):
+            validators = parse_validator_workflow_lock(
+                historical_package,
+                loaded,
+                repository_root=historical_root,
+                required_capabilities=SYNTHETIC_CAPABILITIES,
+                expected_interface_version=SYNTHETIC_INTERFACE,
+            )
         self.assertEqual(
             set(validators.workflows_by_capability),
             set(SYNTHETIC_CAPABILITIES),
         )
         self.assertEqual(len(validators.command_specs), 5)
         component_payloads = resolve_locked_component_payloads(
-            validators.components, ROOT
+            validators.components, historical_root
         )
         self.assertTrue(component_payloads)
         for component in validators.components:
@@ -199,17 +234,30 @@ class LockedPackageTests(unittest.TestCase):
             inventory - referenced,
         )
 
-        reproduction = parse_reproduction_lock(
-            SYNTHETIC_FALSE,
-            loaded,
-            repository_root=ROOT,
-            expected_interface_version=SYNTHETIC_INTERFACE,
-        )
+        with patch("tools.campaign_runtime_support._resolved_executable_digest", side_effect=declared_executable):
+            reproduction = parse_reproduction_lock(
+                historical_package,
+                loaded,
+                repository_root=historical_root,
+                expected_interface_version=SYNTHETIC_INTERFACE,
+            )
         self.assertEqual(
             tuple(command.level.value for command in reproduction.commands),
             ("result_verification", "build_reproduction"),
         )
         self.assertEqual(len(reproduction.entries_by_level), 2)
+
+    def test_frozen_package_rejects_the_changed_current_source(self) -> None:
+        loaded = load_problem_package(SYNTHETIC_FALSE)
+        for parser in (parse_validator_workflow_lock, parse_reproduction_lock):
+            options = {"required_capabilities": SYNTHETIC_CAPABILITIES} if parser is parse_validator_workflow_lock else {}
+            with self.subTest(parser=parser.__name__), self.assertRaisesRegex(
+                CampaignRuntimeSupportError, "(?:locked component bytes|reproducer implementation) drifted",
+            ):
+                parser(
+                    SYNTHETIC_FALSE, loaded, repository_root=ROOT,
+                    expected_interface_version=SYNTHETIC_INTERFACE, **options,
+                )
 
     def test_lock_parsers_fail_closed_on_interface_or_capability(self) -> None:
         loaded = load_problem_package(SYNTHETIC_FALSE)

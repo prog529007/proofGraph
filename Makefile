@@ -2,7 +2,7 @@
 	test check calibration-registry bootstrap-spider-universal-fixtures \
 	doctor check-python-version check-verifier-v2-python-version \
 	check-frozen-rounds check-lean-declarations check-portable \
-	check-package-entry-points \
+	check-package-entry-points check-historical-runtime-linux \
 	check-adaptive check-distributed-poc check-network-runtime \
 	check-adaptive-linux-arm64 check-adaptive-linux-x86_64 \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
@@ -111,6 +111,9 @@ PORTABLE_TEST_MODULES := \
 	tests.test_ci_verification_environment \
 	tests.test_development_doctor \
 	tests.test_historical_calibration_packages \
+	tests.test_historical_source_boundary \
+	tests.test_campaign_runtime_support \
+	tests.test_campaign_observation \
 	tests.test_calibration_registry \
 	tests.test_future_round_replay \
 	tests.test_cubic3dc_domain \
@@ -422,6 +425,9 @@ check-adaptive:
 
 check-network-runtime:
 	PYTHONPATH=src python3 -B tools/check_network_runtime.py
+
+check-historical-runtime-linux: check-python-version
+	PYTHONPATH=src python3 -B tools/check_historical_runtime_boundary.py
 
 check-browser:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require browser

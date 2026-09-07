@@ -160,6 +160,26 @@ executor authority with the frozen authority, so the opt-in cannot accidentally
 run against a successor implementation. A successor-branch mismatch is not
 evidence that the frozen package should be relocked.
 
+The synthetic package and V1 reproduction source boundary have separate
+coverage in `tests.test_historical_source_boundary` and
+`tests.test_campaign_runtime_support`. Their read-only byte inputs come from
+the full pinned Git commits `ca187cc6f787f47c43f2a67074d7ae77beca377c` and
+`30b2756fd96cc242463f7a5c717e312a9c987bcd`, respectively. Fetch those exact
+objects or use a full-history checkout; unavailable history is a test failure.
+No test fetches history, rewrites locks, or imports a historical authority into
+the current process. The structural frozen-lock parser fixture substitutes
+only the declared old tool identities, not evidence of actual old executables;
+unmocked negative checks require current-source admission to fail.
+
+`make check-historical-runtime-linux` separately requires actual Linux
+Landlock/seccomp execution of current-build V1 closure and V1/V2 reproduction
+regressions, with zero skips accepted. The old fixed receipt remains an
+explicit exact-source/exact-host fixture, not a portable current-build
+expectation. Its constants are preserved; requesting it with
+`PROOFGRAPH_RUN_FROZEN_V1_RECEIPT=1` fails on mismatched source instead of
+silently substituting the current issuer. This does not enable a verifier or
+approve a new deployment.
+
 ## Current calibration matrix
 
 The current technical rehearsals deliberately cover different framework

@@ -52,6 +52,7 @@ from proofgraph.reproduction_v2 import (
 )
 from proofgraph.runtime import RuntimeWorkspace
 from proofgraph.sandbox import sandbox_capabilities
+from tests.historical_source_test_support import require_frozen_v1_receipt_runtime
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -673,6 +674,7 @@ class ReproductionV2Tests(ReproductionV2Fixture):
                 )
 
     def test_v1_core_bytes_and_execution_fixture_are_unchanged(self) -> None:
+        require_frozen_v1_receipt_runtime(self)
         expected_files = {
             "src/proofgraph/bundle.py": "588517a9c0231f0958e706610382a23437bb451d9251e29fe235b3ca066ec879",
             "src/proofgraph/reproduction.py": "ac4cae0dcc4c92172183a6b4dff10164332221339c2346caf484032a58a27c31",
