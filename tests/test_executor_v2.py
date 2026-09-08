@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -420,13 +421,25 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
             "_require_closed_descriptor_closure_sentinel(descriptor_probe_fd)"
         )
         limit_offset = main_source.index("_apply_target_open_file_limit(config)")
+        cloexec_offset = main_source.index("os.set_inheritable(command_fd, False)")
+        seccomp_offset = main_source.rindex("_apply_seccomp(machine)")
+        final_close_offset = main_source.rindex(
+            "_close_range_except(command_fd, status_fd)"
+        )
+        final_postcheck_offset = main_source.rindex(
+            "_require_closed_descriptor_closure_sentinel(descriptor_probe_fd)"
+        )
         receipt_offset = main_source.index("_write_status(")
         status_close_offset = main_source.index("os.close(status_fd)")
         exec_offset = main_source.index("os.execve(")
         self.assertLess(precheck_offset, close_offset)
         self.assertLess(close_offset, postcheck_offset)
         self.assertLess(postcheck_offset, limit_offset)
-        self.assertLess(limit_offset, receipt_offset)
+        self.assertLess(limit_offset, cloexec_offset)
+        self.assertLess(cloexec_offset, seccomp_offset)
+        self.assertLess(seccomp_offset, final_close_offset)
+        self.assertLess(final_close_offset, final_postcheck_offset)
+        self.assertLess(final_postcheck_offset, receipt_offset)
         self.assertLess(receipt_offset, status_close_offset)
         self.assertLess(status_close_offset, exec_offset)
         self.assertNotIn("for descriptor in (", main_source)
@@ -1547,6 +1560,111 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
 
 
 class _LocalExecutorV2NativeProbeMixin:
+    def _assert_native_launcher_handoff(
+        self, executor_type: type[LocalExecutorV2]
+    ) -> None:
+        """Exercise setup ordering without depending on Python target imports."""
+
+        compiler = shutil.which("cc")
+        self.assertIsNotNone(compiler, "native launcher regression requires cc")
+        with tempfile.TemporaryDirectory() as raw_root:
+            root = Path(raw_root).resolve(strict=True)
+            working = root / "working"
+            working.mkdir(mode=0o700)
+            output = working / "output"
+            output.mkdir(mode=0o700)
+            source = working / "probe.c"
+            executable = root / "probe"
+            source.write_text(
+                textwrap.dedent(
+                    r"""
+                    #define _GNU_SOURCE
+                    #include <errno.h>
+                    #include <fcntl.h>
+                    #include <stdio.h>
+                    #include <sys/ioctl.h>
+                    #include <sys/resource.h>
+                    #include <sys/socket.h>
+                    #include <unistd.h>
+
+                    int main(int argc, char **argv) {
+                        if (argc != 2) return 1;
+                        for (int fd = 3; fd < 128; fd++) {
+                            errno = 0;
+                            if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) return 2;
+                        }
+                        int descriptors[64];
+                        int count = 0;
+                        for (; count < 64; count++) {
+                            descriptors[count] = open(argv[1], O_RDONLY);
+                            if (descriptors[count] == -1) break;
+                        }
+                        if (count != 61 || errno != EMFILE) return 3;
+                        for (int i = 0; i < count; i++) close(descriptors[i]);
+                        struct rlimit limit = {64, 64};
+                        errno = 0;
+                        if (prlimit(0, RLIMIT_NOFILE, &limit, NULL) != -1 ||
+                            errno != EPERM) return 4;
+                        errno = 0;
+                        if (ioctl(STDOUT_FILENO, FIOCLEX) != -1 ||
+                            errno != EPERM) return 5;
+                        errno = 0;
+                        if (socket(AF_INET, SOCK_STREAM, 0) != -1 ||
+                            errno != EPERM) return 6;
+                        puts("limits-installed;descriptors-closed;filter-enforced");
+                        return 0;
+                    }
+                    """
+                ),
+                encoding="utf-8",
+            )
+            compiled = subprocess.run(
+                (
+                    compiler, "-static", "-Wall", "-Wextra", "-Werror",
+                    source.as_posix(), "-o", executable.as_posix(),
+                ),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            self.assertIsNone(native_elf_interpreter_v2(executable))
+            runtime = _trace_python_runtime_files(root)
+            self.assertIsNotNone(runtime, "native launcher regression requires strace")
+            executor = executor_type(
+                executable_bindings={
+                    "probe": ExecutableBindingV2(
+                        path=executable,
+                        digest=sha256_digest(executable.read_bytes()),
+                        runtime_read_paths=runtime,
+                    )
+                },
+                system_read_paths=(),
+                execution_roots=(root,),
+                policy=LocalExecutorV2Policy(open_files=64, max_input_paths=16),
+            )
+            result = executor.execute(
+                ExecutionRequest(
+                    attempt_id="native-launcher-handoff",
+                    node_spec_digest="sha256:" + "2" * 64,
+                    command=("probe", source.as_posix()),
+                    input_paths=(source,),
+                    output_directory=output,
+                    working_directory=working,
+                    timeout_seconds=10.0,
+                    memory_bytes=512 * 1024 * 1024,
+                    process_limit=1,
+                    network_policy="disabled",
+                )
+            )
+            self.assertEqual(result.exit_status, "succeeded", result.stderr)
+            self.assertEqual(
+                result.stdout,
+                b"limits-installed;descriptors-closed;filter-enforced\n",
+            )
+            self.assertEqual(result.stderr, b"")
+
     def _assert_native_kernel_boundary(
         self,
         executor_type: type[LocalExecutorV2],
@@ -1817,6 +1935,9 @@ class LocalExecutorV2NativeProbeTests(
     _LocalExecutorV2NativeProbeMixin,
     unittest.TestCase,
 ):
+    def test_native_launcher_handoff(self) -> None:
+        self._assert_native_launcher_handoff(LocalExecutorV2)
+
     def test_native_kernel_boundary(self) -> None:
         self._assert_native_kernel_boundary(LocalExecutorV2, machine="x86_64")
 
@@ -1829,6 +1950,9 @@ class LocalExecutorV2Arm64NativeProbeTests(
     _LocalExecutorV2NativeProbeMixin,
     unittest.TestCase,
 ):
+    def test_native_arm64_launcher_handoff(self) -> None:
+        self._assert_native_launcher_handoff(LocalExecutorV2Arm64)
+
     def test_native_arm64_kernel_boundary(self) -> None:
         self._assert_native_kernel_boundary(
             LocalExecutorV2Arm64,

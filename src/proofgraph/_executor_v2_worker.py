@@ -993,8 +993,6 @@ def main(arguments: list[str] | None = None) -> int:
             execute_fds=execute_fds,
             output_fd=output_fd,
         )
-        _apply_seccomp(machine)
-
         # The receipt is truthful only after every inherited or launcher-opened
         # descriptor not needed by the target has been closed.  The dynamic
         # inherited FIFO sentinel supplies a positive precondition above the
@@ -1006,6 +1004,14 @@ def main(arguments: list[str] | None = None) -> int:
         _close_range_except(command_fd, status_fd)
         _require_closed_descriptor_closure_sentinel(descriptor_probe_fd)
         _apply_target_open_file_limit(config)
+        # Finalize launch state before the filter denies prlimit64 and ioctl:
+        # CPython may use them for setrlimit and close-on-exec respectively.
+        os.set_inheritable(command_fd, False)
+        _apply_seccomp(machine)
+        # Re-establish descriptor closure after native filter initialization;
+        # no descriptor it opens may survive into the checker or setup receipt.
+        _close_range_except(command_fd, status_fd)
+        _require_closed_descriptor_closure_sentinel(descriptor_probe_fd)
 
         _write_status(
             status_fd,
@@ -1028,7 +1034,6 @@ def main(arguments: list[str] | None = None) -> int:
             raise SetupFailure("descriptor-bound execve is unavailable")
         command = tuple(config["command"])  # type: ignore[arg-type]
         environment = config["environment"]  # type: ignore[assignment]
-        os.set_inheritable(command_fd, False)
         if config["command_format"] == "isolated-shebang":
             # Descriptor-bound Landlock read+execute rights were installed for
             # the exact script inode above.  Resolving its canonical path now
