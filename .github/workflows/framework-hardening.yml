@@ -127,7 +127,18 @@ jobs:
       - name: Stage the private authority-inert CI test root
         run: bash tools/prepare_ci_verification_environment.sh
       - run: sudo apt-get update
-      - run: sudo apt-get install --yes libseccomp2
+      - name: Install historical runtime build prerequisites
+        run: >-
+          sudo apt-get install --yes build-essential pkg-config libseccomp2
+          libffi-dev libssl-dev zlib1g-dev libbz2-dev liblzma-dev libreadline-dev
+          libsqlite3-dev libncurses-dev uuid-dev libzstd-dev
+      - name: Build the staged system-layout historical regression runtime
+        run: |
+          curl --fail --location --proto '=https' --tlsv1.2 \
+            --output "$TMPDIR/Python-3.14.7.tar.xz" \
+            https://www.python.org/ftp/python/3.14.7/Python-3.14.7.tar.xz
+          bash tools/build_historical_ci_python.sh \
+            "$TMPDIR/Python-3.14.7.tar.xz" "$TMPDIR"
       - run: make check-historical-runtime-linux
 
   browser:
@@ -273,7 +284,7 @@ jobs:
         run: test "$(uname -m)" = x86_64
       - run: sudo apt-get update
       - name: Install Linux V2 runtime and guest-init check prerequisites
-        run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace
+        run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace patchelf
       - name: Stage authority-inert protected CI fixtures
         shell: bash
         run: bash tools/prepare_ci_verification_environment.sh --protect-python
@@ -311,7 +322,7 @@ jobs:
         run: test "$(uname -m)" = aarch64
       - run: sudo apt-get update
       - name: Install Linux V2 runtime and guest-init check prerequisites
-        run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace
+        run: sudo apt-get install --yes gcc libc6-dev libseccomp2 strace patchelf
       - name: Stage authority-inert protected CI fixtures
         shell: bash
         run: bash tools/prepare_ci_verification_environment.sh --protect-python

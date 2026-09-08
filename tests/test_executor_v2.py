@@ -49,10 +49,14 @@ from proofgraph.verification_execution_v2 import (
 )
 import proofgraph._executor_v2_worker as worker
 import proofgraph.executor_v2 as executor_v2
-from tests._linux_runtime_trace_support import trace_python_runtime_files
+from tests._linux_runtime_trace_support import (
+    read_traced_runtime_directories,
+    trace_python_runtime_files,
+)
 
 
 _RUNTIME_IMPORT_PROBE = """
+from __future__ import annotations
 import ctypes
 import errno
 import fcntl
@@ -158,7 +162,7 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
 
     def test_worker_rejects_cpu_limit_without_exact_wall_margin(self) -> None:
         config: dict[str, object] = {
-            "schema_version": 1,
+            "schema_version": 2,
             "command": ["/proc/self/fd/3"],
             "command_fd": 3,
             "command_format": "native-elf",
@@ -176,10 +180,17 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
             "output_fd": 5,
             "execute_fds": [3],
             "read_file_fds": [],
+            "read_dir_fds": [],
             "read_tree_fds": [],
             "wall_timeout_seconds": 3.0,
         }
         self.assertIs(worker._validate_config(config), config)
+        self.assertIsNotNone(worker._validate_config(dict(config, read_dir_fds=[8])))
+        for invalid in ([3], [5], [8, 8], [True], "8"):
+            with self.subTest(read_dir_fds=invalid), self.assertRaises(worker.SetupFailure):
+                worker._validate_config(dict(config, read_dir_fds=invalid))
+        with self.assertRaisesRegex(worker.SetupFailure, "schema is unsupported"):
+            worker._validate_config(dict(config, schema_version=1))
 
         script_chain = dict(
             config,
@@ -278,7 +289,7 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
                 "setuid",
                 "umask",
                 "ioctl",
-                "prlimit64",
+                "setrlimit",
                 "process_madvise",
                 "process_mrelease",
                 "sched_setaffinity",
@@ -286,6 +297,7 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
             }.issubset(denied)
         )
         self.assertNotIn("clone", denied)
+        self.assertNotIn("prlimit64", denied)
         self.assertEqual(worker._CLONE_THREAD, 0x00010000)
 
         arm64_denied = worker._denied_syscalls("aarch64")
@@ -550,6 +562,48 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
                 },
             )
 
+    def test_worker_listing_rules_never_grant_file_content_or_execute(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_root:
+            root = Path(raw_root)
+            listed, output = root / "listed", root / "output"
+            listed.mkdir()
+            output.mkdir()
+            declared = listed / "declared"
+            declared.write_bytes(b"bound")
+            directory_fd = os.open(listed, os.O_RDONLY | os.O_DIRECTORY)
+            file_fd = os.open(declared, os.O_RDONLY)
+            output_fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
+            for descriptor in (directory_fd, file_fd, output_fd):
+                self.addCleanup(os.close, descriptor)
+            rules = {}
+
+            def syscall(number, *arguments):
+                if number == worker._LANDLOCK_CREATE_RULESET:
+                    return os.dup(directory_fd)
+                if number == worker._LANDLOCK_ADD_RULE:
+                    rule = worker.ctypes.cast(
+                        arguments[2], worker.ctypes.POINTER(worker._PathBeneathAttr)
+                    ).contents
+                    rules[rule.parent_fd] = rule.allowed_access
+                return 0
+
+            with (
+                mock.patch.object(worker, "_landlock_abi", return_value=6),
+                mock.patch.object(worker, "_syscall", side_effect=syscall),
+                mock.patch.object(worker, "_set_no_new_privileges"),
+            ):
+                worker._apply_landlock(
+                    read_file_fds=(file_fd,), read_dir_fds=(directory_fd,),
+                    read_tree_fds=(), execute_fds=(), output_fd=output_fd,
+                )
+                self.assertEqual(rules[directory_fd], worker._ACCESS_READ_DIR)
+                self.assertEqual(rules[file_fd], worker._ACCESS_READ_FILE)
+                with self.assertRaisesRegex(worker.SetupFailure, "not a directory"):
+                    worker._apply_landlock(
+                        read_file_fds=(), read_dir_fds=(file_fd,),
+                        read_tree_fds=(), execute_fds=(), output_fd=output_fd,
+                    )
+
     def test_arm64_seccomp_loading_does_not_require_x32_symbols(self) -> None:
         library = mock.Mock(
             spec=(
@@ -568,6 +622,47 @@ class LocalExecutorV2PolicyTests(unittest.TestCase):
                 "required native argument filtering",
             ):
                 worker._seccomp_library("x86_64")
+
+    def test_seccomp_denies_ioctl_and_only_allows_self_limit_queries(self) -> None:
+        for machine in ("x86_64", "aarch64"):
+            with self.subTest(machine=machine):
+                library = mock.Mock()
+                library.seccomp_init.return_value = 1
+                library.seccomp_arch_resolve_name.return_value = 2
+                library.seccomp_arch_add.return_value = 0
+                library.seccomp_rule_add.return_value = 0
+                library.seccomp_load.return_value = 0
+                numbers = {}
+                comparisons = []
+
+                def resolve(name):
+                    return numbers.setdefault(name, len(numbers) + 1)
+
+                def add_array(context, action, number, count, pointer):
+                    rule = worker.ctypes.cast(
+                        pointer, worker.ctypes.POINTER(worker._ScmpArgCmp)
+                    ).contents
+                    comparisons.append((number, action, rule.arg, rule.op, rule.datum_a))
+                    return 0
+
+                library.seccomp_syscall_resolve_name.side_effect = resolve
+                library.seccomp_rule_add_array.side_effect = add_array
+                with mock.patch.object(worker, "_seccomp_library", return_value=library):
+                    worker._apply_seccomp(machine)
+                library.seccomp_rule_add.assert_any_call(
+                    1, worker._SCMP_ACT_ERRNO | errno.EACCES, numbers[b"ioctl"], 0
+                )
+                library.seccomp_rule_add.assert_any_call(
+                    1, worker._SCMP_ACT_ERRNO | errno.EPERM, numbers[b"setrlimit"], 0
+                )
+                self.assertEqual(
+                    [rule[1:] for rule in comparisons if rule[0] == numbers[b"prlimit64"]],
+                    [
+                        (worker._SCMP_ACT_ERRNO | errno.EPERM, 0, worker._SCMP_CMP_NE, 0),
+                        (worker._SCMP_ACT_ERRNO | errno.EPERM, 2, worker._SCMP_CMP_NE, 0),
+                    ],
+                )
+                library.seccomp_release.assert_called_once_with(1)
 
     def test_capability_report_is_plain_dataclass_data(self) -> None:
         report = LocalExecutorV2.capability_report()
@@ -842,6 +937,53 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
             execution_roots=(self.execution,),
         )
 
+    def test_runtime_listing_is_opt_in_identity_bound_and_rechecked(self) -> None:
+        from proofgraph.verification_deployment_v2 import (
+            _deployment_configuration_from_executor,
+            reconstruct_native_linux_executor_v2,
+        )
+
+        self.assertEqual(self.binding.runtime_list_paths, ())
+        listed = LocalExecutorV2(
+            executable_bindings={
+                "checker": replace(self.binding, runtime_list_paths=(self.system,))
+            },
+            system_read_paths=(), execution_roots=(self.execution,),
+        )
+        self.assertNotEqual(listed.configuration_digest, self.executor.configuration_digest)
+        configuration = json.loads(listed.configuration_bytes)
+        directory = configuration["executable_bindings"]["checker"]["runtime_list_paths"][0]
+        self.assertEqual(directory["path"], self.system.as_posix())
+        self.assertNotIn("digest", directory)
+        rebuilt = reconstruct_native_linux_executor_v2(
+            _deployment_configuration_from_executor(listed)
+        )
+        self.assertEqual(rebuilt.configuration_bytes, listed.configuration_bytes)
+        self.system.chmod(0o500)
+        self.addCleanup(self.system.chmod, 0o700)
+        with self.assertRaisesRegex(IsolationError, "listing directory identity drifted"):
+            _ = listed.configuration_bytes
+
+    def test_runtime_listing_rejects_files_unbound_trees_and_symlinks(self) -> None:
+        link = self.root / "runtime-link"
+        link.symlink_to(self.system, target_is_directory=True)
+        for path, message in (
+            (self.runtime_file, "must be a directory"),
+            (self.working, "must contain a bound read file"),
+            (link, "must not be a symbolic link"),
+            (Path("/"), "refusing broad runtime"),
+        ):
+            with self.subTest(path=path), self.assertRaisesRegex(IsolationError, message):
+                LocalExecutorV2(
+                    executable_bindings={
+                        "checker": replace(self.binding, runtime_list_paths=(path,))
+                    },
+                    system_read_paths=(), execution_roots=(self.execution,),
+                )
+        for paths in ([self.system], (self.system, self.system), (Path("relative"),)):
+            with self.subTest(paths=paths), self.assertRaises(SchemaError):
+                replace(self.binding, runtime_list_paths=paths)
+
     def request(self, **changes: object) -> ExecutionRequest:
         values: dict[str, object] = {
             "attempt_id": "attempt-1",
@@ -878,6 +1020,7 @@ class LocalExecutorV2PortableTests(unittest.TestCase):
                 "declared_digest",
                 "executable",
                 "runtime_read_paths",
+                "runtime_list_paths",
                 "runtime_execute_paths",
             },
         )
@@ -1585,6 +1728,7 @@ class _LocalExecutorV2NativeProbeMixin:
                     #include <sys/ioctl.h>
                     #include <sys/resource.h>
                     #include <sys/socket.h>
+                    #include <sys/syscall.h>
                     #include <unistd.h>
 
                     int main(int argc, char **argv) {
@@ -1602,12 +1746,21 @@ class _LocalExecutorV2NativeProbeMixin:
                         if (count != 61 || errno != EMFILE) return 3;
                         for (int i = 0; i < count; i++) close(descriptors[i]);
                         struct rlimit limit = {64, 64};
+                        struct rlimit observed;
+                        if (getrlimit(RLIMIT_NOFILE, &observed) != 0 ||
+                            observed.rlim_cur != 64 || observed.rlim_max != 64) return 8;
                         errno = 0;
                         if (prlimit(0, RLIMIT_NOFILE, &limit, NULL) != -1 ||
                             errno != EPERM) return 4;
+                        if (prlimit(getppid(), RLIMIT_NOFILE, NULL, &observed) != -1 ||
+                            errno != EPERM) return 9;
+                        if (syscall(SYS_setrlimit, RLIMIT_NOFILE, &limit) != -1 ||
+                            errno != EPERM) return 10;
                         errno = 0;
                         if (ioctl(STDOUT_FILENO, FIOCLEX) != -1 ||
-                            errno != EPERM) return 5;
+                            errno != EACCES) return 5;
+                        if (fcntl(STDOUT_FILENO, F_SETFD, FD_CLOEXEC) != 0 ||
+                            !(fcntl(STDOUT_FILENO, F_GETFD) & FD_CLOEXEC)) return 7;
                         errno = 0;
                         if (socket(AF_INET, SOCK_STREAM, 0) != -1 ||
                             errno != EPERM) return 6;
@@ -1638,6 +1791,9 @@ class _LocalExecutorV2NativeProbeMixin:
                         path=executable,
                         digest=sha256_digest(executable.read_bytes()),
                         runtime_read_paths=runtime,
+                        runtime_list_paths=read_traced_runtime_directories(
+                            root / "python-runtime-open.trace", root, runtime
+                        ),
                     )
                 },
                 system_read_paths=(),
@@ -1678,8 +1834,20 @@ class _LocalExecutorV2NativeProbeMixin:
         )
         self.assertEqual(report.machine, machine)
 
-        with tempfile.TemporaryDirectory() as raw_root:
+        with (
+            tempfile.TemporaryDirectory() as raw_root,
+            tempfile.TemporaryDirectory() as raw_runtime,
+        ):
             root = Path(raw_root).resolve()
+            listed = Path(raw_runtime).resolve()
+            declared_runtime = listed / "declared.txt"
+            declared_runtime.write_bytes(b"declared")
+            (listed / "unbound.txt").write_bytes(b"unbound")
+            (listed / "nested").mkdir(mode=0o700)
+            (listed / "nested" / "unbound.txt").write_bytes(b"unbound child")
+            unbound_executable = listed / "unbound-python"
+            shutil.copyfile(sys.executable, unbound_executable)
+            unbound_executable.chmod(0o700)
             working = root / "working"
             output = working / "output"
             working.mkdir(mode=0o700)
@@ -1705,6 +1873,25 @@ class _LocalExecutorV2NativeProbeMixin:
                             return exc.errno in {errno.EACCES, errno.EPERM}
                         return False
 
+                    runtime = Path(sys.argv[4])
+                    facts["runtime_listing"] = sorted(os.listdir(runtime)) == [
+                        "declared.txt", "nested", "unbound-python", "unbound.txt"
+                    ]
+                    facts["runtime_bound_read"] = (runtime / "declared.txt").read_bytes() == b"declared"
+                    facts["runtime_unbound_read"] = denied_access(
+                        lambda: (runtime / "unbound.txt").read_bytes()
+                    )
+                    facts["runtime_nested_unbound_read"] = denied_access(
+                        lambda: (runtime / "nested" / "unbound.txt").read_bytes()
+                    )
+                    facts["runtime_write"] = denied_access(
+                        lambda: (runtime / "declared.txt").write_bytes(b"changed")
+                    )
+                    facts["runtime_unbound_execute"] = denied_access(
+                        lambda: os.execv(str(runtime / "unbound-python"), [
+                            "unbound-python", "-I", "-S", "-c", "raise SystemExit(98)"
+                        ])
+                    )
                     facts["undeclared_read"] = denied_access(
                         lambda: Path(sys.argv[1]).read_bytes()
                     )
@@ -1795,9 +1982,10 @@ class _LocalExecutorV2NativeProbeMixin:
                 executable,
                 *(() if interpreter is None else (interpreter,)),
             }
-            runtime = tuple(
-                path for path in traced_runtime if path not in executable_paths
-            )
+            runtime = tuple(sorted(
+                {declared_runtime, *(path for path in traced_runtime if path not in executable_paths)},
+                key=lambda path: path.as_posix(),
+            ))
             self.assertTrue(runtime, "runtime discovery returned no regular files")
             executor = executor_type(
                 executable_bindings={
@@ -1805,6 +1993,12 @@ class _LocalExecutorV2NativeProbeMixin:
                         path=executable,
                         digest=digest,
                         runtime_read_paths=runtime,
+                        runtime_list_paths=tuple(sorted({
+                            listed,
+                            *read_traced_runtime_directories(
+                                root / "python-runtime-open.trace", root, runtime
+                            ),
+                        }, key=lambda path: path.as_posix())),
                         runtime_execute_paths=(
                             () if interpreter is None else (interpreter,)
                         ),
@@ -1824,6 +2018,7 @@ class _LocalExecutorV2NativeProbeMixin:
                     undeclared_read.as_posix(),
                     undeclared_write.as_posix(),
                     machine,
+                    listed.as_posix(),
                 ),
                 input_paths=(probe,),
                 output_directory=output,
@@ -1838,6 +2033,12 @@ class _LocalExecutorV2NativeProbeMixin:
             self.assertEqual(result.output_paths, (output / "facts.json",))
             facts = json.loads((output / "facts.json").read_text(encoding="utf-8"))
             expected = {
+                "runtime_listing": True,
+                "runtime_bound_read": True,
+                "runtime_unbound_read": True,
+                "runtime_nested_unbound_read": True,
+                "runtime_write": True,
+                "runtime_unbound_execute": True,
                 "credential_mutation": True,
                 "declared_read_only_write": True,
                 "external_signal": True,

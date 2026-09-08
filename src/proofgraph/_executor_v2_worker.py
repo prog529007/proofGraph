@@ -92,6 +92,7 @@ _PR_SET_NO_NEW_PRIVS = 38
 _PR_SET_PDEATHSIG = 1
 _SCMP_ACT_ALLOW = 0x7FFF0000
 _SCMP_ACT_ERRNO = 0x00050000
+_SCMP_CMP_NE = 1
 _SCMP_CMP_EQ = 4
 _SCMP_CMP_MASKED_EQ = 7
 _CLONE_THREAD = 0x00010000
@@ -239,6 +240,7 @@ def _apply_landlock(
     read_tree_fds: tuple[int, ...],
     execute_fds: tuple[int, ...],
     output_fd: int,
+    read_dir_fds: tuple[int, ...] = (),
 ) -> int:
     abi = _landlock_abi()
     if abi < _MINIMUM_LANDLOCK_ABI:
@@ -259,6 +261,10 @@ def _apply_landlock(
         raise SetupFailure(f"cannot create Landlock V2 ruleset: {exc}") from exc
     try:
         access_by_descriptor: dict[int, int] = {}
+        for descriptor in read_dir_fds:
+            if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                raise SetupFailure("listing descriptor is not a directory")
+            access_by_descriptor[descriptor] = _ACCESS_READ_DIR
         for descriptor in read_file_fds:
             access_by_descriptor[descriptor] = (
                 access_by_descriptor.get(descriptor, 0) | _FILE_READ_ACCESS
@@ -482,7 +488,7 @@ def _denied_syscalls(machine: str = "x86_64") -> frozenset[str]:
             "process_vm_writev",
             "process_madvise",
             "process_mrelease",
-            "prlimit64",
+            "setrlimit",
             "ptrace",
             "quotactl",
             "reboot",
@@ -552,7 +558,13 @@ def _apply_seccomp(machine: str | None = None) -> None:
                 raise SetupFailure(
                     f"libseccomp cannot resolve required denied syscall {name}"
                 )
-            result = library.seccomp_rule_add(context, denied_action, number, 0)
+            # CPython retries close-on-exec with fcntl when ioctl returns
+            # EACCES (or ENOTTY), but treats EPERM as a fatal file-open error.
+            # Keep every ioctl denied, including FIOCLEX; only the errno
+            # changes. This also works after exec resets CPython's fallback
+            # cache, unlike priming it in the launcher.
+            action = _SCMP_ACT_ERRNO | (errno.EACCES if name == "ioctl" else errno.EPERM)
+            result = library.seccomp_rule_add(context, action, number, 0)
             if result != 0:
                 raise SetupFailure(f"cannot deny syscall {name}: {-result}")
 
@@ -587,13 +599,15 @@ def _apply_seccomp(machine: str | None = None) -> None:
         if result != 0:
             raise SetupFailure(f"cannot filter clone3: {-result}")
 
-        def deny_argument(name: str, argument: int, value: int) -> None:
+        def deny_argument(
+            name: str, argument: int, value: int, *, comparison_operator: int = _SCMP_CMP_EQ
+        ) -> None:
             number = library.seccomp_syscall_resolve_name(name.encode("ascii"))
             if number < 0:
                 raise SetupFailure(
                     f"libseccomp cannot resolve required filtered syscall {name}"
                 )
-            comparison = _ScmpArgCmp(argument, _SCMP_CMP_EQ, value, 0)
+            comparison = _ScmpArgCmp(argument, comparison_operator, value, 0)
             outcome = library.seccomp_rule_add_array(
                 context,
                 denied_action,
@@ -606,6 +620,12 @@ def _apply_seccomp(machine: str | None = None) -> None:
                     f"cannot filter {name} argument {argument}: {-outcome}"
                 )
 
+        # libc implements getrlimit using prlimit64. Permit only pid=0,
+        # new_limit=NULL: observing this process's installed limits. Deny
+        # every mutation and every explicit/foreign process lookup. The
+        # legacy setrlimit syscall is denied above as well.
+        deny_argument("prlimit64", 0, 0, comparison_operator=_SCMP_CMP_NE)
+        deny_argument("prlimit64", 2, 0, comparison_operator=_SCMP_CMP_NE)
         deny_argument("prctl", 0, _PR_SET_PDEATHSIG)
         fcntl_commands = {
             fcntl.F_SETLK,
@@ -685,10 +705,11 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         "output_fd",
         "execute_fds",
         "read_file_fds",
+        "read_dir_fds",
         "read_tree_fds",
         "wall_timeout_seconds",
     }
-    if set(value) != expected or value.get("schema_version") != 1:
+    if set(value) != expected or value.get("schema_version") != 2:
         raise SetupFailure("launcher configuration schema is unsupported")
     for key in (
         "command_fd",
@@ -755,6 +776,7 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         "execute_fds",
         "launcher_fds",
         "read_file_fds",
+        "read_dir_fds",
         "read_tree_fds",
     ):
         descriptors = value[key]
@@ -779,6 +801,7 @@ def _validate_config(value: dict[str, object]) -> dict[str, object]:
         )
     rule_fds = (
         *value["read_file_fds"],
+        *value["read_dir_fds"],
         *value["read_tree_fds"],
         *execute_fds,
     )
@@ -989,6 +1012,7 @@ def main(arguments: list[str] | None = None) -> int:
         _apply_resource_limits(config)
         landlock_abi = _apply_landlock(
             read_file_fds=read_file_fds,
+            read_dir_fds=tuple(config["read_dir_fds"]),
             read_tree_fds=read_tree_fds,
             execute_fds=execute_fds,
             output_fd=output_fd,
@@ -1004,7 +1028,7 @@ def main(arguments: list[str] | None = None) -> int:
         _close_range_except(command_fd, status_fd)
         _require_closed_descriptor_closure_sentinel(descriptor_probe_fd)
         _apply_target_open_file_limit(config)
-        # Finalize launch state before the filter denies prlimit64 and ioctl:
+        # Finalize launch state before denying resource mutations and ioctl:
         # CPython may use them for setrlimit and close-on-exec respectively.
         os.set_inheritable(command_fd, False)
         _apply_seccomp(machine)

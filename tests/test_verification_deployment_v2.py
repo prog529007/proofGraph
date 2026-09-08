@@ -392,6 +392,7 @@ class NativeLinuxCandidateTests(unittest.TestCase):
                         self.checker_path, self.checker_digest, 1, 0o100500
                     ),
                     "runtime_read_paths": [],
+                    "runtime_list_paths": [],
                     "runtime_execute_paths": [],
                 }
             },

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -65,6 +66,7 @@ from proofgraph.verification_execution_v2 import (
     VERIFICATION_EXECUTION_GENERATION_V2,
 )
 from tests._linux_runtime_trace_support import (
+    read_traced_runtime_directories,
     read_traced_runtime_files,
     trace_python_runtime_files,
 )
@@ -73,6 +75,7 @@ from tests._linux_runtime_trace_support import (
 _LIVE_GATE = "PROOFGRAPH_REQUIRE_LINUX_V2_LIVE_QUALIFICATION"
 _OUTPUT_DIRECTORY = "PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY"
 _RUNTIME_IMPORT_PROBE = """
+from __future__ import annotations
 import ctypes
 import errno
 import fcntl
@@ -376,6 +379,44 @@ def _require_private_output_directory() -> Path | None:
 
 
 class RuntimeTraceDiscoveryV2Tests(unittest.TestCase):
+    def test_discovery_imports_cover_the_actual_qualification_drivers(self) -> None:
+        from proofgraph.verification_qualification_v2 import _PROBE_DRIVER
+
+        def imports(source):
+            names = set()
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Import):
+                    names.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom):
+                    names.add(node.module)
+            return names
+
+        required = imports(_CHECKER_DRIVER) | imports(_PROBE_DRIVER)
+        self.assertLessEqual(required, imports(_RUNTIME_IMPORT_PROBE))
+
+    def test_directory_discovery_is_separate_and_requires_bound_descendants(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            scratch = base / "scratch"
+            scratch.mkdir()
+            runtime = base / "runtime"
+            runtime.mkdir()
+            unrelated = base / "unrelated"
+            unrelated.mkdir()
+            file = runtime / "module.py"
+            file.write_bytes(b"pass")
+            trace = scratch / "trace"
+            trace.write_text("".join(
+                f"openat(AT_FDCWD, {json.dumps(str(path))}, O_RDONLY) = 3\n"
+                for path in (file, runtime, unrelated, scratch)
+            ))
+            files = read_traced_runtime_files(trace, scratch)
+            self.assertEqual(files, (file,))
+            self.assertEqual(
+                read_traced_runtime_directories(trace, scratch, files), (runtime,)
+            )
+            self.assertEqual(read_traced_runtime_directories(trace, scratch, ()), ())
+
     def test_long_open_path_is_retained_without_default_strace_truncation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proofgraph-trace-parser-") as raw:
             base = Path(raw).resolve(strict=True)
@@ -543,6 +584,9 @@ class LiveLinuxQualificationV2Tests(unittest.TestCase):
                         path=executable,
                         digest=executable_digest,
                         runtime_read_paths=runtime_reads,
+                        runtime_list_paths=read_traced_runtime_directories(
+                            root / "python-runtime-open.trace", root, runtime_reads
+                        ),
                         runtime_execute_paths=(
                             () if interpreter is None else (interpreter,)
                         ),

@@ -1052,6 +1052,7 @@ class NativeLinuxExecutorDeploymentConfigurationV2(StrictModel):
                 "declared_digest",
                 "executable",
                 "runtime_read_paths",
+                "runtime_list_paths",
                 "runtime_execute_paths",
             }:
                 raise _schema_error(
@@ -1073,7 +1074,9 @@ class NativeLinuxExecutorDeploymentConfigurationV2(StrictModel):
                     f"{name}.configuration.executable_bindings.{alias}",
                     "declared digest differs from the executable identity",
                 )
-            for collection in ("runtime_read_paths", "runtime_execute_paths"):
+            for collection in (
+                "runtime_read_paths", "runtime_execute_paths", "runtime_list_paths"
+            ):
                 values = _configuration_sequence(
                     raw_binding.get(collection),
                     field=(
@@ -1088,7 +1091,7 @@ class NativeLinuxExecutorDeploymentConfigurationV2(StrictModel):
                             f"{name}.configuration.executable_bindings."
                             f"{alias}.{collection}[{index}]"
                         ),
-                        regular_file=True,
+                        regular_file=collection != "runtime_list_paths",
                     )
 
 
@@ -2021,6 +2024,9 @@ def reconstruct_native_linux_executor_v2(
             runtime_read_paths=tuple(Path(item["path"]) for item in runtime_reads),
             runtime_execute_paths=tuple(
                 Path(item["path"]) for item in runtime_executables
+            ),
+            runtime_list_paths=tuple(
+                Path(item["path"]) for item in raw["runtime_list_paths"]
             ),
         )
     try:

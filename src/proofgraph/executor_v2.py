@@ -240,6 +240,10 @@ class ExecutableBindingV2:
     Every ``runtime_read_paths`` entry names one exact regular dependency.
     Directories and devices are rejected: an authority-bearing runtime cannot
     silently acquire bytes outside its retained critical-file manifest.
+    ``runtime_list_paths`` explicitly permits directory enumeration (including
+    descendant directory names), never recursive file reads or execution. Each
+    listed directory must contain an exact bound runtime read file. It is
+    empty by default; Python's filesystem importer needs this separate grant.
     ``runtime_execute_paths`` is narrower still.  For a native ELF command it
     must be exactly that file's resolved ``PT_INTERP`` loader, or empty for a
     static executable.  The only admitted script form has an exact canonical
@@ -252,6 +256,7 @@ class ExecutableBindingV2:
     digest: str
     runtime_read_paths: tuple[Path, ...] = ()
     runtime_execute_paths: tuple[Path, ...] = ()
+    runtime_list_paths: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.path) is not type(Path()) or not self.path.is_absolute():
@@ -261,12 +266,17 @@ class ExecutableBindingV2:
             raise SchemaError("runtime_read_paths must be a tuple")
         if type(self.runtime_execute_paths) is not tuple:
             raise SchemaError("runtime_execute_paths must be a tuple")
-        for path in (*self.runtime_read_paths, *self.runtime_execute_paths):
+        if type(self.runtime_list_paths) is not tuple:
+            raise SchemaError("runtime_list_paths must be a tuple")
+        for path in (
+            *self.runtime_read_paths, *self.runtime_execute_paths, *self.runtime_list_paths
+        ):
             if type(path) is not type(Path()) or not path.is_absolute():
                 raise SchemaError("runtime path must be an exact absolute Path")
         for label, paths in (
             ("runtime_read_paths", self.runtime_read_paths),
             ("runtime_execute_paths", self.runtime_execute_paths),
+            ("runtime_list_paths", self.runtime_list_paths),
         ):
             canonical = tuple(sorted(set(paths), key=lambda item: item.as_posix()))
             if paths != canonical:
@@ -1024,7 +1034,7 @@ class LocalExecutorV2:
     descriptor_closure = LINUX_V2_DESCRIPTOR_CLOSURE
     native_machine = "x86_64"
     implementation_profile = "proofgraph.linux-executor-v2-implementation/1"
-    configuration_profile = "proofgraph.linux-executor-v2-configuration/2"
+    configuration_profile = "proofgraph.linux-executor-v2-configuration/3"
     capability_report_type = LocalExecutorV2CapabilityReport
     authority_eligible = False
     qualification_gaps = (
@@ -1113,6 +1123,7 @@ class LocalExecutorV2:
                 tuple[_FileIdentity, ...],
             ],
         ] = {}
+        runtime_lists: dict[str, tuple[_PathIdentity, ...]] = {}
         for alias, binding in executable_bindings.items():
             if type(alias) is not str or _SAFE_ALIAS.fullmatch(alias) is None or "/" in alias:
                 raise SchemaError(f"unsafe executable alias: {alias!r}")
@@ -1120,6 +1131,7 @@ class LocalExecutorV2:
                 raise SchemaError("executable binding must have the exact V2 type")
             if (
                 len(binding.runtime_read_paths) > _MAX_CONFIGURED_LANDLOCK_RULES
+                or len(binding.runtime_list_paths) > _MAX_CONFIGURED_LANDLOCK_RULES
                 or len(binding.runtime_execute_paths) > 8
             ):
                 raise SchemaError("runtime paths exceed their count cap")
@@ -1191,6 +1203,18 @@ class LocalExecutorV2:
                 )
                 for path in binding.runtime_execute_paths
             )
+            runtime_lists[alias] = tuple(
+                _path_identity(path, label="runtime listing directory", directory=True)
+                for path in binding.runtime_list_paths
+            )
+            for directory in runtime_lists[alias]:
+                if not any(
+                    directory.path in read.path.parents
+                    for read in (*self._system_read_paths, *runtime_paths)
+                ):
+                    raise IsolationError(
+                        "runtime listing directory must contain a bound read file"
+                    )
             observed_execute_paths = tuple(
                 item.path for item in runtime_executables
             )
@@ -1223,6 +1247,7 @@ class LocalExecutorV2:
             for runtime in (
                 *runtime_paths,
                 *runtime_executables,
+                *runtime_lists[alias],
             ):
                 if runtime.path in _FORBIDDEN_READ_ROOTS:
                     raise IsolationError(
@@ -1259,9 +1284,12 @@ class LocalExecutorV2:
         for _binding, _identity, runtime_paths, runtime_executables in bindings.values():
             configured_rule_paths.update(item.path for item in runtime_paths)
             configured_rule_paths.update(item.path for item in runtime_executables)
+        for directories in runtime_lists.values():
+            configured_rule_paths.update(item.path for item in directories)
         if len(configured_rule_paths) > _MAX_CONFIGURED_LANDLOCK_RULES:
             raise SchemaError("configured Landlock paths exceed their aggregate cap")
         self._bindings = bindings
+        self._runtime_list_paths = runtime_lists
 
         self._worker_identity = _stream_file_identity(_WORKER, label="V2 worker")
         self._python_identity = _stream_file_identity(
@@ -1426,6 +1454,9 @@ class LocalExecutorV2:
                 "declared_digest": binding.digest,
                 "executable": identity.identity_object(),
                 "runtime_read_paths": [path.identity_object() for path in runtime],
+                "runtime_list_paths": [
+                    path.identity_object() for path in self._runtime_list_paths[alias]
+                ],
                 "runtime_execute_paths": [
                     path.identity_object() for path in runtime_executables
                 ],
@@ -1501,6 +1532,8 @@ class LocalExecutorV2:
             observed = _stream_file_identity(binding.path, label=f"executable {alias!r}")
             if observed != expected or observed.digest != binding.digest:
                 raise IsolationError(f"executable {alias!r} identity drifted")
+            for directory in self._runtime_list_paths[alias]:
+                _recheck_path_identity(directory, label="runtime listing directory")
             for runtime in runtime_paths:
                 observed_runtime_read = _configured_read_file_identity(
                     runtime.path,
@@ -2170,6 +2203,22 @@ class LocalExecutorV2:
             opened.append(command_fd)
             execute_fds: list[int] = [command_fd]
             read_file_fds: list[int] = []
+            read_dir_fds: list[int] = []
+            for directory in self._runtime_list_paths[request.command[0]]:
+                _path, descriptor = self._open_rule(
+                    directory.path, label="runtime listing directory", directory=True
+                )
+                opened.append(descriptor)
+                metadata = os.fstat(descriptor)
+                if (
+                    metadata.st_dev, metadata.st_ino, metadata.st_mode,
+                    metadata.st_uid, metadata.st_gid,
+                ) != (
+                    directory.device, directory.inode, directory.mode,
+                    directory.uid, directory.gid,
+                ):
+                    raise IsolationError("runtime listing directory identity drifted")
+                read_dir_fds.append(descriptor)
             for configured in (*self._system_read_paths, *runtime_paths):
                 _path, descriptor = self._open_rule(
                     configured.path,
@@ -2189,6 +2238,7 @@ class LocalExecutorV2:
                 dict.fromkeys(
                     (
                         *read_file_fds,
+                        *read_dir_fds,
                         *read_tree_fds,
                         *execute_fds,
                     )
@@ -2213,7 +2263,7 @@ class LocalExecutorV2:
 
             command = [executable_identity.path.as_posix(), *request.command[1:]]
             config = {
-                "schema_version": 1,
+                "schema_version": 2,
                 "command": command,
                 "command_fd": command_fd,
                 "command_format": command_format,
@@ -2231,6 +2281,7 @@ class LocalExecutorV2:
                 "output_fd": output_fd,
                 "execute_fds": list(dict.fromkeys(execute_fds)),
                 "read_file_fds": list(dict.fromkeys(read_file_fds)),
+                "read_dir_fds": list(dict.fromkeys(read_dir_fds)),
                 "read_tree_fds": list(dict.fromkeys(read_tree_fds)),
                 "wall_timeout_seconds": float(request.timeout_seconds),
             }
@@ -2380,7 +2431,7 @@ class LocalExecutorV2Arm64(LocalExecutorV2):
         "proofgraph.linux-arm64-executor-v2-implementation/1"
     )
     configuration_profile = (
-        "proofgraph.linux-arm64-executor-v2-configuration/2"
+        "proofgraph.linux-arm64-executor-v2-configuration/3"
     )
     capability_report_type = LocalExecutorV2Arm64CapabilityReport
 

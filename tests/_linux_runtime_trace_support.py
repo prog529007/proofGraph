@@ -17,13 +17,14 @@ _PROCFS_ROOT = Path("/proc")
 _STRACE_STRING_LIMIT = 65_535
 
 
-def read_traced_runtime_files(
+def _read_traced_runtime_paths(
     trace_path: Path,
     excluded_root: Path,
     *,
     traced_cwd: Path = Path("/"),
+    directories: bool = False,
 ) -> tuple[Path, ...]:
-    """Read successful ordinary-file opens without retaining procfs state.
+    """Read successful ordinary runtime opens without retaining procfs state.
 
     Files addressed through procfs describe a live process or kernel view; they
     are not immutable runtime dependencies and cannot be safely digest-bound.
@@ -96,11 +97,40 @@ def read_traced_runtime_files(
             ) from exc
         if candidate == _PROCFS_ROOT or _PROCFS_ROOT in candidate.parents:
             continue
-        if candidate.is_file() and excluded_root not in candidate.parents:
+        selected_type = candidate.is_dir() if directories else candidate.is_file()
+        if (
+            selected_type
+            and candidate != excluded_root
+            and excluded_root not in candidate.parents
+        ):
             observed.add(candidate)
-    if not observed:
+    if not observed and not directories:
         raise AssertionError("strace discovered no Python runtime files")
     return tuple(sorted(observed, key=lambda item: item.as_posix()))
+
+
+def read_traced_runtime_files(
+    trace_path: Path, excluded_root: Path, *, traced_cwd: Path = Path("/")
+) -> tuple[Path, ...]:
+    return _read_traced_runtime_paths(trace_path, excluded_root, traced_cwd=traced_cwd)
+
+
+def read_traced_runtime_directories(
+    trace_path: Path,
+    excluded_root: Path,
+    runtime_files: tuple[Path, ...],
+) -> tuple[Path, ...]:
+    """Explicit enumeration grants for traced parents of retained files only.
+
+    These do not grant file content access and are not closure-completeness
+    evidence. Never convert a discovered directory into a recursive read tree.
+    """
+    return tuple(
+        path for path in _read_traced_runtime_paths(
+            trace_path, excluded_root, directories=True
+        )
+        if any(path in file.parents for file in runtime_files)
+    )
 
 
 def trace_python_runtime_files(

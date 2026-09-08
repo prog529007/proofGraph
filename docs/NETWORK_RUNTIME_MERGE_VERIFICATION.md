@@ -1,7 +1,9 @@
-# Network runtime merge verification — 2026-09-07
+# Network runtime merge verification — updated 2026-09-08
 
 Status: **blocked; not ready to push to main**. These are local test results,
 not successful hosted CI, deployment approval, or authority enablement.
+The previously failing ARM64 V2 and historical execution gates are now fixed
+and passing. The remaining block is the unverified platform matrix below.
 
 The fetched main was `30b2756fd96cc242463f7a5c717e312a9c987bcd`.
 The infrastructure baseline was `e9b72f0e51899bd0f1cbd8f15e4eaff9d8727de6`,
@@ -29,6 +31,16 @@ native qualification result.
 | PostgreSQL/mTLS/process failover | All 30 passed on ARM64 before and after the correction; all 30 also passed on fleet against the ARM VM's PostgreSQL 16 through a private SSH relay |
 | Corrected ARM64 launcher | 18 passed with no skips: policy regressions and a real statically compiled target |
 | Additional x86-64 executor/trace regressions | 85 tests, no failures/errors, 13 skips; does not establish native V2 support on fleet |
+| macOS ARM64 portable, runtime compatibility fixes | 1,549 tests, no failures/errors, 44 skips; all 9 final CI-boundary tests also passed separately |
+| fleet x86-64 portable, runtime compatibility fixes | 1,549 tests, no failures/errors, 52 skips |
+| Final executor/discovery/CI-boundary regressions | All 67 completed without failures/errors on each host: 8 platform skips on macOS, 6 on fleet; includes the two CI relocation tests added after the full suites started |
+| Installed package entry points, runtime fixes | Passed on macOS |
+| Native Darwin V2, runtime fixes | 114 passed plus 1 actual ARM64 publication test; no skips |
+| Historical Linux, compatible staged Python | 55 passed, no skips; repeated through the exact Make target using the new CI builder's PATH output |
+| Final ARM64 V2 | 89 tests, no failures/errors, 2 x86-only skips; both subsequent framework smoke tests passed |
+| Final live ARM64 qualification | All 8 passed, no skips; real operational corpus, isolated probes, persisted-configuration reconstruction, evidence export and archive verification |
+| Protected CI Python relocation | Same ARM64 native and live gates passed with a GitHub-style absolute RUNPATH fixture, including after its original runtime prefix was moved offline |
+| PostgreSQL/mTLS/process failover, runtime fixes | All 30 passed, no skips, against the real dedicated PostgreSQL database in the ARM VM |
 
 The full portable retries used private, correctly owned temporary roots and
 source directories. Earlier attempts correctly failed on a home-directory ACL
@@ -49,21 +61,55 @@ limit, absence of inherited descriptors, and continued denial of `prlimit`,
 `ioctl`, and sockets. It fails against the original worker and passes against
 the correction. It supplements, rather than replaces, the Python native probe.
 
-## Blocking results
+## Runtime compatibility corrections
 
-1. **ARM64 native V2 remains red.** The Python probe now reaches target startup
-   but cannot import `encodings` under its discovered exact-file runtime. The
-   full native target ran 85 tests: 82 passed, 1 failed, 2 opposite-architecture
-   skips. Its subsequent framework smoke step did not run. The live
-   qualification target also failed on its accepted artifact-binding case
-   (5 tests passed, 1 errored). Fix runtime closure/packaging without silently
-   granting broad filesystem access, then rerun both targets.
-2. **Historical Linux execution remains red.** All 55 tests ran without skips;
-   52 passed and 3 reproduction tests errored. A direct sealed-executor run
-   reports that libseccomp is unavailable after Landlock: the private Python
-   prefix's stdlib/LIBDIR roots omit the system library. Provide a compatible
-   runtime layout; do not widen preserved V1 authority or mock out execution.
-3. **Fleet cannot supply the required native x86-64 environment.** Its kernel
+The initial ARM64 failure (82 passed, 1 failed, 2 skipped) and live accepted-case
+failure were real execution failures, not waived tests. The correction adds:
+
+- explicit, default-empty `runtime_list_paths`, granting directory enumeration
+  separately from exact file reads. A native probe confirmed that a bound
+  `encodings` file was readable while listing its parent returned `EACCES`.
+  The new grants reveal descendant names but never grant recursive file reads,
+  writes or execution. Directory identities survive persistence/reconstruction
+  and are rechecked. Actual native tests deny unbound sibling and descendant
+  contents, writes and execution while allowing listing and exact bound reads;
+- `EACCES` for every denied `ioctl`, so CPython can use its supported `fcntl`
+  close-on-exec fallback after target exec. No ioctl is allowed;
+- read-only `prlimit64(pid=0, new_limit=NULL)` queries, required by libc's
+  `getrlimit`. Resource mutations, explicit/foreign process queries and the
+  legacy `setrlimit` syscall are denied. Compiled and Python targets verify
+  the installed limits and negative controls; and
+- the missing `__future__` import in the qualification discovery surface, with
+  an AST regression checking imports against the actual qualification drivers.
+
+Linux configuration profiles advance from `/2` to `/3`, and the private worker
+wire schema advances to version 2. Old Linux V2 configurations/approvals are
+not migrated or reissued. Capture and qualify a new exact configuration; never
+hot-replace a running pinned deployment. V1, Darwin and research defaults are
+unchanged. These tests remain authority-inert and do not establish complete
+runtime closure or deployment approval.
+
+The historical failures (52 passed, 3 errored) were caused by a private shared
+Python installation whose configured LIBDIR excluded system libseccomp and the
+ELF loader. `tools/build_historical_ci_python.sh` builds checksum-pinned CPython
+3.14.7 with a normal `/usr` layout and no shared libpython, then installs using
+`DESTDIR` into a new private task directory. It does not write to host `/usr`,
+spoof sysconfig, change V1 source, or fabricate historical identities. The
+exact hosted historical job now uses this reproducible staging recipe.
+
+The protected CI copy also needed real ELF relocation: the
+[upstream Python builder](https://github.com/actions/python-versions/blob/main/builders/ubuntu-python-builder.psm1)
+embeds an absolute toolcache library path. The staging helper now rebases copied
+ELF RUNPATH/absolute dependencies using `patchelf`, before any identities are
+captured, and checks startup with an empty environment. An unpatched copy
+demonstrably loaded libpython outside its copied prefix; the patched fixture
+passed native and live tests with its original prefix unavailable. The native
+CI jobs declare patchelf; local testing extracted it only into the dedicated
+ARM VM's private task directory, with no fleet installation.
+
+## Remaining verification gaps
+
+1. **Fleet cannot supply the required native x86-64 V2 environment.** Its kernel
    exposes Landlock ABI 4; V2 requires ABI 6. Bubblewrap namespace setup is also
    denied, root systemd testing is unavailable, and the pinned legacy Lean
    layout is absent. Python or libseccomp installation cannot add a missing
@@ -71,7 +117,7 @@ the correction. It supplements, rather than replaces, the Python native probe.
    6+, a protected Python 3.14 runtime, working Bubblewrap, and supervised root
    systemd tests. Do not upgrade/reboot the shared host or disable AppArmor as
    an incidental test step.
-4. **The full platform matrix is not established.** Intel macOS and the
+2. **The full platform matrix is not established.** Intel macOS and the
    remaining x86-64 Linux/Lean/solver lanes still need actual runs. Hosted jobs
    did not execute because of the previously observed account billing block;
    no paid retries were triggered.

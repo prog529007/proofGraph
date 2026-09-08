@@ -53,6 +53,12 @@ sudo cp -a "$source_prefix/." "$protected_prefix"
 sudo chown -R root:root "$protected_parent"
 sudo chmod -R go-w "$protected_parent"
 
+# setup-python embeds an absolute toolcache RUNPATH. Rebase the copied ELF
+# files before capturing any identities; LD_LIBRARY_PATH in the outer CI
+# process is not inherited by the isolated launcher or target.
+sudo /usr/bin/python3 tools/relocate_ci_python.py \
+    "$source_prefix" "$protected_prefix" --patchelf "$(command -v patchelf)"
+
 protected_python="${protected_prefix}/${relative_python}"
 sudo test -f "$protected_python"
 sudo test ! -L "$protected_python"
@@ -60,6 +66,23 @@ sudo test -x "$protected_python"
 "$protected_python" -c \
     'from pathlib import Path; import sys; expected = Path(sys.argv[1]); raise SystemExit(0 if Path(sys.base_prefix).resolve(strict=True) == expected else "copied Python did not rebase into its protected runtime")' \
     "$protected_prefix"
+
+env -i HOME=/nonexistent LANG=C.UTF-8 LC_ALL=C.UTF-8 PATH= \
+    "$protected_python" -I -S -B -c '
+from pathlib import Path
+import ctypes, hashlib, json, resource, sys
+root = Path(sys.argv[1])
+assert Path(sys.base_prefix).resolve(strict=True) == root
+libraries = []
+for line in Path("/proc/self/maps").read_text().splitlines():
+    fields = line.split(maxsplit=5)
+    if len(fields) == 6 and fields[5].startswith("/"):
+        path = Path(fields[5])
+        if path.name.startswith("libpython") and ".so" in path.name:
+            libraries.append(path.resolve(strict=True))
+assert libraries and all(path.is_relative_to(root) for path in libraries), libraries
+ctypes.CDLL("libseccomp.so.2")
+' "$protected_prefix"
 
 {
     printf 'PROOFGRAPH_CI_PROTECTED_PYTHON_ROOT=%s\n' "$protected_prefix"

@@ -994,6 +994,7 @@ def make_fixture_native_candidate_v2(
                     checker_path, checker_digest, 1, 0o100500
                 ),
                 "runtime_read_paths": [],
+                "runtime_list_paths": [],
                 "runtime_execute_paths": [],
             }
         },
@@ -1082,6 +1083,10 @@ def seal_native_test_executor_configuration_v2(
             "declared_digest": binding.digest,
             "executable": file_identity(command),
             "runtime_read_paths": [file_identity(item) for item in runtime_reads],
+            "runtime_list_paths": [
+                item.identity_object()
+                for item in getattr(executor, "_runtime_list_paths", {}).get(alias, ())
+            ],
             "runtime_execute_paths": [
                 file_identity(item) for item in runtime_executables
             ],

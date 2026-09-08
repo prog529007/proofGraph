@@ -5,6 +5,30 @@ Running this workflow does not create a reviewed deployment, issue or enable a
 verifier approval, alter authenticated authority state, upgrade a claim, or
 write the research journal.
 
+## Linux runtime compatibility
+
+Linux executor configuration profile `/3` distinguishes exact regular-file
+reads from optional `ExecutableBindingV2.runtime_list_paths`. The latter grants
+Landlock `READ_DIR` only: directory names, including descendant directory names,
+are visible, but unbound file contents and executables remain inaccessible.
+Every listed directory must contain an exact bound runtime read file; its
+path, inode, owner and mode are retained, rechecked and reconstructed with the
+configuration. The default is empty. Filesystem-based Python imports generally
+need explicit listing grants as well as the exact stdlib and extension files.
+Do not put runtime directories into `runtime_read_paths` or staged input trees.
+
+All `ioctl` calls remain blocked with `EACCES`, allowing CPython's close-on-exec
+fallback to `fcntl`. `prlimit64` permits only read-only queries of the calling
+process (`pid=0`, `new_limit=NULL`); mutations, explicit process lookups and the
+legacy `setrlimit` syscall are denied. These rules apply to both native Linux
+architectures and are tested with actual compiled and Python targets.
+
+The new profile and changed implementation digest invalidate old Linux V2
+deployment configurations; they do not migrate approvals. Capture and qualify
+fresh evidence before seeking a new deployment review. V1, Darwin, research
+campaign defaults and authenticated authority state are unchanged. Never
+replace the code or runtime files underneath a running pinned deployment.
+
 ## Required inputs
 
 The live operator in

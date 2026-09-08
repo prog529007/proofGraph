@@ -5,11 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import platform
+import subprocess
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from tools import check_ci_verification_environment as preflight
+from tools import relocate_ci_python
 
 
 def _directory_metadata(*, mode: int = 0o755, owner: int | None = None):
@@ -22,6 +25,50 @@ def _directory_metadata(*, mode: int = 0o755, owner: int | None = None):
 
 
 class CIEnvironmentPreflightTests(unittest.TestCase):
+    def test_relocation_only_rebases_exact_source_prefix_entries(self) -> None:
+        source, target = Path("/cache/python"), Path("/protected/python")
+        for original, expected in (
+            ("/cache/python/lib", "/protected/python/lib"),
+            ("/cache/python-extra/lib", "/cache/python-extra/lib"),
+            ("$ORIGIN/../lib", "$ORIGIN/../lib"),
+            ("/usr/lib", "/usr/lib"),
+            ("libpython3.14.so.1.0", "libpython3.14.so.1.0"),
+        ):
+            with self.subTest(original=original):
+                self.assertEqual(
+                    relocate_ci_python.rebased_path(original, source, target), expected
+                )
+
+    def test_relocation_rewrites_rpath_and_absolute_needed_not_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            source, target = root / "source", root / "copy"
+            source.mkdir()
+            target.mkdir()
+            elf = target / "python"
+            header = bytearray(20)
+            header[:6] = b"\x7fELF\x02\x01"
+            header[16] = 3
+            elf.write_bytes(header)
+            (target / "alias").symlink_to(elf)
+            (target / "script.py").write_text("pass")
+
+            def run(command, **kwargs):
+                output = ""
+                if command[1] == "--print-rpath":
+                    output = f"{source}/lib:$ORIGIN/../lib:/usr/lib\n"
+                elif command[1] == "--print-needed":
+                    output = f"{source}/lib/libpython.so\nlibc.so.6\n"
+                return subprocess.CompletedProcess(command, 0, output)
+
+            with mock.patch.object(subprocess, "run", side_effect=run) as patched:
+                self.assertEqual(relocate_ci_python.relocate(source, target, Path("/patchelf")), 1)
+            commands = [call.args[0] for call in patched.call_args_list]
+            self.assertIn(("/patchelf", "--set-rpath", f"{target}/lib:$ORIGIN/../lib:/usr/lib", str(elf)), commands)
+            self.assertIn(("/patchelf", "--replace-needed", f"{source}/lib/libpython.so", f"{target}/lib/libpython.so", str(elf)), commands)
+            with self.assertRaisesRegex(ValueError, "disjoint"):
+                relocate_ci_python.relocate(source, source, Path("/patchelf"))
+
     def test_trusted_chain_rejects_a_world_writable_ancestor(self) -> None:
         selected = Path("/runner/work/private")
 
@@ -172,6 +219,24 @@ class CIEnvironmentPreflightTests(unittest.TestCase):
         self.assertIn("sudo chmod -R go-w", staging)
         self.assertIn("LD_LIBRARY_PATH=%s", staging)
         self.assertIn("authority-inert", staging)
+        self.assertIn("relocate_ci_python.py", staging)
+        self.assertIn("env -i HOME=/nonexistent", staging)
+        self.assertIn("path.is_relative_to(root)", staging)
+
+        historical = workflow.split("  historical-runtime:\n", maxsplit=1)[1].split(
+            "  browser:\n", maxsplit=1
+        )[0]
+        self.assertLess(
+            historical.index("build_historical_ci_python.sh"),
+            historical.index("make check-historical-runtime-linux"),
+        )
+        builder = (root / "tools" / "build_historical_ci_python.sh").read_text()
+        self.assertIn("sha256sum --check", builder)
+        self.assertIn("--prefix=/usr --disable-shared", builder)
+        self.assertIn('DESTDIR="$build_root/stage"', builder)
+        self.assertIn('ln -s python3.14', builder)
+        self.assertIn('ctypes.CDLL("libseccomp.so.2")', builder)
+        self.assertNotIn("sudo ", builder)
 
         preflight_source = (
             root / "tools" / "check_ci_verification_environment.py"
