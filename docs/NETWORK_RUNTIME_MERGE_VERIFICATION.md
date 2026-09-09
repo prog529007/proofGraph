@@ -1,15 +1,23 @@
-# Network runtime merge verification — updated 2026-09-08
+# Network runtime merge verification — updated 2026-09-09
 
-Status: **blocked; not ready to push to main**. These are local test results,
-not successful hosted CI, deployment approval, or authority enablement.
-The previously failing ARM64 V2 and historical execution gates are now fixed
-and passing. The remaining block is the unverified platform matrix below.
+Status: **ready to merge into `main` as experimental/research code, with
+platform qualification follow-ups**. Completed local checks support this
+merge. The previously failing ARM64 V2 and historical execution gates are now
+fixed and passing. Linux V2 and the shared network runtime remain opt-in.
+The remaining platform matrix is tracked below as follow-up verification.
+This status does not establish successful hosted CI, a fully qualified
+cross-platform release, deployment approval, or authority enablement.
 
-The fetched main was `30b2756fd96cc242463f7a5c717e312a9c987bcd`.
-The infrastructure baseline was `e9b72f0e51899bd0f1cbd8f15e4eaff9d8727de6`,
-34 commits ahead and none behind that main. The subsequent launcher correction
-is `ebf82fb`. No historical source hashes, package locks, V1 implementation,
-verifier approvals, or authenticated authority state were changed.
+Runtime verification was recorded through September 8 for source commit
+`fa98d1516e319bc7d70e42b74106b51b0c466794` on
+`feat/networked-runtime-infrastructure`, 37 commits ahead and none behind
+the fetched main at `30b2756fd96cc242463f7a5c717e312a9c987bcd`.
+Verification began at infrastructure baseline
+`e9b72f0e51899bd0f1cbd8f15e4eaff9d8727de6`, followed by launcher correction
+`ebf82fb` and runtime compatibility fixes `fa98d15`. These fixes changed no
+historical source hashes, package locks, V1 implementation, verifier approvals,
+or authenticated authority state. The September 9 readiness update changes
+documentation only.
 
 ## Passing checks
 
@@ -109,6 +117,10 @@ ARM VM's private task directory, with no fleet installation.
 
 ## Remaining verification gaps
 
+These remain open after the experimental merge. Use the corresponding
+[development test lanes](DEVELOPMENT_CHECKS.md) to establish the missing
+platform evidence; retain the exact source/runtime identities and results.
+
 1. **Fleet cannot supply the required native x86-64 V2 environment.** Its kernel
    exposes Landlock ABI 4; V2 requires ABI 6. Bubblewrap namespace setup is also
    denied, root systemd testing is unavailable, and the pinned legacy Lean
@@ -118,9 +130,11 @@ ARM VM's private task directory, with no fleet installation.
    systemd tests. Do not upgrade/reboot the shared host or disable AppArmor as
    an incidental test step.
 2. **The full platform matrix is not established.** Intel macOS and the
-   remaining x86-64 Linux/Lean/solver lanes still need actual runs. Hosted jobs
-   did not execute because of the previously observed account billing block;
-   no paid retries were triggered.
+   remaining x86-64 Linux/Lean/solver lanes still need actual runs.
+3. **Hosted CI remains unverified.** Hosted jobs did not execute during this
+   verification campaign because of the previously observed account billing
+   block; no paid retries were triggered. Local test results do not substitute
+   for successful hosted jobs.
 
 ## Operational scope
 

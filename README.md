@@ -204,6 +204,12 @@ The portable, installed-package, and reference V2 live-qualification lanes run
 on Python 3.14. Exact verifier deployments additionally bind their specific
 interpreter/runtime identity in retained evidence.
 
+Local verification supports merging the network runtime and V2 work as
+experimental/research code. The [merge verification report](docs/NETWORK_RUNTIME_MERGE_VERIFICATION.md)
+records the passing checks and remaining native x86-64 Linux V2, Intel macOS,
+legacy Linux/Lean/solver, and hosted CI gaps. Full platform qualification and
+verifier deployment approval remain separate.
+
 `make doctor` reports which development prerequisite profiles are available.
 The V2 lanes additionally perform their own architecture- and runtime-specific
 checks. Required lanes fail rather than silently downgrading to a skipped or

@@ -1,13 +1,20 @@
 # Network runtime infrastructure (experimental)
 
-This opt-in research prototype is on `feat/networked-runtime-infrastructure`,
-based on the tested ARM64 branch at `d1de35f`. It does not migrate local runs or
-change their launcher. It is separate from `dev/framework-performance`; that
-branch and the original ARM64 worktree were not modified. A bounded live-model
-campaign on two independently qualified ARM64 Linux VMs passed on September 6,
-2026, including late enrollment and coordinator failover. Both VMs ran on one
-physical Mac with one active research node at a time. This is not production
-HA qualification. See the [live acceptance record](NETWORK_RUNTIME_LIVE_ACCEPTANCE.md).
+This opt-in research prototype was developed on
+`feat/networked-runtime-infrastructure`, extending the composed
+`dev/framework-performance` work through `3cc7737` and the tested ARM64 branch
+through `d1de35f`. It does not migrate local runs or change their launcher.
+A bounded live-model campaign on two independently qualified ARM64 Linux VMs
+passed on September 6, 2026, including late enrollment and coordinator failover.
+Both VMs ran on one physical Mac with one active research node at a time. This
+is not production HA qualification. See the
+[live acceptance record](NETWORK_RUNTIME_LIVE_ACCEPTANCE.md).
+
+The [merge verification report](NETWORK_RUNTIME_MERGE_VERIFICATION.md) records
+readiness to merge as experimental/research code, the subsequent runtime
+compatibility fixes, passing local checks, and outstanding platform and hosted
+CI verification. Existing Linux V2 configurations require fresh qualification
+after the profile/schema changes; merging does not approve a verifier deployment.
 
 ## Deployment boundary
 
@@ -213,6 +220,10 @@ worker failure. All of these views remain research observations, not proof
 closure or mathematical authority.
 
 ## Tests and measured scope (September 6, 2026)
+
+This section records the original infrastructure and live-campaign checks.
+For the subsequent runtime fixes and September 8 verification results, see the
+[merge verification report](NETWORK_RUNTIME_MERGE_VERIFICATION.md).
 
 The mandatory local CI entry point is:
 

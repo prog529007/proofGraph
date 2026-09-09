@@ -52,8 +52,14 @@ The source-of-truth file currently has SHA-256
   branch retains the networked collaboration runtime and worker protocol
   without verifier-specific changes; their records remain authority-inert.
   ARM64 Darwin has the first concrete generated-GF(2) canary; Intel Darwin has
-  generic framework and native CI coverage but no equivalent workload-specific
-  canary. No exact V2 deployment currently has the complete live external
+  generic framework tests and a configured native CI lane, with native runs
+  still outstanding for this revision and no equivalent workload-specific
+  canary. Local checks support an experimental merge: native ARM64 Linux V2,
+  live ARM64 qualification, native ARM64 Darwin V2, historical Linux, and
+  Mac/Linux portable suites passed. Native x86-64 Linux V2, Intel macOS,
+  remaining legacy Linux/Lean/solver lanes, and hosted CI remain verification
+  follow-ups; see the [merge verification report](docs/NETWORK_RUNTIME_MERGE_VERIFICATION.md).
+  No exact V2 deployment currently has the complete live external
   review, owner approval, and authenticated enablement chain. See
   [`docs/CROSS_PLATFORM_VERIFICATION.md`](docs/CROSS_PLATFORM_VERIFICATION.md).
 - Target selection: the frozen 2026-08-29 evidence tournament ranked 18
