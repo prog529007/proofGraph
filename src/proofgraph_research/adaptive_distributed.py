@@ -166,6 +166,7 @@ class AdaptiveProjectedSuccessor:
     dependency_node_digests: tuple[str, ...] = ()
     proposal_check_digest: str | None = None
     proposer_input_digests: tuple[str, ...] | None = None
+    operational_retry: bool = False
     schema_version: int = SCHEMA_VERSION
     profile: str = ADAPTIVE_PROJECTED_SUCCESSOR_PROFILE
     authority_effect: str = NO_AUTHORITY
@@ -223,6 +224,8 @@ class AdaptiveProjectedSuccessor:
                 "projected successor proposer inputs",
                 nonempty=True,
             )
+        if type(self.operational_retry) is not bool or self.operational_retry and self.kind is not AdaptiveNodeKind.CONTINUE_RESEARCH:
+            raise AdaptiveDistributedError("operational retry must be an explicit continuation")
         _authority(
             schema_version=self.schema_version,
             profile=self.profile,
@@ -283,7 +286,13 @@ class AdaptiveCampaignOutcome:
             raise AdaptiveDistributedError(
                 "outcome successor ordinals must be contiguous and declared-order"
             )
-        if self.successors and packet is None:
+        retries = tuple(item for item in self.successors if item.operational_retry)
+        if retries and (
+            len(retries) != 1 or len(self.successors) != 1
+            or self.disposition is not AdaptiveNodeTerminalDisposition.FAILED
+        ):
+            raise AdaptiveDistributedError("an operational retry requires one failed source and one replacement")
+        if self.successors and packet is None and not retries:
             raise AdaptiveDistributedError(
                 "an outcome with successors requires checked source material"
             )
@@ -972,6 +981,7 @@ class ExperimentalAdaptiveDistributedFleet:
                     rationale=successor.rationale,
                     proposal_check_digest=successor.proposal_check_digest,
                     proposer_input_digests=successor.proposer_input_digests,
+                    operational_retry=successor.operational_retry,
                 )
                 if proposal.proposal_digest not in seen:
                     seen.add(proposal.proposal_digest)

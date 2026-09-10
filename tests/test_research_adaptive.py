@@ -12,6 +12,7 @@ from proofgraph.canonical import (
 )
 from proofgraph.ledger import SQLiteLedger
 from proofgraph_research.adaptive import (
+    ADAPTIVE_RETRY_PROPOSAL_PROFILE,
     AdaptiveExpansionDecision,
     AdaptiveExpansionDisposition,
     AdaptiveExplorationBudget,
@@ -27,6 +28,7 @@ from proofgraph_research.adaptive import (
     AdaptiveReplayIntegrityError,
     AdaptiveSuccessorProposal,
     reduce_adaptive_records,
+    adaptive_retry_check_digest,
 )
 
 
@@ -222,6 +224,40 @@ def decision(
 
 
 class AdaptiveModelTests(unittest.TestCase):
+    def test_operational_retry_requires_exact_failed_task_and_separate_evidence(self) -> None:
+        spec = exploration_spec()
+        root = root_node(spec)
+        active = activation(spec, root, ordinal=0, previous=None, campaign=digest("failed-campaign"))
+        failed = AdaptiveNodeTerminal(exploration_digest=spec.exploration_digest, ordinal=0,
+            node_digest=root.node_digest, activation_digest=active.activation_digest,
+            campaign_digest=active.node_campaign_digest, campaign_terminal_digest=digest("failed-terminal"),
+            final_step_terminal_digest=None, checked_packet_digest=None, check_result_digests=(), output_digests=(),
+            disposition=AdaptiveNodeTerminalDisposition.FAILED, actual_wall_time_ms=1000,
+            actual_tool_calls=10, actual_search_events=2, actual_output_bytes=0).with_digest()
+        retry = replace(child_node(spec, root), node_digest="", kind=AdaptiveNodeKind.CONTINUE_RESEARCH,
+            objective=root.objective, expected_output=root.expected_output,
+            checker_identity_digest=digest("other-checker")).with_digest()
+        check = adaptive_retry_check_digest(root, failed, retry, spec.coordinator_policy_digest)
+        proposed = AdaptiveSuccessorProposal(profile=ADAPTIVE_RETRY_PROPOSAL_PROFILE,
+            exploration_digest=spec.exploration_digest, ordinal=0, proposer_campaign_digest=failed.campaign_digest,
+            proposer_node_digest=root.node_digest, proposer_node_terminal_digest=failed.terminal_digest,
+            proposer_step_terminal_digest=None, proposer_input_digests=(failed.terminal_digest,),
+            proposal_check_digest=check, proposed_node_digest=retry.node_digest,
+            rationale="Retry the exact failed task on another approved profile.").with_digest()
+        state = reduce_adaptive_records(spec, (root, retry), (proposed,), (), (active,), (failed,))
+        self.assertEqual(state.pending_proposals, (proposed,))
+        for changes in ({"checker_identity_digest": root.checker_identity_digest},
+                        {"objective": "A different task"}, {"requested_budget": node_budget(wall=500)},
+                        {"kind": AdaptiveNodeKind.FORMALIZE}):
+            with self.subTest(changes=changes), self.assertRaises(AdaptiveReplayIntegrityError):
+                adaptive_retry_check_digest(root, failed, replace(retry, node_digest="", **changes).with_digest(),
+                    spec.coordinator_policy_digest)
+        for changes in ({"proposal_check_digest": digest("forged-check")},
+                        {"proposer_input_digests": (digest("invented-packet"),)}):
+            changed = replace(proposed, proposal_digest="", **changes).with_digest()
+            with self.subTest(changes=changes), self.assertRaises(AdaptiveReplayIntegrityError):
+                reduce_adaptive_records(spec, (root, retry), (changed,), (), (active,), (failed,))
+
     def test_optional_handoff_reserve_preserves_legacy_budget_bytes(self) -> None:
         legacy = exploration_budget()
         legacy_bytes = (

@@ -23,6 +23,7 @@ from proofgraph.canonical import (
     SCHEMA_VERSION,
     SchemaValidationError,
     canonical_json_bytes,
+    sha256_digest,
     validate_digest,
 )
 from proofgraph.errors import IntegrityError
@@ -45,6 +46,7 @@ ADAPTIVE_NODE_SPEC_PROFILE = "proofgraph.research.adaptive.node-spec/1"
 ADAPTIVE_SUCCESSOR_PROPOSAL_PROFILE = (
     "proofgraph.research.adaptive.successor-proposal/1"
 )
+ADAPTIVE_RETRY_PROPOSAL_PROFILE = "proofgraph.research.adaptive.operational-retry-proposal/1"
 ADAPTIVE_EXPANSION_DECISION_PROFILE = (
     "proofgraph.research.adaptive.expansion-decision/1"
 )
@@ -536,7 +538,7 @@ class AdaptiveSuccessorProposal(StrictModel):
     proposer_campaign_digest: str
     proposer_node_digest: str
     proposer_node_terminal_digest: str
-    proposer_step_terminal_digest: str
+    proposer_step_terminal_digest: str | None
     proposer_input_digests: tuple[str, ...]
     proposal_check_digest: str
     proposed_node_digest: str
@@ -554,7 +556,6 @@ class AdaptiveSuccessorProposal(StrictModel):
             "proposer_campaign_digest",
             "proposer_node_digest",
             "proposer_node_terminal_digest",
-            "proposer_step_terminal_digest",
             "proposal_check_digest",
             "proposed_node_digest",
         ):
@@ -563,6 +564,10 @@ class AdaptiveSuccessorProposal(StrictModel):
                 f"AdaptiveSuccessorProposal.{name}",
                 draft=name == "proposal_digest",
             )
+        if self.profile == ADAPTIVE_RETRY_PROPOSAL_PROFILE:
+            _optional_digest(self.proposer_step_terminal_digest, "retry proposer step terminal")
+        else:
+            _digest(self.proposer_step_terminal_digest, "proposer step terminal")
         _optional_digest(
             self.previous_proposal_digest,
             "AdaptiveSuccessorProposal.previous_proposal_digest",
@@ -584,7 +589,8 @@ class AdaptiveSuccessorProposal(StrictModel):
         )
         _authority_constants(
             profile=self.profile,
-            expected_profile=ADAPTIVE_SUCCESSOR_PROPOSAL_PROFILE,
+            expected_profile=(ADAPTIVE_RETRY_PROPOSAL_PROFILE if self.profile == ADAPTIVE_RETRY_PROPOSAL_PROFILE
+                              else ADAPTIVE_SUCCESSOR_PROPOSAL_PROFILE),
             authority_effect=self.authority_effect,
             closure_created=self.closure_created,
             authoritative_status_created=self.authoritative_status_created,
@@ -1036,6 +1042,22 @@ def _uses_handoff_reserve_slot(
     )
 
 
+def adaptive_retry_check_digest(source, terminal, target, coordinator_policy_digest):
+    """Operational evidence for a new bounded attempt; never a worker check result."""
+    if (terminal.disposition is not AdaptiveNodeTerminalDisposition.FAILED
+        or terminal.node_digest != source.node_digest
+        or target.kind is not AdaptiveNodeKind.CONTINUE_RESEARCH
+        or target.parent_node_digests != (source.node_digest,)
+        or target.dependency_node_digests != tuple(sorted({*source.parent_node_digests, *source.dependency_node_digests}))
+        or target.objective != source.objective or target.expected_output != source.expected_output
+        or target.requested_budget != source.requested_budget or target.checker_capability != source.checker_capability
+        or target.checker_identity_digest is None or target.checker_identity_digest == source.checker_identity_digest):
+        raise AdaptiveReplayIntegrityError("operational retry changed the failed task, prerequisites, budget or profile")
+    return sha256_digest(canonical_json_bytes({"profile": "proofgraph.research.adaptive.operational-retry-check/1",
+        "source_node_digest": source.node_digest, "source_terminal_digest": terminal.terminal_digest,
+        "proposed_node_digest": target.node_digest, "coordinator_policy_digest": coordinator_policy_digest}))
+
+
 def reduce_adaptive_records(
     spec: AdaptiveExplorationSpec,
     nodes: tuple[AdaptiveNodeSpec, ...],
@@ -1419,6 +1441,12 @@ def reduce_adaptive_records(
             raise AdaptiveReplayIntegrityError(
                 "adaptive proposal provenance differs from proposer terminal"
             )
+        if proposal.profile == ADAPTIVE_RETRY_PROPOSAL_PROFILE:
+            expected = adaptive_retry_check_digest(node_map[proposal.proposer_node_digest], proposer_terminal,
+                node_map[proposal.proposed_node_digest], spec.coordinator_policy_digest)
+            if proposal.proposal_check_digest != expected or proposal.proposer_input_digests != (proposer_terminal.terminal_digest,):
+                raise AdaptiveReplayIntegrityError("operational retry evidence differs from the failed terminal")
+            continue
         checked_material = {
             *proposer_terminal.check_result_digests,
             *proposer_terminal.output_digests,
@@ -1818,6 +1846,8 @@ __all__ = [
     "ADAPTIVE_NODE_TERMINAL_PROFILE",
     "ADAPTIVE_NODE_TERMINAL_RECORD_KIND",
     "ADAPTIVE_SUCCESSOR_PROPOSAL_PROFILE",
+    "ADAPTIVE_RETRY_PROPOSAL_PROFILE",
+    "adaptive_retry_check_digest",
     "ADAPTIVE_SUCCESSOR_PROPOSAL_RECORD_KIND",
     "AdaptiveExpansionDecision",
     "AdaptiveExpansionDisposition",

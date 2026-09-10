@@ -273,6 +273,8 @@ class AdaptiveRuntimeTests(unittest.TestCase):
         return root, self.complete(spec, root, label="root")
 
     def test_policy_identity_and_exact_semantic_key_are_pinned(self) -> None:
+        with self.assertRaises(AdaptiveRuntimeError):
+            replace(self.policy, allow_operational_retry=True)
         self.assertEqual(
             self.policy.identity_digest,
             "sha256:0ac262d1d329f342a00a88d4652bb061d6597145380acbcc1181a13b0981e678",

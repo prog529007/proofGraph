@@ -1093,6 +1093,17 @@ class AdaptiveDistributedFleetTests(unittest.TestCase):
             replace(outcome, authority_effect="proof")
         with self.assertRaises(AdaptiveDistributedError):
             replace(outcome, successors=(replace(successor, ordinal=1),))
+        retry = replace(successor, kind=AdaptiveNodeKind.CONTINUE_RESEARCH, operational_retry=True)
+        failed = replace(outcome, disposition=AdaptiveNodeTerminalDisposition.FAILED,
+            checked_packet_digest=None, successors=(retry,))
+        self.assertEqual(failed.authority_effect, "none")
+        for changes in ({"successors": (successor,)},
+                        {"successors": (retry, replace(retry, ordinal=1))},
+                        {"disposition": AdaptiveNodeTerminalDisposition.BLOCKED}):
+            with self.subTest(changes=changes), self.assertRaises(AdaptiveDistributedError):
+                replace(failed, **changes)
+        with self.assertRaises(AdaptiveDistributedError):
+            replace(outcome, successors=(retry,))
 
 
 if __name__ == "__main__":

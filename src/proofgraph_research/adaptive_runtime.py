@@ -23,6 +23,7 @@ from proofgraph.canonical import (
 )
 
 from .adaptive import (
+    ADAPTIVE_RETRY_PROPOSAL_PROFILE, ADAPTIVE_SUCCESSOR_PROPOSAL_PROFILE, adaptive_retry_check_digest,
     AdaptiveExpansionDecision,
     AdaptiveExpansionDisposition,
     AdaptiveExplorationBudget,
@@ -145,6 +146,7 @@ class AdaptiveExpansionPolicy:
     outcome_projection_identity_digest: str | None = None
     allocation_profile: str | None = None
     scheduling_profile: str | None = None
+    allow_operational_retry: bool = False
     profile: str = ADAPTIVE_COORDINATOR_POLICY_PROFILE
 
     def __post_init__(self) -> None:
@@ -164,6 +166,10 @@ class AdaptiveExpansionPolicy:
             raise AdaptiveRuntimeError(
                 "adaptive checker-identity policy must be boolean"
             )
+        if type(self.allow_operational_retry) is not bool or self.allow_operational_retry and (
+            not self.require_checker_identity or self.outcome_projection_identity_digest is None
+        ):
+            raise AdaptiveRuntimeError("operational retries require a pinned projector and exact checker identities")
         if self.outcome_projection_identity_digest is not None:
             try:
                 validate_digest(self.outcome_projection_identity_digest)
@@ -209,6 +215,8 @@ class AdaptiveExpansionPolicy:
             material["allocation_profile"] = self.allocation_profile
         if self.scheduling_profile is not None:
             material["scheduling_profile"] = self.scheduling_profile
+        if self.allow_operational_retry:
+            material["allow_operational_retry"] = True
         return sha256_digest(
             canonical_json_bytes(material)
         )
@@ -388,6 +396,8 @@ class AdaptiveExpansionPolicy:
             reasons = ("exact_semantic_duplicate",)
         else:
             rejection_reasons: list[str] = []
+            if proposal.profile == ADAPTIVE_RETRY_PROPOSAL_PROFILE and not self.allow_operational_retry:
+                rejection_reasons.append("operational_retry_not_allowed")
             if proposed.kind not in self.allowed_node_kinds:
                 rejection_reasons.append("node_kind_not_allowed")
             if self.require_checker_identity and proposed.checker_identity_digest is None:
@@ -581,6 +591,7 @@ class AdaptiveExplorationCoordinator:
         rationale: str,
         proposal_check_digest: str | None = None,
         proposer_input_digests: tuple[str, ...] | None = None,
+        operational_retry: bool = False,
     ) -> AdaptiveSuccessorProposal:
         """Append one checked successor proposal after its inert node record."""
 
@@ -600,7 +611,9 @@ class AdaptiveExplorationCoordinator:
             raise AdaptiveRuntimeError(
                 "adaptive successor lacks its durable source terminal"
             ) from exc
-        if terminal.final_step_terminal_digest is None:
+        if type(operational_retry) is not bool or operational_retry and not self.policy.allow_operational_retry:
+            raise AdaptiveRuntimeError("operational retry is not enabled by the pinned policy")
+        if terminal.final_step_terminal_digest is None and not operational_retry:
             raise AdaptiveRuntimeError(
                 "adaptive successor source has no completed research step"
             )
@@ -609,7 +622,12 @@ class AdaptiveExplorationCoordinator:
                 "adaptive successor does not name its source as a parent"
             )
 
-        if proposal_check_digest is None:
+        if operational_retry:
+            source = next(item for item in state.materialized_nodes if item.node_digest == terminal.node_digest)
+            check_digest = adaptive_retry_check_digest(source, terminal, node, state.spec.coordinator_policy_digest)
+            if proposal_check_digest is not None and proposal_check_digest != check_digest:
+                raise AdaptiveRuntimeError("operational retry check changed")
+        elif proposal_check_digest is None:
             if len(terminal.check_result_digests) != 1:
                 raise AdaptiveRuntimeError(
                     "adaptive successor must select one source check result"
@@ -617,12 +635,12 @@ class AdaptiveExplorationCoordinator:
             check_digest = terminal.check_result_digests[0]
         else:
             check_digest = validate_digest(proposal_check_digest)
-        if terminal.checked_packet_digest is None:
+        if terminal.checked_packet_digest is None and not operational_retry:
             raise AdaptiveRuntimeError(
                 "adaptive successor source has no checked proposal packet"
             )
         inputs = (
-            (terminal.checked_packet_digest,)
+            ((terminal.terminal_digest,) if operational_retry else (terminal.checked_packet_digest,))
             if proposer_input_digests is None
             else tuple(validate_digest(item) for item in proposer_input_digests)
         )
@@ -630,6 +648,8 @@ class AdaptiveExplorationCoordinator:
             raise AdaptiveRuntimeError(
                 "adaptive successor proposal inputs must be sorted and unique"
             )
+        if operational_retry and inputs != (terminal.terminal_digest,):
+            raise AdaptiveRuntimeError("operational retry must retain the exact failed terminal")
 
         for existing in state.proposals:
             if existing.proposed_node_digest != node.node_digest:
@@ -662,6 +682,7 @@ class AdaptiveExplorationCoordinator:
             proposal_check_digest=check_digest,
             proposed_node_digest=node.node_digest,
             rationale=rationale,
+            profile=ADAPTIVE_RETRY_PROPOSAL_PROFILE if operational_retry else ADAPTIVE_SUCCESSOR_PROPOSAL_PROFILE,
         ).with_digest()
         return self.adaptive_journal.append_proposal(proposal)
 
