@@ -95,9 +95,41 @@ def profile_command(args):
     return {"profile_written": str(args.output), "model_calls": 0}
 
 
+def _execution_selection(default_path, additional_paths, node_profile_specs):
+    from .adaptive import AdaptiveNodeKind
+    from .network_routing import NetworkNodeRoute
+
+    def read_profile(path):
+        return NetworkExecutionProfile.from_dict(canonical_object(_read(path))["execution"])
+
+    execution = read_profile(default_path)
+    approved = {execution.route: execution}
+    routes = {}
+
+    def approve(path):
+        profile = read_profile(path)
+        if profile.route in approved and approved[profile.route] != profile:
+            raise ValueError("worker profile declarations disagree for the same route")
+        approved[profile.route] = profile
+        return profile
+
+    for path in additional_paths:
+        approve(path)
+    for assignment in node_profile_specs:
+        kind, separator, path = assignment.partition("=")
+        if not separator or not path:
+            raise ValueError("node worker profile must be KIND=PROFILE_PATH")
+        route = NetworkNodeRoute(AdaptiveNodeKind(kind), *approve(Path(path)).route)
+        if route.kind in routes:
+            raise ValueError("node worker profile kind was specified more than once")
+        routes[route.kind] = route
+    return (execution, tuple(approved[key] for key in sorted(approved) if key != execution.route),
+            tuple(routes[key] for key in sorted(routes, key=lambda item: item.value)))
+
+
 def create_owner(args):
-    profile = canonical_object(_read(args.worker_profile))
-    execution = NetworkExecutionProfile.from_dict(profile["execution"])
+    execution, additional_executions, node_routes = _execution_selection(
+        args.worker_profile, args.additional_worker_profile, args.node_worker_profile)
     pki = Path(args.pki_root)
     issuer = Ed25519WorkerCertificateIssuer(_read(pki / "ca.pem"), _read(pki / "ca.key"))
     from cryptography import x509
@@ -117,7 +149,8 @@ def create_owner(args):
         execution=execution, node_budget=launch.node_budget, exploration_budget=launch.exploration_budget,
         problem=_read(args.problem), operator_id="network-operator", operator_token_digest=sha256_digest(token.encode()),
         enrollment_seed_digest=sha256_digest(seed), issuer_certificate_digest=issuer.certificate_digest,
-        implementation_digest=implementation_digest(), created_at_unix_ms=now, deadline_unix_ms=now + args.run_wall_time_ms)
+        implementation_digest=implementation_digest(), created_at_unix_ms=now, deadline_unix_ms=now + args.run_wall_time_ms,
+        additional_executions=additional_executions, node_routes=node_routes)
     root = _private_directory(root, fresh=True)
     write_private_new(root / "configuration.json", config.to_bytes())
     write_private_new(root / "operator-token", token.encode())
@@ -196,25 +229,27 @@ def invite(args):
     config = NetworkRunConfiguration.from_bytes(_read(root / "configuration.json"))
     deployment = AdaptiveNetworkDeployment.from_bytes(canonical_json_bytes(client.call("/network/status", {})["deployment"]))
     profile = canonical_object(_read(args.worker_profile))
-    if NetworkExecutionProfile.from_dict(profile["execution"]) != config.execution:
+    execution = NetworkExecutionProfile.from_dict(profile["execution"])
+    if (execution != config.execution_for_route(execution.route)
+        or deployment.routes != tuple(item.route for item in config.execution_profiles)):
         raise ValueError("worker profile differs from this deployment")
     host = AdaptiveNetworkHost(deployment_digest=deployment.deployment_digest, host_id=args.host_id,
         host_identity_digest=profile["host_identity_digest"], runtime_identity_digest=profile["runtime_identity_digest"])
     bootstrap = AdaptiveNetworkWorkerBootstrap(deployment_digest=deployment.deployment_digest, host_digest=host.host_digest,
         host_id=host.host_id, worker_principal_id=args.principal_id, consumer_id=args.principal_id,
-        worker_identity_digest=deployment.worker_identity_digest, checker_identity_digest=deployment.checker_identity_digest)
+        worker_identity_digest=execution.worker_identity_digest, checker_identity_digest=execution.checker_identity_digest)
     now, secret = time.time_ns() // 1_000_000, secrets.token_hex(32)
     invitation = DistributedWorkerEnrollmentInvitation.bind(coordinator_id=config.coordinator.coordinator_id,
         invitation_id="invite-" + secrets.token_hex(16), issuer_principal_id=config.operator_id,
         worker_principal_id=bootstrap.worker_principal_id, host_id=host.host_id,
         bootstrap_manifest_digest=bootstrap.bootstrap_manifest_digest,
-        capability_ceiling=(ControlWorkerCapability(worker_identity_digest=deployment.worker_identity_digest, checker_identity_digest=deployment.checker_identity_digest),),
+        capability_ceiling=(ControlWorkerCapability(worker_identity_digest=execution.worker_identity_digest, checker_identity_digest=execution.checker_identity_digest),),
         invitation_secret=secret, issued_at_unix_ms=now, expires_at_unix_ms=min(now + 600_000, deployment.deadline_unix_ms))
     body = {"invitation": invitation.to_dict(), "host": host.to_dict(), "bootstrap": bootstrap.to_dict(), "label": args.host_label, "capacity": args.capacity}
     bundle = _private_directory(args.bundle, fresh=True)
     _write(bundle / "registration.json", body)
     _write(bundle / "deployment.json", deployment.to_dict())
-    _write(bundle / "execution.json", config.execution.to_dict())
+    _write(bundle / "execution.json", execution.to_dict())
     _write(bundle / "node-budget.json", config.node_budget.to_dict())
     _write(bundle / "operator-endpoint.json", client.transport.endpoint.to_dict())
     _write(bundle / "operator-alternates.json", [canonical_object(_read(path)) for path in args.alternate_endpoint])
@@ -343,6 +378,10 @@ def parser():
     init = sub.add_parser("create-owner", help="create a new bounded deployment, never resume/migrate local runs")
     for name in ("owner-root", "worker-profile", "problem", "pki-root", "dsn-file"):
         init.add_argument("--" + name, type=Path, required=True)
+    init.add_argument("--additional-worker-profile", type=Path, action="append", default=[],
+        help="approve another exact execution profile (repeatable; at most eight total)")
+    init.add_argument("--node-worker-profile", action="append", default=[], metavar="KIND=PROFILE_PATH",
+        help="approve a profile and assign a successor kind to it; unmapped kinds inherit their source")
     for name in ("worker-url", "operator-url", "namespace", "coordinator-id"):
         init.add_argument("--" + name, required=True)
     for name, default in (("max-nodes", 3), ("max-depth", 2), ("max-concurrent", 1), ("max-children", 2),

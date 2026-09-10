@@ -23,7 +23,10 @@ from .adaptive import AdaptiveExplorationBudget, AdaptiveExplorationSpec, Adapti
 from .adaptive_codex import AdaptiveCodexToolBinding, AdaptiveDeclaredToolchain
 from .adaptive_distributed import ExperimentalAdaptiveDistributedFleet
 from .adaptive_local import AdaptiveLocalRunManifest, _CoordinatorMustNotExecute, _root_node
-from .adaptive_network import AdaptiveNetworkDeployment, AdaptiveNetworkHost, AdaptiveNetworkWorkerBootstrap
+from .adaptive_network import (
+    ADAPTIVE_NETWORK_DEPLOYMENT_PROFILE, ADAPTIVE_NETWORK_MULTI_DEPLOYMENT_PROFILE,
+    AdaptiveNetworkDeployment, AdaptiveNetworkHost, AdaptiveNetworkWorkerBootstrap,
+)
 from .adaptive_node_campaign import AdaptiveCodexNodeCampaignFactory, AdaptivePacketOutcomeProjector
 from .adaptive_runtime import AdaptiveExpansionPolicy, AdaptiveExplorationCoordinator
 from .adaptive_steering import AdaptiveSteeringJournal, AdaptiveSteeringService
@@ -42,9 +45,13 @@ from .distributed_static import StaticCoordinatorEndpoint
 from .journal import ResearchJournal
 from .network_pki import worker_bearer
 from .network_store import IMAGE_NAMES, NetworkStoreError, PostgresRuntimeStore
+from .network_routing import (
+    MAX_NETWORK_EXECUTION_PROFILES, NetworkCampaignFactory, NetworkNodeRoute, NetworkOutcomeProjector,
+)
 
 
 NETWORK_CONFIGURATION_PROFILE = "proofgraph.research.network-run-configuration/1"
+NETWORK_MULTI_CONFIGURATION_PROFILE = "proofgraph.research.network-run-configuration/2"
 NETWORK_EXECUTION_PROFILE = "proofgraph.research.network-execution-declaration/1"
 MAX_CONFIGURATION_BYTES = 1024 * 1024
 MAX_ENROLLED_WORKERS = 64
@@ -78,6 +85,10 @@ class NetworkExecutionProfile:
     sandbox_policy_digest: str
     execution_implementation_identity_digest: str
     max_peak_memory_bytes: int
+
+    @property
+    def route(self):
+        return self.worker_identity_digest, self.checker_identity_digest
 
     def __post_init__(self):
         if type(self.toolchain) is not AdaptiveDeclaredToolchain:
@@ -152,10 +163,37 @@ class NetworkRunConfiguration:
     created_at_unix_ms: int
     deadline_unix_ms: int
     maximum_deliveries: int = 3
+    additional_executions: tuple[NetworkExecutionProfile, ...] = ()
+    node_routes: tuple[NetworkNodeRoute, ...] = ()
 
     def __post_init__(self):
         self.coordinator.__post_init__()
         self.execution.__post_init__()
+        if type(self.additional_executions) is not tuple or len(self.additional_executions) >= MAX_NETWORK_EXECUTION_PROFILES:
+            raise ValueError("network deployment permits at most eight execution profiles")
+        for execution in self.additional_executions:
+            if type(execution) is not NetworkExecutionProfile:
+                raise ValueError("additional network execution has wrong type")
+            execution.__post_init__()
+        extra_routes = tuple(item.route for item in self.additional_executions)
+        if extra_routes != tuple(sorted(set(extra_routes))):
+            raise ValueError("additional execution profiles must be route-sorted and unique")
+        profiles = self.execution_profiles
+        if (len({item.worker_identity_digest for item in profiles}) != len(profiles)
+            or len({item.checker_identity_digest for item in profiles}) != len(profiles)):
+            raise ValueError("execution profiles require distinct worker and checker identities")
+        if type(self.node_routes) is not tuple or len(self.node_routes) > 16:
+            raise ValueError("network node routes must be a bounded tuple")
+        for route in self.node_routes:
+            if type(route) is not NetworkNodeRoute:
+                raise ValueError("network node route has wrong type")
+            route.__post_init__()
+            self.execution_for_route(route.route)
+        kinds = tuple(item.kind.value for item in self.node_routes)
+        if kinds != tuple(sorted(set(kinds))):
+            raise ValueError("network node routes must be kind-sorted and unique")
+        if self.node_routes and not self.additional_executions:
+            raise ValueError("node routing requires multiple approved execution profiles")
         self.node_budget.__post_init__()
         self.exploration_budget.__post_init__()
         for name in ("operator_token_digest", "enrollment_seed_digest", "issuer_certificate_digest", "implementation_digest"):
@@ -173,9 +211,19 @@ class NetworkRunConfiguration:
         if type(self.maximum_deliveries) is not int or not 1 <= self.maximum_deliveries <= 10:
             raise ValueError("prototype delivery count must be 1..10")
 
+    @property
+    def execution_profiles(self):
+        return (self.execution, *self.additional_executions)
+
+    def execution_for_route(self, route):
+        for execution in self.execution_profiles:
+            if execution.route == route:
+                return execution
+        raise ValueError("worker route is not approved by this deployment")
+
     def to_dict(self):
-        return {
-            "profile": NETWORK_CONFIGURATION_PROFILE,
+        result = {
+            "profile": NETWORK_MULTI_CONFIGURATION_PROFILE if self.additional_executions else NETWORK_CONFIGURATION_PROFILE,
             "coordinator": self.coordinator.to_dict(), "execution": self.execution.to_dict(),
             "node_budget": self.node_budget.to_dict(), "exploration_budget": self.exploration_budget.to_dict(),
             "problem_base64": base64.b64encode(self.problem).decode("ascii"),
@@ -183,6 +231,10 @@ class NetworkRunConfiguration:
                 "operator_id", "operator_token_digest", "enrollment_seed_digest", "issuer_certificate_digest",
                 "implementation_digest", "created_at_unix_ms", "deadline_unix_ms", "maximum_deliveries")},
         }
+        if self.additional_executions:
+            result.update(additional_executions=[item.to_dict() for item in self.additional_executions],
+                          node_routes=[item.to_dict() for item in self.node_routes])
+        return result
 
     def to_bytes(self):
         payload = canonical_json_bytes(self.to_dict())
@@ -196,6 +248,12 @@ class NetworkRunConfiguration:
     @classmethod
     def from_bytes(cls, payload):
         value = canonical_object(payload)
+        extra = {}
+        if value["profile"] == NETWORK_MULTI_CONFIGURATION_PROFILE:
+            if type(value["additional_executions"]) is not list or type(value["node_routes"]) is not list:
+                raise ValueError("network execution profiles and routes must be arrays")
+            extra = {"additional_executions": tuple(NetworkExecutionProfile.from_dict(item) for item in value["additional_executions"]),
+                     "node_routes": tuple(NetworkNodeRoute.from_dict(item) for item in value["node_routes"])}
         result = cls(
             coordinator=StaticCoordinatorEndpoint.from_dict(value["coordinator"]),
             execution=NetworkExecutionProfile.from_dict(value["execution"]),
@@ -204,7 +262,7 @@ class NetworkRunConfiguration:
             problem=base64.b64decode(value["problem_base64"], validate=True),
             **{name: value[name] for name in (
                 "operator_id", "operator_token_digest", "enrollment_seed_digest", "issuer_certificate_digest",
-                "implementation_digest", "created_at_unix_ms", "deadline_unix_ms", "maximum_deliveries")},
+                "implementation_digest", "created_at_unix_ms", "deadline_unix_ms", "maximum_deliveries")}, **extra,
         )
         if result.to_bytes() != payload:
             raise ValueError("network configuration has inexact fields")
@@ -290,9 +348,15 @@ class NetworkComposition:
         self.adaptive = AdaptiveJournal(self.ledger)
         self.steering_journal = AdaptiveSteeringJournal(self.adaptive)
         self.factory = self.config.execution.factory(self.adaptive, self.research)
-        self.projector = AdaptivePacketOutcomeProjector(
-            adaptive_journal=self.adaptive, research_journal=self.research,
-            checker_identity_digest=self.factory.checker_identity_digest, successor_budget=self.config.node_budget)
+        if self.config.additional_executions:
+            self.factory = NetworkCampaignFactory(
+                (self.factory, *(item.factory(self.adaptive, self.research) for item in self.config.additional_executions)),
+                self.config.node_routes)
+            self.projector = NetworkOutcomeProjector(self.factory, self.config.node_budget)
+        else:
+            self.projector = AdaptivePacketOutcomeProjector(
+                adaptive_journal=self.adaptive, research_journal=self.research,
+                checker_identity_digest=self.factory.checker_identity_digest, successor_budget=self.config.node_budget)
         self.policy = AdaptiveExpansionPolicy(require_checker_identity=True, outcome_projection_identity_digest=self.projector.identity_digest)
         self.adaptive_coordinator = AdaptiveExplorationCoordinator(self.adaptive, self.research, self.policy, self.steering_journal)
         if "manifest" not in meta:
@@ -312,7 +376,9 @@ class NetworkComposition:
                 created_at_unix_ms=self.config.created_at_unix_ms, deadline_unix_ms=self.config.deadline_unix_ms)
             meta.update(manifest=manifest.to_dict(), invitations={}, enrollments={}, revoked={}, recovered_epoch=0)
         self.manifest = AdaptiveLocalRunManifest.from_bytes(canonical_json_bytes(meta["manifest"]))
-        if self.manifest.coordinator_policy_digest != self.policy.identity_digest or self.manifest.root_question_digest != sha256_digest(self.config.problem):
+        if (self.manifest.coordinator_policy_digest != self.policy.identity_digest
+            or self.manifest.root_question_digest != sha256_digest(self.config.problem)
+            or (self.manifest.worker_identity_digest, self.manifest.checker_identity_digest) != self.config.execution.route):
             raise NetworkStoreError("retained adaptive manifest differs from the deployment")
         credentials = (DistributedControlOperatorCredential(
             DistributedControlOperator(principal_id=self.config.operator_id, scopes=tuple(sorted(OPERATOR_SCOPES))),
@@ -348,7 +414,9 @@ class NetworkComposition:
             coordinator_policy_digest=self.manifest.coordinator_policy_digest,
             worker_identity_digest=self.manifest.worker_identity_digest, checker_identity_digest=self.manifest.checker_identity_digest,
             broker_backend_identity_digest=self.state.store.identity_digest, object_service_identity_digest=self.state.objects.backend_identity_digest,
-            created_at_unix_ms=self.config.created_at_unix_ms, deadline_unix_ms=self.config.deadline_unix_ms)
+            created_at_unix_ms=self.config.created_at_unix_ms, deadline_unix_ms=self.config.deadline_unix_ms,
+            profile=ADAPTIVE_NETWORK_MULTI_DEPLOYMENT_PROFILE if self.config.additional_executions else ADAPTIVE_NETWORK_DEPLOYMENT_PROFILE,
+            additional_routes=tuple(item.route for item in self.config.additional_executions))
 
     def ready(self):
         return self.state.metadata["recovered_epoch"] == self.fence.epoch.epoch and self.recovery.gate()
@@ -361,13 +429,14 @@ class NetworkComposition:
             return
         self.state.metadata["recovered_epoch"] = 0
         exploration = self.manifest.exploration_digest
+        route_checks = (("adaptive.execution-routes", lambda: self.factory.validate_state(exploration)),) if self.config.additional_executions else ()
         self.recovery.recover(trigger_reason="network_term_acquired", integrity_checks=(
             ("ledger.integrity", self.ledger.validate_integrity), ("broker.integrity", self.broker.check_integrity),
             ("control.integrity", self.control.check_durable_integrity), ("enrollment.integrity", self.enrollment.check_integrity),
             ("objects.integrity", self.state.objects.check_integrity),
             ("adaptive.replay", lambda: self.adaptive.resume(exploration)),
             ("steering.replay", lambda: self.steering_journal.resume(exploration)),
-        ), reconciliations=(
+        ) + route_checks, reconciliations=(
             ("steering.resolve-pending", lambda: self.steering.recover_pending(exploration)),
             ("completion.import", lambda: self.fleet.reconcile_completed(exploration)),
         ))
@@ -399,7 +468,7 @@ class NetworkComposition:
             or bootstrap.host_digest != host.host_digest or bootstrap.host_id != host.host_id
             or invitation.host_id != host.host_id or invitation.worker_principal_id != bootstrap.worker_principal_id
             or invitation.bootstrap_manifest_digest != bootstrap.bootstrap_manifest_digest
-            or bootstrap.route != self.deployment.route
+            or bootstrap.route not in self.deployment.routes
             or tuple((item.worker_identity_digest, item.checker_identity_digest) for item in invitation.capability_ceiling) != bootstrap.capabilities):
             raise DistributedHTTPError(409, "invitation_binding_mismatch")
         # Validate display bounds before consuming any registry capacity.
@@ -465,6 +534,15 @@ class NetworkComposition:
             "profile": "proofgraph.research.network-runtime-status/1", "operational_only": True,
             "authority_effect": "none", "ready": self.ready(), "admission_open": self.admission_open(),
             "deployment": self.deployment.to_dict(), "control": self.control.snapshot().to_dict(),
+            "execution_routing": {
+                "default_route": list(self.config.execution.route),
+                "approved_routes": [list(item.route) for item in self.config.execution_profiles],
+                "node_routes": [item.to_dict() for item in self.config.node_routes],
+                "node_assignments": [{"node_digest": item.node_digest,
+                    "worker_identity_digest": next(profile.worker_identity_digest for profile in self.config.execution_profiles
+                                                   if profile.checker_identity_digest == item.checker_identity_digest),
+                    "checker_identity_digest": item.checker_identity_digest} for item in adaptive.materialized_nodes],
+            },
             "recovery": self.recovery.snapshot().to_dict(),
             "steering": self.steering.snapshot(self.manifest.exploration_digest).to_dict(),
             "host_bindings": [meta["enrollments"][key]["host_binding"] for key in sorted(meta["enrollments"])],

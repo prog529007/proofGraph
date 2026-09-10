@@ -23,8 +23,8 @@ DSN_FILE = os.environ.get("PROOFGRAPH_NETWORK_TEST_DSN_FILE")
 DEPENDENCIES = all(importlib.util.find_spec(name) is not None for name in ("psycopg", "cryptography"))
 
 
-def execution_profile():
-    worker, checker = sha256_digest(b"fixture-worker"), sha256_digest(b"fixture-checker")
+def execution_profile(label="fixture"):
+    worker, checker = sha256_digest((label + "-worker").encode()), sha256_digest((label + "-checker").encode())
     declared = AdaptiveDeclaredToolchain(tuple(AdaptiveCodexToolBinding(
         name, Path("/uninstalled-proofgraph-runtime/bin") / name, sha256_digest(name.encode()), 10,
     ) for name in ("cadical", "lean", "python", "shell")), (Path("/uninstalled-proofgraph-runtime"),))

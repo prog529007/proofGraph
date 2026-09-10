@@ -141,6 +141,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_distributed_runtime \
 	tests.test_research_distributed_recovery \
 	tests.test_research_adaptive_network \
+	tests.test_research_network_routing \
 	tests.test_research_adaptive_linux_platform \
 	tests.test_research_adaptive_linux_launcher \
 	tests.test_research_networked_elastic_integration \

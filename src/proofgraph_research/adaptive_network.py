@@ -2,8 +2,8 @@
 
 Adaptive child campaigns are created while an exploration runs, so a network
 deployment cannot freeze a campaign inventory.  These records instead pin the
-one HTTPS coordinator, the exploration and coordinator policy, the only
-worker/checker route, the absolute run window, and public backend identities.
+one HTTPS coordinator, the exploration and coordinator policy, the approved
+worker/checker routes, the absolute run window, and public backend identities.
 Per-host and per-worker records extend that digest chain without serializing
 filesystem paths, bearer credentials, private keys, or journal handles.
 
@@ -47,10 +47,14 @@ from .distributed_worker import (
     DistributedWorkerAgent,
     DistributedWorkerRun,
 )
+from .network_routing import MAX_NETWORK_EXECUTION_PROFILES
 
 
 ADAPTIVE_NETWORK_DEPLOYMENT_PROFILE = (
     "proofgraph.research.adaptive-network-deployment/1"
+)
+ADAPTIVE_NETWORK_MULTI_DEPLOYMENT_PROFILE = (
+    "proofgraph.research.adaptive-network-deployment/2"
 )
 ADAPTIVE_NETWORK_HOST_PROFILE = "proofgraph.research.adaptive-network-host/1"
 ADAPTIVE_NETWORK_WORKER_BOOTSTRAP_PROFILE = (
@@ -171,6 +175,7 @@ class AdaptiveNetworkDeployment:
     closure_created: bool = False
     authoritative_status_created: bool = False
     operational_only: bool = True
+    additional_routes: tuple[tuple[str, str], ...] = ()
 
     _FIELDS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -207,6 +212,18 @@ class AdaptiveNetworkDeployment:
         _digest(self.coordinator_policy_digest, "adaptive coordinator policy")
         _digest(self.worker_identity_digest, "adaptive worker identity")
         _digest(self.checker_identity_digest, "adaptive checker identity")
+        if type(self.additional_routes) is not tuple or len(self.additional_routes) >= MAX_NETWORK_EXECUTION_PROFILES:
+            raise AdaptiveNetworkConfigurationError("deployment execution routes exceed their bound")
+        for route in self.additional_routes:
+            if type(route) is not tuple or len(route) != 2:
+                raise AdaptiveNetworkConfigurationError("deployment execution route is malformed")
+            _digest(route[0], "additional worker identity")
+            _digest(route[1], "additional checker identity")
+        if self.additional_routes != tuple(sorted(set(self.additional_routes))):
+            raise AdaptiveNetworkConfigurationError("additional routes must be sorted and unique")
+        if (len({item[0] for item in self.routes}) != len(self.routes)
+            or len({item[1] for item in self.routes}) != len(self.routes)):
+            raise AdaptiveNetworkConfigurationError("deployment routes must have distinct worker and checker identities")
         _digest(self.broker_backend_identity_digest, "broker backend identity")
         _digest(self.object_service_identity_digest, "object service identity")
         created = _timestamp(self.created_at_unix_ms, "deployment creation time")
@@ -222,7 +239,8 @@ class AdaptiveNetworkDeployment:
         _authority_constants(
             schema_version=self.schema_version,
             profile=self.profile,
-            expected_profile=ADAPTIVE_NETWORK_DEPLOYMENT_PROFILE,
+            expected_profile=(ADAPTIVE_NETWORK_MULTI_DEPLOYMENT_PROFILE if self.additional_routes
+                              else ADAPTIVE_NETWORK_DEPLOYMENT_PROFILE),
             authority_effect=self.authority_effect,
             closure_created=self.closure_created,
             authoritative_status_created=self.authoritative_status_created,
@@ -233,9 +251,13 @@ class AdaptiveNetworkDeployment:
     def route(self) -> tuple[str, str]:
         return (self.worker_identity_digest, self.checker_identity_digest)
 
+    @property
+    def routes(self) -> tuple[tuple[str, str], ...]:
+        return (self.route, *self.additional_routes)
+
     def to_dict(self) -> dict[str, object]:
         self.__post_init__()
-        return {
+        result = {
             "authority_effect": self.authority_effect,
             "authoritative_status_created": self.authoritative_status_created,
             "broker_backend_identity_digest": self.broker_backend_identity_digest,
@@ -252,6 +274,9 @@ class AdaptiveNetworkDeployment:
             "schema_version": self.schema_version,
             "worker_identity_digest": self.worker_identity_digest,
         }
+        if self.additional_routes:
+            result["additional_routes"] = [list(item) for item in self.additional_routes]
+        return result
 
     def to_bytes(self) -> bytes:
         return _record_bytes(self.to_dict(), "adaptive network deployment")
@@ -262,11 +287,19 @@ class AdaptiveNetworkDeployment:
 
     @classmethod
     def from_bytes(cls, payload: bytes) -> "AdaptiveNetworkDeployment":
-        raw = _exact_record(
-            payload,
-            fields=cls._FIELDS,
-            label="adaptive network deployment",
-        )
+        try:
+            raw = _decode_canonical_object(
+                payload, label="adaptive network deployment", maximum=MAX_ADAPTIVE_NETWORK_RECORD_BYTES)
+        except (DistributedWireError, TypeError, ValueError) as exc:
+            raise AdaptiveNetworkConfigurationError(
+                "adaptive network deployment is not strict canonical JSON") from exc
+        multiple = raw.get("profile") == ADAPTIVE_NETWORK_MULTI_DEPLOYMENT_PROFILE
+        fields = cls._FIELDS | {"additional_routes"} if multiple else cls._FIELDS
+        if frozenset(raw) != fields:
+            raise AdaptiveNetworkConfigurationError("adaptive network deployment has inexact fields")
+        if multiple and (type(raw["additional_routes"]) is not list
+                         or any(type(item) is not list for item in raw["additional_routes"])):
+            raise AdaptiveNetworkConfigurationError("additional routes must be arrays")
         try:
             result = cls(
                 coordinator=StaticCoordinatorEndpoint.from_dict(raw["coordinator"]),
@@ -296,6 +329,7 @@ class AdaptiveNetworkDeployment:
                     "authoritative_status_created"
                 ],
                 operational_only=raw["operational_only"],  # type: ignore[arg-type]
+                additional_routes=tuple(tuple(item) for item in raw["additional_routes"]) if multiple else (),
             )
         except (TypeError, ValueError) as exc:
             if type(exc) is AdaptiveNetworkConfigurationError:
@@ -606,9 +640,9 @@ def validate_adaptive_network_worker_binding(
         raise AdaptiveNetworkConfigurationError(
             "installed host/runtime identity differs from the host manifest"
         )
-    if bootstrap.route != deployment.route:
+    if bootstrap.route not in deployment.routes:
         raise AdaptiveNetworkConfigurationError(
-            "worker bootstrap route differs from the deployment route"
+            "worker bootstrap route differs from the approved deployment routes"
         )
     enrolled_routes = tuple(
         (item.worker_identity_digest, item.checker_identity_digest)
@@ -1018,6 +1052,7 @@ def build_adaptive_network_worker(
 
 __all__ = [
     "ADAPTIVE_NETWORK_DEPLOYMENT_PROFILE",
+    "ADAPTIVE_NETWORK_MULTI_DEPLOYMENT_PROFILE",
     "ADAPTIVE_NETWORK_HOST_PROFILE",
     "ADAPTIVE_NETWORK_WORKER_BOOTSTRAP_PROFILE",
     "AdaptiveNetworkConfigurationError",

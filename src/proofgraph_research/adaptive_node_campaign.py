@@ -1156,11 +1156,35 @@ class AdaptiveCodexNodeCampaignFactory:
         # Give the direct source checkpoint first claim on any duplicate
         # payload digest.  An auxiliary output is allowed to have identical
         # bytes, but that must not erase the checkpoint role used for restore.
-        checkpoint_digest = self._checkpoint_context(
-            proposal=proposal,
-            terminal_by_node=terminal_by_node,
-            add=add,
+        source = None if proposal is None else next(
+            item for item in state.materialized_nodes
+            if item.node_digest == proposal.proposer_node_digest
         )
+        if source is not None and source.checker_identity_digest != node.checker_identity_digest:
+            # A different execution route has no checkpoint compatibility claim.
+            # Keep research outputs as inputs, but never restore the source work/.
+            checkpoint_digest = None
+            add(
+                semantic_role="execution_handoff",
+                relation="reference",
+                media_type="application/vnd.proofgraph.adaptive-execution-handoff+json;version=1",
+                payload=canonical_json_bytes({
+                    "profile": "proofgraph.research.adaptive-execution-handoff/1",
+                    "workspace_mode": "fresh",
+                    "source_node_digest": source.node_digest,
+                    "source_checker_identity_digest": source.checker_identity_digest,
+                    "target_checker_identity_digest": node.checker_identity_digest,
+                    "target_worker_identity_digest": self.worker_identity_digest,
+                    "checkpoint_restored": False,
+                }),
+                source_node_digest=source.node_digest,
+            )
+        else:
+            checkpoint_digest = self._checkpoint_context(
+                proposal=proposal,
+                terminal_by_node=terminal_by_node,
+                add=add,
+            )
 
         result_digests: list[str] = []
         for prerequisite_node in sorted(
@@ -1521,7 +1545,8 @@ class AdaptivePacketOutcomeProjector:
                 checker_capability=(
                     ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY
                 ),
-                checker_identity_digest=self.checker_identity_digest,
+                checker_identity_digest=self._successor_checker_identity(
+                    source, _INTENT_KIND_TO_NODE_KIND[intent.kind]),
                 priority=intent.priority_hint,
                 requested_budget=self.successor_budget,
                 rationale=intent.rationale,
@@ -1545,6 +1570,10 @@ class AdaptivePacketOutcomeProjector:
             )
             materialized[resolved_local.node_digest] = resolved_local
         return tuple(projected)
+
+    def _successor_checker_identity(self, source: AdaptiveNodeSpec, kind: AdaptiveNodeKind) -> str:
+        """Choose the route before hashing siblings and resolving dependencies."""
+        return self.checker_identity_digest
 
     @staticmethod
     def _display_label(intent: AdaptiveSuccessorIntent) -> str:
