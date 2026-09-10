@@ -1294,6 +1294,32 @@ class ExperimentalSQLiteResearchBroker:
             self._validate_row_lifecycle(row)
             return self._state_from_row(row)
 
+    def retire_unleased_work(self, work_digest: str, *, not_before_ns: int) -> bool:
+        """Fence an abandoned route before a coordinator records a new attempt.
+
+        A valid lease or a committed completion wins. Retirement preserves the
+        original delivery count and generation; it never fabricates delivery.
+        Callers must hold their coordinator fence and commit the failure journal
+        and retry provenance in the same outer transaction as this mutation.
+        """
+        work_id = _canonical_digest(work_digest, "work_digest")
+        if type(not_before_ns) is not int or not 0 <= not_before_ns <= _MAX_SQLITE_INTEGER:
+            raise ExperimentalBrokerError("work retirement deadline is invalid")
+        with self._transaction() as connection:
+            now = self._now()
+            self._expire_leases(connection, now)
+            row = self._row_for_work(connection, work_id)
+            self._pair_from_row(row)
+            self._validate_row_lifecycle(row)
+            if now < not_before_ns or row["status"] not in ("pending", "dead_letter"):
+                return False
+            if row["status"] == "pending":
+                connection.execute("UPDATE broker_work SET status = 'dead_letter', updated_ns = ?, "
+                    "dead_letter_reason = 'coordinator_retired_for_profile_retry' WHERE sequence = ? AND status = 'pending'",
+                    (now, row["sequence"]))
+            self._validate_row_lifecycle(self._row_for_work(connection, work_id))
+            return True
+
     def has_active_lease_for_principal(self, principal_id: str) -> bool:
         """Expire due leases, then test one exact transport-principal prefix."""
 
@@ -1642,13 +1668,14 @@ class ExperimentalSQLiteResearchBroker:
             raise ExperimentalBrokerIntegrityError(
                 "pending broker work exhausted its delivery budget"
             )
-        if status in ("leased", "completed", "acknowledged", "dead_letter") and (
+        retired = status == "dead_letter" and row["dead_letter_reason"] == "coordinator_retired_for_profile_retry"
+        if not retired and status in ("leased", "completed", "acknowledged", "dead_letter") and (
             row["delivery_count"] == 0
         ):
             raise ExperimentalBrokerIntegrityError(
                 "delivered broker work has a zero delivery generation"
             )
-        if status == "dead_letter" and (
+        if status == "dead_letter" and not retired and (
             row["delivery_count"] != row["max_deliveries"]
         ):
             raise ExperimentalBrokerIntegrityError(
@@ -1757,7 +1784,7 @@ class ExperimentalSQLiteResearchBroker:
             raise ExperimentalBrokerIntegrityError(
                 "broker acknowledgment lifecycle columns are inconsistent"
             )
-        expected_dead_letter_reason = (
+        expected_dead_letter_reason = "coordinator_retired_for_profile_retry" if retired else (
             "lease_expired_after_max_deliveries"
             if status == "dead_letter"
             else None

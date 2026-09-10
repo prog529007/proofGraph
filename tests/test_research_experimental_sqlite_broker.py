@@ -430,6 +430,40 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
             )
         )
 
+    def test_retirement_preserves_active_leases_and_committed_completions(self) -> None:
+        self._publish()
+        self.assertFalse(self.broker.retire_unleased_work(self.work.work_digest, not_before_ns=self.clock.value + 1))
+        lease = self._claim()
+        self.assertFalse(self.broker.retire_unleased_work(self.work.work_digest, not_before_ns=0))
+        completion = self.broker.complete(lease, self._attempt(lease.action))
+        self.clock.value = lease.lease_expires_ns + 1
+        self.assertFalse(self.broker.retire_unleased_work(self.work.work_digest, not_before_ns=0))
+        self.assertEqual(self.broker.result(self.work.work_digest).completion, completion)
+        self.broker.acknowledge(self.work.work_digest, completion.completion_digest)
+        self.assertFalse(self.broker.retire_unleased_work(self.work.work_digest, not_before_ns=0))
+
+    def test_retirement_rejects_late_completion_and_never_fabricates_delivery(self) -> None:
+        self._publish()
+        lease = self._claim()
+        self.clock.value = lease.lease_expires_ns
+        self.assertTrue(self.broker.retire_unleased_work(self.work.work_digest, not_before_ns=0))
+        state = self.broker.state(self.work.work_digest)
+        self.assertEqual((state.status, state.generation, state.delivery_count), ("dead_letter", 1, 1))
+        with self.assertRaises(ExperimentalBrokerLeaseLost):
+            self.broker.complete(lease, self._attempt(lease.action))
+        self.broker.check_integrity()
+
+    def test_never_claimed_work_can_be_retired_and_reopened(self) -> None:
+        self._publish()
+        self.assertTrue(self.broker.retire_unleased_work(self.work.work_digest, not_before_ns=0))
+        self.broker.close()
+        self.broker = self._open()
+        state = self.broker.state(self.work.work_digest)
+        self.assertEqual((state.status, state.generation, state.delivery_count), ("dead_letter", 0, 0))
+        self.assertEqual(state.dead_letter_reason, "coordinator_retired_for_profile_retry")
+        self.assertTrue(self.broker.retire_unleased_work(self.work.work_digest, not_before_ns=0))
+        self.broker.check_integrity()
+
     def test_completion_quarantines_reconstructs_retries_and_conflicts(self) -> None:
         self._publish()
         lease = self._claim()
