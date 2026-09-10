@@ -111,7 +111,8 @@ Linux machine identity. Copy it to the owner for approval. It is an operator
 declaration, not remote attestation. Qualify each host; do not clone machine IDs.
 The default deployment approves one exact execution profile, including
 installation/auth-home paths. A new deployment can approve up to eight profiles
-and assign successor kinds with `--node-worker-profile KIND=PROFILE_PATH`;
+and assign successor kinds with `--node-worker-profile KIND=PROFILE_PATH`, or use
+`--routing-plan PATH` for weighted pools, checkpoint contracts and bounded retries;
 see [multiple worker profiles](NETWORK_RUNTIME_WORKER_PROFILES.md). Each worker
 still qualifies and advertises only its own exact profile. The Mac can
 coordinate but cannot run this Linux worker profile directly.

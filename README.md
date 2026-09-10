@@ -175,10 +175,11 @@ SIGKILL and standby recovery. Both VMs shared one physical Mac and only one
 node executed at a time; production and physical-host qualification remain open.
 
 New network deployments can [approve multiple worker profiles](docs/NETWORK_RUNTIME_WORKER_PROFILES.md)
-and route independent node kinds to qualified ARM64 and x86-64 Linux workers.
-Each node retains its exact execution/checker identity through retries and
-coordinator failover. Cross-profile children start with a fresh workspace;
-continuation and repair nodes retain their source profile.
+and route node kinds to qualified ARM64 and x86-64 Linux workers through fixed
+routes or weighted pools. Nodes retain their exact execution/checker identities
+through lease retries and coordinator failover. Explicit owner contracts enable
+checkpoint transfer; bounded cross-profile retries create linked replacement
+nodes with their own budgets.
 
 Existing campaigns must continue with their original build and environment.
 Recovery tests cover that same-build restart path; they do not establish

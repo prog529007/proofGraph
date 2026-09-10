@@ -38,6 +38,7 @@ from .network_pki import Ed25519WorkerCertificateIssuer, create_private_pki, pri
 from .network_runtime import NetworkCoordinator, NetworkExecutionProfile, NetworkRunConfiguration, canonical_object, implementation_digest
 from .network_store import NetworkStoreError, PostgresRuntimeStore
 from .network_ui import NetworkUIServer
+from .network_placement import NetworkRoutingPlan
 
 
 def _read(path):
@@ -82,7 +83,7 @@ def _live_components(state_root, options_file, *, deadline_unix_ms, node_budget=
         machine_id = Path("/etc/machine-id").read_bytes().strip()
         if len(machine_id) != 32 or any(byte not in b"0123456789abcdef" for byte in machine_id):
             raise ValueError("qualified Linux worker requires a machine identity")
-        profile = {"execution": NetworkExecutionProfile.from_factory(components.campaign_factory).to_dict(),
+        profile = {"execution": NetworkExecutionProfile.from_factory(components.campaign_factory, platform=args.linux_profile).to_dict(),
             "host_identity_digest": sha256_digest(b"proofgraph-network-host/1:" + machine_id),
             "runtime_identity_digest": components.worker_identity_digest}
         yield components, cache, profile
@@ -150,7 +151,8 @@ def create_owner(args):
         problem=_read(args.problem), operator_id="network-operator", operator_token_digest=sha256_digest(token.encode()),
         enrollment_seed_digest=sha256_digest(seed), issuer_certificate_digest=issuer.certificate_digest,
         implementation_digest=implementation_digest(), created_at_unix_ms=now, deadline_unix_ms=now + args.run_wall_time_ms,
-        additional_executions=additional_executions, node_routes=node_routes)
+        additional_executions=additional_executions, node_routes=node_routes,
+        routing_plan=None if args.routing_plan is None else NetworkRoutingPlan.from_dict(canonical_object(_read(args.routing_plan))))
     root = _private_directory(root, fresh=True)
     write_private_new(root / "configuration.json", config.to_bytes())
     write_private_new(root / "operator-token", token.encode())
@@ -382,6 +384,8 @@ def parser():
         help="approve another exact execution profile (repeatable; at most eight total)")
     init.add_argument("--node-worker-profile", action="append", default=[], metavar="KIND=PROFILE_PATH",
         help="approve a profile and assign a successor kind to it; unmapped kinds inherit their source")
+    init.add_argument("--routing-plan", type=Path,
+        help="private JSON with approved profile pools, checkpoint contracts and bounded retry policy")
     for name in ("worker-url", "operator-url", "namespace", "coordinator-id"):
         init.add_argument("--" + name, required=True)
     for name, default in (("max-nodes", 3), ("max-depth", 2), ("max-concurrent", 1), ("max-children", 2),

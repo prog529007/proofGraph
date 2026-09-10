@@ -48,6 +48,7 @@ from .adaptive_packet import (
     AdaptiveExecutionBinding,
     AdaptiveResearchPacket,
 )
+from .network_portability import validate_worker_handoff
 from .codex_worker import (
     CodexCliResearchWorker,
     CodexRetainedArtifact,
@@ -188,6 +189,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         binding = self._execution_binding(envelope, resolved_inputs)
         self._adaptive_local.source_node_digest = binding.node_digest
         checkpoint = self._checkpoint_from_inputs(envelope, resolved_inputs)
+        validate_worker_handoff(envelope, resolved_inputs, checkpoint, binding)
         expected_checkpoint = self._input_checkpoint
         if expected_checkpoint is not None and checkpoint != expected_checkpoint:
             raise AdaptiveCodexWorkerBoundaryError(

@@ -17,6 +17,7 @@ import time
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.ledger import SQLiteLedger
+from proofgraph.research import ResearchNodeTelemetry
 from ._experimental_distributed_runtime import ExperimentalDistributedResearchCoordinator
 from ._experimental_sqlite_broker import ExperimentalSQLiteResearchBroker
 from .adaptive import AdaptiveExplorationBudget, AdaptiveExplorationSpec, AdaptiveJournal, AdaptiveNodeBudget
@@ -43,8 +44,11 @@ from .distributed_recovery import CoordinatorRecoveryFailed, CoordinatorRecovery
 from .distributed_runtime import CoordinatorAlreadyRunning, CoordinatorFenceLost, FencedDistributedResearchCoordinator
 from .distributed_static import StaticCoordinatorEndpoint
 from .journal import ResearchJournal
+from .models import CheckedResearchAttempt
+from .distributed_contract import ResearchWorkOrder, work_order_for_open_decision
 from .network_pki import worker_bearer
 from .network_store import IMAGE_NAMES, NetworkStoreError, PostgresRuntimeStore
+from .network_placement import NetworkRoutingPlan
 from .network_routing import (
     MAX_NETWORK_EXECUTION_PROFILES, NetworkCampaignFactory, NetworkNodeRoute, NetworkOutcomeProjector,
 )
@@ -52,7 +56,9 @@ from .network_routing import (
 
 NETWORK_CONFIGURATION_PROFILE = "proofgraph.research.network-run-configuration/1"
 NETWORK_MULTI_CONFIGURATION_PROFILE = "proofgraph.research.network-run-configuration/2"
+NETWORK_ROUTING_CONFIGURATION_PROFILE = "proofgraph.research.network-run-configuration/3"
 NETWORK_EXECUTION_PROFILE = "proofgraph.research.network-execution-declaration/1"
+NETWORK_PLATFORM_EXECUTION_PROFILE = "proofgraph.research.network-execution-declaration/2"
 MAX_CONFIGURATION_BYTES = 1024 * 1024
 MAX_ENROLLED_WORKERS = 64
 
@@ -85,6 +91,7 @@ class NetworkExecutionProfile:
     sandbox_policy_digest: str
     execution_implementation_identity_digest: str
     max_peak_memory_bytes: int
+    platform: str | None = None
 
     @property
     def route(self):
@@ -100,24 +107,29 @@ class NetworkExecutionProfile:
             validate_digest(getattr(self, name))
         if type(self.max_peak_memory_bytes) is not int or not 64 * 1024 * 1024 <= self.max_peak_memory_bytes <= 1024 ** 4:
             raise ValueError("network profile memory bound is invalid")
+        if self.platform not in (None, "linux-arm64", "linux-x86_64"):
+            raise ValueError("network execution platform is unsupported")
 
     def to_dict(self):
-        return {
-            "profile": NETWORK_EXECUTION_PROFILE,
+        result = {
+            "profile": NETWORK_EXECUTION_PROFILE if self.platform is None else NETWORK_PLATFORM_EXECUTION_PROFILE,
             "tools": self.toolchain.to_dicts(),
             "read_only_runtime_roots": [path.as_posix() for path in self.toolchain.read_only_runtime_roots],
             **{name: getattr(self, name) for name in (
                 "worker_identity_digest", "checker_identity_digest", "checker_implementation_identity_digest",
                 "sandbox_policy_digest", "execution_implementation_identity_digest", "max_peak_memory_bytes")},
         }
+        if self.platform is not None:
+            result["platform"] = self.platform
+        return result
 
     @classmethod
-    def from_factory(cls, factory):
+    def from_factory(cls, factory, *, platform=None):
         return cls(
             AdaptiveDeclaredToolchain(factory.toolchain.tools, factory.toolchain.read_only_runtime_roots),
             **{name: getattr(factory, name) for name in (
                 "worker_identity_digest", "checker_identity_digest", "checker_implementation_identity_digest",
-                "sandbox_policy_digest", "execution_implementation_identity_digest", "max_peak_memory_bytes")},
+                "sandbox_policy_digest", "execution_implementation_identity_digest", "max_peak_memory_bytes")}, platform=platform,
         )
 
     @classmethod
@@ -131,6 +143,7 @@ class NetworkExecutionProfile:
             **{name: value[name] for name in (
                 "worker_identity_digest", "checker_identity_digest", "checker_implementation_identity_digest",
                 "sandbox_policy_digest", "execution_implementation_identity_digest", "max_peak_memory_bytes")},
+            platform=value.get("platform") if value["profile"] == NETWORK_PLATFORM_EXECUTION_PROFILE else None,
         )
         if result.to_dict() != value:
             raise ValueError("network execution declaration has inexact fields")
@@ -165,6 +178,7 @@ class NetworkRunConfiguration:
     maximum_deliveries: int = 3
     additional_executions: tuple[NetworkExecutionProfile, ...] = ()
     node_routes: tuple[NetworkNodeRoute, ...] = ()
+    routing_plan: NetworkRoutingPlan | None = None
 
     def __post_init__(self):
         self.coordinator.__post_init__()
@@ -195,6 +209,11 @@ class NetworkRunConfiguration:
         if self.node_routes and not self.additional_executions:
             raise ValueError("node routing requires multiple approved execution profiles")
         self.node_budget.__post_init__()
+        if self.routing_plan is not None:
+            if type(self.routing_plan) is not NetworkRoutingPlan or not self.additional_executions:
+                raise ValueError("routing plans require multiple approved execution profiles")
+            self.routing_plan.__post_init__()
+            self.routing_plan.require_profiles(self.execution_profiles, self.node_routes, self.node_budget)
         self.exploration_budget.__post_init__()
         for name in ("operator_token_digest", "enrollment_seed_digest", "issuer_certificate_digest", "implementation_digest"):
             validate_digest(getattr(self, name))
@@ -223,7 +242,8 @@ class NetworkRunConfiguration:
 
     def to_dict(self):
         result = {
-            "profile": NETWORK_MULTI_CONFIGURATION_PROFILE if self.additional_executions else NETWORK_CONFIGURATION_PROFILE,
+            "profile": NETWORK_ROUTING_CONFIGURATION_PROFILE if self.routing_plan is not None else (
+                NETWORK_MULTI_CONFIGURATION_PROFILE if self.additional_executions else NETWORK_CONFIGURATION_PROFILE),
             "coordinator": self.coordinator.to_dict(), "execution": self.execution.to_dict(),
             "node_budget": self.node_budget.to_dict(), "exploration_budget": self.exploration_budget.to_dict(),
             "problem_base64": base64.b64encode(self.problem).decode("ascii"),
@@ -234,6 +254,8 @@ class NetworkRunConfiguration:
         if self.additional_executions:
             result.update(additional_executions=[item.to_dict() for item in self.additional_executions],
                           node_routes=[item.to_dict() for item in self.node_routes])
+        if self.routing_plan is not None:
+            result["routing_plan"] = self.routing_plan.to_dict()
         return result
 
     def to_bytes(self):
@@ -249,11 +271,13 @@ class NetworkRunConfiguration:
     def from_bytes(cls, payload):
         value = canonical_object(payload)
         extra = {}
-        if value["profile"] == NETWORK_MULTI_CONFIGURATION_PROFILE:
+        if value["profile"] in (NETWORK_MULTI_CONFIGURATION_PROFILE, NETWORK_ROUTING_CONFIGURATION_PROFILE):
             if type(value["additional_executions"]) is not list or type(value["node_routes"]) is not list:
                 raise ValueError("network execution profiles and routes must be arrays")
             extra = {"additional_executions": tuple(NetworkExecutionProfile.from_dict(item) for item in value["additional_executions"]),
                      "node_routes": tuple(NetworkNodeRoute.from_dict(item) for item in value["node_routes"])}
+        if value["profile"] == NETWORK_ROUTING_CONFIGURATION_PROFILE:
+            extra["routing_plan"] = NetworkRoutingPlan.from_dict(value["routing_plan"])
         result = cls(
             coordinator=StaticCoordinatorEndpoint.from_dict(value["coordinator"]),
             execution=NetworkExecutionProfile.from_dict(value["execution"]),
@@ -343,21 +367,33 @@ class NetworkComposition:
         meta = state.metadata
         if "manifest" in meta and set(state._original_images) != set(IMAGE_NAMES):
             raise NetworkStoreError("initialized deployment has missing state images")
+        retry = None if self.config.routing_plan is None else self.config.routing_plan.retry
+        if retry is not None and retry.retire_after_ms is not None:
+            for key in ("work_first_seen", "retired_work"):
+                if "manifest" in meta and key not in meta:
+                    raise NetworkStoreError("initialized retry deployment lost its retirement audit")
+                meta.setdefault(key, {})
         self.ledger = resources.enter_context(SQLiteLedger(state.path("ledger")))
         self.research = ResearchJournal(self.ledger, state.objects)
         self.adaptive = AdaptiveJournal(self.ledger)
         self.steering_journal = AdaptiveSteeringJournal(self.adaptive)
         self.factory = self.config.execution.factory(self.adaptive, self.research)
         if self.config.additional_executions:
+            if self.config.routing_plan is not None:
+                if "manifest" in meta and "placements" not in meta:
+                    raise NetworkStoreError("initialized routing deployment lost its placement receipts")
+                meta.setdefault("placements", [])
             self.factory = NetworkCampaignFactory(
                 (self.factory, *(item.factory(self.adaptive, self.research) for item in self.config.additional_executions)),
-                self.config.node_routes)
+                self.config.node_routes, plan=self.config.routing_plan,
+                receipt_digests=meta.get("placements"), capacity=self.profile_capacity)
             self.projector = NetworkOutcomeProjector(self.factory, self.config.node_budget)
         else:
             self.projector = AdaptivePacketOutcomeProjector(
                 adaptive_journal=self.adaptive, research_journal=self.research,
                 checker_identity_digest=self.factory.checker_identity_digest, successor_budget=self.config.node_budget)
-        self.policy = AdaptiveExpansionPolicy(require_checker_identity=True, outcome_projection_identity_digest=self.projector.identity_digest)
+        self.policy = AdaptiveExpansionPolicy(require_checker_identity=True, outcome_projection_identity_digest=self.projector.identity_digest,
+            allow_operational_retry=self.config.routing_plan is not None and self.config.routing_plan.retry is not None)
         self.adaptive_coordinator = AdaptiveExplorationCoordinator(self.adaptive, self.research, self.policy, self.steering_journal)
         if "manifest" not in meta:
             if state._original_images:
@@ -436,6 +472,7 @@ class NetworkComposition:
             ("objects.integrity", self.state.objects.check_integrity),
             ("adaptive.replay", lambda: self.adaptive.resume(exploration)),
             ("steering.replay", lambda: self.steering_journal.resume(exploration)),
+            ("network.retirement", self.validate_retirement_state),
         ) + route_checks, reconciliations=(
             ("steering.resolve-pending", lambda: self.steering.recover_pending(exploration)),
             ("completion.import", lambda: self.fleet.reconcile_completed(exploration)),
@@ -443,7 +480,105 @@ class NetworkComposition:
         self.state.metadata["recovered_epoch"] = self.fence.epoch.epoch
 
     def tick(self):
+        self.retire_unavailable_work()
         return self.fleet.tick(self.manifest.exploration_digest, admission_open=self.admission_open)
+
+    def retire_unavailable_work(self):
+        plan = self.config.routing_plan
+        if not self.admission_open() or plan is None or plan.retry is None or plan.retry.retire_after_ms is None:
+            return
+        state = self.adaptive.resume(self.manifest.exploration_digest)
+        nodes = {item.node_digest: item for item in state.materialized_nodes}
+        terminals = {item.node_digest for item in state.node_terminals}
+        first_seen = self.state.metadata.setdefault("work_first_seen", {})
+        retired = self.state.metadata.setdefault("retired_work", {})
+        runner = ResearchCampaignRunner(self.research, _CoordinatorMustNotExecute())
+        for activation in state.activations:
+            if activation.node_digest in terminals:
+                continue
+            campaign = self.research.resume(activation.node_campaign_digest)
+            if campaign.open_decision is None:
+                continue
+            slot = self.factory.materialize(nodes[activation.node_digest], activation.prerequisite_terminals)
+            work, action = work_order_for_open_decision(self.research, activation.node_campaign_digest, adapter=slot.adapter)
+            self.broker.publish(work, action, max_deliveries=self.config.maximum_deliveries)
+            observed = first_seen.setdefault(work.work_digest, self.now_ms())
+            if type(observed) is not int or not self.config.created_at_unix_ms <= observed <= self.now_ms():
+                raise NetworkStoreError("retained work observation time is invalid")
+            if not self.broker.retire_unleased_work(work.work_digest,
+                not_before_ns=(observed + plan.retry.retire_after_ms) * 1_000_000):
+                continue
+            # This is coordinator-observed abandonment, with explicitly unknown
+            # worker measurements. Existing accounting charges the full budget.
+            telemetry = ResearchNodeTelemetry(node_envelope_digest=action.envelope.payload_digest,
+                worker_identity_digest=action.binding.worker_identity_digest, outcome="failed", submission_digest=None,
+                diagnostic="Coordinator retired an unleased task after the owner timeout; no worker result or execution measurements were received.",
+                measurement_state="unmeasured_external_import", wall_time_ms=None, peak_memory_bytes=None,
+                tool_calls=None, network_requests=None)
+            terminal = runner.accept_checked_attempt(activation.node_campaign_digest, slot.adapter,
+                CheckedResearchAttempt(action, None, telemetry, None))
+            retired[work.work_digest] = {"node_digest": activation.node_digest, "retired_at_unix_ms": self.now_ms(),
+                "coordinator_epoch": self.fence.epoch.epoch, "failure_step_terminal_digest": terminal.terminal_digest}
+
+    def validate_retirement_state(self):
+        first_seen = self.state.metadata.get("work_first_seen", {})
+        retired = self.state.metadata.get("retired_work", {})
+        retry = None if self.config.routing_plan is None else self.config.routing_plan.retry
+        if (type(first_seen) is not dict or len(first_seen) > 100 or type(retired) is not dict
+            or not set(retired) <= set(first_seen)):
+            raise NetworkStoreError("retirement audit inventory is invalid")
+        if retry is None or retry.retire_after_ms is None:
+            if first_seen or retired:
+                raise NetworkStoreError("retirement audit has no owner-approved policy")
+            return
+        known = set()
+        state = self.adaptive.resume(self.manifest.exploration_digest)
+        for activation in state.activations:
+            campaign = self.research.resume(activation.node_campaign_digest)
+            for decision in campaign.decisions:
+                action = self.research.load_proposed_action(decision.selected_action_digest)
+                work = ResearchWorkOrder.bind(decision, action)
+                known.add(work.work_digest)
+                broker = self.broker.state(work.work_digest)
+                record = retired.get(work.work_digest)
+                if record is None:
+                    if broker.dead_letter_reason == "coordinator_retired_for_profile_retry":
+                        raise NetworkStoreError("retired broker work has no retained failure audit")
+                    continue
+                if (type(record) is not dict or set(record) != {
+                    "node_digest", "retired_at_unix_ms", "coordinator_epoch", "failure_step_terminal_digest"}
+                    or record["node_digest"] != activation.node_digest or broker.status != "dead_letter"
+                    or type(record["coordinator_epoch"]) is not int or not 1 <= record["coordinator_epoch"] <= self.fence.epoch.epoch
+                    or type(record["retired_at_unix_ms"]) is not int
+                    or not first_seen[work.work_digest] + retry.retire_after_ms <= record["retired_at_unix_ms"] < self.config.deadline_unix_ms):
+                    raise NetworkStoreError("retirement audit differs from the closed broker task or timeout")
+                terminal = next((item for item in campaign.step_terminals if item.decision_digest == decision.decision_digest), None)
+                if terminal is None or terminal.terminal_digest != record["failure_step_terminal_digest"]:
+                    raise NetworkStoreError("retirement audit lacks its exact research terminal")
+                attempt = self.research.load_checked_attempt(action_digest=terminal.action_digest,
+                    submission_digest=terminal.submission_digest, telemetry_digest=terminal.telemetry_digest,
+                    check_result_digest=terminal.check_result_digest)
+                if (attempt.submission is not None or attempt.check_result is not None or attempt.telemetry.outcome != "failed"
+                    or attempt.telemetry.measurement_state != "unmeasured_external_import"
+                    or terminal.charged_wall_time_ms != action.envelope.budget.max_wall_time_ms):
+                    raise NetworkStoreError("retirement fabricated worker evidence or failed to charge the bounded attempt")
+        if not set(first_seen) <= known:
+            raise NetworkStoreError("retirement observation names an unknown task")
+        for observed in first_seen.values():
+            if type(observed) is not int or not self.config.created_at_unix_ms <= observed < self.config.deadline_unix_ms:
+                raise NetworkStoreError("retirement observation time is invalid")
+
+    def profile_capacity(self):
+        """Active enrolled worker processes are a placement hint, never admission."""
+        result = {}
+        revoked = self.state.metadata.get("revoked", {})
+        for worker in self.control.snapshot(audit_limit=0).workers:
+            if worker.state != "active" or not worker.credential_configured or worker.principal_id in revoked:
+                continue
+            for capability in worker.capabilities:
+                checker = capability.checker_identity_digest
+                result[checker] = result.get(checker, 0) + 1
+        return result
 
     def require_worker_admission(self, principal_id, certificate_digest):
         meta = self.state.metadata
@@ -538,6 +673,12 @@ class NetworkComposition:
                 "default_route": list(self.config.execution.route),
                 "approved_routes": [list(item.route) for item in self.config.execution_profiles],
                 "node_routes": [item.to_dict() for item in self.config.node_routes],
+                "profiles": [{"worker_identity_digest": item.worker_identity_digest,
+                    "checker_identity_digest": item.checker_identity_digest, "platform": item.platform}
+                    for item in self.config.execution_profiles],
+                "routing_plan": None if self.config.routing_plan is None else self.config.routing_plan.to_dict(),
+                "placement_receipts": [] if self.config.routing_plan is None else [
+                    {"placement_digest": digest, **receipt} for digest, receipt in self.factory.placement.receipts],
                 "node_assignments": [{"node_digest": item.node_digest,
                     "worker_identity_digest": next(profile.worker_identity_digest for profile in self.config.execution_profiles
                                                    if profile.checker_identity_digest == item.checker_identity_digest),
@@ -547,6 +688,7 @@ class NetworkComposition:
             "steering": self.steering.snapshot(self.manifest.exploration_digest).to_dict(),
             "host_bindings": [meta["enrollments"][key]["host_binding"] for key in sorted(meta["enrollments"])],
             "revocations": [{"principal_id": key, **meta["revoked"][key]} for key in sorted(meta["revoked"])],
+            "retired_work": [{"work_digest": key, **meta["retired_work"][key]} for key in sorted(meta.get("retired_work", {}))],
             "materialized_nodes": len(adaptive.materialized_nodes), "activations": len(adaptive.activations),
             "terminals": len(adaptive.node_terminals), "active_nodes": list(adaptive.active_node_digests),
         }

@@ -34,6 +34,7 @@ def main():
             "tests.test_research_network_runtime", "tests.test_research_network_http",
             "tests.test_research_network_process", "tests.test_research_network_routing",
             "tests.test_research_network_profiles",
+            "tests.test_research_network_portability", "tests.test_research_network_placement",
         ])
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         if result.skipped:

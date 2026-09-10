@@ -85,6 +85,7 @@ from .adaptive_packet import (
 from .adaptive_packet_emitter import source_bytes as adaptive_packet_emitter_source_bytes
 from .adaptive_runtime import adaptive_semantic_dedup_key
 from .campaign import ResearchCampaignResult
+from .network_portability import NetworkCheckpointHandoff
 from .codex_executor import CODEX_RUN_OBSERVATION_MEDIA_TYPE
 from .distributed_campaign_fleet import DistributedCampaignSlot
 from .journal import (
@@ -872,7 +873,13 @@ class AdaptiveCodexNodeCampaignFactory:
         self,
         node: AdaptiveNodeSpec,
         prerequisites: tuple[AdaptivePrerequisiteTerminal, ...],
+        *,
+        handoff: NetworkCheckpointHandoff | None = None,
     ) -> AdaptiveNodeCampaignMaterial:
+        if handoff is not None:
+            if type(handoff) is not NetworkCheckpointHandoff:
+                raise AdaptiveNodeCampaignError("node checkpoint handoff has wrong type")
+            handoff.__post_init__()
         if type(node) is not AdaptiveNodeSpec:
             raise AdaptiveNodeCampaignError("factory node has wrong type")
         node.require_valid_digest()
@@ -955,6 +962,7 @@ class AdaptiveCodexNodeCampaignFactory:
                         execution_profile_payload_digest,
                         packet_contract_payload_digest,
                         packet_emitter_payload_digest,
+                        *((handoff.digest,) if handoff is not None else ()),
                     )
                 )
             ),
@@ -986,6 +994,7 @@ class AdaptiveCodexNodeCampaignFactory:
             packet_emitter_payload=self.packet_emitter_payload,
             execution_binding=execution_binding,
             terminal_by_node=terminal_by_node,
+            handoff=handoff,
         )
         target_digest, context_digests, resolved = manifest.worker_inputs(payloads)
         for digest, payload in resolved.items():
@@ -1046,6 +1055,7 @@ class AdaptiveCodexNodeCampaignFactory:
         packet_emitter_payload: bytes,
         execution_binding: AdaptiveExecutionBinding,
         terminal_by_node: Mapping[str, AdaptiveNodeTerminal],
+        handoff: NetworkCheckpointHandoff | None,
     ) -> tuple[AdaptiveGraphContextManifest, dict[str, bytes]]:
         try:
             target_payload = self.store.get(state.spec.root_question_digest)
@@ -1160,7 +1170,32 @@ class AdaptiveCodexNodeCampaignFactory:
             item for item in state.materialized_nodes
             if item.node_digest == proposal.proposer_node_digest
         )
-        if source is not None and source.checker_identity_digest != node.checker_identity_digest:
+        if handoff is not None:
+            if source is None:
+                raise AdaptiveNodeCampaignError("root cannot carry a source checkpoint handoff")
+            add(semantic_role="execution_handoff", relation="reference", media_type="application/json",
+                payload=handoff.record, source_node_digest=source.node_digest)
+            checkpoint_digest = None
+            if handoff.checkpoint is not None:
+                checkpoint = handoff.checkpoint
+                source_id = checkpoint.manifest.source_node_digest
+                if source_id not in terminal_by_node or source_id not in {
+                    *node.parent_node_digests, *node.dependency_node_digests,
+                }:
+                    raise AdaptiveNodeCampaignError("handoff checkpoint source is not a terminal prerequisite")
+                checkpoint_digest = checkpoint.manifest.payload_digest
+                add(semantic_role="workspace_checkpoint", relation="checkpoint",
+                    media_type=ADAPTIVE_CHECKPOINT_MANIFEST_MEDIA_TYPE,
+                    payload=checkpoint.manifest.to_bytes(), source_node_digest=source_id)
+                for blob in checkpoint.blobs:
+                    add(semantic_role="checkpoint_blob", relation="checkpoint", media_type=ADAPTIVE_CHECKPOINT_BLOB_MEDIA_TYPE,
+                        payload=blob.payload, source_node_digest=source_id)
+            if handoff.certificate is not None:
+                add(semantic_role="portability_certificate", relation="reference", media_type="application/json",
+                    payload=handoff.certificate, source_node_digest=source.node_digest)
+                add(semantic_role="portability_contract", relation="reference", media_type="application/json",
+                    payload=canonical_json_bytes(handoff.contract.to_dict()), source_node_digest=source.node_digest)
+        elif source is not None and source.checker_identity_digest != node.checker_identity_digest:
             # A different execution route has no checkpoint compatibility claim.
             # Keep research outputs as inputs, but never restore the source work/.
             checkpoint_digest = None
@@ -1546,7 +1581,7 @@ class AdaptivePacketOutcomeProjector:
                     ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY
                 ),
                 checker_identity_digest=self._successor_checker_identity(
-                    source, _INTENT_KIND_TO_NODE_KIND[intent.kind]),
+                    source, _INTENT_KIND_TO_NODE_KIND[intent.kind], ordinal=ordinal, packet=packet),
                 priority=intent.priority_hint,
                 requested_budget=self.successor_budget,
                 rationale=intent.rationale,
@@ -1563,6 +1598,7 @@ class AdaptivePacketOutcomeProjector:
                 prospective.semantic_dedup_key,
                 prospective,
             )
+            self._bind_successor(source, projected_item, prospective)
             local_nodes[intent.local_id] = resolved_local
             semantic_nodes.setdefault(
                 prospective.semantic_dedup_key,
@@ -1571,9 +1607,12 @@ class AdaptivePacketOutcomeProjector:
             materialized[resolved_local.node_digest] = resolved_local
         return tuple(projected)
 
-    def _successor_checker_identity(self, source: AdaptiveNodeSpec, kind: AdaptiveNodeKind) -> str:
+    def _successor_checker_identity(self, source: AdaptiveNodeSpec, kind: AdaptiveNodeKind, *, ordinal: int, packet) -> str:
         """Choose the route before hashing siblings and resolving dependencies."""
         return self.checker_identity_digest
+
+    def _bind_successor(self, source, projected, prospective):
+        """Optional durable placement binding; ordinary single-profile projection is pure."""
 
     @staticmethod
     def _display_label(intent: AdaptiveSuccessorIntent) -> str:
