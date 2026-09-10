@@ -109,9 +109,12 @@ This runs native containment/compiler/Lean preflight without a model call.
 Its public output binds the exact worker implementation and tools, runtime and
 Linux machine identity. Copy it to the owner for approval. It is an operator
 declaration, not remote attestation. Qualify each host; do not clone machine IDs.
-All workers in this prototype deployment must have the same execution profile,
-including installation/auth-home paths; heterogeneous routes need another
-deployment. The Mac can coordinate but cannot run this Linux worker profile.
+The default deployment approves one exact execution profile, including
+installation/auth-home paths. A new deployment can approve up to eight profiles
+and assign successor kinds with `--node-worker-profile KIND=PROFILE_PATH`;
+see [multiple worker profiles](NETWORK_RUNTIME_WORKER_PROFILES.md). Each worker
+still qualifies and advertises only its own exact profile. The Mac can
+coordinate but cannot run this Linux worker profile directly.
 
 Create a fresh short-lived development CA and a bounded run. All referenced
 input files must be private regular files, owned by the invoking user. Paths

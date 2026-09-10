@@ -174,6 +174,12 @@ three-node campaign passed on two ARM64 Linux VMs, including coordinator
 SIGKILL and standby recovery. Both VMs shared one physical Mac and only one
 node executed at a time; production and physical-host qualification remain open.
 
+New network deployments can [approve multiple worker profiles](docs/NETWORK_RUNTIME_WORKER_PROFILES.md)
+and route independent node kinds to qualified ARM64 and x86-64 Linux workers.
+Each node retains its exact execution/checker identity through retries and
+coordinator failover. Cross-profile children start with a fresh workspace;
+continuation and repair nodes retain their source profile.
+
 Existing campaigns must continue with their original build and environment.
 Recovery tests cover that same-build restart path; they do not establish
 mixed-version operation or schema migration. Use a separate checkout and new

@@ -11,9 +11,11 @@ from proofgraph_research.codex_worker import CodexWorkerResult, CodexWorkerTelem
 
 
 class CheckedPacketFixture:
-    def __init__(self, *, on_execute=lambda: None):
+    def __init__(self, *, on_execute=lambda: None, successor_intents=(), additional_outputs=()):
         self.executions = 0
         self.on_execute = on_execute
+        self.successor_intents = successor_intents
+        self.additional_outputs = additional_outputs
 
     def run(self, envelope, resolved_inputs):
         bindings = []
@@ -40,12 +42,13 @@ class CheckedPacketFixture:
             status=AdaptivePacketStatus.PROGRESS, summary="Test fixture completed across the network boundary.",
             progress_claims=(AdaptiveProgressClaim(claim_id="fixture_progress", statement="The exact bounded transport fixture completed.",
                 basis="Test-only deterministic output, not a model or Lean execution.", related_input_digests=(envelope.target_digest,)),),
-            blockers=(), citations=(), workspace_checkpoint_output_digest=sha256_digest(manifest_bytes), successor_intents=())
+            blockers=(), citations=(), workspace_checkpoint_output_digest=sha256_digest(manifest_bytes),
+            successor_intents=self.successor_intents)
         outputs = ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, packet.to_bytes()),
             (ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE, manifest_bytes),
-            (ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE, checkpoint))
+            (ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE, checkpoint), *self.additional_outputs)
         return CodexWorkerResult(outputs=outputs, retained_artifacts=(),
             telemetry=CodexWorkerTelemetry(status="succeeded", diagnostic="", exit_code=0, wall_time_ms=10,
                 timed_out=False, limit_exceeded=None, stdout_bytes=0, stderr_bytes=0, event_count=1,
-                tool_calls=1, network_requests=0, output_files=3, output_bytes=sum(len(payload) for _, payload in outputs)),
+                tool_calls=1, network_requests=0, output_files=len(outputs), output_bytes=sum(len(payload) for _, payload in outputs)),
             invocation_argv=("test-only-checked-packet-fixture",))

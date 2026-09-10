@@ -32,7 +32,8 @@ def main():
         suite = unittest.defaultTestLoader.loadTestsFromNames([
             "tests.test_research_network_store", "tests.test_research_network_pki",
             "tests.test_research_network_runtime", "tests.test_research_network_http",
-            "tests.test_research_network_process",
+            "tests.test_research_network_process", "tests.test_research_network_routing",
+            "tests.test_research_network_profiles",
         ])
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         if result.skipped:

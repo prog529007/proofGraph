@@ -52,19 +52,20 @@ class NetworkHTTPTests(unittest.TestCase):
         return NetworkOperatorClient(endpoint, self.token if token is None else token,
             server_ca_file=self.root / "pki/ca.pem", **kwargs)
 
-    def invitation(self, client, suffix="one"):
+    def invitation(self, client, suffix="one", *, execution=None):
         from cryptography import x509
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.x509.oid import NameOID
         deployment = AdaptiveNetworkDeployment.from_bytes(canonical_json_bytes(
             client.call("/network/status", {})["deployment"]))
+        worker_identity, checker_identity = deployment.route if execution is None else execution.route
         host = AdaptiveNetworkHost(deployment_digest=deployment.deployment_digest, host_id="host-" + suffix,
             host_identity_digest=sha256_digest(("host-" + suffix).encode()), runtime_identity_digest=sha256_digest(b"runtime"))
         bootstrap = AdaptiveNetworkWorkerBootstrap(deployment_digest=deployment.deployment_digest, host_digest=host.host_digest,
             host_id=host.host_id, worker_principal_id="worker-" + suffix, consumer_id="consumer-" + suffix,
-            worker_identity_digest=deployment.worker_identity_digest, checker_identity_digest=deployment.checker_identity_digest)
-        capability = ControlWorkerCapability(worker_identity_digest=deployment.worker_identity_digest, checker_identity_digest=deployment.checker_identity_digest)
+            worker_identity_digest=worker_identity, checker_identity_digest=checker_identity)
+        capability = ControlWorkerCapability(worker_identity_digest=worker_identity, checker_identity_digest=checker_identity)
         secret = "invitation-" + suffix + "x" * 48
         now = time.time_ns() // 1_000_000
         invitation = DistributedWorkerEnrollmentInvitation.bind(coordinator_id=self.config.coordinator.coordinator_id,
