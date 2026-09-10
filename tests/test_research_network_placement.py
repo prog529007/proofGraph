@@ -8,6 +8,7 @@ from proofgraph_research.adaptive_codex_worker import AdaptiveCodexWorkerBoundar
 from proofgraph_research.adaptive_packet import AdaptiveSuccessorIntentKind
 from proofgraph_research.network_placement import NetworkProfilePool, NetworkRetryPolicy, NetworkRoutingPlan
 from proofgraph_research.distributed_http import DistributedHTTPError
+from proofgraph_research.distributed_control import DistributedControlRequest, PauseCampaignCommand, ResumeCampaignCommand
 from proofgraph_research.distributed_recovery import CoordinatorRecoveryFailed
 from proofgraph_research.distributed_wire import CompletionBundle
 from proofgraph_research.network_portability import PortableCheckpointContract, validate_worker_handoff
@@ -294,6 +295,36 @@ class NetworkPlacementTests(unittest.TestCase):
         runtime.step()
         runtime.step()
         return runtime, second
+
+    def test_retirement_waits_for_operator_resume_of_paused_work(self):
+        self.use_plan(NetworkRoutingPlan(retry=NetworkRetryPolicy((self.second.checker_identity_digest,), retire_after_ms=121_000)))
+        runtime = self.runtime()
+        runtime.step()
+        runtime.step()  # Observe the published root before pausing it.
+        with runtime.session() as composition:
+            state = composition.adaptive.resume(composition.manifest.exploration_digest)
+            campaign = state.activations[0].node_campaign_digest
+
+            def steer(command, key):
+                now = composition.now_ms()
+                request = DistributedControlRequest.bind(coordinator_id=self.config.coordinator.coordinator_id,
+                    coordinator_epoch=composition.fence.epoch.epoch, operator_principal_id=self.config.operator_id,
+                    idempotency_key=key, expected_revision=composition.control.snapshot(audit_limit=0).revision,
+                    issued_at_unix_ms=now, expires_at_unix_ms=now + 60_000, command=command)
+                composition.control.apply_operator_request(request, bearer_token=self.token)
+
+            steer(PauseCampaignCommand(campaign_digest=campaign), "pause-before-retirement")
+            observed = next(iter(composition.state.metadata["work_first_seen"].values()))
+            composition.now_ms = lambda: observed + 121_001
+            composition.retire_unavailable_work()
+            self.assertEqual(composition.broker.counts.pending, 1)
+            self.assertIsNotNone(composition.research.resume(campaign).open_decision)
+            self.assertEqual(composition.state.metadata["retired_work"], {})
+            steer(ResumeCampaignCommand(campaign_digest=campaign), "resume-after-retirement-timeout")
+            composition.retire_unavailable_work()
+            self.assertEqual(composition.broker.counts.dead_letter, 1)
+            self.assertIsNone(composition.research.resume(campaign).open_decision)
+            composition.validate_retirement_state()
 
     def test_retry_restores_last_checked_prerequisite_under_directional_contract(self):
         contract = PortableCheckpointContract(self.config.execution.checker_identity_digest, self.second.checker_identity_digest)

@@ -149,6 +149,7 @@ starts when the coordinator first observes the published work order and must
 allow the node wall-time bound plus the 120-second worker lease. Without this
 timeout, the policy only reacts to recorded failed results. Retirement requires
 pending work or an expired lease; a valid lease or committed completion wins.
+Paused campaigns remain paused; timeout retirement waits for operator resume.
 The coordinator closes the original broker work before recording failure, and
 late results cannot satisfy the replacement. It commits retirement, the observed
 failure and audit together under the PostgreSQL coordinator fence. Missing

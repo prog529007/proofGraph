@@ -490,11 +490,13 @@ class NetworkComposition:
         state = self.adaptive.resume(self.manifest.exploration_digest)
         nodes = {item.node_digest: item for item in state.materialized_nodes}
         terminals = {item.node_digest for item in state.node_terminals}
+        active_campaigns = {item.campaign_digest for item in self.control.snapshot(audit_limit=0).campaigns
+                            if item.state == "active"}
         first_seen = self.state.metadata.setdefault("work_first_seen", {})
         retired = self.state.metadata.setdefault("retired_work", {})
         runner = ResearchCampaignRunner(self.research, _CoordinatorMustNotExecute())
         for activation in state.activations:
-            if activation.node_digest in terminals:
+            if activation.node_digest in terminals or activation.node_campaign_digest not in active_campaigns:
                 continue
             campaign = self.research.resume(activation.node_campaign_digest)
             if campaign.open_decision is None:
