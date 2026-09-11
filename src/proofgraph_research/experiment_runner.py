@@ -9,10 +9,11 @@ import time
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 
 from .experiment_adapters import allocation, environment, producer_argv, protocol_argv
-from .experiment_metrics import USAGE_FIELDS, aggregate, retained_usage, summarize, usage
+from .experiment_metrics import USAGE_FIELDS, aggregate, process_metrics, retained_usage, summarize, usage
 from .experiment_process import supervise
 from .experiment_budget import ModelBudget
 from .experiment_isolation import offline_argv
+from .experiment_library import add_library
 from .experiment_spec import (
     ExperimentError, exact, inventory, load, materialize, read_json, regular_bytes,
     relative, verify_command, write_new,
@@ -139,10 +140,12 @@ def run_trial(root, record, row):
             work.mkdir(mode=0o700)
             inputs, output = work / "inputs", artifacts / f"{index:03d}"
             materialize(root, task, inputs)
+            effective_task = add_library(root, controls, arm, inputs, task)
+            expected_inputs = inventory(inputs)
             output.mkdir(mode=0o700)
             request = {"schema_version": 1, "experiment_digest": record["digest"],
                        "task": task["id"], "repetition": row["repetition"], "instance": index,
-                       "inputs": str(inputs), "problem": task["problem"], "artifacts": str(output),
+                       "inputs": str(inputs), "problem": effective_task["problem"], "artifacts": str(output),
                        "obligations": task["obligations"], "model": arm["model"],
                        "network": spec["knowledge"]["network"], "allocation": plan,
                        "output_bytes": spec["budget"]["output_bytes"],
@@ -151,23 +154,30 @@ def run_trial(root, record, row):
                 request["model_budget"] = str(ledger.path)
             path = work / "request.json"
             write_new(path, request)
-            requests.append((path, request))
-            argv = producer_argv(arm, task, path, request)
+            requests.append((path, request, expected_inputs))
+            argv = producer_argv(arm, effective_task, path, request)
             if controls.get("isolation") == "offline-seatbelt":
                 argv = offline_argv(argv, arm["command"], work, output, controls["read_paths"])
             jobs.append({"argv": argv, "cwd": work,
                          "env": environment(arm["command"], output), "output": output})
+        producer_offset = (time.monotonic_ns() - trial_started) // 1_000_000
         process = supervise(jobs, plan["instance_wall_time_ms"], spec["budget"]["output_bytes"],
                             faults=controls.get("faults", []))
         if ledger is not None:
             result["model_budget"] = ledger.snapshot()
+            if any(call["state"] == "breached" for call in result["model_budget"]["calls"]):
+                raise ExperimentError("model invocation exceeded its reservation")
         if controls.get("read_paths"):
             verify_command({"bindings": controls["read_paths"]})
+        result["library_treatment"] = arm["id"] in controls.get("library", {}).get("arms", [])
         result["producer"] = process
         result["producer_elapsed_ms"] = process["elapsed_ms"]
+        result["process_metrics"] = process_metrics(process)
+        result["events"] = [{**event, "elapsed_ms": event["elapsed_ms"] + producer_offset}
+                            for event in process["events"]]
         verify_command(arm["command"])
-        for path, request in requests:
-            if read_json(path) != request or inventory(Path(request["inputs"])) != task["inputs"]:
+        for path, request, expected_inputs in requests:
+            if read_json(path) != request or inventory(Path(request["inputs"])) != expected_inputs:
                 raise ExperimentError("producer modified its frozen request or inputs")
         measurements = [usage(job["output"] / "usage.json") for job in jobs]
         result["usage"] = {key: aggregate([item[key] for item in measurements])["total"] for key in USAGE_FIELDS}
@@ -182,13 +192,17 @@ def run_trial(root, record, row):
         if process["status"] == "output_limit":
             result["status"] = "output_limit"
         else:
+            result["events"].append({"kind": "check_started", "elapsed_ms": (time.monotonic_ns() - trial_started) // 1_000_000})
             checked = check(root, record, task, trial, result["artifact_inventory"], "check")
+            checked_at = (time.monotonic_ns() - trial_started) // 1_000_000
+            result["events"].append({"kind": "check_finished", "elapsed_ms": checked_at})
             result["check_receipt_digest"] = sha256_digest(canonical_json_bytes(checked))
             result["checker_elapsed_ms"] = checked["process"]["elapsed_ms"]
             result["status"] = "completed" if checked["verdict"] is not None else "checker_failed"
             if checked["verdict"] is not None:
                 result["proved_count"] = sum(item["status"] == "proved" for item in checked["verdict"]["obligations"].values())
                 result["success"] = result["proved_count"] == len(task["obligations"])
+                result["first_observed_checked_result_ms"] = checked_at if result["proved_count"] else None
                 references = [name for item in checked["verdict"]["obligations"].values()
                               if item["status"] == "proved" for name in item["artifacts"]]
                 digests = {result["artifact_inventory"][name]["digest"] for name in references}
@@ -249,7 +263,26 @@ def report(root):
         else:
             rows.append({**row, "status": "interrupted" if trial.exists() else "missing",
                          "success": False, "obligation_count": len(task["obligations"]), "proved_count": 0})
-    return summarize(record, rows)
+    summary = summarize(record, rows)
+    library = record["spec"].get("controls", {}).get("library")
+    if library is not None:
+        summary["library_treatment"] = {"arms": library["arms"], "input_inventory": library["inputs"],
+                                        "discovery": None}
+        entry = library["inputs"].get("library.json")
+        if entry is not None:
+            path = root / "objects" / entry["digest"][7:]
+            if sha256_digest(regular_bytes(path)) != entry["digest"]:
+                raise ExperimentError("frozen library manifest changed")
+            manifest = read_json(path)
+            if manifest.get("profile") == "proofgraph.research.checked-finite-library/1":
+                summary["library_treatment"]["discovery"] = manifest
+                cost = manifest["discovery_usage"]["cost_usd"]["total"]
+                for arm_id in library["arms"]:
+                    arm_summary = summary["arms"][arm_id]
+                    downstream = arm_summary["usage"]["cost_usd"]["total"]
+                    arm_summary["cost_with_library_discovery_usd"] = (
+                        cost + downstream if cost is not None and downstream is not None else None)
+    return summary
 
 
 def replay(root, trial_id):

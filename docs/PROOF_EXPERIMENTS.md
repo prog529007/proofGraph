@@ -328,3 +328,59 @@ check remains in force. This comparison runs at scheduling, acceptance, and
 reconstruction, before another DFS allocation. Arm orientation is preserved;
 unequal-length arms are never exchanged. A new hint is still guidance, not a
 proof. Historical runs require their original pinned adapter implementation.
+
+
+## Checked libraries and input ablations
+
+```sh
+proofgraph-experiment export-library ROOT TASK--000--ARM NEW_LIBRARY_DIRECTORY
+```
+
+The exporter replays the source checker and then applies the existing domain's
+independent certificate checks again. It exports only proved finite Spider or
+Cubic facts with exact wire statements, empty assumptions/dependencies (these
+certificates are self-contained), certificate hashes, and source provenance.
+It records discovery usage across **all planned source trials**, including
+failures and missing usage, rather than charging only the winning attempt.
+This is a finite checked-fact library; general Lean lemma extraction is still
+pending and requires kernel-validated statements, axioms and dependencies.
+
+To compare access within one version-2 experiment, optionally add:
+
+```json
+"library": {"inputs":"/absolute/exported/library", "arms":["library-on"]}
+```
+
+to `controls`. At least one other arm must remain library-off. Both receive the
+same task and fixed obligations; selected arms additionally receive a frozen
+`inputs/proofgraph-library/` directory. Native adaptive arms receive those
+same bytes in a derived root ZIP, since that launcher accepts only a root
+problem file. Choose otherwise identical arms to isolate the library effect.
+This controls supplied files; use a qualified sandbox to exclude ambient reads.
+OpenProver rejects this treatment until its project-import adapter is provided.
+
+Reports identify treatment arms, retain the discovery manifest, and add the
+full discovery dollar cost once to each treatment arm's aggregate downstream
+cost. Unknown cost remains null. Compare downstream-only and discovery-inclusive
+results; any further amortization must state the number of downstream tasks.
+Providing a library is not evidence that a solver used a fact. Semantic usage
+and general Lean dependency extraction remain separate instrumentation work.
+Use fresh evaluation targets; re-solving the exact exported facts measures
+answer availability, not transfer to new obligations.
+
+
+## Observed events and current limits
+
+Each retained trial includes supervisor-owned process start/exit/stop events,
+fault injection outcomes, and checker start/finish times on the trial's
+monotonic clock. `process_metrics` reports observed launcher process time,
+overlap and peak count. `first_observed_checked_result_ms` is the first positive
+result observed by the end-of-trial checker, not the time a solver first found
+a candidate. Reports also include per-task/arm success strata for analysis.
+
+A candidate surviving an injected fault may predate that fault; it is not
+reported as recovery latency. Useful-work overlap, verified semantic lemma use,
+remote recovery/repeated compute, a whole-campaign model gateway, a restricted
+native network profile, general Lean checker integration, and the live external
+baseline trial remain follow-ups. Current native APIs expose end-of-invocation
+telemetry; the admission ledger alone cannot turn that into a hard token cap.

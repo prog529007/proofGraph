@@ -114,6 +114,34 @@ def wilson(successes, count):
     return [max(0.0, center - radius), min(1.0, center + radius)]
 
 
+def process_metrics(process):
+    """Observed launcher overlap, explicitly not productive/CPU concurrency."""
+    events = process.get("events", [])
+    starts, ends = {}, {}
+    for event in events:
+        index = event["instance"]
+        if event["kind"] == "process_started":
+            starts[index] = event["elapsed_ms"]
+        elif event["kind"] in {"process_exited", "process_stopped", "fault_kill"}:
+            ends.setdefault(index, event["elapsed_ms"])
+    intervals = [(start, ends[index]) for index, start in starts.items() if index in ends]
+    boundaries = sorted({value for interval in intervals for value in interval})
+    active_ms = overlap_ms = peak = 0
+    for left, right in zip(boundaries, boundaries[1:]):
+        active = sum(start <= left and end >= right for start, end in intervals)
+        if active:
+            active_ms += right - left
+        if active >= 2:
+            overlap_ms += right - left
+        peak = max(peak, active)
+    return {"observed_process_time_ms": sum(end - start for start, end in intervals),
+            "any_process_active_ms": active_ms, "multiple_processes_active_ms": overlap_ms,
+            "peak_processes": peak,
+            "faults_injected": sum(event["kind"] == "fault_kill" for event in events),
+            "faults_missed": sum(event["kind"] in {"fault_missed_already_exited", "fault_not_reached"} for event in events),
+            "meaning": "launcher lifetimes; not useful-work overlap or remote worker utilization"}
+
+
 def summarize(record, rows):
     spec = record["spec"]
     arms = {}
@@ -156,6 +184,11 @@ def summarize(record, rows):
         "authority_effect": "none", "comparison": spec["comparison"],
         "complete": all(row["status"] not in {"missing", "interrupted"} for row in rows),
         "arms": arms, "paired_comparisons": paired, "trials": rows,
+        "task_strata": [{"task": task["id"], "arm": arm["id"],
+                         "planned_trials": spec["repetitions"],
+                         "successes": sum(row["success"] for row in rows
+                                          if row["task"] == task["id"] and row["arm"] == arm["id"])}
+                        for task in spec["tasks"] for arm in spec["arms"]],
         "enforcement": {
             "input_files": "content hashes checked before and after each invocation",
             "elapsed_time": "local process-group deadline; detached/remote work requires backend containment",

@@ -11,6 +11,7 @@ from proofgraph.canonical import canonical_json_bytes
 
 from .experiment_runner import replay, report, run
 from .experiment_spec import freeze, read_json
+from .experiment_library import export_library
 
 
 def main(argv=None):
@@ -24,6 +25,10 @@ def main(argv=None):
         child.add_argument("root", type=Path)
         if name == "replay":
             child.add_argument("trial")
+    library = commands.add_parser("export-library", help="recheck and export finite certificate facts")
+    library.add_argument("root", type=Path)
+    library.add_argument("trial")
+    library.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     previous = signal.getsignal(signal.SIGTERM)
 
@@ -36,6 +41,8 @@ def main(argv=None):
             result = freeze(read_json(args.spec), args.root)
         elif args.command == "run":
             result = run(args.root)
+        elif args.command == "export-library":
+            result = export_library(args.root, args.trial, args.destination)
         elif args.command == "report":
             result = report(args.root)
         else:

@@ -162,6 +162,21 @@ def command(value, frozen=False):
     return value
 
 
+def validate_inventory(entries):
+    if type(entries) is not dict or len(entries) > MAX_FILES:
+        raise ExperimentError("invalid input inventory")
+    total = 0
+    for path, entry in entries.items():
+        relative(path)
+        exact(entry, "digest size executable", "file")
+        validate_digest(entry["digest"])
+        total += integer(entry["size"], 0, MAX_BYTES, "file size")
+        if type(entry["executable"]) is not bool:
+            raise ExperimentError("invalid executable bit")
+    if total > MAX_BYTES:
+        raise ExperimentError("oversized input")
+
+
 def validate(spec, frozen=False):
     from .experiment_adapters import allocation, protocol_argv
 
@@ -170,45 +185,6 @@ def validate(spec, frozen=False):
     exact(spec, fields + (" controls" if version == 2 else ""), "experiment")
     if type(spec["schema_version"]) is not int or spec["schema_version"] not in (1, 2):
         raise ExperimentError("unsupported experiment version")
-    if version == 2:
-        from .experiment_budget import amounts
-        controls = exact(spec["controls"], "isolation read_paths admission_budget faults", "controls")
-        if controls["isolation"] not in {"declared", "offline-seatbelt"}:
-            raise ExperimentError("unknown isolation mode")
-        if frozen:
-            if type(controls["read_paths"]) is not dict:
-                raise ExperimentError("read paths must be pinned")
-            for path, digest in controls["read_paths"].items():
-                if not Path(path).is_absolute():
-                    raise ExperimentError("read path must be absolute")
-                validate_digest(digest)
-        else:
-            strings(controls["read_paths"])
-        if controls["admission_budget"] is not None:
-            amounts(controls["admission_budget"])
-            if any(arm["adapter"] != "command" for arm in spec["arms"]):
-                raise ExperimentError("native adapters do not implement shared request admission")
-            if controls["isolation"] != "declared":
-                raise ExperimentError("offline single-process tools cannot dispatch model requests")
-        if controls["isolation"] == "offline-seatbelt":
-            if spec["knowledge"]["network"] != "disabled" or any(
-                arm["adapter"] != "command" or arm["workers"] != 1 for arm in spec["arms"]
-            ):
-                raise ExperimentError("offline-seatbelt requires offline single-process command arms")
-        if type(controls["faults"]) is not list or len(controls["faults"]) > 32:
-            raise ExperimentError("invalid fault plan")
-        indices = set()
-        for fault in controls["faults"]:
-            exact(fault, "instance after_ms", "fault")
-            integer(fault["instance"], 0, 31, "fault instance")
-            integer(fault["after_ms"], 1, spec["budget"]["wall_time_ms"], "fault time")
-            if fault["instance"] in indices:
-                raise ExperimentError("duplicate fault instance")
-            indices.add(fault["instance"])
-            for arm in spec["arms"]:
-                plan = allocation(arm, spec["budget"])
-                if fault["instance"] >= plan["instances"] or fault["after_ms"] >= plan["instance_wall_time_ms"]:
-                    raise ExperimentError("fault lies outside an arm allocation")
     identifier(spec["name"])
     if spec["comparison"] not in {"controlled", "systems"}:
         raise ExperimentError("comparison must be controlled or systems")
@@ -245,18 +221,9 @@ def validate(spec, frozen=False):
         command(task["checker"], frozen)
         protocol_argv(task["checker"], "request.json")
         if frozen:
-            if type(task["inputs"]) is not dict or len(task["inputs"]) > MAX_FILES:
-                raise ExperimentError("invalid task inventory")
-            total = 0
-            for path, entry in task["inputs"].items():
-                relative(path)
-                exact(entry, "digest size executable", "file")
-                validate_digest(entry["digest"])
-                total += integer(entry["size"], 0, MAX_BYTES, "file size")
-                if type(entry["executable"]) is not bool:
-                    raise ExperimentError("invalid executable bit")
-            if total > MAX_BYTES or task["problem"] not in task["inputs"]:
-                raise ExperimentError("oversized input or missing problem")
+            validate_inventory(task["inputs"])
+            if task["problem"] not in task["inputs"]:
+                raise ExperimentError("missing problem")
             if task["lean_statement"] is not None and task["lean_statement"] not in task["inputs"]:
                 raise ExperimentError("missing Lean statement")
         elif type(task["inputs"]) is not str or not Path(task["inputs"]).is_absolute():
@@ -293,6 +260,60 @@ def validate(spec, frozen=False):
             raise ExperimentError("controlled comparison requires the same model")
         if any(arm["adapter"] == "openprover" for arm in spec["arms"]):
             raise ExperimentError("OpenProver must be an explicitly labeled systems comparison")
+    if version == 2:
+        from .experiment_budget import amounts
+        if type(spec["controls"]) is not dict:
+            raise ExperimentError("controls must be an object")
+        controls = exact(spec["controls"], "isolation read_paths admission_budget faults" +
+                         (" library" if "library" in spec["controls"] else ""), "controls")
+        if "library" in controls:
+            library = exact(controls["library"], "inputs arms", "library treatment")
+            strings(library["arms"])
+            ids = [arm["id"] for arm in spec["arms"]]
+            if not library["arms"] or len(set(library["arms"])) != len(library["arms"]) or not set(library["arms"]) < set(ids):
+                raise ExperimentError("library treatment requires distinct on/off arms")
+            if any(arm["adapter"] == "openprover" for arm in spec["arms"]):
+                raise ExperimentError("OpenProver library treatment needs an explicit project import adapter")
+            if frozen:
+                validate_inventory(library["inputs"])
+            elif type(library["inputs"]) is not str or not Path(library["inputs"]).is_absolute():
+                raise ExperimentError("library inputs must be an absolute directory")
+        if controls["isolation"] not in {"declared", "offline-seatbelt"}:
+            raise ExperimentError("unknown isolation mode")
+        if frozen:
+            if type(controls["read_paths"]) is not dict:
+                raise ExperimentError("read paths must be pinned")
+            for path, digest in controls["read_paths"].items():
+                if not Path(path).is_absolute():
+                    raise ExperimentError("read path must be absolute")
+                validate_digest(digest)
+        else:
+            strings(controls["read_paths"])
+        if controls["admission_budget"] is not None:
+            amounts(controls["admission_budget"])
+            if any(arm["adapter"] != "command" for arm in spec["arms"]):
+                raise ExperimentError("native adapters do not implement shared request admission")
+            if controls["isolation"] != "declared":
+                raise ExperimentError("offline single-process tools cannot dispatch model requests")
+        if controls["isolation"] == "offline-seatbelt":
+            if spec["knowledge"]["network"] != "disabled" or any(
+                arm["adapter"] != "command" or arm["workers"] != 1 for arm in spec["arms"]
+            ):
+                raise ExperimentError("offline-seatbelt requires offline single-process command arms")
+        if type(controls["faults"]) is not list or len(controls["faults"]) > 32:
+            raise ExperimentError("invalid fault plan")
+        indices = set()
+        for fault in controls["faults"]:
+            exact(fault, "instance after_ms", "fault")
+            integer(fault["instance"], 0, 31, "fault instance")
+            integer(fault["after_ms"], 1, spec["budget"]["wall_time_ms"], "fault time")
+            if fault["instance"] in indices:
+                raise ExperimentError("duplicate fault instance")
+            indices.add(fault["instance"])
+            for arm in spec["arms"]:
+                plan = allocation(arm, spec["budget"])
+                if fault["instance"] >= plan["instances"] or fault["after_ms"] >= plan["instance_wall_time_ms"]:
+                    raise ExperimentError("fault lies outside an arm allocation")
     if len(spec["tasks"]) * len(spec["arms"]) * spec["repetitions"] > 4096:
         raise ExperimentError("experiment exceeds 4096 trials")
     return spec
@@ -353,6 +374,26 @@ def freeze(spec, destination):
         if any(arm["adapter"].startswith("adaptive") for arm in spec["arms"]):
             bundle_task(task, objects)
         task["checker"] = pin_command(task["checker"])
+    library = result.get("controls", {}).get("library")
+    if library is not None:
+        from .experiment_library import validate_finite_library
+        source = Path(library["inputs"])
+        validate_finite_library(source)
+        if destination.resolve().is_relative_to(source.resolve()):
+            raise ExperimentError("experiment destination is inside library inputs")
+        library["inputs"] = inventory(source)
+        for name, entry in library["inputs"].items():
+            payload = regular_bytes(source / name)
+            if sha256_digest(payload) != entry["digest"]:
+                raise ExperimentError("library changed during freeze")
+            target = objects / entry["digest"][7:]
+            if not target.exists():
+                target.write_bytes(payload)
+                target.chmod(0o400)
+        for task in result["tasks"]:
+            if any(name == "proofgraph-library" or name.startswith("proofgraph-library/") or
+                   name == "proofgraph-experiment-library-task.md" for name in task["inputs"]):
+                raise ExperimentError("task uses reserved library treatment paths")
     for arm in result["arms"]:
         for flag, value in zip(arm["options"][::2], arm["options"][1::2]):
             if flag in {"--codex", "--bubblewrap", "--python", "--shell", "--lean", "--cadical"}:
@@ -418,7 +459,7 @@ def load(root):
 
 
 def harness_digest():
-    modules = ("spec", "adapters", "process", "metrics", "runner", "cli", "budget", "isolation")
+    modules = ("spec", "adapters", "process", "metrics", "runner", "cli", "budget", "isolation", "library")
     return sha256_digest(canonical_json_bytes({name: sha256_digest(regular_bytes(
         Path(__file__).with_name(f"experiment_{name}.py"))) for name in modules}))
 

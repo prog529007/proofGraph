@@ -102,6 +102,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_experiment \
 	tests.test_research_experiment_controls \
 	tests.test_research_experiment_campaigns \
+	tests.test_research_experiment_library \
 	tests.test_spider_hint_symmetry \
 	tests.test_research_executor_router \
 	tests.test_research_journal \

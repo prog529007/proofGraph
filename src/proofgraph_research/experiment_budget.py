@@ -72,7 +72,10 @@ class ModelBudget:
         with self.transaction() as db:
             if db.execute("SELECT 1 FROM calls WHERE id=?", (call_id,)).fetchone():
                 raise ExperimentError("call ID already spent; retries need new IDs and budget")
-            remaining = self._snapshot(db)["remaining"]
+            snapshot = self._snapshot(db)
+            if any(call["state"] == "breached" for call in snapshot["calls"]):
+                raise ExperimentError("ledger permanently breached")
+            remaining = snapshot["remaining"]
             if any(upper_bound[key] > remaining[key] for key in FIELDS):
                 raise ExperimentError("shared model budget exhausted")
             db.execute("INSERT INTO calls VALUES (?, ?, 'reserved', ?, ?, ?, ?)",
@@ -80,14 +83,18 @@ class ModelBudget:
 
     def settle(self, call_id, actual):
         amounts(actual)
+        breached = False
         with self.transaction() as db:
             row = db.execute("SELECT state, input_tokens, output_tokens, cost_microusd, model_requests FROM calls WHERE id=?", (call_id,)).fetchone()
             if row is None or row[0] != "reserved":
                 raise ExperimentError("only a reserved call can be settled once")
-            if actual["model_requests"] != 1 or any(actual[key] > row[index + 1] for index, key in enumerate(FIELDS)):
-                raise ExperimentError("provider usage exceeded reservation; invocation contract violated")
-            db.execute("UPDATE calls SET state='settled', input_tokens=?, output_tokens=?, cost_microusd=?, model_requests=? WHERE id=?",
-                       (*(actual[key] for key in FIELDS), call_id))
+            if actual["model_requests"] != 1:
+                raise ExperimentError("settlement must account for one dispatched request")
+            breached = any(actual[key] > row[index + 1] for index, key in enumerate(FIELDS))
+            db.execute("UPDATE calls SET state=?, input_tokens=?, output_tokens=?, cost_microusd=?, model_requests=? WHERE id=?",
+                       ("breached" if breached else "settled", *(actual[key] for key in FIELDS), call_id))
+        if breached:
+            raise ExperimentError("provider usage exceeded reservation; ledger permanently breached")
 
     def snapshot(self):
         with self.transaction() as db:

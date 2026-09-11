@@ -114,5 +114,8 @@ def supervise(jobs, duration_ms, output_bytes, *, faults=()):
                 event("process_stopped", index)
         for stream in streams:
             stream.close()
+    for ordinal, fault in enumerate(faults):
+        if ordinal not in injected:
+            event("fault_not_reached", fault["instance"])
     return {"status": status, "elapsed_ms": (time.monotonic_ns() - started) // 1_000_000,
             "processes": rows, "events": events}

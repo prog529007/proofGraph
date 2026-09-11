@@ -43,9 +43,6 @@ class ControlsTests(unittest.TestCase):
     def test_settlement_refunds_only_known_usage_once(self):
         ledger = ModelBudget.create(self.root / 'budget.sqlite', amount(10, 2))
         ledger.reserve('one', 'worker', amount(10))
-        with self.assertRaises(ExperimentError):
-            ledger.settle('one', amount(11))
-        self.assertEqual(ledger.snapshot()['charged'], amount(10))
         ledger.settle('one', amount(4))
         ledger.reserve('two', 'critic', amount(6))
         for operation in (lambda: ledger.settle('one', amount(0)),
@@ -54,6 +51,18 @@ class ControlsTests(unittest.TestCase):
             with self.assertRaises(ExperimentError):
                 operation()
         self.assertEqual(ledger.snapshot()['charged'], amount(10, 2))
+
+    def test_provider_overrun_permanently_blocks_further_dispatch(self):
+        ledger = ModelBudget.create(self.root / 'budget.sqlite', amount(100, 10))
+        ledger.reserve('one', 'worker', amount(10))
+        with self.assertRaises(ExperimentError):
+            ledger.settle('one', amount(11))
+        self.assertEqual(ledger.snapshot()['charged'], amount(11))
+        self.assertEqual(ledger.snapshot()['calls'][0]['state'], 'breached')
+        with self.assertRaises(ExperimentError):
+            ledger.settle('one', amount(5))
+        with self.assertRaises(ExperimentError):
+            ledger.reserve('two', 'retry', amount(1))
 
     def test_missing_ledger_cannot_reset_budget(self):
         with self.assertRaises(sqlite3.OperationalError):
@@ -133,7 +142,9 @@ ledger.settle('worker-first', dict(input_tokens=30,output_tokens=8,cost_microusd
 
     def test_native_adapters_reject_unimplemented_admission(self):
         from proofgraph_research.experiment_spec import validate
-        self.spec['arms'][0]['adapter'] = 'adaptive-single'
+        self.spec['arms'][0].update(adapter='adaptive-single', model='gpt-5.6-sol')
+        self.spec['knowledge']['network'] = 'open'
+        self.spec['arms'][0]['command']['argv'] = [str(Path(sys.executable).resolve())]
         self.spec['controls']['admission_budget'] = amount(100)
         with self.assertRaisesRegex(ExperimentError, 'native adapters'):
             validate(self.spec)
@@ -143,3 +154,36 @@ ledger.settle('worker-first', dict(input_tokens=30,output_tokens=8,cost_microusd
         self.spec['controls']['faults'] = [dict(instance=1, after_ms=10)]
         with self.assertRaisesRegex(ExperimentError, 'outside an arm'):
             validate(self.spec)
+
+    def test_fault_cutoff_proof_is_checked_without_claiming_recovery(self):
+        self.fixture.mode('deadlineproof')
+        self.spec['controls']['faults'] = [dict(instance=0, after_ms=500)]
+        trial = self.fixture.execute()['trials'][0]
+        self.assertTrue(trial['success'], trial)
+        self.assertEqual(trial['process_metrics']['faults_injected'], 1)
+        self.assertGreaterEqual(trial['first_observed_checked_result_ms'], 500)
+        self.assertNotIn('recovery_time_ms', trial)
+        kinds = [event['kind'] for event in trial['events']]
+        self.assertLess(kinds.index('fault_kill'), kinds.index('check_finished'))
+
+    def test_process_overlap_is_measured_without_calling_it_productivity(self):
+        from proofgraph_research.experiment_metrics import process_metrics
+        process = {'events': [
+            dict(kind='process_started', instance=0, elapsed_ms=0),
+            dict(kind='process_started', instance=1, elapsed_ms=10),
+            dict(kind='process_exited', instance=0, elapsed_ms=30),
+            dict(kind='process_exited', instance=1, elapsed_ms=50)]}
+        result = process_metrics(process)
+        self.assertEqual(result['observed_process_time_ms'], 70)
+        self.assertEqual(result['any_process_active_ms'], 50)
+        self.assertEqual(result['multiple_processes_active_ms'], 20)
+        self.assertEqual(result['peak_processes'], 2)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Seatbelt test')
+    def test_offline_mode_executes_through_the_frozen_runner(self):
+        self.spec['controls']['isolation'] = 'offline-seatbelt'
+        self.spec['arms'][0]['command'] = dict(argv=['/bin/cat', '{request}'], bindings=[], env={}, inherit_env=[])
+        trial = self.fixture.execute()['trials'][0]
+        self.assertEqual(trial['producer']['status'], 'completed', trial)
+        self.assertEqual(trial['status'], 'completed', trial)
+        self.assertFalse(trial['success'])
