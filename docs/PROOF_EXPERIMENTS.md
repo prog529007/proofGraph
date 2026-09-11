@@ -294,3 +294,27 @@ retains its candidate output for independent checking, and records monotonic
 start/exit/stop/fault events. A job that already exited is recorded as a missed
 fault. No automatic replacement trial or extra budget is purchased. These are
 local process faults; remote/systemd failover needs backend instrumentation.
+
+
+## Existing campaign checker integration
+
+`proofgraph_research.experiment_cubic_checker` consumes frozen
+`cubic-obligations.json` (obligation ID to `SimpleGraph` wire value). It requires
+both existing cubic 3-decomposition checkers to accept an exact graph-bound
+certificate. As with the Spider adapter, campaign packet acceptance and
+self-reported proof status are insufficient. Candidate files can live inside
+native campaign CAS trees; all retained files are examined.
+
+Prepare the collaborator's exact order-44 campaign statements with:
+
+```sh
+PYTHONPATH=src python3 -B tools/prepare_cubic_experiment_inputs.py \
+  problems/hoffmann_ostenhof_3dc_exact44_batch2/instances.json runtime/cubic-inputs
+```
+
+Use the printed obligation IDs in the task and pin the checker module plus
+`proofgraph_cubic3dc`, `proofgraph_graphs`, and canonical serialization code in
+its command bindings. Existing solved campaign targets are development cases;
+select fresh targets before freezing a comparative study. This integration
+checks finite certificates. Lean leaves and conditional Hajós obligations
+still need an exact-statement/axiom-aware Lean checker adapter.
