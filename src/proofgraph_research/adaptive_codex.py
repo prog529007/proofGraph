@@ -48,6 +48,7 @@ from .codex_worker import (
 
 
 ADAPTIVE_CODEX_PROFILE = "proofgraph.research.adaptive-codex/1"
+ADAPTIVE_CODEX_RESTRICTED_PROFILE = "proofgraph.research.adaptive-codex-restricted-research/1"
 ADAPTIVE_CODEX_FRONTIER_MODEL = "gpt-5.6-sol"
 ADAPTIVE_GRAPH_CONTEXT_PROFILE = "proofgraph.research.adaptive-graph-context/1"
 ADAPTIVE_WORKSPACE_CHECKPOINT_PROFILE = (
@@ -497,20 +498,37 @@ class AdaptiveDeclaredToolchain:
         return [tool.to_dict() for tool in self.tools]
 
 
-def adaptive_codex_tool_policy(sandbox_policy_digest: str) -> ResearchToolPolicy:
+def adaptive_codex_tool_policy(sandbox_policy_digest: str, research_network: str = "open") -> ResearchToolPolicy:
     """Bind the existing Codex command/file/search channels for adaptive work."""
 
     _digest(sandbox_policy_digest, "sandbox_policy_digest")
     return ResearchToolPolicy(
         sandbox_policy_digest=sandbox_policy_digest,
-        allowed_tool_ids=ADAPTIVE_CODEX_ALLOWED_TOOL_IDS,
+        allowed_tool_ids=adaptive_codex_allowed_tools(research_network),
     )
 
 
-def adaptive_codex_network_policy() -> ResearchNetworkPolicy:
-    """Adaptive research has explicit unrestricted internet, not an allowlist."""
+def adaptive_codex_allowed_tools(research_network: str = "open") -> tuple[str, ...]:
+    if research_network not in {"open", "disabled"}:
+        _fail("unsupported adaptive research network profile")
+    return tuple(tool for tool in ADAPTIVE_CODEX_ALLOWED_TOOL_IDS
+                 if research_network == "open" or tool != CODEX_WEB_SEARCH_TOOL)
 
-    return ResearchNetworkPolicy(mode="unrestricted")
+
+def adaptive_codex_network_policy(research_network: str = "open") -> ResearchNetworkPolicy:
+    """Research access policy; the trusted client still needs model transport."""
+    adaptive_codex_allowed_tools(research_network)
+    return ResearchNetworkPolicy(mode="unrestricted" if research_network == "open" else "disabled")
+
+
+def adaptive_codex_restricted_worker_config(**kwargs) -> CodexWorkerConfig:
+    """Separate fixed profile: no hosted search or model-command networking.
+
+    Preserves the original model, reasoning, filesystem and authentication
+    boundaries. This restricts research tools, not the trusted model service.
+    """
+    from dataclasses import replace
+    return replace(adaptive_codex_worker_config(**kwargs), internet_access=False)
 
 
 def adaptive_codex_worker_config(
@@ -1398,6 +1416,9 @@ __all__ = [
     "ADAPTIVE_CODEX_MAX_SWAP_BYTES",
     "ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS",
     "ADAPTIVE_CODEX_PROFILE",
+    "ADAPTIVE_CODEX_RESTRICTED_PROFILE",
+    "adaptive_codex_allowed_tools",
+    "adaptive_codex_restricted_worker_config",
     "ADAPTIVE_GRAPH_CONTEXT_PROFILE",
     "ADAPTIVE_WORKSPACE_CHECKPOINT_PROFILE",
     "AdaptiveCheckpointBlob",

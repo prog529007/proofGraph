@@ -92,6 +92,7 @@ def producer_argv(arm, task, request_path, request):
             "--max-nodes", str(1 if single else arm["node_limit"]),
             "--max-depth", str(0 if single else arm["node_limit"]),
             "--ui-port", "0",
+            "--research-network", request["network"],
             "--node-wall-time-ms", str(min(duration, 90 * 60_000)),
             "--run-wall-time-ms", str(duration),
             "--node-output-bytes", str(min(request["output_bytes"], 4 * 1024 * 1024)),

@@ -577,6 +577,8 @@ class CodexSystemdScopeConfig:
         self,
         argv: tuple[str, ...],
         scratch_directory: Path,
+        *,
+        max_runtime_ms: int | None = None,
     ) -> tuple[str, ...]:
         """Start ``argv`` inside the configured scope before it can fork."""
 
@@ -585,6 +587,14 @@ class CodexSystemdScopeConfig:
             type(item) is not str or not item or "\x00" in item for item in argv
         ):
             raise CodexWorkerConfigurationError("scope argv is malformed")
+        if max_runtime_ms is not None and (type(max_runtime_ms) is not int or not 1 <= max_runtime_ms <= 7 * 86400_000):
+            raise CodexWorkerConfigurationError("scope runtime limit must be in 1 ms..7 days")
+        runtime_properties = () if max_runtime_ms is None else (
+            f"--property=RuntimeMaxSec={max_runtime_ms}ms",
+            "--property=RuntimeRandomizedExtraSec=0",
+            "--property=KillMode=control-group",
+            "--property=KillSignal=SIGKILL",
+        )
         return (
             self.systemd_run_executable.as_posix(),
             "--scope",
@@ -595,6 +605,7 @@ class CodexSystemdScopeConfig:
             # Codex parent observe a Lean/compiler exit and retry sequentially
             # instead of losing the complete mathematical turn.
             "--property=OOMPolicy=continue",
+            *runtime_properties,
             "--property=MemoryAccounting=yes",
             f"--property=MemoryHigh={self.memory_high_bytes}",
             f"--property=MemoryMax={self.memory_max_bytes}",
@@ -1794,7 +1805,7 @@ class CodexCliResearchWorker:
             result_sink,
         )
 
-    def build_argv(self, scratch_directory: Path) -> tuple[str, ...]:
+    def build_argv(self, scratch_directory: Path, *, max_runtime_ms: int | None = None) -> tuple[str, ...]:
         """Return the exact argv for an already-created scratch directory."""
 
         _canonical_directory(scratch_directory, "scratch_directory")
@@ -1809,7 +1820,7 @@ class CodexCliResearchWorker:
             workspace = scratch_directory
         codex_argv = self._codex_argv(workspace)
         if isolation.mode == "scratch_cwd":
-            return self._scope_argv(codex_argv, scratch_directory)
+            return self._scope_argv(codex_argv, scratch_directory, max_runtime_ms=max_runtime_ms)
         assert isolation.bubblewrap_executable is not None
         assert isolation.codex_home is not None
         state_mount = Path(CODEX_BUBBLEWRAP_STATE_MOUNT)
@@ -1901,12 +1912,14 @@ class CodexCliResearchWorker:
                 *codex_argv,
             )
         )
-        return self._scope_argv(tuple(argv), scratch_directory)
+        return self._scope_argv(tuple(argv), scratch_directory, max_runtime_ms=max_runtime_ms)
 
     def _scope_argv(
         self,
         invocation: tuple[str, ...],
         scratch_directory: Path,
+        *,
+        max_runtime_ms: int | None = None,
     ) -> tuple[str, ...]:
         """Wrap the complete invocation in its optional descendant scope."""
 
@@ -1914,7 +1927,7 @@ class CodexCliResearchWorker:
         return (
             invocation
             if scope is None
-            else scope.wrap_argv(invocation, scratch_directory)
+            else scope.wrap_argv(invocation, scratch_directory, max_runtime_ms=max_runtime_ms)
         )
 
     def _external_wall_time_limit_ms(self) -> int | None:
@@ -2011,6 +2024,10 @@ class CodexCliResearchWorker:
             if external_limit is None
             else min(requested_timeout_ms, external_limit)
         )
+        if self.config.process_scope is not None:
+            # The manager owns this deadline even if the launcher is killed.
+            # Bind the final per-node/campaign allowance, never a fresh budget.
+            invocation = self.build_argv(scratch, max_runtime_ms=timeout_ms)
         process = self._execute_process(
             invocation,
             scratch=scratch,
@@ -3017,6 +3034,8 @@ object required by the schema.
                 )
             if scope_result == "oom-kill":
                 limits.add("memory")
+            if scope_result == "timeout":
+                timed_out = True
             self._reset_scope(scope_unit)
         for stream in (process.stdin, process.stdout, process.stderr):
             try:

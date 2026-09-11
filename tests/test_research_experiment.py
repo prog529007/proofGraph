@@ -40,6 +40,7 @@ if mode == "native":
     AdaptiveLocalLaunchConfig(run_root=args.run_root, problem_path=args.problem,
         worker_count=args.workers, max_nodes=args.max_nodes, max_depth=args.max_depth,
         max_concurrent_nodes=args.max_concurrent, handoff_reserve_nodes=args.handoff_reserve_nodes,
+        research_network=args.research_network, node_search_events=0 if args.research_network == "disabled" else args.node_search_events,
         node_wall_time_ms=args.node_wall_time_ms, node_output_bytes=args.node_output_bytes,
         run_wall_time_ms=args.run_wall_time_ms, ui_port=args.ui_port)
     output = args.run_root

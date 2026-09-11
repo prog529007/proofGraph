@@ -83,6 +83,7 @@ from .adaptive_codex import (
     ADAPTIVE_CODEX_MEMORY_HIGH_BYTES,
     AdaptiveCodexToolchain,
     adaptive_codex_worker_config,
+    adaptive_codex_restricted_worker_config,
 )
 from .adaptive_codex_worker import AdaptiveCodexWorkerBoundary
 from .adaptive_distributed import (
@@ -401,6 +402,7 @@ class AdaptiveLocalLaunchConfig:
     node_wall_time_ms: int = DEFAULT_NODE_WALL_TIME_MS
     node_tool_calls: int = DEFAULT_NODE_TOOL_CALLS
     node_search_events: int = DEFAULT_NODE_SEARCH_EVENTS
+    research_network: str = "open"
     node_output_bytes: int = DEFAULT_NODE_OUTPUT_BYTES
     run_wall_time_ms: int = DEFAULT_RUN_WALL_TIME_MS
     ui_host: str = "127.0.0.1"
@@ -427,7 +429,7 @@ class AdaptiveLocalLaunchConfig:
                 ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
             ),
             (self.node_tool_calls, "node_tool_calls", 1, 100_000),
-            (self.node_search_events, "node_search_events", 1, 100_000),
+            (self.node_search_events, "node_search_events", 0, 100_000),
             (
                 self.node_output_bytes,
                 "node_output_bytes",
@@ -442,6 +444,11 @@ class AdaptiveLocalLaunchConfig:
                 raise AdaptiveLocalLaunchError(
                     f"{label} must be an integer in {minimum}..{maximum}"
                 )
+        if self.research_network not in {"open", "disabled"}:
+            raise AdaptiveLocalLaunchError("unsupported research_network")
+        if ((self.research_network == "open" and self.node_search_events == 0) or
+                (self.research_network == "disabled" and self.node_search_events != 0)):
+            raise AdaptiveLocalLaunchError("node_search_events differs from research_network policy")
         if self.max_nodes is not None and (
             type(self.max_nodes) is not int or not 1 <= self.max_nodes <= 100_000
         ):
@@ -696,6 +703,7 @@ class AdaptiveLocalLiveComponentBuilder:
     host_memory_reserve_bytes: int
     linux_profile: str | None = None
     lean_runtime_compiler: Path = SPIDER_LEAN_ROLE_RUNTIME_COMPILER
+    research_network: str = "open"
 
     def native_executables(self) -> tuple[Path, ...]:
         # The Lean tool binding is a reviewed shell wrapper; qualify the real
@@ -872,7 +880,12 @@ class AdaptiveLocalLiveComponentBuilder:
                 self.standard_c_cxx_runtime.architecture == "aarch64"
             ),
         )
-        worker_config = adaptive_codex_worker_config(
+        if self.research_network not in {"open", "disabled"}:
+            raise AdaptiveLocalLaunchError("unsupported research network profile")
+        if self.research_network == "disabled" and node_budget.max_search_events != 0:
+            raise AdaptiveLocalLaunchError("restricted research requires zero search allocation")
+        configure = adaptive_codex_worker_config if self.research_network == "open" else adaptive_codex_restricted_worker_config
+        worker_config = configure(
             codex_executable=self.codex_executable,
             scratch_root=context.scratch_root,
             filesystem_isolation=isolation,
@@ -950,6 +963,7 @@ class AdaptiveLocalLiveComponentBuilder:
             sandbox_policy_digest=sandbox_policy,
             execution_implementation_identity_digest=execution_implementation,
             max_peak_memory_bytes=self.process_scope.memory_max_bytes,
+            research_network=self.research_network,
         )
         projector = AdaptivePacketOutcomeProjector(
             adaptive_journal=context.adaptive_journal,
@@ -1742,6 +1756,8 @@ def open_adaptive_local_runtime(
     if not isinstance(component_builder, AdaptiveLocalComponentBuilder):
         raise AdaptiveLocalLaunchError("component builder has another interface")
     if type(component_builder) is AdaptiveLocalLiveComponentBuilder:
+        if component_builder.research_network != config.research_network:
+            raise AdaptiveLocalLaunchError("launch and worker research network profiles differ")
         _require_scope_host_capacity(
             component_builder.process_scope,
             maximum_parallel_nodes=component_builder.maximum_parallel_nodes,
@@ -2366,6 +2382,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         maximum_parallel_nodes=min(args.workers, args.max_concurrent),
         host_memory_reserve_bytes=args.host_memory_reserve_bytes,
         linux_profile=args.linux_profile,
+        research_network=args.research_network,
         lean_runtime_compiler=lean_runtime_compiler,
     )
     try:
@@ -2483,6 +2500,8 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_NODE_TOOL_CALLS,
         help="per-node tool-call allocation",
     )
+    parser.add_argument("--research-network", choices=("open", "disabled"), default="open",
+                        help="research command/search policy; model transport remains available")
     parser.add_argument(
         "--node-search-events",
         type=_positive_int,
@@ -2581,7 +2600,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             handoff_reserve_nodes=args.handoff_reserve_nodes,
             node_wall_time_ms=args.node_wall_time_ms,
             node_tool_calls=args.node_tool_calls,
-            node_search_events=args.node_search_events,
+            node_search_events=0 if args.research_network == "disabled" else args.node_search_events,
+            research_network=args.research_network,
             node_output_bytes=args.node_output_bytes,
             run_wall_time_ms=args.run_wall_time_ms,
             ui_port=args.ui_port,

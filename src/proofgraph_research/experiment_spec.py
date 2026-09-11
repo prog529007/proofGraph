@@ -241,8 +241,8 @@ def validate(spec, frozen=False):
         if arm["adapter"] == "command":
             protocol_argv(arm["command"], "request.json")
         if arm["adapter"].startswith("adaptive"):
-            if arm["model"] != "gpt-5.6-sol" or knowledge["network"] != "open":
-                raise ExperimentError("existing adaptive profile requires gpt-5.6-sol and open internet")
+            if arm["model"] != "gpt-5.6-sol":
+                raise ExperimentError("adaptive profiles require gpt-5.6-sol")
             if arm["adapter"] == "adaptive-single" and arm["workers"] != 1:
                 raise ExperimentError("single-agent arm requires one worker")
             if arm["adapter"] == "adaptive" and arm["node_limit"] < arm["workers"]:

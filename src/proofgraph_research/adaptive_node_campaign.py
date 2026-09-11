@@ -52,6 +52,8 @@ from .adaptive_codex import (
     ADAPTIVE_CODEX_FRONTIER_MODEL,
     ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
     ADAPTIVE_CODEX_PROFILE,
+    ADAPTIVE_CODEX_RESTRICTED_PROFILE,
+    adaptive_codex_allowed_tools,
     AdaptiveCodexToolchain,
     AdaptiveDeclaredToolchain,
     AdaptiveGraphContextManifest,
@@ -173,8 +175,10 @@ class AdaptiveNodeExecutionProfile:
     packet_contract_digest: str
     packet_emitter_digest: str
     toolchain: AdaptiveCodexToolchain
+    research_network: str = "open"
 
     def __post_init__(self) -> None:
+        adaptive_codex_network_policy(self.research_network)
         _digest(
             self.execution_implementation_identity_digest,
             "adaptive execution implementation identity",
@@ -199,7 +203,7 @@ class AdaptiveNodeExecutionProfile:
         return {
             "action_kind": ADAPTIVE_NODE_ACTION_KIND,
             "adapter_id": ADAPTIVE_NODE_ADAPTER_ID,
-            "allowed_tool_ids": list(ADAPTIVE_CODEX_ALLOWED_TOOL_IDS),
+            "allowed_tool_ids": list(adaptive_codex_allowed_tools(self.research_network)),
             "campaign_profile": ADAPTIVE_NODE_CAMPAIGN_PROFILE,
             "checker_capability": ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
             "checker_identity_digest": self.checker_identity_digest,
@@ -209,12 +213,12 @@ class AdaptiveNodeExecutionProfile:
             "codex_config_overrides": [
                 [key, value] for key, value in ADAPTIVE_CODEX_CONFIG_OVERRIDES
             ],
-            "codex_profile": ADAPTIVE_CODEX_PROFILE,
+            "codex_profile": ADAPTIVE_CODEX_PROFILE if self.research_network == "open" else ADAPTIVE_CODEX_RESTRICTED_PROFILE,
             "execution_implementation_identity_digest": (
                 self.execution_implementation_identity_digest
             ),
             "model": ADAPTIVE_CODEX_FRONTIER_MODEL,
-            "network_policy": adaptive_codex_network_policy().to_dict(),
+            "network_policy": adaptive_codex_network_policy(self.research_network).to_dict(),
             "packet_contract_digest": self.packet_contract_digest,
             "packet_emitter_digest": self.packet_emitter_digest,
             "profile": ADAPTIVE_NODE_EXECUTION_PROFILE,
@@ -226,7 +230,7 @@ class AdaptiveNodeExecutionProfile:
             "schema_version": SCHEMA_VERSION,
             "strategy_id": ADAPTIVE_NODE_STRATEGY_ID,
             "tool_policy": adaptive_codex_tool_policy(
-                self.sandbox_policy_digest
+                self.sandbox_policy_digest, self.research_network
             ).to_dict(),
             "tools": self.toolchain.to_dicts(),
             "worker_identity_digest": self.worker_identity_digest,
@@ -282,13 +286,17 @@ def _node_resource_budget(
     node_budget: AdaptiveNodeBudget,
     *,
     max_peak_memory_bytes: int = ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
+    research_network: str = "open",
 ) -> ResearchResourceBudget:
     """Translate a graph allocation into the exact live Codex envelope."""
 
     if type(node_budget) is not AdaptiveNodeBudget:
         raise AdaptiveNodeCampaignError("adaptive node budget has wrong type")
     node_budget.__post_init__()
-    if node_budget.max_tool_calls < 1 or node_budget.max_search_events < 1:
+    adaptive_codex_network_policy(research_network)
+    if research_network == "disabled" and node_budget.max_search_events != 0:
+        raise AdaptiveNodeCampaignError("restricted research nodes require zero search budget")
+    if node_budget.max_tool_calls < 1 or (research_network == "open" and node_budget.max_search_events < 1):
         raise AdaptiveNodeCampaignError(
             "full adaptive Codex nodes require positive tool and internet budgets"
         )
@@ -556,7 +564,7 @@ def adaptive_packet_contract_payload() -> bytes:
     return canonical_json_bytes(payload)
 
 
-def _instruction(node: AdaptiveNodeSpec) -> str:
+def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
     """Return the graph-native, full-agent output contract for one node.
 
     The envelope digest is deliberately not interpolated here: doing so would
@@ -570,7 +578,7 @@ def _instruction(node: AdaptiveNodeSpec) -> str:
         f"Objective: {node.objective}\n"
         f"Expected result: {node.expected_output}\n\n"
         "You are a full mathematical research agent at one node of an adaptive "
-        "exploration DAG. Use deep reasoning, live internet research, shell, "
+        f"exploration DAG. Use deep reasoning, {'live internet research, ' if research_network == 'open' else 'only supplied research context (no web or network), '}shell, "
         "Python, Lean, CaDiCaL, and standard `cc`/`c++` compilation whenever "
         "useful. Compiled programs and their results are authority-inert "
         "research aids, not proof claims. Make substantive progress "
@@ -787,6 +795,7 @@ class AdaptiveCodexNodeCampaignFactory:
         sandbox_policy_digest: str,
         execution_implementation_identity_digest: str,
         max_peak_memory_bytes: int = ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
+        research_network: str = "open",
     ) -> None:
         if type(adaptive_journal) is not AdaptiveJournal:
             raise AdaptiveNodeCampaignError("factory requires an adaptive journal")
@@ -826,6 +835,8 @@ class AdaptiveCodexNodeCampaignFactory:
             raise AdaptiveNodeCampaignError(
                 "adaptive max_peak_memory_bytes is outside its hard bounds"
             )
+        adaptive_codex_network_policy(research_network)
+        self.research_network = research_network
         self.max_peak_memory_bytes = max_peak_memory_bytes
         self.checker = AdaptiveResearchPacketChecker(
             expected_worker_identity_digest=self.worker_identity_digest,
@@ -860,6 +871,7 @@ class AdaptiveCodexNodeCampaignFactory:
             packet_contract_digest=self.packet_contract_digest,
             packet_emitter_digest=self.packet_emitter_digest,
             toolchain=self.toolchain,
+            research_network=self.research_network,
         )
 
     def materialize(
@@ -1008,13 +1020,14 @@ class AdaptiveCodexNodeCampaignFactory:
             frontier_digest=initial.initial_state_digest,
             target_digest=target_digest,
             context_digests=context_digests,
-            instruction=_instruction(node),
+            instruction=_instruction(node, self.research_network),
             budget=_node_resource_budget(
                 node.requested_budget,
                 max_peak_memory_bytes=self.max_peak_memory_bytes,
+                research_network=self.research_network,
             ),
-            tool_policy=adaptive_codex_tool_policy(self.sandbox_policy_digest),
-            network_policy=adaptive_codex_network_policy(),
+            tool_policy=adaptive_codex_tool_policy(self.sandbox_policy_digest, self.research_network),
+            network_policy=adaptive_codex_network_policy(self.research_network),
         )
         action = ProposedResearchAction(
             ResearchActionBinding(
