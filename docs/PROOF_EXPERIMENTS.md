@@ -1,0 +1,251 @@
+# Comparative proof experiments
+
+`proofgraph-experiment` is a separate orchestration/reporting CLI. It freezes an
+experiment before executing its trial matrix and wraps existing campaign
+executables. Ordinary campaign commands and certification policies are unchanged.
+This first increment supports repeatable local comparisons; it does not by itself
+establish a closed-knowledge or equal-token benchmark.
+
+## Run the offline calibration
+
+From a source checkout with Python 3.14:
+
+```sh
+PYTHONPATH=src python3 -B tools/run_proof_experiment_demo.py runtime/proof-experiment-demo
+PYTHONPATH=src python3 -B -m proofgraph_research.experiment_cli report runtime/proof-experiment-demo/experiment
+PYTHONPATH=src python3 -B -m proofgraph_research.experiment_cli replay runtime/proof-experiment-demo/experiment spider--000--finite-dfs
+```
+
+The demo performs two bounded searches for the finite S(2,2,2,2,2,2) instance,
+retains the discovered certificates, and invokes the existing primary and
+independent graceful-labeling checkers in another process. No model calls, Lean
+installation, fleet provisioning, or credentials are needed. This is an execution
+calibration, not a frontier result, an agent baseline, or a universal theorem.
+Its generated `spec.json` is a complete editable example.
+The [retained calibration report and replay](evidence/proof-experiments-calibration-2026-09-11.json)
+record two checked certificates and an agreeing independent replay.
+
+Installed usage:
+
+```sh
+proofgraph-experiment freeze /absolute/spec.json /absolute/new-experiment
+proofgraph-experiment run /absolute/new-experiment > report.json
+proofgraph-experiment report /absolute/new-experiment > report.json
+proofgraph-experiment replay /absolute/new-experiment TASK--000--ARM
+```
+
+`freeze` requires a new destination and publishes `experiment.json` last. It
+snapshots input bytes into a content-addressed store, pins executable/script and
+declared dependency bindings, and hashes the experiment implementation. Changing
+the plan or implementation requires a new experiment. Keep the experiment digest
+and source revision with any published results; local hashes are not signatures
+or protection against an operator who rewrites the entire archive.
+
+## Specification and trial policy
+
+The schema rejects unknown fields, duplicate JSON keys, nonfinite numbers,
+unsafe paths, symlinks, and special files. Paths naming commands, input roots,
+and implementation bindings are absolute. File bindings can be up to 2 GiB;
+directory bindings and each input/artifact inventory are limited to 64 MiB and
+8,192 files. The input inventory limit includes any generated task bundle.
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version`, `name` | Version 1 and a stable lowercase identifier. |
+| `comparison` | `controlled` requires one declared model across arms; `systems` permits different backends/models. Neither label attests identical prompts or remote runtime state. |
+| `repetitions`, `order_seed` | Fixed repetition count and deterministic hash-shuffled execution order. The seed controls ordering, not model randomness. |
+| `budget` | Shared per-trial `wall_time_ms`, reserved `worker_time_ms`, separate `checker_time_ms`, and aggregate monitored `output_bytes`. |
+| `knowledge` | Declared `network` (`open` or `disabled`), operator-supplied `runtime_fingerprint` SHA-256, and a description of the environment/available information. |
+| `tasks` | IDs, input directories, relative problem paths, fixed obligation IDs, pinned checker commands, and optional relative `lean_project` / `lean_statement` paths (otherwise null). |
+| `arms` | IDs, adapters, pinned commands, declared models, workers, node limits, and adapter-specific options. |
+
+A command has exactly `argv`, `bindings`, `env`, and `inherit_env`. Use absolute
+executables and bind the source/package files and dependencies they execute;
+`python -m ...` alone pins Python, not the imported package. Absolute existing
+file arguments are automatically bound, as are explicitly supplied native tool
+executables. A declared runtime fingerprint is a recorded identity, not an
+automatic scan or attestation of the host. Bindings are rechecked around producer
+and checker execution. The harness does not snapshot executables for relocation.
+
+Environment inheritance is opt-in by name. Put credentials in `inherit_env`,
+not literal `env` values; inherited values are not written into the plan.
+Temporary HOME/TMPDIR defaults are private per invocation. Runtime directories,
+model training data, remote endpoint contents, and the contents of inherited
+credentials remain outside the frozen input guarantee.
+
+Each task/repetition/arm has one attempt. A process lock prevents concurrent
+runners from spending the same plan. Re-running the command executes only trials
+that have never started. A crash/interruption consumes the started trial; it does
+not purchase a replacement budget. Reports keep missing and interrupted trials
+in the planned denominator. `complete` means no missing/interrupted slots remain,
+not that every trial succeeded or is scientifically comparable. Trial records
+are published atomically without overwriting earlier records.
+
+## Adapters
+
+| Adapter | Execution |
+| --- | --- |
+| `adaptive-single` | Existing adaptive launcher, one worker, one root node, depth zero. |
+| `adaptive-independent` | N concurrent private one-node campaigns on the same task, with no exchange through this harness. |
+| `adaptive` | Existing adaptive DAG with up to N workers and the specified total node ceiling. The local launcher currently supports at most four workers. |
+| `openprover` | External OpenProver CLI in its own environment, with planner/worker concurrency and a private copy of the initial Lean project. Systems comparisons only. |
+| `command` | An external protocol wrapper; it receives one standalone `{request}` argument. Its declared internal concurrency must be enforced by that wrapper/backend. |
+
+For first-party arms use a command prefix such as
+`["/absolute/python", "-B", "-m", "proofgraph_research.adaptive_local"]`.
+Pin the package/runtime closure in `bindings`. The adaptive profile retains its
+existing `gpt-5.6-sol` model, maximum reasoning and open Internet policy. A disabled
+network declaration is rejected for these arms. Native execution still requires
+the existing Linux bubblewrap/root-systemd setup. None of this provisions a host.
+
+The adaptive launcher receives a root problem file rather than an input directory.
+When any adaptive arm is present, freezing therefore creates a common derived
+problem containing the original task plus a deterministic base64 ZIP of **all**
+initial files. Every arm receives this same derived problem. Models can extract
+the supporting files in their own workspaces. The bundle must fit the existing
+8 MiB root-question limit; use a curated target-specific input set for large
+campaign archives. Checker commands and implementation bindings are not included
+in that ZIP. Plain per-instance input copies are also retained for checking.
+
+The preset controls are one-node adaptive agents, including that runner's packet
+format and tools. They are not implementations of an unrelated published agent.
+Single and independent arms require `node_limit: 1`. Native nodes retain their
+90-minute and 4 MiB output ceilings. Use per-instance allocations of at most
+90 minutes when comparing a single node's ability to consume its full allowance.
+
+For N independent workers, each receives
+`min(wall_time_ms, floor(worker_time_ms / N))`. A full adaptive arm uses the same
+deadline with N reserved slots. OpenProver reserves N+1 slots to account for its
+planner. A single worker receives the entire allowance subject to the common
+wall ceiling. Reservations, observed invocation durations, and usage are separate
+fields. Reservation does not mean productive CPU/GPU use.
+The wall allowance covers producer process execution. Input preparation, binding
+verification and independent checking are outside that search allowance and are
+included in whole-trial elapsed time.
+
+Native options are an allowlist of explicit flag/value pairs for tool paths,
+runtime setup and per-node resource limits. Task, model, worker count, run budget,
+and resume flags are managed by the harness and cannot be supplied as options.
+
+### OpenProver compatibility
+
+The adapter was checked against [OpenProver](https://github.com/Kripner/openprover)
+1.0.1, commit `e200251b34349ab6c34548d30319abde86cb6bc6`. Supply its executable
+or Python/module prefix, package bindings, environment and one of its model IDs.
+Each task must supply a frozen initial Lean project and theorem file. The adapter
+sets `--theorem`, `--lean-project`, `--lean-theorem`, `--model`, `--max-workers`,
+`--max-time`, `--autonomous`, and `--headless`; optional overrides are limited to
+`--provider-url`, `--effort`, and `--repl-dir`.
+
+OpenProver's `--isolation` disables its literature-search action; it is not a
+network or filesystem sandbox. Its native token budget counts output tokens;
+this release uses the common elapsed-time supervisor instead. Existing run
+directories are never passed for resume. A common pinned Lean checker must check
+the exact frozen theorem and allowed axioms; OpenProver's self-reported success
+is never accepted by the harness. The finite-spider demo checker is not suitable
+for Lean trials. No live OpenProver model/Lean trial is claimed by this increment.
+
+LeanAgent or other baselines can use the same command protocol in their own
+environments. They do not need to become proofGraph workers. New native adapters
+and graph ablations can be added without changing existing campaign semantics.
+
+## Producer and checker contracts
+
+A protocol producer receives the path to a version-1 JSON request with task and
+experiment identities, repetition/instance indices, `inputs`, relative `problem`,
+`artifacts`, fixed `obligations`, declared model/network policy, allocation, output
+cap and a `usage` output path. Write candidates under `artifacts`; leave the
+request and initial files unchanged. Use a private writable copy for builds.
+Shell interpolation is never used. A zero exit code is not a proof verdict.
+
+Optional `usage.json` has exactly:
+
+```json
+{"schema_version":1,"measurements":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20,"reasoning_output_tokens":null,"tool_calls":null,"model_requests":null,"cpu_time_ms":null,"gpu_time_ms":null,"cost_usd":null,"human_interventions":null}}
+```
+
+Input includes cached input; output includes reasoning output. Do not add these
+subsets again. Missing fields are represented by null, never invented zeros.
+Malformed telemetry invalidates the trial. Producers interrupted at the cutoff
+retain their reported measurements as partial instance evidence, but these are
+not counted as complete invocation totals. Native Codex observations and
+OpenProver step metadata are extracted separately with
+`coverage: retained_records_only`; absent observations or unfinished calls make
+complete coverage impossible to infer. OpenProver can itself default missing
+usage fields to zero, which the report explicitly discloses.
+
+After stopping producers, the checker receives fresh frozen inputs and a copy
+of the exact retained candidate inventory, plus a separate output path. Its
+version-1 response contains `request_digest` (SHA-256 of canonical request JSON)
+and **exactly** the frozen obligation IDs:
+
+```json
+{"schema_version":1,"request_digest":"sha256:...","obligations":{"root":{"status":"proved","artifacts":["000/root.json"]}}}
+```
+
+Use `unproved` with an empty artifact list when no proof is found. Proved
+obligations must cite retained files. The checker is trusted to validate the
+mathematics, exact theorem/scope and dependency/axiom policy; the protocol merely
+binds its decision to the task and evidence. Root success requires all fixed
+obligations to be proved. Generated subgoal/packet counts never enlarge this
+denominator. Input/evidence changes during checking invalidate the trial.
+
+Budget expiry is a normal stopping condition: candidates retained at the cutoff
+are checked, while a producer output-cap violation disqualifies its output.
+Checker time has its own equal allowance across arms. `replay` reruns only the
+pinned checker on new copies and reports whether the obligation verdict agrees;
+it never reruns proof search or promotes production authority.
+
+## Measurements and limits of the first increment
+
+Reports expose checked root success, fixed-obligation completion, planned versus
+completed trials, same-task/repetition wins/losses/ties, descriptive Wilson
+intervals, input/cached/output/reasoning tokens, calls, reported CPU/GPU time,
+reported dollars and human interventions, elapsed producer/checker/whole-trial
+time, cost per success, and per-trial completion/cost points. Missing data remain
+null with coverage counts and known subtotals. Whole-trial timestamps are upper
+bounds on proof discovery time because checking happens after search ends.
+Evidence reference and unique-payload counts describe exact byte reuse only.
+
+The following require further instrumentation before making their corresponding
+paper claims: semantic duplicate work and novelty, useful lemma transfer into
+later independently checked proofs, recovery cost, productive concurrency,
+time-to-first-proof during an active run, shared hard token/dollar/GPU budgets,
+closed-knowledge isolation, and fault-injection schedules. This release retains
+native evidence needed for later analyses instead of substituting packet counts
+or proxy measurements for those facts. Pooled confidence intervals do not account
+for correlations between tasks/repetitions; use a prespecified analysis for a
+paper-sized dataset.
+
+Local process groups are killed on deadline and normal children are cleaned up.
+Detached systemd scopes, remote jobs and remote model requests require backend
+containment/cancellation; this supervisor does not attest those boundaries.
+Output bytes are monitored every 20 ms, not constrained by a filesystem quota.
+Private directories, input hashes and environment allowlists do not prevent a
+same-user process from accessing ambient files or other trials. The report
+contains these enforcement limits, so this calibration cannot be mistaken for a
+fully enforced compute/knowledge experiment.
+
+## Verification
+
+```sh
+PYTHONPATH=src python3 -B -m unittest -v tests.test_research_experiment
+PROOFGRAPH_OPENPROVER_CHECKOUT=/absolute/pinned/openprover PYTHONPATH=src \
+  python3 -B -m unittest -v tests.test_research_experiment
+umask 022
+make check-portable
+make check-package-entry-points
+```
+
+The optional upstream check exercises OpenProver's actual argument parser without
+starting a model or Lean process. Native adaptive preset tests use the actual CLI
+and launch-configuration validators with deterministic process fixtures. They do
+not claim a live sandboxed model run. Experiment tests are included in the
+portable check target; the new CLI is included in the installed-wheel check.
+
+The existing verifier tests additionally require the historical Git objects, a
+checkout whose parent directories are not group/world writable, and the Makefile's
+private temporary-directory setup. A file-only copy with an empty Git repository,
+fleet's group-writable default umask, or a direct rerun using `/tmp` can fail those
+checks independently of experiment behavior. Keep these requirements when testing
+in an isolated remote checkout.

@@ -17,6 +17,7 @@ closure.
 | Adaptive discovery | Checked intermediate results can deterministically spawn proof, counterexample, critic, repair, continuation, and join nodes in a durable DAG. |
 | Research workers | Each live node runs the source-pinned `gpt-5.6-sol` profile at maximum reasoning with web research, shell, Python, Lean, CaDiCaL, and C/C++ available inside explicit resource and time bounds. There is no automatic model downgrade. |
 | Persistence and replay | SQLite journals, a content-addressed store, canonical records, checkpoints, deduplication, and restart-safe completion handling preserve the complete exploration history. |
+| Comparative experiments | A [separate experiment CLI](docs/PROOF_EXPERIMENTS.md) freezes trials, wraps single/independent/adaptive and external runners, independently checks retained results, and reports success and usage with explicit enforcement limits. |
 | Web UI | The live graph, causal dependencies, evidence, failures, worker activity, and resource/deadline state are visible from a loopback-only browser UI. |
 | Distributed substrate | Fenced coordination, durable claims, worker identities, control operations, child campaigns, process supervision, and archive/reopen are implemented on one Linux host. |
 | Networked collaboration | Opt-in PostgreSQL-backed coordination and storage, authenticated enrollment, coordinator recovery, collaboration views, and audited steering passed a bounded live campaign across two Linux VMs; physical-host HA and production scale remain unqualified. |

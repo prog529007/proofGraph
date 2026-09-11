@@ -1,0 +1,257 @@
+"""Frozen, non-resumable trials around existing campaign executables."""
+
+from __future__ import annotations
+
+import fcntl
+from pathlib import Path
+import time
+
+from proofgraph.canonical import canonical_json_bytes, sha256_digest
+
+from .experiment_adapters import allocation, environment, producer_argv, protocol_argv
+from .experiment_metrics import USAGE_FIELDS, aggregate, retained_usage, summarize, usage
+from .experiment_process import supervise
+from .experiment_spec import (
+    ExperimentError, exact, inventory, load, materialize, read_json, regular_bytes,
+    relative, verify_command, write_new,
+)
+
+
+def schedule(spec):
+    rows = [{"task": task["id"], "arm": arm["id"], "repetition": repetition,
+             "id": f'{task["id"]}--{repetition:03d}--{arm["id"]}'}
+            for task in spec["tasks"] for repetition in range(spec["repetitions"])
+            for arm in spec["arms"]]
+    return sorted(rows, key=lambda row: sha256_digest(canonical_json_bytes([spec["order_seed"], row])))
+
+
+def sealed(value):
+    return {"value": value, "digest": sha256_digest(canonical_json_bytes(value))}
+
+
+def unseal(path):
+    record = read_json(path)
+    exact(record, "value digest", "receipt")
+    if sealed(record["value"]) != record:
+        raise ExperimentError(f"receipt changed: {path}")
+    return record["value"]
+
+
+def copy_inventory(source, expected, destination):
+    destination.mkdir(mode=0o700)
+    if inventory(source) != expected:
+        raise ExperimentError("retained artifacts changed")
+    for name, entry in expected.items():
+        payload = regular_bytes(source / name)
+        if sha256_digest(payload) != entry["digest"]:
+            raise ExperimentError("artifact changed during copying")
+        target = destination / name
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        target.chmod(0o500 if entry["executable"] else 0o400)
+
+
+def verdict(value, request, artifacts):
+    exact(value, "schema_version request_digest obligations", "checker verdict")
+    if type(value["schema_version"]) is not int or value["schema_version"] != 1:
+        raise ExperimentError("unsupported checker version")
+    if value["request_digest"] != sha256_digest(canonical_json_bytes(request)):
+        raise ExperimentError("checker verdict belongs to another request")
+    obligations = value["obligations"]
+    if type(obligations) is not dict or set(obligations) != set(request["obligations"]):
+        raise ExperimentError("checker must score exactly the frozen obligations")
+    for result in obligations.values():
+        exact(result, "status artifacts", "obligation result")
+        if result["status"] not in {"proved", "unproved"} or type(result["artifacts"]) is not list:
+            raise ExperimentError("invalid obligation status/artifacts")
+        if len(result["artifacts"]) > 8192 or len(set(result["artifacts"])) != len(result["artifacts"]):
+            raise ExperimentError("invalid evidence list")
+        for name in result["artifacts"]:
+            if relative(name) not in artifacts:
+                raise ExperimentError("checker cited an unretained artifact")
+        if result["status"] == "proved" and not result["artifacts"]:
+            raise ExperimentError("proved obligation has no retained evidence")
+    return value
+
+
+def check(root, record, task, trial, artifacts, label):
+    destination = trial / label
+    destination.mkdir(mode=0o700)
+    inputs, candidates, output = destination / "inputs", destination / "artifacts", destination / "output"
+    materialize(root, task, inputs)
+    copy_inventory(trial / "artifacts", artifacts, candidates)
+    output.mkdir(mode=0o700)
+    request = {
+        "schema_version": 1, "experiment_digest": record["digest"], "task": task["id"],
+        "inputs": str(inputs), "problem": task["problem"], "artifacts": str(candidates),
+        "artifact_inventory": artifacts, "obligations": task["obligations"],
+        "result": str(output / "verdict.json"),
+    }
+    path = destination / "request.json"
+    write_new(path, request)
+    command = task["checker"]
+    verify_command(command)
+    process = supervise([{"argv": protocol_argv(command, path), "cwd": destination,
+                          "env": environment(command, output), "output": output}],
+                        record["spec"]["budget"]["checker_time_ms"],
+                        record["spec"]["budget"]["output_bytes"])
+    verify_command(command)
+    if inventory(inputs) != task["inputs"] or inventory(candidates) != artifacts:
+        raise ExperimentError("checker changed frozen inputs or evidence")
+    result = None
+    if process["status"] == "completed":
+        result = verdict(read_json(output / "verdict.json"), request, artifacts)
+    receipt = {"request_digest": sha256_digest(canonical_json_bytes(request)),
+               "process": process, "verdict": result}
+    write_new(destination / "receipt.json", sealed(receipt))
+    return receipt
+
+
+def run_trial(root, record, row):
+    trial_started = time.monotonic_ns()
+    spec = record["spec"]
+    task = next(task for task in spec["tasks"] if task["id"] == row["task"])
+    arm = next(arm for arm in spec["arms"] if arm["id"] == row["arm"])
+    trial = root / "trials" / row["id"]
+    trial.mkdir(mode=0o700)  # Existing/incomplete trials are never rerun.
+    plan = allocation(arm, spec["budget"])
+    started = {**row, "experiment_digest": record["digest"], "allocation": plan,
+               "started_unix_ns": time.time_ns()}
+    write_new(trial / "started.json", sealed(started))
+    artifacts = trial / "artifacts"
+    artifacts.mkdir(mode=0o700)
+    result = {**row, "experiment_digest": record["digest"], "status": "invalid",
+              "success": False, "proved_count": 0, "obligation_count": len(task["obligations"]),
+              "allocation": plan, "usage": {key: None for key in USAGE_FIELDS}}
+    # Failure is retained and consumes the trial. It never purchases a replacement
+    # run. KeyboardInterrupt instead leaves an interrupted trial for the report.
+    try:
+        jobs, requests = [], []
+        verify_command(arm["command"])
+        for index in range(plan["instances"]):
+            work = trial / f"instance-{index:03d}"
+            work.mkdir(mode=0o700)
+            inputs, output = work / "inputs", artifacts / f"{index:03d}"
+            materialize(root, task, inputs)
+            output.mkdir(mode=0o700)
+            request = {"schema_version": 1, "experiment_digest": record["digest"],
+                       "task": task["id"], "repetition": row["repetition"], "instance": index,
+                       "inputs": str(inputs), "problem": task["problem"], "artifacts": str(output),
+                       "obligations": task["obligations"], "model": arm["model"],
+                       "network": spec["knowledge"]["network"], "allocation": plan,
+                       "output_bytes": spec["budget"]["output_bytes"],
+                       "usage": str(output / "usage.json")}
+            path = work / "request.json"
+            write_new(path, request)
+            requests.append((path, request))
+            jobs.append({"argv": producer_argv(arm, task, path, request), "cwd": work,
+                         "env": environment(arm["command"], output), "output": output})
+        process = supervise(jobs, plan["instance_wall_time_ms"], spec["budget"]["output_bytes"])
+        result["producer"] = process
+        result["producer_elapsed_ms"] = process["elapsed_ms"]
+        verify_command(arm["command"])
+        for path, request in requests:
+            if read_json(path) != request or inventory(Path(request["inputs"])) != task["inputs"]:
+                raise ExperimentError("producer modified its frozen request or inputs")
+        measurements = [usage(job["output"] / "usage.json") for job in jobs]
+        result["usage"] = {key: aggregate([item[key] for item in measurements])["total"] for key in USAGE_FIELDS}
+        result["instance_usage"] = measurements
+        result["artifact_inventory"] = inventory(artifacts)
+        result["native_usage"] = [retained_usage(arm, job["output"]) for job in jobs]
+        if process["status"] in {"timeout", "output_limit"}:
+            result["usage"] = {key: None for key in USAGE_FIELDS}
+        # Budget expiry is a normal end to an anytime search. Kill producers,
+        # then check exactly the retained cutoff snapshot on a separate budget.
+        # An output-cap violation disqualifies the trial's candidate output.
+        if process["status"] == "output_limit":
+            result["status"] = "output_limit"
+        else:
+            checked = check(root, record, task, trial, result["artifact_inventory"], "check")
+            result["check_receipt_digest"] = sha256_digest(canonical_json_bytes(checked))
+            result["checker_elapsed_ms"] = checked["process"]["elapsed_ms"]
+            result["status"] = "completed" if checked["verdict"] is not None else "checker_failed"
+            if checked["verdict"] is not None:
+                result["proved_count"] = sum(item["status"] == "proved" for item in checked["verdict"]["obligations"].values())
+                result["success"] = result["proved_count"] == len(task["obligations"])
+                references = [name for item in checked["verdict"]["obligations"].values()
+                              if item["status"] == "proved" for name in item["artifacts"]]
+                digests = {result["artifact_inventory"][name]["digest"] for name in references}
+                result["evidence"] = {"references": len(references), "unique_payloads": len(digests)}
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        result["status"] = "invalid"
+        result["success"] = False
+        result["proved_count"] = 0
+    result["trial_elapsed_ms"] = (time.monotonic_ns() - trial_started) // 1_000_000
+    write_new(trial / "result.json", sealed(result))
+    return result
+
+
+def run(root):
+    root = Path(root).resolve(strict=True)
+    record = load(root)
+    # Kernel-released lock; a crash does not require unsafe stale-lock removal.
+    with (root / "run.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for arm in record["spec"]["arms"]:
+            allocation(arm, record["spec"]["budget"])
+            verify_command(arm["command"])
+        for task in record["spec"]["tasks"]:
+            verify_command(task["checker"])
+        (root / "trials").mkdir(mode=0o700, exist_ok=True)
+        for row in schedule(record["spec"]):
+            if not (root / "trials" / row["id"]).exists():
+                run_trial(root, record, row)
+    return report(root)
+
+
+def report(root):
+    root = Path(root).resolve(strict=True)
+    record = load(root)
+    rows = []
+    for row in schedule(record["spec"]):
+        task = next(task for task in record["spec"]["tasks"] if task["id"] == row["task"])
+        trial = root / "trials" / row["id"]
+        if (trial / "result.json").exists():
+            result = unseal(trial / "result.json")
+            if any(result[key] != value for key, value in row.items()) or result["experiment_digest"] != record["digest"]:
+                raise ExperimentError("trial result identity mismatch")
+            if "artifact_inventory" in result and inventory(trial / "artifacts") != result["artifact_inventory"]:
+                raise ExperimentError("trial evidence changed")
+            if "check_receipt_digest" in result:
+                checked = unseal(trial / "check" / "receipt.json")
+                if sha256_digest(canonical_json_bytes(checked)) != result["check_receipt_digest"]:
+                    raise ExperimentError("check receipt changed")
+                request = read_json(trial / "check" / "request.json")
+                if sha256_digest(canonical_json_bytes(request)) != checked["request_digest"]:
+                    raise ExperimentError("checker request changed")
+                if checked["verdict"] is not None:
+                    verdict(checked["verdict"], request, result["artifact_inventory"])
+            rows.append(result)
+        else:
+            rows.append({**row, "status": "interrupted" if trial.exists() else "missing",
+                         "success": False, "obligation_count": len(task["obligations"]), "proved_count": 0})
+    return summarize(record, rows)
+
+
+def replay(root, trial_id):
+    root = Path(root).resolve(strict=True)
+    record = load(root)
+    report(root)  # Verify retained receipts before executing any checker.
+    row = next((row for row in schedule(record["spec"]) if row["id"] == trial_id), None)
+    if row is None:
+        raise ExperimentError("unknown trial ID")
+    task = next(task for task in record["spec"]["tasks"] if task["id"] == row["task"])
+    trial = root / "trials" / trial_id
+    result = unseal(trial / "result.json")
+    if "check_receipt_digest" not in result:
+        raise ExperimentError("trial has no completed original check to replay")
+    original = unseal(trial / "check" / "receipt.json")
+    if original["verdict"] is None:
+        raise ExperimentError("original checker did not produce a verdict")
+    with (root / "run.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        replayed = check(root, record, task, trial, result["artifact_inventory"], f"replay-{time.time_ns()}")
+    return {"trial": trial_id, "authority_effect": "none", "receipt": sealed(replayed),
+            "agrees": replayed["verdict"] is not None and
+            replayed["verdict"]["obligations"] == original["verdict"]["obligations"]}

@@ -99,6 +99,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_poc_contract \
 	tests.test_research_campaign_loop \
 	tests.test_research_components \
+	tests.test_research_experiment \
 	tests.test_research_executor_router \
 	tests.test_research_journal \
 	tests.test_research_codex_executor \
@@ -371,6 +372,7 @@ check-package-entry-points: check-python-version
 		for command in \
 			proofgraph \
 			proofgraph-network \
+			proofgraph-experiment \
 			proofgraph-native-linux-qualification-v2 \
 			proofgraph-native-linux-deployment-review-v4 \
 			proofgraph-native-linux-runtime-closure-trace-v2 \
