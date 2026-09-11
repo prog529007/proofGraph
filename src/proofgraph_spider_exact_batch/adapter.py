@@ -969,10 +969,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
             refinement_memo, refinement_candidate, refinement_hint = refinement
             if refinement_candidate is None and (
                 refinement_hint is None
-                or self._dfs_entered_state_route_key(
-                    ordinal, refinement_hint
-                )
-                == self._dfs_entered_state_route_key(ordinal, hint)
+                or self._dfs_same_route(ordinal, refinement_hint, hint)
             ):
                 return self._route_failure_assessment(
                     state,
@@ -1243,6 +1240,21 @@ class ExactSpiderBatchResearchCampaignAdapter:
             if labels[0] > edge_count // 2
             else labels
         )
+
+    def _dfs_same_route(self, ordinal, left, right) -> bool:
+        from .hints import canonical_hint_labels
+
+        if self._dfs_entered_state_route_key(ordinal, left) == self._dfs_entered_state_route_key(ordinal, right):
+            return True
+        if left is None or right is None:
+            return False
+        instance = self.frozen_package.manifest.instances[ordinal]
+
+        def labels(hint):
+            record = ExactSpiderNearLabelingHint.from_bytes(self.store.get(hint.payload_digest)) if type(hint) is Artifact else hint
+            return canonical_hint_labels(instance, record.vertex_labels)
+
+        return labels(left) == labels(right)
 
     def _dfs_entered_state_route_key(
         self,
@@ -1712,9 +1724,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
                 if refinement_candidate is None:
                     if refinement_hint is None:
                         continue
-                    if self._dfs_entered_state_route_key(
-                        ordinal, refinement_hint
-                    ) == self._dfs_entered_state_route_key(ordinal, hint):
+                    if self._dfs_same_route(ordinal, refinement_hint, hint):
                         continue
                 action_kind, request = self._candidate_request(
                     ordinal=ordinal,
@@ -2308,8 +2318,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
             )
             terminal_refinement = candidate_output is None and (
                 hint_record is None
-                or self._dfs_entered_state_route_key(ordinal, hint_record)
-                == self._dfs_entered_state_route_key(ordinal, initial_hint)
+                or self._dfs_same_route(ordinal, hint_record, initial_hint)
             )
         else:
             memo_parents = (
@@ -2552,9 +2561,7 @@ class ExactSpiderBatchResearchCampaignAdapter:
                 initial_hint = initial[2]
                 if hint_value is None:
                     continue
-                if self._dfs_entered_state_route_key(
-                    ordinal, hint_value
-                ) == self._dfs_entered_state_route_key(ordinal, initial_hint):
+                if self._dfs_same_route(ordinal, hint_value, initial_hint):
                     continue
             kind_value, request_value = self._candidate_request(
                 ordinal=ordinal,

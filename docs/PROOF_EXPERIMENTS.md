@@ -318,3 +318,13 @@ its command bindings. Existing solved campaign targets are development cases;
 select fresh targets before freezing a comparative study. This integration
 checks finite certificates. Lean leaves and conditional Hajós obligations
 still need an exact-statement/axiom-aware Lean checker adapter.
+
+
+## Spider guidance deduplication
+
+The exact-batch adapter now rejects a refinement that differs only by permuting
+whole equal-length arms or complementing all labels. The prior entered-prefix
+check remains in force. This comparison runs at scheduling, acceptance, and
+reconstruction, before another DFS allocation. Arm orientation is preserved;
+unequal-length arms are never exchanged. A new hint is still guidance, not a
+proof. Historical runs require their original pinned adapter implementation.

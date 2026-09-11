@@ -445,3 +445,29 @@ __all__ = [
     "ExactSpiderNearLabelingHint",
     "ExactSpiderNearLabelingHintError",
 ]
+
+
+def canonical_hint_labels(instance: SixArmSpiderInstance, labels: tuple[int, ...]) -> tuple[int, ...]:
+    """Identity modulo equal-length arm permutation and label complementation.
+
+    This compares guidance, not proofs or all possible graph isomorphisms.
+    It never reverses an arm: the hub fixes each arm's orientation.
+    """
+    if type(instance) is not SixArmSpiderInstance:
+        _fail("hint symmetry requires an exact spider instance")
+    instance.__post_init__()
+    _permutation(labels)
+    if len(labels) != instance.vertex_count:
+        _fail("hint symmetry label count differs from instance")
+
+    def canonical(values):
+        result = list(values)
+        for length in sorted(set(instance.arm_lengths)):
+            indices = [i for i, size in enumerate(instance.arm_lengths) if size == length]
+            sequences = sorted(tuple(values[v] for v in instance.arm_vertices(i)) for i in indices)
+            for index, sequence in zip(indices, sequences, strict=True):
+                for vertex, value in zip(instance.arm_vertices(index), sequence, strict=True):
+                    result[vertex] = value
+        return tuple(result)
+
+    return min(canonical(labels), canonical(tuple(instance.edge_count - value for value in labels)))
