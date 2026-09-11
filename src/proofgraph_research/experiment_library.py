@@ -33,6 +33,9 @@ def export_library(root, trial_id, destination):
     task = next(task for task in record['spec']['tasks'] if task['id'] == row['task'])
     if inventory(inputs) != task['inputs'] or inventory(Path(request['artifacts'])) != row['artifact_inventory']:
         raise ExperimentError('source checker inputs or evidence changed')
+    if (inputs / 'lean-obligations.json').is_file():
+        from .experiment_lean_library import export_lean_library
+        return export_lean_library(request, measured, trial_id, destination)
     domains = [(name, kind, checker) for name, kind, checker in (
         ('spider-obligations.json', 'finite-graceful-labeling', spider_check),
         ('cubic-obligations.json', 'finite-cubic-three-decomposition', cubic_check))
@@ -123,8 +126,9 @@ def validate_finite_library(directory):
     if not path.exists():
         return  # Arbitrary supplied context is allowed, with no checked-library claim.
     manifest = read_json(path)
+    lean_library = type(manifest) is dict and manifest.get('profile') == 'proofgraph.research.checked-lean-term-library/1'
     exact(manifest, 'profile authority_effect source_experiment source_trial discovery_usage discovery_planned_trials discovery_complete facts', 'finite library')
-    if manifest['profile'] != 'proofgraph.research.checked-finite-library/1' or manifest['authority_effect'] != 'none':
+    if (not lean_library and manifest['profile'] != 'proofgraph.research.checked-finite-library/1') or manifest['authority_effect'] != 'none':
         raise ExperimentError('unsupported finite library profile')
     validate_digest(manifest['source_experiment'])
     if type(manifest['source_trial']) is not str or type(manifest['discovery_complete']) is not bool:
@@ -143,6 +147,10 @@ def validate_finite_library(directory):
             raise ExperimentError('incomplete discovery usage cannot have a total')
         if item['measured'] == item['expected'] and (item['total'] is None or item['total'] != item['known_subtotal']):
             raise ExperimentError('complete discovery totals disagree')
+    if lean_library:
+        from .experiment_lean_library import validate_lean_library
+        validate_lean_library(directory)
+        return
     if type(manifest['facts']) is not list or not 1 <= len(manifest['facts']) <= 256:
         raise ExperimentError('invalid checked fact list')
     seen = set()

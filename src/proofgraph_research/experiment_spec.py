@@ -461,7 +461,7 @@ def load(root):
 
 
 def harness_digest():
-    modules = ("spec", "adapters", "process", "metrics", "runner", "cli", "budget", "isolation", "library")
+    modules = ("spec", "adapters", "process", "metrics", "runner", "cli", "budget", "isolation", "library", "lean_checker", "lean_library")
     return sha256_digest(canonical_json_bytes({name: sha256_digest(regular_bytes(
         Path(__file__).with_name(f"experiment_{name}.py"))) for name in modules}))
 

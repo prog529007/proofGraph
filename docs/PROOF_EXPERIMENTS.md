@@ -95,8 +95,8 @@ are published atomically without overwriting earlier records.
 For first-party arms use a command prefix such as
 `["/absolute/python", "-B", "-m", "proofgraph_research.adaptive_local"]`.
 Pin the package/runtime closure in `bindings`. The adaptive profile retains its
-existing `gpt-5.6-sol` model, maximum reasoning and open Internet policy. A disabled
-network declaration is rejected for these arms. Native execution still requires
+existing `gpt-5.6-sol` model and maximum reasoning. `knowledge.network` selects
+open research or the restricted profile described below. Native execution still requires
 the existing Linux bubblewrap/root-systemd setup. None of this provisions a host.
 
 The adaptive launcher receives a root problem file rather than an input directory.
@@ -219,8 +219,9 @@ for correlations between tasks/repetitions; use a prespecified analysis for a
 paper-sized dataset.
 
 Local process groups are killed on deadline and normal children are cleaned up.
-Detached systemd scopes, remote jobs and remote model requests require backend
-containment/cancellation; this supervisor does not attest those boundaries.
+Native systemd scopes now receive manager-owned execution deadlines as described
+below. Remote jobs and remote model requests still require backend containment
+and cancellation; the experiment supervisor does not attest those boundaries.
 Output bytes are monitored every 20 ms, not constrained by a filesystem quota.
 In the default `declared` mode, private directories, input hashes and environment
 allowlists do not prevent a same-user process from accessing ambient files or other trials. The report
@@ -317,8 +318,9 @@ Use the printed obligation IDs in the task and pin the checker module plus
 `proofgraph_cubic3dc`, `proofgraph_graphs`, and canonical serialization code in
 its command bindings. Existing solved campaign targets are development cases;
 select fresh targets before freezing a comparative study. This integration
-checks finite certificates. Lean leaves and conditional Hajós obligations
-still need an exact-statement/axiom-aware Lean checker adapter.
+checks finite certificates. The structured Lean adapter below provides an
+additional exact-statement boundary for expressible Lean obligations; converting
+campaign Lean leaves and conditional Hajós claims into that protocol is separate work.
 
 
 ## Spider guidance deduplication
@@ -343,8 +345,9 @@ Cubic facts with exact wire statements, empty assumptions/dependencies (these
 certificates are self-contained), certificate hashes, and source provenance.
 It records discovery usage across **all planned source trials**, including
 failures and missing usage, rather than charging only the winning attempt.
-This is a finite checked-fact library; general Lean lemma extraction is still
-pending and requires kernel-validated statements, axioms and dependencies.
+The same export command also supports the structured Lean certificates described
+below, rechecking statements and axiom surfaces before exporting helper terms.
+Arbitrary Lean source extraction and kernel dependency minimization remain pending.
 
 To compare access within one version-2 experiment, optionally add:
 
@@ -381,9 +384,9 @@ a candidate. Reports also include per-task/arm success strata for analysis.
 
 A candidate surviving an injected fault may predate that fault; it is not
 reported as recovery latency. Useful-work overlap, verified semantic lemma use,
-remote recovery/repeated compute, a whole-campaign model gateway, a restricted
-native network profile, general Lean checker integration, and the live external
-baseline trial remain follow-ups. Current native APIs expose end-of-invocation
+remote recovery/repeated compute, a whole-campaign model gateway, qualification
+of the structured Lean adapter against the pinned runtime, arbitrary Lean source
+integration, and the live external baseline trial remain follow-ups. Current native APIs expose end-of-invocation
 telemetry; the admission ledger alone cannot turn that into a hard token cap.
 
 
@@ -397,3 +400,79 @@ Lean test lane. A broader exploratory invocation reached three tests in
 verifier PATH; those were blocked by the missing toolchain. No system provisioning
 or live model campaign was performed. The separate Spider campaign adapter
 regressions passed on macOS and Linux.
+
+
+## Restricted native research and scope deadlines
+
+Set `knowledge.network` to `"disabled"` for an adaptive experiment arm. The
+launcher maps this to `--research-network disabled`: zero search events, no
+hosted web-search tool, and network-disabled research commands. The selected
+profile is bound into worker policies and execution identities, so an open
+campaign cannot silently resume under the restricted profile. Existing open
+research remains the default. This changes research access only: the trusted
+model client still reaches its model service, whose training data and server
+state are not frozen. It does not establish complete closed-knowledge isolation.
+
+On the existing qualified Linux systemd path, each model invocation gets
+`RuntimeMaxSec` equal to its remaining execution allowance, zero randomized
+extension, and control-group SIGKILL at expiry. The manager can therefore stop
+an expired scope even after the launcher disappears. The limit starts when the
+scope activates; it is not a claim of zero scheduling overhead or confirmed
+provider cancellation. See the [systemd scope specification](https://raw.githubusercontent.com/systemd/systemd/main/man/systemd.scope.xml).
+No root/systemd provisioning or physical failover qualification was performed.
+Native hard token/money admission still requires a model gateway; restricted
+research and scope deadlines do not turn retrospective usage into hard caps.
+
+## Structured Lean proof terms and helper libraries
+
+A checker command may use
+`["/absolute/python", "-B", "-m", "proofgraph_research.experiment_lean_checker", "{request}"]`.
+Bind the checker and its `proofgraph_spider_research.end_to_end_lean`,
+`end_to_end_wire`, executor, storage, and serialization implementation closure.
+Freeze `lean-obligations.json`, mapping each obligation ID to:
+
+```json
+{"type":{"const":"True"},"allowed_axioms":[],"toolchain_digest":"sha256:<qualified-runtime-digest>"}
+```
+
+Also freeze a self-contained `lean-project/` compatible with the existing pinned
+`lake build ProofGraphSpiderUniversal` command and `leanprover/lean4:v4.32.2`
+runtime. Its `lean/ProofGraphSpiderUniversal.lean` must contain exactly
+`import ProofGraphSpiderUniversal.ExperimentAudit` followed by a newline.
+Provide trusted imports in `lean/ProofGraphSpiderUniversal/ExperimentBase.lean`
+and a Lake library named `ProofGraphSpiderUniversal` with `srcDir = "lean"`.
+All dependencies must be locally available to the qualified verifier. Obtain
+`toolchain_digest` from the existing `resolved_lean_toolchain_digest` for the
+pinned command; a label or version string is insufficient.
+
+A producer retains JSON certificates such as:
+
+```json
+{
+  "profile":"proofgraph.research.lean-term-certificate/1",
+  "obligation":"root",
+  "lemmas":[{"id":"helper","type":{"const":"True"},"proof":{"const":"True.intro"}}],
+  "proof":{"lemma":0}
+}
+```
+
+The bounded term language supports `const`, `var` (zero is the nearest binder),
+`lemma` (an earlier helper index), `sort`, `nat`, `app`, `lam`, and `forall`.
+Applications supply explicit arguments; binders contain `domain` and `body`.
+The checker renders all syntax and audits each helper and the exact frozen root
+type through the existing independent Lean worker/checker pair. It retains
+actual axiom surfaces, proof/type ASTs, certificate hashes and explicit helper
+references. Failed helpers prevent acceptance of their certificate. Missing
+runtime qualification produces no success evidence.
+
+`export-library` rechecks these certificates, retains their frozen project and
+scopes, and exports their checked terms and discovery costs. Freezing a Lean
+library treatment rechecks them again. A downstream solver must include the
+helper terms it uses in its own self-contained certificate. The recorded
+references describe explicit terms; they do not establish minimized kernel
+dependencies, semantic novelty, or transfer by themselves. Raw Lean commands,
+tactics and existing baseline output are not accepted by this protocol.
+
+This increment was exercised with deterministic adapter fixtures only. The
+structured Lean path still needs qualification against the pinned Lean runtime;
+no Lean kernel success, live model run, or live baseline comparison is claimed.

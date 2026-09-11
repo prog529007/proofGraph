@@ -275,7 +275,7 @@ def report(root):
             if sha256_digest(regular_bytes(path)) != entry["digest"]:
                 raise ExperimentError("frozen library manifest changed")
             manifest = read_json(path)
-            if manifest.get("profile") == "proofgraph.research.checked-finite-library/1":
+            if manifest.get("profile") in {"proofgraph.research.checked-finite-library/1", "proofgraph.research.checked-lean-term-library/1"}:
                 summary["library_treatment"]["discovery"] = manifest
                 cost = manifest["discovery_usage"]["cost_usd"]["total"]
                 for arm_id in library["arms"]:
