@@ -48,6 +48,8 @@ def export_library(root, trial_id, destination):
             continue
         source = result['artifacts'][0]
         payload = regular_bytes(Path(request['artifacts']) / source)
+        if sha256_digest(payload) != request['artifact_inventory'][source]['digest']:
+            raise ExperimentError('source evidence changed while exporting')
         target = f'certificates/{key}.json'
         files[target] = payload
         facts.append({'id': key, 'statement': {'kind': kind, 'scope': scopes[key]},

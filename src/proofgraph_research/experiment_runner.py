@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import sqlite3
 from pathlib import Path
 import time
 
@@ -207,7 +208,7 @@ def run_trial(root, record, row):
                               if item["status"] == "proved" for name in item["artifacts"]]
                 digests = {result["artifact_inventory"][name]["digest"] for name in references}
                 result["evidence"] = {"references": len(references), "unique_payloads": len(digests)}
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
         result["status"] = "invalid"
         result["success"] = False

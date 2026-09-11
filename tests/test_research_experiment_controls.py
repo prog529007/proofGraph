@@ -187,3 +187,13 @@ ledger.settle('worker-first', dict(input_tokens=30,output_tokens=8,cost_microusd
         self.assertEqual(trial['producer']['status'], 'completed', trial)
         self.assertEqual(trial['status'], 'completed', trial)
         self.assertFalse(trial['success'])
+
+    def test_corrupt_budget_is_a_consumed_invalid_trial(self):
+        self.spec['controls']['admission_budget'] = amount(100, 2)
+        self.fixture.producer.write_text(self.fixture.producer.read_text() +
+                                        "\nPath(request['model_budget']).write_text('corrupt')\n")
+        result = self.fixture.execute()
+        self.assertEqual(result['trials'][0]['status'], 'invalid')
+        self.assertFalse(result['trials'][0]['success'])
+        from proofgraph_research.experiment_runner import run
+        self.assertEqual(run(self.fixture.root), result)

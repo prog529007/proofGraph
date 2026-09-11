@@ -378,10 +378,12 @@ def freeze(spec, destination):
     if library is not None:
         from .experiment_library import validate_finite_library
         source = Path(library["inputs"])
-        validate_finite_library(source)
         if destination.resolve().is_relative_to(source.resolve()):
             raise ExperimentError("experiment destination is inside library inputs")
         library["inputs"] = inventory(source)
+        validate_finite_library(source)
+        if inventory(source) != library["inputs"]:
+            raise ExperimentError("library changed during semantic validation")
         for name, entry in library["inputs"].items():
             payload = regular_bytes(source / name)
             if sha256_digest(payload) != entry["digest"]:
