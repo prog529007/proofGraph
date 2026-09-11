@@ -25,7 +25,7 @@ def main(argv=None):
         child.add_argument("root", type=Path)
         if name == "replay":
             child.add_argument("trial")
-    library = commands.add_parser("export-library", help="recheck and export finite certificate facts")
+    library = commands.add_parser("export-library", help="recheck and export finite facts or Lean helper terms")
     library.add_argument("root", type=Path)
     library.add_argument("trial")
     library.add_argument("destination", type=Path)

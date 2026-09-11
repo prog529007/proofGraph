@@ -1,6 +1,8 @@
 import copy
+from dataclasses import replace
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -111,3 +113,26 @@ class LeanTermTests(unittest.TestCase):
             (destination/'library.json').write_bytes(canonical_json_bytes(manifest))
             with self.assertRaisesRegex(ExperimentError,'dependencies differ'):
                 validate_lean_library(destination)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux bounded Lean executor fixture")
+    def test_engine_bridge_retains_submission_and_raw_streams(self):
+        # Existing fake-executable fixture exercises the actual worker/checker
+        # bridge and storage; its printed output is not Lean kernel evidence.
+        from tests.test_spider_end_to_end_lean import _LeanFixture, PASS_SCRIPT
+        from proofgraph.storage import FilesystemContentAddressedStore
+        from proofgraph.research import ResearchSubmission
+        from proofgraph_research.experiment_lean_checker import execute_goal
+        fixture = _LeanFixture(self.root, script=PASS_SCRIPT)
+        # Resolve a venv shim: the sealed executor grants the interpreter
+        # runtime, not an ambient pyvenv.cfg beside the invoking test runner.
+        from proofgraph_spider_research.end_to_end_wire import lean_command_digest
+        command = (str(Path(sys.executable).resolve()), 'fake_lean.py')
+        goal = replace(fixture.goal, command=command, command_digest=lean_command_digest(command))
+        result = execute_goal(goal, fixture.base_archive, fixture.source_archive, self.output)
+        self.assertTrue(result['accepted'], result)
+        store = FilesystemContentAddressedStore(self.output / 'objects')
+        submission = ResearchSubmission.from_bytes(store.get(result['submission_digest']))
+        self.assertEqual(len(submission.outputs), 3)
+        for blob in submission.outputs:
+            self.assertEqual(store.get(blob.payload_digest), blob.payload)
+        self.assertEqual(result['telemetry']['outcome'], 'submitted')

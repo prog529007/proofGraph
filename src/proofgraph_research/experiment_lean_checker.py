@@ -125,6 +125,12 @@ def execute_goal(goal, base, sources, destination):
               'check_result': None if attempt.check_result is None else attempt.check_result.to_dict(),
               'observation': None if observation is None else observation.to_dict(),
               'axioms': list(observation.reported_axiom_surfaces[0]) if accepted and observation is not None else None}
+    result['telemetry'] = attempt.telemetry.to_dict()
+    result['submission_digest'] = None
+    if attempt.submission is not None:
+        result['submission_digest'] = store.put(attempt.submission.to_bytes())
+        for blob in attempt.submission.outputs:
+            store.put(blob.payload, expected_id=blob.payload_digest)
     write_new(destination / 'receipt.json', result)
     return result
 
