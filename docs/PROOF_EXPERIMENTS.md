@@ -461,8 +461,8 @@ The bounded term language supports `const`, `var` (zero is the nearest binder),
 Applications supply explicit arguments; binders contain `domain` and `body`.
 The checker renders all syntax and audits each helper and the exact frozen root
 type through the existing independent Lean worker/checker pair. It retains
-actual axiom surfaces, proof/type ASTs, certificate hashes and explicit helper
-references. Failed helpers prevent acceptance of their certificate. Missing
+actual axiom surfaces, proof/type ASTs, certificate hashes, explicit helper
+references, and content-addressed submissions with raw output streams and telemetry. Failed helpers prevent acceptance of their certificate. Missing
 runtime qualification produces no success evidence.
 
 `export-library` rechecks these certificates, retains their frozen project and
@@ -476,3 +476,10 @@ tactics and existing baseline output are not accepted by this protocol.
 This increment was exercised with deterministic adapter fixtures only. The
 structured Lean path still needs qualification against the pinned Lean runtime;
 no Lean kernel success, live model run, or live baseline comparison is claimed.
+
+
+The [restricted-profile and Lean-adapter verification record](evidence/proof-experiments-restricted-2026-09-11.json)
+identifies the implementation revision, platform test selections, retained log
+hashes and remaining qualification work. The Linux executor-bridge test uses a
+fake executable through the real sandboxed worker/checker pair; it verifies
+receipt storage and routing, not Lean kernel validity.
