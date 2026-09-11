@@ -165,9 +165,50 @@ def command(value, frozen=False):
 def validate(spec, frozen=False):
     from .experiment_adapters import allocation, protocol_argv
 
-    exact(spec, "schema_version name comparison repetitions order_seed budget knowledge tasks arms", "experiment")
-    if type(spec["schema_version"]) is not int or spec["schema_version"] != 1:
+    version = spec.get("schema_version") if type(spec) is dict else None
+    fields = "schema_version name comparison repetitions order_seed budget knowledge tasks arms"
+    exact(spec, fields + (" controls" if version == 2 else ""), "experiment")
+    if type(spec["schema_version"]) is not int or spec["schema_version"] not in (1, 2):
         raise ExperimentError("unsupported experiment version")
+    if version == 2:
+        from .experiment_budget import amounts
+        controls = exact(spec["controls"], "isolation read_paths admission_budget faults", "controls")
+        if controls["isolation"] not in {"declared", "offline-seatbelt"}:
+            raise ExperimentError("unknown isolation mode")
+        if frozen:
+            if type(controls["read_paths"]) is not dict:
+                raise ExperimentError("read paths must be pinned")
+            for path, digest in controls["read_paths"].items():
+                if not Path(path).is_absolute():
+                    raise ExperimentError("read path must be absolute")
+                validate_digest(digest)
+        else:
+            strings(controls["read_paths"])
+        if controls["admission_budget"] is not None:
+            amounts(controls["admission_budget"])
+            if any(arm["adapter"] != "command" for arm in spec["arms"]):
+                raise ExperimentError("native adapters do not implement shared request admission")
+            if controls["isolation"] != "declared":
+                raise ExperimentError("offline single-process tools cannot dispatch model requests")
+        if controls["isolation"] == "offline-seatbelt":
+            if spec["knowledge"]["network"] != "disabled" or any(
+                arm["adapter"] != "command" or arm["workers"] != 1 for arm in spec["arms"]
+            ):
+                raise ExperimentError("offline-seatbelt requires offline single-process command arms")
+        if type(controls["faults"]) is not list or len(controls["faults"]) > 32:
+            raise ExperimentError("invalid fault plan")
+        indices = set()
+        for fault in controls["faults"]:
+            exact(fault, "instance after_ms", "fault")
+            integer(fault["instance"], 0, 31, "fault instance")
+            integer(fault["after_ms"], 1, spec["budget"]["wall_time_ms"], "fault time")
+            if fault["instance"] in indices:
+                raise ExperimentError("duplicate fault instance")
+            indices.add(fault["instance"])
+            for arm in spec["arms"]:
+                plan = allocation(arm, spec["budget"])
+                if fault["instance"] >= plan["instances"] or fault["after_ms"] >= plan["instance_wall_time_ms"]:
+                    raise ExperimentError("fault lies outside an arm allocation")
     identifier(spec["name"])
     if spec["comparison"] not in {"controlled", "systems"}:
         raise ExperimentError("comparison must be controlled or systems")
@@ -320,6 +361,8 @@ def freeze(spec, destination):
                     raise ExperimentError("native tool options must be absolute paths")
                 arm["command"]["bindings"].append(str(path.resolve(strict=True)))
         arm["command"] = pin_command(arm["command"])
+    if result["schema_version"] == 2:
+        result["controls"]["read_paths"] = {path: identity(path) for path in result["controls"]["read_paths"]}
     validate(result, frozen=True)
     body = {"spec": result, "harness_digest": harness_digest()}
     record = {"profile": PROFILE, **body, "digest": sha256_digest(canonical_json_bytes(body))}
@@ -375,7 +418,7 @@ def load(root):
 
 
 def harness_digest():
-    modules = ("spec", "adapters", "process", "metrics", "runner", "cli")
+    modules = ("spec", "adapters", "process", "metrics", "runner", "cli", "budget", "isolation")
     return sha256_digest(canonical_json_bytes({name: sha256_digest(regular_bytes(
         Path(__file__).with_name(f"experiment_{name}.py"))) for name in modules}))
 

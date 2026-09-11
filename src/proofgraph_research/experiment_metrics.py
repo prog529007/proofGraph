@@ -161,8 +161,12 @@ def summarize(record, rows):
             "elapsed_time": "local process-group deadline; detached/remote work requires backend containment",
             "output_bytes": "aggregate local output tree sampled every 20 ms; not a filesystem quota",
             "worker_time": "reserved launcher slots times deadline; backend concurrency is not independently attested",
-            "tokens_and_money": "reported only; no shared hard budget",
-            "network_and_knowledge": "declared backend policy; no new OS sandbox or remote-service freeze",
+            "tokens_and_money": ("durable reservation ledger for participating trusted adapters; alternate dispatch is not intercepted"
+                                 if spec.get("controls", {}).get("admission_budget") is not None else
+                                 "reported only; no shared hard budget"),
+            "network_and_knowledge": ("offline Seatbelt producer: no network or fork; reads limited to system runtime and declared bindings"
+                                      if spec.get("controls", {}).get("isolation") == "offline-seatbelt" else
+                                      "declared backend policy; no OS sandbox or remote-service freeze"),
         },
         "completion_points": [
             {"trial": row["id"], "arm": row["arm"], "success": row["success"],

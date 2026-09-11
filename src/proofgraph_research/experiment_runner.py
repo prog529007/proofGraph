@@ -11,6 +11,8 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from .experiment_adapters import allocation, environment, producer_argv, protocol_argv
 from .experiment_metrics import USAGE_FIELDS, aggregate, retained_usage, summarize, usage
 from .experiment_process import supervise
+from .experiment_budget import ModelBudget
+from .experiment_isolation import offline_argv
 from .experiment_spec import (
     ExperimentError, exact, inventory, load, materialize, read_json, regular_bytes,
     relative, verify_command, write_new,
@@ -126,6 +128,10 @@ def run_trial(root, record, row):
     # Failure is retained and consumes the trial. It never purchases a replacement
     # run. KeyboardInterrupt instead leaves an interrupted trial for the report.
     try:
+        controls = spec.get("controls", {})
+        ledger = None
+        if controls.get("admission_budget") is not None:
+            ledger = ModelBudget.create(trial / "model-budget.sqlite", controls["admission_budget"])
         jobs, requests = [], []
         verify_command(arm["command"])
         for index in range(plan["instances"]):
@@ -141,12 +147,22 @@ def run_trial(root, record, row):
                        "network": spec["knowledge"]["network"], "allocation": plan,
                        "output_bytes": spec["budget"]["output_bytes"],
                        "usage": str(output / "usage.json")}
+            if ledger is not None:
+                request["model_budget"] = str(ledger.path)
             path = work / "request.json"
             write_new(path, request)
             requests.append((path, request))
-            jobs.append({"argv": producer_argv(arm, task, path, request), "cwd": work,
+            argv = producer_argv(arm, task, path, request)
+            if controls.get("isolation") == "offline-seatbelt":
+                argv = offline_argv(argv, arm["command"], work, output, controls["read_paths"])
+            jobs.append({"argv": argv, "cwd": work,
                          "env": environment(arm["command"], output), "output": output})
-        process = supervise(jobs, plan["instance_wall_time_ms"], spec["budget"]["output_bytes"])
+        process = supervise(jobs, plan["instance_wall_time_ms"], spec["budget"]["output_bytes"],
+                            faults=controls.get("faults", []))
+        if ledger is not None:
+            result["model_budget"] = ledger.snapshot()
+        if controls.get("read_paths"):
+            verify_command({"bindings": controls["read_paths"]})
         result["producer"] = process
         result["producer_elapsed_ms"] = process["elapsed_ms"]
         verify_command(arm["command"])
@@ -190,6 +206,8 @@ def run_trial(root, record, row):
 def run(root):
     root = Path(root).resolve(strict=True)
     record = load(root)
+    if record["spec"].get("controls", {}).get("read_paths"):
+        verify_command({"bindings": record["spec"]["controls"]["read_paths"]})
     # Kernel-released lock; a crash does not require unsafe stale-lock removal.
     with (root / "run.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

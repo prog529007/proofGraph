@@ -249,3 +249,48 @@ private temporary-directory setup. A file-only copy with an empty Git repository
 fleet's group-writable default umask, or a direct rerun using `/tmp` can fail those
 checks independently of experiment behavior. Keep these requirements when testing
 in an isolated remote checkout.
+
+
+## Incremental controls (schema version 2)
+
+Version 1 remains accepted. Version 2 adds a required `controls` object:
+
+```json
+{"isolation":"declared", "read_paths":[], "admission_budget":null, "faults":[]}
+```
+
+`offline-seatbelt` is an opt-in macOS profile for single-process `command`
+producers with network `disabled`. It denies network, fork, IPC, external
+signals, and reads/writes outside the declared paths. System runtime files,
+command bindings, private instance inputs and outputs remain readable; only
+output is writable. Additional canonical `read_paths` are snapshotted using
+implementation binding rules. Supply a minimal runtime closure; broad runtime
+installations containing symlinks or exceeding the snapshot bounds are rejected.
+A missing platform sandbox fails the trial; there is no unconfined fallback.
+This mode cannot run the current native adaptive or OpenProver launchers.
+The trusted checker still executes outside this producer sandbox.
+
+`admission_budget` may instead contain integer limits `input_tokens`,
+`output_tokens`, `cost_microusd`, and `model_requests`. Command requests then
+receive one shared `model_budget` SQLite path. A **trusted invocation adapter**
+uses `ModelBudget.reserve(call_id, role, upper_bound)` before each dispatch and
+`settle(call_id, actual)` once after complete provider usage is available.
+Each reservation must cover provider-enforced input/output and price bounds.
+Input includes cached tokens; output includes reasoning. Cost uses millionths
+of a dollar, avoiding floating-point admission errors. Every dispatch, including
+critics and retries, reserves one request. Unknown usage and crashes retain the
+full reservation. IDs cannot be reused; reopening a ledger never resets it.
+
+This ledger enforces admission among participating adapters, **not arbitrary
+model traffic**. It does not intercept credentials or native backend calls, and
+reports `admitted_calls_only`. Native adapters reject this option. A provider
+proxy and qualified backend cancellation remain required before claiming a
+hard whole-campaign token/dollar limit. Offline tools cannot dispatch models,
+so these two modes deliberately cannot be combined.
+
+`faults` is a frozen array of `{ "instance": 0, "after_ms": 300 }` entries.
+The supervisor kills the chosen local process group at that elapsed offset,
+retains its candidate output for independent checking, and records monotonic
+start/exit/stop/fault events. A job that already exited is recorded as a missed
+fault. No automatic replacement trial or extra budget is purchased. These are
+local process faults; remote/systemd failover needs backend instrumentation.

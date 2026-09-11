@@ -46,7 +46,7 @@ def kill_group(process):
     process.wait()
 
 
-def supervise(jobs, duration_ms, output_bytes):
+def supervise(jobs, duration_ms, output_bytes, *, faults=()):
     """Run jobs together, with one deadline and aggregate monitored output cap.
 
     Each job has argv/env/cwd and an output directory (including its logs).
@@ -57,6 +57,12 @@ def supervise(jobs, duration_ms, output_bytes):
     deadline = started + duration_ms * 1_000_000
     processes, streams, rows = [], [], []
     cleaned = set()
+    events = []
+    injected = set()
+
+    def event(kind, index):
+        events.append({"kind": kind, "instance": index,
+                       "elapsed_ms": (time.monotonic_ns() - started) // 1_000_000})
     status = "completed"
     try:
         for job in jobs:
@@ -66,14 +72,27 @@ def supervise(jobs, duration_ms, output_bytes):
                                        stdout=stream, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, start_new_session=True)
             processes.append(process)
+            event("process_started", len(processes) - 1)
         finished = {}
         while True:
             now = time.monotonic_ns()
+            for ordinal, fault in enumerate(faults):
+                index = fault["instance"]
+                if ordinal not in injected and now - started >= fault["after_ms"] * 1_000_000:
+                    injected.add(ordinal)
+                    if processes[index].poll() is None:
+                        kill_group(processes[index])
+                        cleaned.add(index)
+                        event("fault_kill", index)
+                    else:
+                        event("fault_missed_already_exited", index)
             for index, process in enumerate(processes):
                 if index not in finished and process.poll() is not None:
                     finished[index] = now
-                    kill_group(process)
-                    cleaned.add(index)
+                    if index not in cleaned:
+                        kill_group(process)
+                        cleaned.add(index)
+                    event("process_exited", index)
             if sum(tree_size(job["output"]) for job in jobs) > output_bytes:
                 status = "output_limit"
                 break
@@ -92,7 +111,8 @@ def supervise(jobs, duration_ms, output_bytes):
         for index, process in enumerate(processes):
             if index not in cleaned:
                 kill_group(process)
+                event("process_stopped", index)
         for stream in streams:
             stream.close()
     return {"status": status, "elapsed_ms": (time.monotonic_ns() - started) // 1_000_000,
-            "processes": rows}
+            "processes": rows, "events": events}

@@ -100,6 +100,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_campaign_loop \
 	tests.test_research_components \
 	tests.test_research_experiment \
+	tests.test_research_experiment_controls \
 	tests.test_research_executor_router \
 	tests.test_research_journal \
 	tests.test_research_codex_executor \
