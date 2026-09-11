@@ -3,8 +3,9 @@
 `proofgraph-experiment` is a separate orchestration/reporting CLI. It freezes an
 experiment before executing its trial matrix and wraps existing campaign
 executables. Ordinary campaign commands and certification policies are unchanged.
-This first increment supports repeatable local comparisons; it does not by itself
-establish a closed-knowledge or equal-token benchmark.
+The framework supports repeatable local comparisons, optional offline process
+isolation, request admission, and library input treatments. Native model campaigns
+still require additional controls for a closed-knowledge or equal-token benchmark.
 
 ## Run the offline calibration
 
@@ -51,7 +52,7 @@ directory bindings and each input/artifact inventory are limited to 64 MiB and
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version`, `name` | Version 1 and a stable lowercase identifier. |
+| `schema_version`, `name` | Version 1, or version 2 with explicit `controls`, and a stable lowercase identifier. |
 | `comparison` | `controlled` requires one declared model across arms; `systems` permits different backends/models. Neither label attests identical prompts or remote runtime state. |
 | `repetitions`, `order_seed` | Fixed repetition count and deterministic hash-shuffled execution order. The seed controls ordering, not model randomness. |
 | `budget` | Shared per-trial `wall_time_ms`, reserved `worker_time_ms`, separate `checker_time_ms`, and aggregate monitored `output_bytes`. |
@@ -211,7 +212,7 @@ The following require further instrumentation before making their corresponding
 paper claims: semantic duplicate work and novelty, useful lemma transfer into
 later independently checked proofs, recovery cost, productive concurrency,
 time-to-first-proof during an active run, shared hard token/dollar/GPU budgets,
-closed-knowledge isolation, and fault-injection schedules. This release retains
+closed-knowledge isolation for native model campaigns, and remote fault recovery. This release retains
 native evidence needed for later analyses instead of substituting packet counts
 or proxy measurements for those facts. Pooled confidence intervals do not account
 for correlations between tasks/repetitions; use a prespecified analysis for a
@@ -221,8 +222,8 @@ Local process groups are killed on deadline and normal children are cleaned up.
 Detached systemd scopes, remote jobs and remote model requests require backend
 containment/cancellation; this supervisor does not attest those boundaries.
 Output bytes are monitored every 20 ms, not constrained by a filesystem quota.
-Private directories, input hashes and environment allowlists do not prevent a
-same-user process from accessing ambient files or other trials. The report
+In the default `declared` mode, private directories, input hashes and environment
+allowlists do not prevent a same-user process from accessing ambient files or other trials. The report
 contains these enforcement limits, so this calibration cannot be mistaken for a
 fully enforced compute/knowledge experiment.
 
@@ -384,3 +385,15 @@ remote recovery/repeated compute, a whole-campaign model gateway, a restricted
 native network profile, general Lean checker integration, and the live external
 baseline trial remain follow-ups. Current native APIs expose end-of-invocation
 telemetry; the admission ledger alone cannot turn that into a hard token cap.
+
+
+## Verification of the follow-up increments
+
+The [retained follow-up evidence](evidence/proof-experiments-increments-2026-09-11.json)
+records the source revision, final calibration, replay, exported finite library,
+and platform test results. The Linux portable selection excludes the optional
+Lean test lane. A broader exploratory invocation reached three tests in
+`test_spider_exact_batch_component_execution` that require `lake` in the pinned
+verifier PATH; those were blocked by the missing toolchain. No system provisioning
+or live model campaign was performed. The separate Spider campaign adapter
+regressions passed on macOS and Linux.
