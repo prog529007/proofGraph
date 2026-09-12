@@ -136,3 +136,25 @@ class LeanTermTests(unittest.TestCase):
         for blob in submission.outputs:
             self.assertEqual(store.get(blob.payload_digest), blob.payload)
         self.assertEqual(result['telemetry']['outcome'], 'submitted')
+
+    def test_explicit_application_keeps_the_function_in_at_scope(self):
+        term = {'app':[{'const':'And.intro'},{'const':'True'},{'const':'True'},
+                       {'const':'True.intro'},{'const':'True.intro'}]}
+        text, _ = render_term(term)
+        self.assertTrue(text.startswith('(@_root_.And.intro '))
+        self.assertNotIn('(@_root_.And.intro) ',text)
+        nested = {'app':[{'lam':{'domain':{'const':'Nat'},'body':{'var':0}}},{'nat':1}]}
+        self.assertIn('let pg_function :=',render_term(nested)[0])
+
+    def test_private_runtime_selection_is_explicit_and_canonical(self):
+        from proofgraph_spider_research.end_to_end_lean import _pinned_toolchain_root
+        runtime = (self.root/'runtime').resolve()
+        runtime.mkdir()
+        with patch.dict('os.environ',{'PROOFGRAPH_LEAN_TOOLCHAIN_ROOT':str(runtime)}):
+            self.assertEqual(_pinned_toolchain_root(),runtime)
+        alias = self.root/'alias'
+        alias.symlink_to(runtime,target_is_directory=True)
+        for value in (str(alias),'relative/runtime',str(self.root/'missing')):
+            with self.subTest(value=value), patch.dict('os.environ',{'PROOFGRAPH_LEAN_TOOLCHAIN_ROOT':value}):
+                with self.assertRaises(ValueError):
+                    _pinned_toolchain_root()

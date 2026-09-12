@@ -570,11 +570,12 @@ _TOOLCHAIN_IDENTITY_CACHE_LOCK = threading.Lock()
 
 
 def _pinned_toolchain_root() -> Path:
-    candidate = (
-        _PINNED_ELAN_HOME
-        / "toolchains"
-        / _PINNED_ELAN_TOOLCHAIN_DIRECTORY
+    configured = os.environ.get("PROOFGRAPH_LEAN_TOOLCHAIN_ROOT")
+    candidate = Path(configured) if configured is not None else (
+        _PINNED_ELAN_HOME / "toolchains" / _PINNED_ELAN_TOOLCHAIN_DIRECTORY
     )
+    if not candidate.is_absolute():
+        _fail("pinned Lean toolchain root must be absolute")
     try:
         metadata = candidate.lstat()
         resolved = candidate.resolve(strict=True)
@@ -962,6 +963,7 @@ class _BoundedLeanExecutor(LocalExecutor):
             Path("/dev/null"),
             Path("/dev/urandom"),
             Path("/root/.elan"),
+            *((_pinned_toolchain_root(),) if "PROOFGRAPH_LEAN_TOOLCHAIN_ROOT" in os.environ else ()),
             Path(sysconfig.get_path("stdlib")),
             *_python_interpreter_shared_libraries(),
         )
@@ -1285,7 +1287,7 @@ def _production_lean_toolchain_digest(command: tuple[str, ...]) -> str:
     executor = _BoundedLeanExecutor()
     try:
         invocation, resolved_shim, shim_digest = executor._invocation_identity(
-            command[0]
+            str(_direct_pinned_tool("lake")) if "PROOFGRAPH_LEAN_TOOLCHAIN_ROOT" in os.environ else command[0]
         )
     except (OSError, SchemaError) as exc:
         raise SpiderLeanBoundaryError(

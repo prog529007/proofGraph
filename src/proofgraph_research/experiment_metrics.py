@@ -117,14 +117,13 @@ def wilson(successes, count):
 def process_metrics(process):
     """Observed launcher overlap, explicitly not productive/CPU concurrency."""
     events = process.get("events", [])
-    starts, ends = {}, {}
+    starts, intervals = {}, []
     for event in events:
         index = event["instance"]
-        if event["kind"] == "process_started":
+        if event["kind"] in {"process_started", "process_restarted"}:
             starts[index] = event["elapsed_ms"]
-        elif event["kind"] in {"process_exited", "process_stopped", "fault_kill"}:
-            ends.setdefault(index, event["elapsed_ms"])
-    intervals = [(start, ends[index]) for index, start in starts.items() if index in ends]
+        elif event["kind"] in {"process_exited", "process_stopped", "fault_kill"} and index in starts:
+            intervals.append((starts.pop(index), event["elapsed_ms"]))
     boundaries = sorted({value for interval in intervals for value in interval})
     active_ms = overlap_ms = peak = 0
     for left, right in zip(boundaries, boundaries[1:]):
@@ -194,7 +193,8 @@ def summarize(record, rows):
             "elapsed_time": "local process-group deadline; detached/remote work requires backend containment",
             "output_bytes": "aggregate local output tree sampled every 20 ms; not a filesystem quota",
             "worker_time": "reserved launcher slots times deadline; backend concurrency is not independently attested",
-            "tokens_and_money": ("durable reservation ledger for participating trusted adapters; alternate dispatch is not intercepted"
+            "tokens_and_money": ("native Responses gateway: preflight input count, provider output cap, durable shared reservations and frozen cost upper-bound rates"
+                                 if "model_gateway" in spec.get("controls", {}) else "durable reservation ledger for participating trusted adapters; alternate dispatch is not intercepted"
                                  if spec.get("controls", {}).get("admission_budget") is not None else
                                  "reported only; no shared hard budget"),
             "network_and_knowledge": ("offline Seatbelt producer: no network or fork; reads limited to system runtime and declared bindings"

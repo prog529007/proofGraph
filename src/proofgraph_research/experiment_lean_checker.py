@@ -60,7 +60,13 @@ def render_term(value, *, available_lemmas=0):
         if kind == 'app':
             if type(data) is not list or not 2 <= len(data) <= 64:
                 raise ExperimentError('application needs a function and 1..63 arguments')
-            return '(' + ' '.join(visit(item, binders, depth+1) for item in data) + ')'
+            function = visit(data[0], binders, depth+1)
+            arguments = ' '.join(visit(item, binders, depth+1) for item in data[1:])
+            # Lean's @ must cover the application, not only a parenthesized
+            # constant, or its elaborator inserts implicit arguments again.
+            if set(data[0]) in ({'const'}, {'lemma'}):
+                return '(' + function[1:-1] + ' ' + arguments + ')'
+            return f'(let pg_function := {function}; @pg_function {arguments})'
         if kind in {'lam', 'forall'}:
             exact(data, 'domain body', 'binder')
             domain = visit(data['domain'], binders, depth+1)

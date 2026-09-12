@@ -96,7 +96,8 @@ def producer_argv(arm, task, request_path, request):
             "--node-wall-time-ms", str(min(duration, 90 * 60_000)),
             "--run-wall-time-ms", str(duration),
             "--node-output-bytes", str(min(request["output_bytes"], 4 * 1024 * 1024)),
-        ] + arm["options"]
+        ] + (["--model-gateway-url", request["model_gateway_url"], "--codex-home", request["gateway_codex_home"]]
+             if "model_gateway_url" in request else []) + arm["options"]
     # The original project remains frozen; OpenProver builds in a private copy.
     project = artifacts / "lean-project"
     shutil.copytree(inputs / task["lean_project"], project)

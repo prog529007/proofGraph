@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -704,6 +704,7 @@ class AdaptiveLocalLiveComponentBuilder:
     linux_profile: str | None = None
     lean_runtime_compiler: Path = SPIDER_LEAN_ROLE_RUNTIME_COMPILER
     research_network: str = "open"
+    model_gateway_url: str | None = None
 
     def native_executables(self) -> tuple[Path, ...]:
         # The Lean tool binding is a reviewed shell wrapper; qualify the real
@@ -892,6 +893,8 @@ class AdaptiveLocalLiveComponentBuilder:
             toolchain=self.toolchain,
             process_scope=self.process_scope,
         )
+        if self.model_gateway_url is not None:
+            worker_config = replace(worker_config, model_gateway_url=self.model_gateway_url)
         worker_identity = sha256_digest(
             canonical_json_bytes(
                 {
@@ -2383,6 +2386,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiv
         host_memory_reserve_bytes=args.host_memory_reserve_bytes,
         linux_profile=args.linux_profile,
         research_network=args.research_network,
+        model_gateway_url=args.model_gateway_url,
         lean_runtime_compiler=lean_runtime_compiler,
     )
     try:
@@ -2556,6 +2560,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--ui-port", type=int, default=8765)
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--codex-home", type=Path)
+    parser.add_argument("--model-gateway-url")
     parser.add_argument("--bubblewrap", type=Path)
     parser.add_argument("--python", type=Path)
     parser.add_argument("--shell", type=Path)

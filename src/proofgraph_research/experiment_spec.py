@@ -265,7 +265,9 @@ def validate(spec, frozen=False):
         if type(spec["controls"]) is not dict:
             raise ExperimentError("controls must be an object")
         controls = exact(spec["controls"], "isolation read_paths admission_budget faults" +
-                         (" library" if "library" in spec["controls"] else ""), "controls")
+                         (" library" if "library" in spec["controls"] else "") +
+                         (" model_gateway" if "model_gateway" in spec["controls"] else "") +
+                         (" candidate_files" if "candidate_files" in spec["controls"] else ""), "controls")
         if "library" in controls:
             library = exact(controls["library"], "inputs arms", "library treatment")
             strings(library["arms"])
@@ -291,10 +293,28 @@ def validate(spec, frozen=False):
             strings(controls["read_paths"])
         if controls["admission_budget"] is not None:
             amounts(controls["admission_budget"])
-            if any(arm["adapter"] != "command" for arm in spec["arms"]):
+            if "model_gateway" not in controls and any(arm["adapter"] != "command" for arm in spec["arms"]):
                 raise ExperimentError("native adapters do not implement shared request admission")
             if controls["isolation"] != "declared":
                 raise ExperimentError("offline single-process tools cannot dispatch model requests")
+        if "candidate_files" in controls:
+            strings(controls["candidate_files"])
+            if len(controls["candidate_files"]) > 32 or len(set(controls["candidate_files"])) != len(controls["candidate_files"]):
+                raise ExperimentError("at most 32 unique candidate paths can be observed")
+            for name in controls["candidate_files"]:
+                relative(name)
+        if "model_gateway" in controls:
+            from .experiment_gateway import validate_gateway
+            validate_gateway(controls["model_gateway"])
+            if controls["admission_budget"] is None or spec["knowledge"]["network"] != "disabled":
+                raise ExperimentError("native gateway requires a shared budget and restricted research")
+            if any(not arm["adapter"].startswith("adaptive") or arm["command"]["inherit_env"] for arm in spec["arms"]):
+                raise ExperimentError("native gateway requires adaptive arms without inherited environment")
+            if any("--codex-home" in arm["options"] for arm in spec["arms"]):
+                raise ExperimentError("gateway owns the empty native auth home")
+            credential = controls["model_gateway"]["api_key_env"]
+            if any(credential in arm["command"]["env"] for arm in spec["arms"]):
+                raise ExperimentError("provider credential cannot enter the worker environment")
         if controls["isolation"] == "offline-seatbelt":
             if spec["knowledge"]["network"] != "disabled" or any(
                 arm["adapter"] != "command" or arm["workers"] != 1 for arm in spec["arms"]
@@ -304,7 +324,11 @@ def validate(spec, frozen=False):
             raise ExperimentError("invalid fault plan")
         indices = set()
         for fault in controls["faults"]:
-            exact(fault, "instance after_ms", "fault")
+            exact(fault, "instance after_ms" + (" restart" if "restart" in fault else ""), "fault")
+            if "restart" in fault and type(fault["restart"]) is not bool:
+                raise ExperimentError("restart must be boolean")
+            if fault.get("restart", False) and any(not arm["adapter"].startswith("adaptive") for arm in spec["arms"]):
+                raise ExperimentError("planned restart requires a native adaptive resume adapter")
             integer(fault["instance"], 0, 31, "fault instance")
             integer(fault["after_ms"], 1, spec["budget"]["wall_time_ms"], "fault time")
             if fault["instance"] in indices:
@@ -461,7 +485,7 @@ def load(root):
 
 
 def harness_digest():
-    modules = ("spec", "adapters", "process", "metrics", "runner", "cli", "budget", "isolation", "library", "lean_checker", "lean_library")
+    modules = ("spec", "adapters", "process", "metrics", "runner", "cli", "budget", "isolation", "library", "lean_checker", "lean_library", "gateway", "transfer")
     return sha256_digest(canonical_json_bytes({name: sha256_digest(regular_bytes(
         Path(__file__).with_name(f"experiment_{name}.py"))) for name in modules}))
 

@@ -285,9 +285,8 @@ full reservation. IDs cannot be reused; reopening a ledger never resets it.
 
 This ledger enforces admission among participating adapters, **not arbitrary
 model traffic**. It does not intercept credentials or native backend calls, and
-reports `admitted_calls_only`. Native adapters reject this option. A provider
-proxy and qualified backend cancellation remain required before claiming a
-hard whole-campaign token/dollar limit. Offline tools cannot dispatch models,
+reports `admitted_calls_only`. Native adapters require the additional
+`model_gateway` control below to intercept every native model request. Offline tools cannot dispatch models,
 so these two modes deliberately cannot be combined.
 
 `faults` is a frozen array of `{ "instance": 0, "after_ms": 300 }` entries.
@@ -384,9 +383,8 @@ a candidate. Reports also include per-task/arm success strata for analysis.
 
 A candidate surviving an injected fault may predate that fault; it is not
 reported as recovery latency. Useful-work overlap, verified semantic lemma use,
-remote recovery/repeated compute, a whole-campaign model gateway, qualification
-of the structured Lean adapter against the pinned runtime, arbitrary Lean source
-integration, and the live external baseline trial remain follow-ups. Current native APIs expose end-of-invocation
+remote recovery/repeated compute, arbitrary Lean source integration, minimal
+kernel dependency extraction, and the live external baseline trial remain follow-ups. Current native APIs expose end-of-invocation
 telemetry; the admission ledger alone cannot turn that into a hard token cap.
 
 
@@ -420,8 +418,8 @@ an expired scope even after the launcher disappears. The limit starts when the
 scope activates; it is not a claim of zero scheduling overhead or confirmed
 provider cancellation. See the [systemd scope specification](https://raw.githubusercontent.com/systemd/systemd/main/man/systemd.scope.xml).
 No root/systemd provisioning or physical failover qualification was performed.
-Native hard token/money admission still requires a model gateway; restricted
-research and scope deadlines do not turn retrospective usage into hard caps.
+Native hard token/money admission uses the optional gateway below; restricted
+research and scope deadlines alone do not turn retrospective usage into hard caps.
 
 ## Structured Lean proof terms and helper libraries
 
@@ -473,9 +471,9 @@ references describe explicit terms; they do not establish minimized kernel
 dependencies, semantic novelty, or transfer by themselves. Raw Lean commands,
 tactics and existing baseline output are not accepted by this protocol.
 
-This increment was exercised with deterministic adapter fixtures only. The
-structured Lean path still needs qualification against the pinned Lean runtime;
-no Lean kernel success, live model run, or live baseline comparison is claimed.
+The original September 11 increment used deterministic adapter fixtures only.
+September 12 qualification added real pinned Lean kernel checks as described below.
+No live model run or live baseline comparison has been performed.
 
 
 The [restricted-profile and Lean-adapter verification record](evidence/proof-experiments-restricted-2026-09-11.json)
@@ -483,3 +481,131 @@ identifies the implementation revision, platform test selections, retained log
 hashes and remaining qualification work. The Linux executor-bridge test uses a
 fake executable through the real sandboxed worker/checker pair; it verifies
 receipt storage and routing, not Lean kernel validity.
+
+
+## Native request admission
+
+Version-2 native experiments may add `controls.model_gateway` alongside
+`admission_budget`. It contains these required fields:
+
+| Field | Meaning |
+| --- | --- |
+| `endpoint` | HTTPS Responses API base URL, such as `https://api.openai.com/v1`. |
+| `api_key_env` | Environment variable read only by the experiment runner for the provider credential. |
+| `max_input_tokens` | Positive per-request input reservation and preflight ceiling. |
+| `max_output_tokens` | Positive per-request output ceiling, including reasoning tokens. |
+| `input_microusd_per_million` | Frozen upper-bound input price, in millionths of a dollar per million tokens. |
+| `output_microusd_per_million` | Corresponding frozen output price. |
+
+Choose rates covering the selected model's entire allowed context range. These
+are operator-supplied pricing bounds, not dynamically fetched prices. Cached
+input is charged at the full input rate. Complete gateway usage fills normalized
+input/output/request counts and `cost_usd`; the latter is an upper-bound charge
+at the frozen rates, not an invoice. Incomplete usage remains unknown, while
+`model_budget` retains the full reservation.
+
+All arms must be native adaptive presets with disabled research networking,
+no inherited environment, and no caller-selected `--codex-home`. The runner
+provides an empty auth file and a dedicated loopback provider route. Real provider
+credentials and the ledger stay outside the worker namespace. Provider routing
+is runner-owned and included in the worker identity. Each native node, including
+restarted work, uses the same trial ledger.
+
+Before dispatch, the gateway reserves the complete per-request ceiling against
+all four shared limits, calls the provider's input-token counter, and rejects
+oversized input. It then submits the unchanged counted input with an enforced
+output ceiling. A full request reservation must fit even if the eventual prompt
+is shorter. Completed usage releases the unused reservation; lost usage,
+preflight failures, crashes and disconnections retain it. Provider usage beyond
+a reserved bound permanently invalidates the ledger. Admission correctness
+therefore depends on the provider honoring its input count and output limit.
+See the official [input-token counter](https://developers.openai.com/api/reference/typescript/resources/responses/subresources/input_tokens/methods/count)
+and [Codex provider configuration](https://learn.chatgpt.com/docs/config-file/config-reference).
+
+The gateway supports self-contained text and local function/custom tools on
+the frozen model, over HTTP Responses streaming or JSON. It rejects hosted
+tools, remote files/images, hidden prior-response state, background responses,
+compaction endpoints, model changes, redirects and WebSocket routes. Automatic
+provider retries are disabled; every subsequent admitted request spends budget.
+This first implementation requires an API credential and a compatible token
+count endpoint; it does not proxy ChatGPT subscription authentication. Actual
+provider compatibility remains untested because live model trials are deferred.
+
+The gateway closes admission at the trial deadline. It does not claim provider
+cancellation after a disconnected stream. The bounded outstanding reservation
+stays charged, so cancellation is not required to refund an unknown request.
+Existing native bubblewrap/systemd provisioning is still required for real
+workers; these changes do not provision that runtime or certify the host against
+another malicious process running as the same user.
+
+## Pinned Lean runtime qualification
+
+A private installation can be selected with the explicit
+`PROOFGRAPH_LEAN_TOOLCHAIN_ROOT` checker environment setting. It must be a
+canonical absolute directory. The verifier binds the complete bounded runtime
+tree and selected executable paths into the goal identity, adds that exact tree
+to its sealed read roots, and retains the fixed production command. The original
+root Elan layout remains the default. Freeze the selected path in the checker
+command environment; changing its contents or location requires new identities.
+
+```sh
+PYTHONPATH=src python3 -B tools/qualify_experiment_lean.py \
+  --toolchain-root /absolute/lean-4.32.2-linux NEW_QUALIFICATION_DIRECTORY
+```
+
+The qualification uses the actual Lean worker and independent checker, checking
+positive proofs, an exact wrong statement, an allowed premise and a disallowed
+premise. It exports and rechecks a helper library and repeats the original checks.
+The frozen project includes `lake-manifest.json` so Lake need not write outside
+its permitted build directory. It also sets
+`moreLeanArgs = ["-j1", "-s65536"]` in the Lean library declaration: the released
+runtime's default thread-stack reservations exhausted the verifier's 8 GiB
+virtual-memory ceiling. The existing environment variable alone did not constrain
+those compiler invocations. The qualification does not loosen sandbox isolation
+or increase the memory allowance.
+
+On fleet-catalyst, the downloaded [Lean 4.32.2 release](https://github.com/leanprover/lean4/releases/tag/v4.32.2)
+matched its published archive SHA-256 and all four expected verdicts passed,
+including independent replay and library validation. No root changes were needed.
+A second deterministic frozen experiment can qualify transfer reporting:
+
+```sh
+PYTHONPATH=src python3 -B tools/qualify_experiment_lean.py \
+  --toolchain-root /absolute/lean-4.32.2-linux \
+  --transfer-from EXISTING_QUALIFICATION_DIRECTORY NEW_TRANSFER_DIRECTORY
+```
+
+## Checked transfer and planned recovery observations
+
+For structured Lean checks, trial receipts now bind the checked helper metadata.
+`transfer_metrics` compares checked type/proof AST identities, actual axiom
+surfaces, transitive explicit helper references, and the frozen Lean environment
+against the supplied discovery library. It reports reachable library helpers,
+unused copies, duplicate helper terms, and roots whose statements are absent
+from the library but whose checked terms reference its helpers. Merely copying
+an unused helper or re-proving a library statement does not count as transfer.
+The comparison is also applied to library-off arms: independently rediscovering
+the same term must not be misrepresented as a causal benefit of access.
+These are structural dependencies, not proof minimization or worldwide novelty.
+
+Optionally freeze `controls.candidate_files` as up to 32 relative artifact paths
+per instance. The supervisor records hashes and monotonic times when it observes
+stable bytes at those paths. `recovery_metrics` matches observations to the exact
+bytes ultimately accepted by the checker. It reports the earliest observation
+of a later-checked candidate, coverage, proof retention across a fault, and newly
+observed checked artifacts after a restart. These are sampled observation times;
+checking still runs at trial end, and unobserved files remain unknown.
+
+A native fault may additionally set `"restart": true`, for example:
+
+```json
+{"instance":0,"after_ms":30000,"restart":true}
+```
+
+This performs one planned kill and launches the same adaptive campaign with
+`--resume`, preserving its files, original campaign deadline and shared ledger.
+It does not create a replacement trial or reset a budget. Launcher intervals,
+restart delay and first post-restart observation are retained separately.
+Checkpoint consumption, lost/repeated compute and physical distributed failover
+are not inferred from these events. The deterministic resume test verifies saved
+state and deadline preservation; physical native recovery remains unqualified.

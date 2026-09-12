@@ -673,6 +673,7 @@ class CodexWorkerConfig:
     config_overrides: tuple[tuple[str, str], ...] = ()
     inherited_environment_names: tuple[str, ...] = ()
     internet_access: bool = False
+    model_gateway_url: str | None = None
     max_wall_time_ms: int = 60 * 60 * 1000
     max_total_input_bytes: int = 64 * 1024 * 1024
     max_prompt_bytes: int = 512 * 1024
@@ -696,6 +697,18 @@ class CodexWorkerConfig:
                 "filesystem_isolation has the wrong type"
             )
         self.filesystem_isolation.__post_init__()
+        if self.model_gateway_url is not None:
+            from urllib.parse import urlsplit
+            endpoint = urlsplit(self.model_gateway_url)
+            if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or endpoint.port is None
+                    or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
+                    or re.fullmatch(r"/v1/[a-f0-9]{32}", endpoint.path) is None):
+                raise CodexWorkerConfigurationError("model gateway must be a runner-owned loopback route")
+            if self.internet_access or self.inherited_environment_names or self.filesystem_isolation.mode != "bubblewrap":
+                raise CodexWorkerConfigurationError("gateway workers require restricted bubblewrap without inherited credentials")
+            home = self.filesystem_isolation.codex_home
+            if home is None or (home / "auth.json").read_bytes() != b"{}\n":
+                raise CodexWorkerConfigurationError("gateway workers require an empty dedicated auth file")
         if self.process_scope is not None:
             if type(self.process_scope) is not CodexSystemdScopeConfig:
                 raise CodexWorkerConfigurationError(
@@ -942,7 +955,19 @@ class CodexWorkerConfig:
             )
             for key, value in runner_config
         )
-        return tuple(sorted((*configured, *self.config_overrides)))
+        gateway_config = ()
+        if self.model_gateway_url is not None:
+            gateway_config = (
+                ("model_provider", '"proofgraph_budget"'),
+                ("model_providers.proofgraph_budget.name", '"ProofGraph admission gateway"'),
+                ("model_providers.proofgraph_budget.base_url", json.dumps(self.model_gateway_url)),
+                ("model_providers.proofgraph_budget.wire_api", '"responses"'),
+                ("model_providers.proofgraph_budget.requires_openai_auth", "false"),
+                ("model_providers.proofgraph_budget.supports_websockets", "false"),
+                ("model_providers.proofgraph_budget.request_max_retries", "0"),
+                ("model_providers.proofgraph_budget.stream_max_retries", "0"),
+            )
+        return tuple(sorted((*configured, *self.config_overrides, *gateway_config)))
 
     def _effective_command_search_paths(self) -> tuple[Path, ...]:
         if not self.filesystem_isolation.bind_codex_runtime_executable:

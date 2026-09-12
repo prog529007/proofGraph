@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+from contextlib import ExitStack
 import sqlite3
 from pathlib import Path
 import time
@@ -107,6 +108,12 @@ def check(root, record, task, trial, artifacts, label):
         result = verdict(read_json(output / "verdict.json"), request, artifacts)
     receipt = {"request_digest": sha256_digest(canonical_json_bytes(request)),
                "process": process, "verdict": result}
+    facts_path = output / "checked-lean-facts.json"
+    if facts_path.exists() and result is not None:
+        facts = read_json(facts_path)
+        if facts.get("profile") != "proofgraph.research.checked-lean-terms/1" or facts.get("authority_effect") != "none":
+            raise ExperimentError("unsupported checker term metadata")
+        receipt["checked_lean_facts"] = facts
     write_new(destination / "receipt.json", sealed(receipt))
     return receipt
 
@@ -129,11 +136,19 @@ def run_trial(root, record, row):
               "allocation": plan, "usage": {key: None for key in USAGE_FIELDS}}
     # Failure is retained and consumes the trial. It never purchases a replacement
     # run. KeyboardInterrupt instead leaves an interrupted trial for the report.
+    gateway_stack = ExitStack()
     try:
         controls = spec.get("controls", {})
         ledger = None
         if controls.get("admission_budget") is not None:
             ledger = ModelBudget.create(trial / "model-budget.sqlite", controls["admission_budget"])
+        gateway = None
+        if "model_gateway" in controls:
+            from .experiment_gateway import ModelGateway
+            gateway = gateway_stack.enter_context(ModelGateway(ledger, controls["model_gateway"], arm["model"], plan["instance_wall_time_ms"]))
+            gateway_home = trial / "gateway-codex-home"
+            gateway_home.mkdir(mode=0o700)
+            (gateway_home / "auth.json").write_bytes(b"{}\n")
         jobs, requests = [], []
         verify_command(arm["command"])
         for index in range(plan["instances"]):
@@ -151,7 +166,10 @@ def run_trial(root, record, row):
                        "network": spec["knowledge"]["network"], "allocation": plan,
                        "output_bytes": spec["budget"]["output_bytes"],
                        "usage": str(output / "usage.json")}
-            if ledger is not None:
+            if gateway is not None:
+                request["model_gateway_url"] = gateway.url
+                request["gateway_codex_home"] = str(gateway_home)
+            elif ledger is not None:
                 request["model_budget"] = str(ledger.path)
             path = work / "request.json"
             write_new(path, request)
@@ -160,10 +178,12 @@ def run_trial(root, record, row):
             if controls.get("isolation") == "offline-seatbelt":
                 argv = offline_argv(argv, arm["command"], work, output, controls["read_paths"])
             jobs.append({"argv": argv, "cwd": work,
-                         "env": environment(arm["command"], output), "output": output})
+                         "env": environment(arm["command"], output), "output": output,
+                         "resume_argv": argv + ["--resume"] if arm["adapter"].startswith("adaptive") else None})
         producer_offset = (time.monotonic_ns() - trial_started) // 1_000_000
         process = supervise(jobs, plan["instance_wall_time_ms"], spec["budget"]["output_bytes"],
-                            faults=controls.get("faults", []))
+                            faults=controls.get("faults", []), candidate_files=controls.get("candidate_files", []))
+        gateway_stack.close()
         if ledger is not None:
             result["model_budget"] = ledger.snapshot()
             if any(call["state"] == "breached" for call in result["model_budget"]["calls"]):
@@ -182,6 +202,13 @@ def run_trial(root, record, row):
                 raise ExperimentError("producer modified its frozen request or inputs")
         measurements = [usage(job["output"] / "usage.json") for job in jobs]
         result["usage"] = {key: aggregate([item[key] for item in measurements])["total"] for key in USAGE_FIELDS}
+        if gateway is not None:
+            calls = result["model_budget"]["calls"]
+            complete = all(call["state"] == "settled" for call in calls)
+            for field in ("input_tokens", "output_tokens", "model_requests"):
+                result["usage"][field] = result["model_budget"]["charged"][field] if complete else None
+            result["usage"]["cost_usd"] = result["model_budget"]["charged"]["cost_microusd"] / 1_000_000 if complete else None
+            result["model_cost_semantics"] = "upper-bound cost at frozen rates; cached input charged in full; not an invoice"
         result["instance_usage"] = measurements
         result["artifact_inventory"] = inventory(artifacts)
         result["native_usage"] = [retained_usage(arm, job["output"]) for job in jobs]
@@ -208,11 +235,31 @@ def run_trial(root, record, row):
                               if item["status"] == "proved" for name in item["artifacts"]]
                 digests = {result["artifact_inventory"][name]["digest"] for name in references}
                 result["evidence"] = {"references": len(references), "unique_payloads": len(digests)}
+                from .experiment_transfer import recovery_metrics, transfer_metrics
+                if "candidate_files" in controls or any(fault.get("restart") for fault in controls.get("faults", [])):
+                    result["recovery_metrics"] = recovery_metrics(process, checked["verdict"], result["artifact_inventory"])
+                if "checked_lean_facts" in checked:
+                    checker_inputs = trial / "check" / "inputs"
+                    scopes = read_json(checker_inputs / "lean-obligations.json")
+                    project = inventory(checker_inputs / "lean-project")
+                    library_manifest = library_scopes = library_project = None
+                    library = controls.get("library")
+                    if library is not None and "library.json" in library["inputs"]:
+                        entries = library["inputs"]
+                        library_manifest = read_json(root / "objects" / entries["library.json"]["digest"][7:])
+                        if library_manifest.get("profile") == "proofgraph.research.checked-lean-term-library/1":
+                            library_scopes = read_json(root / "objects" / entries["context/lean-obligations.json"]["digest"][7:])
+                            prefix = "context/lean-project/"
+                            library_project = {name[len(prefix):]:entry for name,entry in entries.items() if name.startswith(prefix)}
+                    result["transfer_metrics"] = transfer_metrics(checked["checked_lean_facts"]["facts"], scopes, project,
+                        library_manifest, library_scopes, library_project)
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
         result["status"] = "invalid"
         result["success"] = False
         result["proved_count"] = 0
+    finally:
+        gateway_stack.close()
     result["trial_elapsed_ms"] = (time.monotonic_ns() - trial_started) // 1_000_000
     write_new(trial / "result.json", sealed(result))
     return result
