@@ -85,3 +85,20 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(facts['retained_checked_artifacts_observed_before_fault'],1)
             self.assertEqual(facts['new_checked_artifacts_observed_after_restart'],1)
             self.assertEqual(process_metrics(result)['peak_processes'],1)
+
+    def test_output_sampling_tolerates_removed_temporary_directories_only(self):
+        from unittest.mock import patch
+        from proofgraph_research.experiment_process import tree_size
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def removed(path, *, followlinks, onerror):
+                onerror(FileNotFoundError('nested temporary tree removed'))
+                yield str(root), [], []
+            with patch('proofgraph_research.experiment_process.os.walk',removed):
+                self.assertEqual(tree_size(root),0)
+            def denied(path, *, followlinks, onerror):
+                onerror(PermissionError('unreadable evidence'))
+                yield str(root), [], []
+            with patch('proofgraph_research.experiment_process.os.walk',denied):
+                with self.assertRaises(PermissionError):
+                    tree_size(root)

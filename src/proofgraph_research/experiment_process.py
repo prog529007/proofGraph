@@ -18,7 +18,8 @@ def tree_size(root):
         raise ExperimentError("output root is not a real directory")
 
     def failed(error):
-        raise error
+        if not isinstance(error, FileNotFoundError):
+            raise error  # A live backend may remove a temporary directory mid-walk.
 
     total = count = 0
     for directory, directories, files in os.walk(root, followlinks=False, onerror=failed):
