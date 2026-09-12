@@ -593,7 +593,7 @@ per instance. The supervisor records hashes and monotonic times when it observes
 stable bytes at those paths. `recovery_metrics` matches observations to the exact
 bytes ultimately accepted by the checker. It reports the earliest observation
 of a later-checked candidate, coverage, proof retention across a fault, and newly
-observed checked artifacts after a restart. These are sampled observation times;
+observed checked artifacts after a restart. These sampled times are relative to producer supervision start;
 checking still runs at trial end, and unobserved files remain unknown.
 
 A native fault may additionally set `"restart": true`, for example:
@@ -609,3 +609,12 @@ restart delay and first post-restart observation are retained separately.
 Checkpoint consumption, lost/repeated compute and physical distributed failover
 are not inferred from these events. The deterministic resume test verifies saved
 state and deadline preservation; physical native recovery remains unqualified.
+
+
+The [September 12 verification record](evidence/proof-experiments-enforcement-2026-09-12.json)
+retains the source revision, runtime release identity, kernel verdicts, frozen
+transfer calibration and replay, package checks, test counts and log hashes.
+Verification also fixed two integration defects: Lean implicit-argument insertion
+in parenthesized applications, and temporary-directory deletion during the live
+output walk. Live model/baseline comparisons and physical worker failover remain
+explicitly deferred; structural transfer measurements are not a paper result.
