@@ -1,0 +1,129 @@
+Adaptive ProofGraph campaign: Tuza's conjecture at maximum degree eight
+
+Frozen mathematical target
+--------------------------
+
+Let G be a finite loopless simple undirected graph with maximum degree at
+most 8. Prove or disprove
+
+    tau(G) <= 2 nu(G),
+
+where nu(G) is the maximum cardinality of a family of pairwise edge-disjoint
+triangles of G, and tau(G) is the minimum cardinality of a set X of edges
+such that every triangle of G contains an edge of X. Equivalently, deleting X
+from G makes it triangle-free.
+
+The quantifier is over all finite simple graphs, not only connected or regular
+graphs. A triangle is a set of three distinct vertices spanning all three
+edges. Two triangles are edge-disjoint when their edge sets are disjoint; they
+may share a vertex. Do not silently replace maximum degree by average degree,
+maximum average degree, regularity, or a finite order cutoff.
+
+Launch-day status and sources
+-----------------------------
+
+This is an exploratory run against an apparently open slice, not an assertion
+of authoritative novelty. A targeted status check on 2026-09-13 found the
+following latest directly relevant primary result and no claimed resolution
+for maximum degree eight. Recheck the literature at the first useful node and
+record anything newer or conflicting.
+
+* Anish Gupta, "Tuza's conjecture for graphs of maximum degree at most seven",
+  arXiv:2608.06538v1 (2026-08-06):
+  https://arxiv.org/abs/2608.06538
+* Reproducibility companion, including the 1,144 codegree-four certificates,
+  their generator, and independent verifiers:
+  https://github.com/agupta/tuza-maximum-degree-seven
+* Gregory J. Puleo, "Tuza's Conjecture for Graphs of Maximum Average Degree
+  Less Than 7", arXiv:1308.2211:
+  https://arxiv.org/abs/1308.2211
+
+The 2026 paper proves the conjecture for maximum degree at most 7. Its route
+uses Puleo-style reducible vertex sets. In the remaining 7-regular case it
+classifies vertex links, obtains an incident edge of codegree 4, 5, or 6, and
+shows that the endpoints form a reducible pair. Codegrees 5 and 6 use explicit
+packing/covering templates; codegree 4 uses a catalogue of 1,144
+machine-checked local certificates. These are valuable prior results, not a
+license to assume that the finite classifications or the 7-regular reduction
+transfer to degree 8. Verify the exact hypotheses from the paper before using
+them.
+
+Research objective
+------------------
+
+Pursue a rigorous proof of the frozen target or a rigorously checked
+counterexample. The target may be too ambitious for one campaign, so durable
+partial progress is explicitly valuable. Examples include:
+
+* a correct minimal-counterexample reduction with every inherited hypothesis
+  justified;
+* a new reducible configuration or packing/covering template relevant to the
+  degree-eight boundary;
+* a conceptual compression or generalization of part of the degree-seven
+  certificate catalogue;
+* a reproducible classification of bounded links or local configurations,
+  with exact coverage and independently replayable certificates;
+* a sharp structural or hypergraph lemma that survives an adversarial critic;
+* a useful formalization of definitions, reductions, or local certificate
+  soundness; or
+* a checked counterexample to an intermediate conjecture that decisively
+  redirects the proof search.
+
+Use the previous proof as a resource, not as a prescribed strategy. Explore
+credible alternatives such as triangle-hypergraph structure, fractional or
+LP/ILP arguments, discharging, local reductions, and computational discovery
+when evidence supports them. Do not spend the entire campaign merely replaying
+the known degree-seven computation; replay enough to understand and validate
+the exact handoff, then attack a genuinely new boundary.
+
+Certificate and evidence discipline
+-----------------------------------
+
+For one explicit graph, a family S of edge-disjoint triangles and an edge set
+X meeting every triangle with |X| <= 2|S| directly certifies
+tau(G) <= 2 nu(G); neither S nor X must be optimal. For a proposed
+Puleo-style reducible vertex set V0, spell out and check the precise local
+packing/cover conditions and the recursive reduction rather than appealing to
+the word "reducible". ProofGraph's repository already contains two
+structurally different finite replayers for these two certificate shapes, but
+their acceptance on examples does not prove the universal target.
+
+Every computational claim must retain enough exact material to reproduce it:
+source code, versions, parameters, canonical input scope, output/certificate
+format, counts and checksums, and an independent replay where feasible. A
+solver exit code or a search that found nothing is not a proof of
+unsatisfiability or exhaustive coverage. Keep conjectural reductions,
+empirical patterns, checked finite facts, and proved statements clearly
+separated. Audit citations against primary sources and flag any status or
+scope uncertainty.
+
+Adaptive exploration guidance
+-----------------------------
+
+Make the exploration genuinely causal and adaptive. Begin by understanding
+the exact degree-seven argument and identifying the first mathematical point
+that changes at degree eight, while also opening at least one materially
+different route if justified. Create focused successor nodes from concrete
+findings rather than a large static task list. Use critic nodes before relying
+on fragile reductions, repair nodes for specific gaps, verification or
+formalization nodes for exact artifacts, and joins only when named sibling
+results really combine.
+
+Prefer narrow objectives that can finish and hand off a checkable result.
+Successor nodes may reuse supplied work, but must inspect and verify it rather
+than treating an authority-inert research packet as mathematical truth. A
+candidate proof or counterexample should trigger independent verification and
+attempted falsification before synthesis. If a route fails, preserve the exact
+failed statement and counterexample or obstruction so later nodes do not
+repeat it.
+
+Outcome boundary
+----------------
+
+The adaptive packet checker validates provenance, bindings, schema, and
+handoff structure; it does not certify mathematics. Do not report the theorem
+as solved merely because a packet is accepted, a finite census completes, or
+a plausible proof architecture emerges. A claimed resolution needs a
+self-contained argument or independently checkable formal/computational
+certificate whose scope exactly matches every finite simple graph of maximum
+degree at most eight.
