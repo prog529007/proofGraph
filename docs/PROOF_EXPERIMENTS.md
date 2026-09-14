@@ -1,5 +1,10 @@
 # Comparative proof experiments
 
+For the proposed paper study, see [the experiment protocol](PAPER_EXPERIMENT_PROTOCOL.md).
+It distinguishes the controlled evaluation and prospective frontier case study,
+specifies stronger baselines and budget controls, and lists the implementation
+gaps before scored runs. The calibration examples below are not that study.
+
 `proofgraph-experiment` is a separate orchestration/reporting CLI. It freezes an
 experiment before executing its trial matrix and wraps existing campaign
 executables. Ordinary campaign commands and certification policies are unchanged.
