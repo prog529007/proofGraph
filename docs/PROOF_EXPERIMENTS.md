@@ -96,8 +96,13 @@ For first-party arms use a command prefix such as
 `["/absolute/python", "-B", "-m", "proofgraph_research.adaptive_local"]`.
 Pin the package/runtime closure in `bindings`. The adaptive profile retains its
 existing `gpt-5.6-sol` model and maximum reasoning. `knowledge.network` selects
-open research or the restricted profile described below. Native execution still requires
-the existing Linux bubblewrap/root-systemd setup. None of this provisions a host.
+open research or the restricted profile described below. On Linux this uses
+bubblewrap/root-systemd. On macOS it uses the native ARM64 or Intel campaign
+backend, without a VM, fleet host, or root access. See
+[native macOS campaigns](NATIVE_MACOS_CAMPAIGNS.md) for prerequisites, preflight,
+and the explicitly different resource-limit semantics. Freeze
+`--worker-platform darwin-arm64` or `darwin-x86_64` in an arm's options when
+pinning a Mac comparison; `auto` follows the current host.
 
 The adaptive launcher receives a root problem file rather than an input directory.
 When any adaptive arm is present, freezing therefore creates a common derived
@@ -534,9 +539,10 @@ provider compatibility remains untested because live model trials are deferred.
 The gateway closes admission at the trial deadline. It does not claim provider
 cancellation after a disconnected stream. The bounded outstanding reservation
 stays charged, so cancellation is not required to refund an unknown request.
-Existing native bubblewrap/systemd provisioning is still required for real
-workers; these changes do not provision that runtime or certify the host against
-another malicious process running as the same user.
+Linux workers require bubblewrap/systemd provisioning. Native macOS workers
+use the trusted client's command sandbox with dedicated private authentication
+state. Both can use the gateway; neither certifies the host against another
+malicious process running as the same user.
 
 ## Pinned Lean runtime qualification
 

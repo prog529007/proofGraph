@@ -107,7 +107,7 @@ def codex_bubblewrap_filesystem_policy(
         for path in additional_read_only_paths
     )
     return "{" + ",".join(entries) + "}"
-_ISOLATION_MODES = frozenset({"scratch_cwd", "bubblewrap"})
+_ISOLATION_MODES = frozenset({"scratch_cwd", "bubblewrap", "darwin-seatbelt"})
 _TOKEN = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.:/@+-]{0,127}\Z")
 _CONFIG_KEY = re.compile(r"\A[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\Z")
 _ENVIRONMENT_KEY = re.compile(r"\A[A-Z][A-Z0-9_]{0,127}\Z")
@@ -342,10 +342,13 @@ class CodexFilesystemIsolation:
     codex_home: Path | None = None
     ripgrep_executable: Path | None = None
     bind_codex_runtime_executable: bool = False
+    sandbox_executable: Path | None = None
 
     def __post_init__(self) -> None:
         if type(self.mode) is not str or self.mode not in _ISOLATION_MODES:
             raise CodexWorkerConfigurationError("unsupported filesystem isolation mode")
+        if self.mode != "darwin-seatbelt" and self.sandbox_executable is not None:
+            raise CodexWorkerConfigurationError("Seatbelt executable requires Darwin isolation")
         if type(self.bind_codex_runtime_executable) is not bool:
             raise CodexWorkerConfigurationError(
                 "bind_codex_runtime_executable must be boolean"
@@ -417,6 +420,20 @@ class CodexFilesystemIsolation:
                 )
             if self.codex_home is not None:
                 _canonical_directory(self.codex_home, "codex_home")
+            return
+
+        if self.mode == "darwin-seatbelt":
+            if self.bubblewrap_executable is not None or self.bind_codex_runtime_executable or self.ripgrep_executable is not None:
+                raise CodexWorkerConfigurationError("Darwin isolation cannot carry Linux runtime aliases")
+            if self.sandbox_executable != Path("/usr/bin/sandbox-exec"):
+                raise CodexWorkerConfigurationError("Darwin requires the system Seatbelt launcher")
+            _canonical_file(self.sandbox_executable, "sandbox_executable", executable=True)
+            if not self.read_only_paths or self.codex_home is None:
+                raise CodexWorkerConfigurationError("Darwin requires declared runtimes and a Codex auth source")
+            _canonical_directory(self.codex_home, "codex_home")
+            _canonical_file(self.codex_home / "auth.json", "codex_home/auth.json")
+            if any(_paths_overlap(self.codex_home, path) for path in self.read_only_paths):
+                raise CodexWorkerConfigurationError("Codex auth source overlaps runtime roots")
             return
 
         if self.bubblewrap_executable is None:
@@ -674,6 +691,8 @@ class CodexWorkerConfig:
     inherited_environment_names: tuple[str, ...] = ()
     internet_access: bool = False
     model_gateway_url: str | None = None
+    darwin_limits: object | None = None
+    darwin_sdk_root: Path | None = None
     max_wall_time_ms: int = 60 * 60 * 1000
     max_total_input_bytes: int = 64 * 1024 * 1024
     max_prompt_bytes: int = 512 * 1024
@@ -697,6 +716,21 @@ class CodexWorkerConfig:
                 "filesystem_isolation has the wrong type"
             )
         self.filesystem_isolation.__post_init__()
+        if self.filesystem_isolation.mode == "darwin-seatbelt":
+            from .darwin_campaign import DarwinCampaignLimits
+            if type(self.darwin_limits) is not DarwinCampaignLimits or self.process_scope is not None:
+                raise CodexWorkerConfigurationError("Darwin requires its own monitored resource profile")
+            self.darwin_limits.__post_init__()
+            if self.inherited_environment_names:
+                raise CodexWorkerConfigurationError("Darwin workers do not inherit provider credentials")
+            if self.darwin_sdk_root is not None:
+                _canonical_directory(self.darwin_sdk_root, "darwin_sdk_root")
+                if not any(_path_contains(p, self.darwin_sdk_root) for p in self.model_read_only_paths):
+                    raise CodexWorkerConfigurationError("Darwin SDK must be in the declared model runtime")
+        elif self.darwin_limits is not None:
+            raise CodexWorkerConfigurationError("Darwin limits require Darwin isolation")
+        elif self.darwin_sdk_root is not None:
+            raise CodexWorkerConfigurationError("Darwin SDK requires Darwin isolation")
         if self.model_gateway_url is not None:
             from urllib.parse import urlsplit
             endpoint = urlsplit(self.model_gateway_url)
@@ -704,8 +738,8 @@ class CodexWorkerConfig:
                     or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
                     or re.fullmatch(r"/v1/[a-f0-9]{32}", endpoint.path) is None):
                 raise CodexWorkerConfigurationError("model gateway must be a runner-owned loopback route")
-            if self.internet_access or self.inherited_environment_names or self.filesystem_isolation.mode != "bubblewrap":
-                raise CodexWorkerConfigurationError("gateway workers require restricted bubblewrap without inherited credentials")
+            if self.internet_access or self.inherited_environment_names or self.filesystem_isolation.mode not in {"bubblewrap", "darwin-seatbelt"}:
+                raise CodexWorkerConfigurationError("gateway workers require restricted isolation without inherited credentials")
             home = self.filesystem_isolation.codex_home
             if home is None or (home / "auth.json").read_bytes() != b"{}\n":
                 raise CodexWorkerConfigurationError("gateway workers require an empty dedicated auth file")
@@ -873,7 +907,7 @@ class CodexWorkerConfig:
             raise CodexWorkerConfigurationError("retain_scratch must be boolean")
 
         isolation = self.filesystem_isolation
-        if isolation.mode == "bubblewrap":
+        if isolation.mode in {"bubblewrap", "darwin-seatbelt"}:
             if isolation.bind_codex_runtime_executable and any(
                 _path_contains(reserved, self.codex_executable)
                 for reserved in (
@@ -956,6 +990,16 @@ class CodexWorkerConfig:
             for key, value in runner_config
         )
         gateway_config = ()
+        if self.filesystem_isolation.mode == "darwin-seatbelt":
+            from .darwin_campaign import PERMISSION_PROFILE, model_permissions
+            configured = tuple((key, value) for key, value in configured
+                               if key != "sandbox_workspace_write.network_access") + (
+                ("default_permissions", json.dumps(PERMISSION_PROFILE)),
+                (f"permissions.{PERMISSION_PROFILE}.filesystem", model_permissions(model_read_only_paths)),
+                (f"permissions.{PERMISSION_PROFILE}.network.enabled", "true" if self.internet_access else "false"),
+            )
+            if self.darwin_sdk_root is not None:
+                configured += (("shell_environment_policy.set.SDKROOT", json.dumps(str(self.darwin_sdk_root))),)
         if self.model_gateway_url is not None:
             gateway_config = (
                 ("model_provider", '"proofgraph_budget"'),
@@ -1844,6 +1888,12 @@ class CodexCliResearchWorker:
         else:
             workspace = scratch_directory
         codex_argv = self._codex_argv(workspace)
+        if isolation.mode == "darwin-seatbelt":
+            # macOS rejects applying a second Seatbelt sandbox to an already
+            # sandboxed process. The trusted client installs the named policy
+            # on model commands; it runs outside that sandbox for model I/O.
+            return self.config.darwin_limits.wrap_argv(
+                codex_argv, scratch_directory, max_runtime_ms or self.config.max_wall_time_ms)
         if isolation.mode == "scratch_cwd":
             return self._scope_argv(codex_argv, scratch_directory, max_runtime_ms=max_runtime_ms)
         assert isolation.bubblewrap_executable is not None
@@ -2049,7 +2099,7 @@ class CodexCliResearchWorker:
             if external_limit is None
             else min(requested_timeout_ms, external_limit)
         )
-        if self.config.process_scope is not None:
+        if self.config.process_scope is not None or self.config.darwin_limits is not None:
             # The manager owns this deadline even if the launcher is killed.
             # Bind the final per-node/campaign allowance, never a fresh budget.
             invocation = self.build_argv(scratch, max_runtime_ms=timeout_ms)
@@ -2375,11 +2425,14 @@ class CodexCliResearchWorker:
             "--color",
             "never",
         ]
-        if self.config.filesystem_isolation.mode != "bubblewrap":
+        if self.config.filesystem_isolation.mode == "scratch_cwd":
             exec_index = argv.index("exec")
             argv[exec_index + 1 : exec_index + 1] = ["--sandbox", _SAFE_SANDBOX]
         for key, value in self.config.effective_config:
             argv.extend(("--config", f"{key}={value}"))
+        if self.config.filesystem_isolation.mode == "darwin-seatbelt":
+            for name, path in (("HOME", workspace / "home"), ("TMPDIR", workspace / "tmp")):
+                argv.extend(("--config", f"shell_environment_policy.set.{name}={json.dumps(str(path))}"))
         argv.append("-")
         return tuple(argv)
 
@@ -2478,6 +2531,13 @@ class CodexCliResearchWorker:
             temporary,
         ):
             directory.mkdir(mode=0o700)
+
+        if self.config.filesystem_isolation.mode == "darwin-seatbelt":
+            state = scratch / ".codex-state"
+            state.mkdir(mode=0o700)
+            auth = self.config.filesystem_isolation.codex_home / "auth.json"
+            (state / "auth.json").write_bytes(auth.read_bytes())
+            (state / "auth.json").chmod(0o600)
 
         target_path = inputs / "target.bin"
         target_payload = resolved_inputs[envelope.target_digest]
@@ -2633,6 +2693,12 @@ class CodexCliResearchWorker:
             metadata["bubblewrap_executable_digest"] = None
             metadata["host_network_for_model_service"] = "host"
             metadata["read_only_paths"] = []
+        if isolation.mode == "darwin-seatbelt":
+            from .darwin_campaign import PERMISSION_PROFILE, source_identity
+            metadata.update(sandbox=f"permission-profile:{PERMISSION_PROFILE}",
+                            read_only_paths=[str(path) for path in isolation.read_only_paths],
+                            darwin_limits=self.config.darwin_limits.identity_dict(),
+                            darwin_implementation=source_identity())
         return metadata
 
     def _output_schema(self, envelope: ResearchNodeEnvelope) -> dict[str, Any]:
@@ -2775,6 +2841,8 @@ object required by the schema.
                 if isolation.mode == "bubblewrap"
                 else str(isolation.codex_home)
             )
+        if isolation.mode == "darwin-seatbelt":
+            environment["CODEX_HOME"] = str(scratch / ".codex-state")
         environment.update(self._inherited_environment)
         return environment
 
@@ -2790,6 +2858,8 @@ object required by the schema.
         started = time.monotonic()
         scope = self.config.process_scope
         scope_unit = None if scope is None else scope.unit_name(scratch)
+        if self.config.darwin_limits is not None:
+            (scratch / ".darwin-monitor.json").unlink(missing_ok=True)
         try:
             process = subprocess.Popen(
                 argv,
@@ -3062,6 +3132,17 @@ object required by the schema.
             if scope_result == "timeout":
                 timed_out = True
             self._reset_scope(scope_unit)
+        if self.config.darwin_limits is not None:
+            receipt = scratch / ".darwin-monitor.json"
+            if receipt.is_file() and not receipt.is_symlink():
+                facts = self._strict_json_object(receipt.read_bytes(), "Darwin monitor")
+                peak_memory_bytes = facts["peak_memory_bytes"]
+                if facts["limit"] == "wall-time":
+                    timed_out = True
+                elif facts["limit"] is not None:
+                    limits.add(facts["limit"])
+            elif not timed_out and not limits:
+                limits.add("darwin-monitor-missing")
         for stream in (process.stdin, process.stdout, process.stderr):
             try:
                 stream.close()

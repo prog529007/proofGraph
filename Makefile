@@ -107,6 +107,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_experiment_lean \
 	tests.test_research_experiment_gateway \
 	tests.test_research_experiment_transfer \
+	tests.test_research_adaptive_darwin.DarwinSelectionTests \
 	tests.test_spider_hint_symmetry \
 	tests.test_research_executor_router \
 	tests.test_research_journal \
@@ -420,6 +421,10 @@ ADAPTIVE_LINUX_TEST_MODULES := \
 	tests.test_research_adaptive_network \
 	tests.test_research_distributed_recovery \
 	tests.test_research_web_ui_steering
+
+.PHONY: check-adaptive-darwin
+check-adaptive-darwin: check-python-version
+	PROOFGRAPH_REQUIRE_NATIVE_DARWIN_CAMPAIGN=1 PYTHONPATH=src python3 -B -m unittest -v tests.test_research_adaptive_darwin
 
 # Explicit native profiles make a missing kernel/tool prerequisite a failure.
 # PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1 also exercises the root scope boundary.

@@ -549,11 +549,28 @@ def adaptive_codex_worker_config(
     runner's exact ``auth.json`` mount and is unreadable to model commands.
     """
 
+    return _adaptive_worker_config(codex_executable=codex_executable, scratch_root=scratch_root,
+        filesystem_isolation=filesystem_isolation, toolchain=toolchain,
+        process_scope=process_scope, output_role_specs=output_role_specs)
+
+
+def adaptive_darwin_worker_config(*, darwin_limits, research_network="open", **kwargs):
+    adaptive_codex_allowed_tools(research_network)
+    return _adaptive_worker_config(**kwargs, process_scope=None,
+        output_role_specs=ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS,
+        isolation_mode="darwin-seatbelt", darwin_limits=darwin_limits,
+        internet_access=research_network == "open")
+
+
+def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolation,
+                            toolchain, process_scope, output_role_specs,
+                            isolation_mode="bubblewrap", darwin_limits=None,
+                            internet_access=True, darwin_sdk_root=None):
     if type(filesystem_isolation) is not CodexFilesystemIsolation:
         _fail("adaptive Codex requires a CodexFilesystemIsolation")
     filesystem_isolation.__post_init__()
-    if filesystem_isolation.mode != "bubblewrap":
-        _fail("adaptive Codex requires the bubblewrap isolation boundary")
+    if filesystem_isolation.mode != isolation_mode:
+        _fail(f"adaptive Codex requires the {isolation_mode} isolation boundary")
     if type(toolchain) is not AdaptiveCodexToolchain:
         _fail("adaptive Codex requires an exact toolchain")
     toolchain.__post_init__()
@@ -576,11 +593,13 @@ def adaptive_codex_worker_config(
             output_role_specs=output_role_specs,
             filesystem_isolation=filesystem_isolation,
             process_scope=process_scope,
+            darwin_limits=darwin_limits,
+            darwin_sdk_root=darwin_sdk_root,
             command_search_paths=toolchain.command_search_paths,
             model_read_only_paths=toolchain.read_only_runtime_roots,
             config_overrides=ADAPTIVE_CODEX_CONFIG_OVERRIDES,
             inherited_environment_names=(),
-            internet_access=True,
+            internet_access=internet_access,
             max_wall_time_ms=ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
             max_total_input_bytes=256 * 1024 * 1024,
             max_prompt_bytes=2 * 1024 * 1024,

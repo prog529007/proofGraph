@@ -1,0 +1,775 @@
+{
+  "additional_checks": {
+    "frozen_round_scripts": 12,
+    "git_diff_check": "passed",
+    "pinned_lean_project_declarations": 14
+  },
+  "authority_effect": "none",
+  "base_revision": "adff387904e28ab3bf52bcddb2a5ed17d2817d66",
+  "branch": "feat/native-macos-campaigns",
+  "date": "2026-09-14",
+  "lean_qualification": {
+    "authority_effect": "none",
+    "exported_facts": 3,
+    "library_replayed": true,
+    "live_model_calls": 0,
+    "profile": "proofgraph.research.lean-runtime-qualification/1",
+    "replay_agrees": true,
+    "toolchain_digest": "sha256:db7c66bd3b93e7333f75070b6883ff152deb53fe82bde16b7b84ce80dc70a3e1",
+    "toolchain_root": "/Users/akaashrp/.elan/toolchains/leanprover--lean4---v4.32.2",
+    "verdicts": {
+      "allowed-premise": "proved",
+      "forbidden-premise": "unproved",
+      "valid": "proved",
+      "wrong-statement": "unproved"
+    },
+    "version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)"
+  },
+  "limitations": [
+    "Intel macOS selection is implemented but has no fresh native Intel hardware qualification.",
+    "No live model/provider compatibility, efficacy or external baseline trial was run.",
+    "Memory, process and workspace enforcement is sampled, not kernel-atomic; rapidly detached processes or spikes can escape observation.",
+    "The trusted Codex client is outside Seatbelt; its model commands use the fixed named policy.",
+    "This does not qualify physical failover or enable production verifier deployment.",
+    "Local qualification artifacts are retained under runtime/macos-verification and are not included in this evidence summary."
+  ],
+  "linux_regression": {
+    "final_targeted_result": "passed",
+    "final_targeted_skipped": 0,
+    "final_targeted_tests": 34,
+    "host": "fleet-catalyst",
+    "note": "Final targeted rerun covers the subsequent SDKROOT configuration plumbing; no live provider or distributed worker run.",
+    "result": "passed",
+    "skipped": 7,
+    "tests": 159
+  },
+  "live_baseline_trials": 0,
+  "live_model_calls": 0,
+  "local_artifact_digests": {
+    "installed-cli.log": "sha256:b958a302c9a718cf5870431e233043f911c4bfc2e786737c0367f3968a2042b8",
+    "lean-final-2.log": "sha256:26455c0d54e7e5a103ece2ee0b8e57517eb7899fce3877a4acb3cbe66a3a8b48",
+    "lean-final-2/qualification.json": "sha256:ab8aa2928b66806f029851fd28023bead71c61618dde20e606fb54b6e2e8651c",
+    "linux-final-targeted.log": "sha256:da46100988bc13152df9bbfe277f41a4dc4dcc6aa972e6e9e69198e79d1a0d41",
+    "linux-regression.log": "sha256:58962dd62d7eff406711189d79df19178fd3e128d5835a94b2cef3e379335508",
+    "mac-final.log": "sha256:6a0d3bacf517937cd8d4f7e1ca1fb163ff0d87873b0eac0e807911c755a89c39",
+    "package.log": "sha256:ef34a4a5ad725fa6bcbd58e23d5abbd03e02e294f723b349f2aa7eee97276743",
+    "preflight-final.log": "sha256:bc20f424fdf60b0787b00f1461f4b0d8e1573e285f3d0df71cbf661e5c048591",
+    "transfer-final.log": "sha256:c6511f743632c3dc758a12ac6f808f46e09a207d91d7fe741164e3cf15433a76",
+    "transfer-final/qualification.json": "sha256:6f754d98e7757f585c49d60e0ec759349f3f7ae23bcae263a991b80dbb524ffc"
+  },
+  "mac_suite": {
+    "includes": [
+      "native command sandbox and Python/SSL/Lean subprocesses",
+      "credential/control-file denial and command network policy",
+      "watchdog limits, descendant cleanup and launcher death",
+      "fake-agent campaign settlement and resume identity checks",
+      "experiment controls, native gateway, Lean, library, transfer and campaign adapters"
+    ],
+    "result": "passed",
+    "skipped": 2,
+    "tests": 99
+  },
+  "native_preflight": {
+    "authority_effect": "none",
+    "campaign_started": false,
+    "limits": {
+      "enforcement": "sampled-descendant-rss-processes-workspace",
+      "memory_bytes": 25769803776,
+      "poll_interval_ms": 50,
+      "processes": 512,
+      "profile": "proofgraph.research.darwin-campaign-limits/1",
+      "swap_limit": null,
+      "workspace_bytes": 2147483648
+    },
+    "platform": "darwin-arm64",
+    "runtime": {
+      "executables": [
+        {
+          "path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
+          "payload_digest": "sha256:ede87df18e157cc8acb99abec4f7897d44f9718674b8d82f171639ef0381e3f1",
+          "size_bytes": 248596208
+        },
+        {
+          "path": "/Users/akaashrp/.elan/toolchains/leanprover--lean4---v4.32.2/bin/lake",
+          "payload_digest": "sha256:58261a1a2fa1a362376c71e02ca854a093e71cc5e6ea64b287a931cb2565273d",
+          "size_bytes": 51840
+        },
+        {
+          "path": "/Users/akaashrp/.elan/toolchains/leanprover--lean4---v4.32.2/bin/lean",
+          "payload_digest": "sha256:1b370cfcbf44e80d1b004ab1b1ab9a4c73951f9f7c242140bcff9bc577576554",
+          "size_bytes": 49968
+        },
+        {
+          "path": "/Users/akaashrp/.nvm/versions/node/v24.11.1/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex",
+          "payload_digest": "sha256:b973d440acac501fd2594a43e7ca9ce41e0a65b9dfb28d0d7a7837c99e1261e3",
+          "size_bytes": 220584000
+        },
+        {
+          "path": "/Users/akaashrp/Documents/ssnc/.ssnc-tools/b71-certificate-v1/bin/cadical",
+          "payload_digest": "sha256:dcda031faf5b053919f3f544341611f69ccf1b05f189f93a728ac25c0d6c75a4",
+          "size_bytes": 1676936
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/expat/2.8.4/lib/libexpat.1.12.4.dylib",
+          "payload_digest": "sha256:1c3385562bd65c785b4c02b27b0e08f9c3085f10487bfc391583f803c6863e39",
+          "size_bytes": 171456
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/gettext/1.0/lib/libintl.8.dylib",
+          "payload_digest": "sha256:9e75b7a0e76f2619a4533bb18e17c7450fa82b6746a1f4b0e3f99428c6773f99",
+          "size_bytes": 212192
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/mpdecimal/4.0.1/lib/libmpdec.4.0.1.dylib",
+          "payload_digest": "sha256:15455c88f561fa1c53a45ab156a72986bb37f93d12a0c53c81a7af4737c11ab6",
+          "size_bytes": 189360
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/openssl@3/3.6.4/lib/libcrypto.3.dylib",
+          "payload_digest": "sha256:cb7b197de118b258f951d02420492ee98ce36c6a8cc7eea3cbcfcf94f3742a3a",
+          "size_bytes": 4834896
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/openssl@3/3.6.4/lib/libssl.3.dylib",
+          "payload_digest": "sha256:b5ac3c8f8beec41f8ea613fb4a089d3e7f6e1f7d19353553a45f4ab70886a59a",
+          "size_bytes": 883072
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Python",
+          "payload_digest": "sha256:6bc7fd1a4b6e20d7f2f2a6125c0d394ecf989740d5786c42822ef0fec9c1584b",
+          "size_bytes": 5516720
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/bin/python3.14",
+          "payload_digest": "sha256:c222431499ac47a5a6b61c8e2aeab04bc8fc2c0bd40f6c03d784ab3908ab7320",
+          "size_bytes": 34488
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_asyncio.cpython-314-darwin.so",
+          "payload_digest": "sha256:b37837679d968e1b6c8c737dc32bb6fa5e27a94ceb5af0f60448ccf8e568d2d9",
+          "size_bytes": 101920
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_bisect.cpython-314-darwin.so",
+          "payload_digest": "sha256:2fce34126b2b2a5bb85dbdc8479b2b6524377c52b6e1bb2aee4a0cc744a15dcc",
+          "size_bytes": 52928
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_blake2.cpython-314-darwin.so",
+          "payload_digest": "sha256:ce84f99ce2c2befd5bd8267968db41a0d913bd6644993cf95c4ad4405b858d5d",
+          "size_bytes": 72064
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_bz2.cpython-314-darwin.so",
+          "payload_digest": "sha256:33918ecf93a7080709b939bda558aa80101fbc352af86b57a9b3d97fb9db1a95",
+          "size_bytes": 54936
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_codecs_cn.cpython-314-darwin.so",
+          "payload_digest": "sha256:7ba68de524d343cd70d6a1a162b7a212d1770bd1470ec88979616fa1f2e08cba",
+          "size_bytes": 168096
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_codecs_hk.cpython-314-darwin.so",
+          "payload_digest": "sha256:fdafe54bc058d4f1349856cae784aeaf3bc525a8d9139398e097a3e125cd4058",
+          "size_bytes": 184704
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_codecs_iso2022.cpython-314-darwin.so",
+          "payload_digest": "sha256:40c33931bbdd100c3d1857442f74a1f42282b4f53dcf3192bc424c992368ea77",
+          "size_bytes": 54216
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_codecs_jp.cpython-314-darwin.so",
+          "payload_digest": "sha256:5610107778c8d7b179bfb0fdb9fc7730942a16db8acf6e3cc491427ff0c07c31",
+          "size_bytes": 284624
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_codecs_kr.cpython-314-darwin.so",
+          "payload_digest": "sha256:56c669a30de126e4651a2df9d6b6462a211be3f38a4730af147496f2c5e71947",
+          "size_bytes": 151664
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_codecs_tw.cpython-314-darwin.so",
+          "payload_digest": "sha256:403832f396d62343ef7570b62cc67989e55801b779c89a2530cc87ba0300cca1",
+          "size_bytes": 151168
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_csv.cpython-314-darwin.so",
+          "payload_digest": "sha256:01f15ca227919316d1db03cad09c2a3f28c1e36238d81c4e19838852bd98c951",
+          "size_bytes": 73544
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_ctypes.cpython-314-darwin.so",
+          "payload_digest": "sha256:3c4c1d7fe6059fcbde2d5b07fab399c1724ee64da3e7062ab399454bbf8c0de0",
+          "size_bytes": 162688
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_ctypes_test.cpython-314-darwin.so",
+          "payload_digest": "sha256:32c92cda8201cca7558cab272da91cb9ef2a39b528a8615307f38017fc908afa",
+          "size_bytes": 107456
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_curses.cpython-314-darwin.so",
+          "payload_digest": "sha256:9ec5f6820e329653057b8d8ab2646aa43358b6821fd606f157bce0247bf0af77",
+          "size_bytes": 159424
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_curses_panel.cpython-314-darwin.so",
+          "payload_digest": "sha256:2546036f56d2a088f005e784f5f4fee2f7cd206a09efcfbd6fd151af847d7286",
+          "size_bytes": 55312
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_dbm.cpython-314-darwin.so",
+          "payload_digest": "sha256:1bb4974548ca365356853a65e96798a7f21cabca9de7df5e80ec6dfb55aa8623",
+          "size_bytes": 54296
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_decimal.cpython-314-darwin.so",
+          "payload_digest": "sha256:eb757d6d4b553fe40a06281e7cc661e9b79005f6414ec7b544553953e8feb91c",
+          "size_bytes": 194544
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_elementtree.cpython-314-darwin.so",
+          "payload_digest": "sha256:8ca5ce894ca1c7b995491826041ec63d5ce5d52ee525fd4a1854ed9dd2c6cd2b",
+          "size_bytes": 99840
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_hashlib.cpython-314-darwin.so",
+          "payload_digest": "sha256:152e737ae99af92254f022f3b824b671fc28120fe0dc456169d4ca41ad9ad54b",
+          "size_bytes": 80352
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_heapq.cpython-314-darwin.so",
+          "payload_digest": "sha256:aa416b6ed57e26ba4be0d6516117354b53a63fc532d87079100d7b79d5f38ea1",
+          "size_bytes": 52128
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_hmac.cpython-314-darwin.so",
+          "payload_digest": "sha256:5ad1995ebd6897869d054a3afa2e7d3b481e51e472d87a12d837453f6db666e3",
+          "size_bytes": 145352
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_interpchannels.cpython-314-darwin.so",
+          "payload_digest": "sha256:a8f58e69ba65b161037dc8a9025e71c9f1800315b7dc6118692712ed804d7e43",
+          "size_bytes": 75688
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_interpqueues.cpython-314-darwin.so",
+          "payload_digest": "sha256:eaee8a8ad8ed570e0e2269b57ea41e90e8c5f428864394a73baa10e977604d12",
+          "size_bytes": 56992
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_interpreters.cpython-314-darwin.so",
+          "payload_digest": "sha256:f248f61cce4757f8f21944e71a57bc5c7c31401095240194163c5d198907a251",
+          "size_bytes": 77456
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_json.cpython-314-darwin.so",
+          "payload_digest": "sha256:306743f232b5944d358b8a9cffb2748872e63550157df1ec25de23ea1aa764f0",
+          "size_bytes": 72792
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_lsprof.cpython-314-darwin.so",
+          "payload_digest": "sha256:dd2312b62cc265a6de39fbf67f033ce0246971e5dc3bb92146046989fe0deed5",
+          "size_bytes": 55936
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_lzma.cpython-314-darwin.so",
+          "payload_digest": "sha256:7db8ac7d2f6fc59867ced14c40bfc726d8120fe4cf39bc59c1d6c8ac77a7baa6",
+          "size_bytes": 74664
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_md5.cpython-314-darwin.so",
+          "payload_digest": "sha256:fb27746633fe68d5fcbf0dd35c92a252d1551fff8f9bbd5b0334e49a58fa7ffb",
+          "size_bytes": 53704
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_multibytecodec.cpython-314-darwin.so",
+          "payload_digest": "sha256:6a38a1d5d95d5e9dfb78ced8b502a200cad6e86a89c2b0013fbc02e683138df5",
+          "size_bytes": 78552
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_multiprocessing.cpython-314-darwin.so",
+          "payload_digest": "sha256:26f811c12e0f9274a37df9bdae87421eb420eb7c81bf8742d1ff3ab3d08dd5fd",
+          "size_bytes": 55816
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_pickle.cpython-314-darwin.so",
+          "payload_digest": "sha256:a92336b5d698a19069192359b142d1a43694ce3dbacd05c41619939642e0371b",
+          "size_bytes": 151984
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_posixshmem.cpython-314-darwin.so",
+          "payload_digest": "sha256:5613d95367f1abcfe28183667059e519de799819b6611c450c2c1deb6b777a24",
+          "size_bytes": 51648
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_posixsubprocess.cpython-314-darwin.so",
+          "payload_digest": "sha256:1d13988c8bae2512edfd6bcbf536cea9d74d588f468eacf0304af0ed096d8fe3",
+          "size_bytes": 54680
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_queue.cpython-314-darwin.so",
+          "payload_digest": "sha256:d751d4f9f2501c98874e7a800611f9934469fa32513c516e2dc8cdd9855837bc",
+          "size_bytes": 54080
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_random.cpython-314-darwin.so",
+          "payload_digest": "sha256:cc2c65e2d7ff3d3785ab9424dc8ca4734f7bdbeb279372ea8004d809e23440d9",
+          "size_bytes": 53808
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_remote_debugging.cpython-314-darwin.so",
+          "payload_digest": "sha256:c9c54e232c06cb43b76f877d94e4a55cd2b213e774cd207fae7fd1a523cde8fb",
+          "size_bytes": 107048
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_scproxy.cpython-314-darwin.so",
+          "payload_digest": "sha256:b857e52f42377b73b0aacf6f3ce2880ab17eefd2e913361e6f1674ff6ed2a61e",
+          "size_bytes": 53248
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_sha1.cpython-314-darwin.so",
+          "payload_digest": "sha256:6a9b4d9b2736ed2def34eefd5f41cf3f0149af2daea7783081e6cfbca51e3697",
+          "size_bytes": 53688
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_sha2.cpython-314-darwin.so",
+          "payload_digest": "sha256:4dd100bd3391dc87c6617a201dd527c8d0521b2954177262984891682dda719a",
+          "size_bytes": 72024
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_sha3.cpython-314-darwin.so",
+          "payload_digest": "sha256:1c539c5d0029305700de5a894e8bb7e590ae3a82d3d83e5e4c99140ae7783dac",
+          "size_bytes": 55944
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_socket.cpython-314-darwin.so",
+          "payload_digest": "sha256:1eec2d936f5f0834a81c927700736fa96cd5cb9274656d7edc61247d02117ff6",
+          "size_bytes": 115728
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_sqlite3.cpython-314-darwin.so",
+          "payload_digest": "sha256:9dfd9f3c19190f5bb243cb88673e8e3bbe71b7310d5f94e0c4e8c9d4510e8237",
+          "size_bytes": 151536
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_ssl.cpython-314-darwin.so",
+          "payload_digest": "sha256:0758c928d0be01cd3b2d791c56c65b48dc6aa3d037983205e6291fbbee43376e",
+          "size_bytes": 205224
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_statistics.cpython-314-darwin.so",
+          "payload_digest": "sha256:ab02112a3ae629a282cf32553c9aa7726502410d25f4b47fcfd7a0b4169c9909",
+          "size_bytes": 50704
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_struct.cpython-314-darwin.so",
+          "payload_digest": "sha256:e9402dd4347f101925df5ee64c5a86763fbb7099b5d6a7fe80ee1b2b93b83873",
+          "size_bytes": 77792
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testbuffer.cpython-314-darwin.so",
+          "payload_digest": "sha256:10458afb8951e90ab7b11086f11f356bbd5e020542388deef1e526eeb5bc78fe",
+          "size_bytes": 74032
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testcapi.cpython-314-darwin.so",
+          "payload_digest": "sha256:51d325aa323ac7f0519d1d66c0f9e3d16191bf572364bd2a69f62c67b026795f",
+          "size_bytes": 346144
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testclinic.cpython-314-darwin.so",
+          "payload_digest": "sha256:f42d30a3cbd514de3a136a3b14480933e2aeaa1810d2e5d52f7250731d8f9587",
+          "size_bytes": 137264
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testclinic_limited.cpython-314-darwin.so",
+          "payload_digest": "sha256:87ea7d648b8d597c99d45ec525999a00d55d6d8080b7eaaf69d87bff063805e4",
+          "size_bytes": 51112
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testimportmultiple.cpython-314-darwin.so",
+          "payload_digest": "sha256:cd7e1361c27c892d7a66424e561fb2a5cad8bda915724c5e7a9d1b12784da61f",
+          "size_bytes": 50248
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testinternalcapi.cpython-314-darwin.so",
+          "payload_digest": "sha256:898edd5968837b998d3a773601717cfa070793a46e6742e5d0d5d4bde68e1371",
+          "size_bytes": 108824
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testlimitedcapi.cpython-314-darwin.so",
+          "payload_digest": "sha256:de4922c4565349a3bf1d62bb12a506bd08df3b2deaa6cc402cc649b8bf564dfb",
+          "size_bytes": 174376
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testmultiphase.cpython-314-darwin.so",
+          "payload_digest": "sha256:869b6152842b33d39fe4d12263454dc2edc01efb79cb6cb71a61b8d543b41773",
+          "size_bytes": 59064
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_testsinglephase.cpython-314-darwin.so",
+          "payload_digest": "sha256:c578dcfa45dcf32bc2b264a013a1ba11874cd1323f32a88ff6710f10674e372f",
+          "size_bytes": 53336
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_uuid.cpython-314-darwin.so",
+          "payload_digest": "sha256:40dc0542bb21744362911a438367e80962f12ec69e903d1ea0c1b973020d28f7",
+          "size_bytes": 50536
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_xxtestfuzz.cpython-314-darwin.so",
+          "payload_digest": "sha256:1dd6cd19f66f14575ffe39c6630975de2d891c177c3b4a06d08f6d65d686cc7c",
+          "size_bytes": 53888
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_zoneinfo.cpython-314-darwin.so",
+          "payload_digest": "sha256:aece490f12e0976ac3a5993620c16281fbfeda490a3b6722a77f9b549b2decdb",
+          "size_bytes": 74128
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/_zstd.cpython-314-darwin.so",
+          "payload_digest": "sha256:97650c97615a91a4f335a289e30df255745ed249b1b9d9ded3c09d64ee6ff4ba",
+          "size_bytes": 96712
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/array.cpython-314-darwin.so",
+          "payload_digest": "sha256:8932c4a59121e44fb58286d65d3f7447447ed27fc216341b9e145b5dc82198a4",
+          "size_bytes": 96536
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/binascii.cpython-314-darwin.so",
+          "payload_digest": "sha256:49062a9186f1cd276ff275dc233834654b7e2835bad1f578db853443c3fa867f",
+          "size_bytes": 54304
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/cmath.cpython-314-darwin.so",
+          "payload_digest": "sha256:662d25389ff15b6cbfb775ed204a148370f5554ad0f0518c398082ea5feb023e",
+          "size_bytes": 71000
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/fcntl.cpython-314-darwin.so",
+          "payload_digest": "sha256:b72f1a15dc5d13f584201a0978207f04214a41ae784c44a3f35746218683edd5",
+          "size_bytes": 53000
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/grp.cpython-314-darwin.so",
+          "payload_digest": "sha256:4bed1e397725bf80e96ab230a1e229e9958bf53190c2ad3e9bafcaa6fe6666d0",
+          "size_bytes": 53064
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/math.cpython-314-darwin.so",
+          "payload_digest": "sha256:28b14311eca2aa6f24804d7b52be836b9cbf4868ceea260c2f35e9ac3fde041d",
+          "size_bytes": 93464
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/mmap.cpython-314-darwin.so",
+          "payload_digest": "sha256:1d30644392c11766d7b625f0c82e45618e421f8d1926b3e1b398b2b7e3ea340a",
+          "size_bytes": 73144
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/pyexpat.cpython-314-darwin.so",
+          "payload_digest": "sha256:121053f70be2c1a467540ae5adf62b2cd5ba7cbe06a89a8a0fe7f42f405f65c6",
+          "size_bytes": 101520
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/readline.cpython-314-darwin.so",
+          "payload_digest": "sha256:11e59d7776333d15b2243d1835c766944eca076e2b269402c1cd78d8703e271e",
+          "size_bytes": 77152
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/resource.cpython-314-darwin.so",
+          "payload_digest": "sha256:d6dd91d7fe22f104dcb6506fc0354002637d8578b4e1e88458a9624113559e6f",
+          "size_bytes": 53200
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/select.cpython-314-darwin.so",
+          "payload_digest": "sha256:d71cf4ee75863c240fe104ea4fcb2d4facc3bb74dafcd9c842fc681c17eacb72",
+          "size_bytes": 74896
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/syslog.cpython-314-darwin.so",
+          "payload_digest": "sha256:3baf8a4fe7e3a347848e7f3989873c4ee394b0999cbf139452235d7139885138",
+          "size_bytes": 52528
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/termios.cpython-314-darwin.so",
+          "payload_digest": "sha256:152b54be8975d324a31a0072f27824e9787357b2e5ea70c51fae3821ad865279",
+          "size_bytes": 54208
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/unicodedata.cpython-314-darwin.so",
+          "payload_digest": "sha256:205a087873cb6f941138e0012291bc31b2bd8c9e16b4cad7ebd5eba59b9fb225",
+          "size_bytes": 783504
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/xxlimited.cpython-314-darwin.so",
+          "payload_digest": "sha256:4b769d819e32d69183d1331f7a58446b634e1f6c0f04f09f7e7f3c9adc9d0b01",
+          "size_bytes": 52736
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/xxlimited_35.cpython-314-darwin.so",
+          "payload_digest": "sha256:75a185c1a2ededba6fc2dd6e314b921c80daa465a72b84e417e65777bc297636",
+          "size_bytes": 52096
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/xxsubtype.cpython-314-darwin.so",
+          "payload_digest": "sha256:2eebc5262bd33018057719dcb6963ed2ea65cdd862e744b716287e23ee9d0cc7",
+          "size_bytes": 51376
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/lib-dynload/zlib.cpython-314-darwin.so",
+          "payload_digest": "sha256:677a92d4428409029d5de459ec7fb3e26dcc556eb53e095fb1170d917d37480d",
+          "size_bytes": 76088
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/sqlite/3.53.4/lib/libsqlite3.3.53.4.dylib",
+          "payload_digest": "sha256:581a68e9bb19ea7d2aa12b502afff922e874ccda7ff91541f2f4188a058b578e",
+          "size_bytes": 1276704
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/xz/5.8.3/lib/liblzma.5.dylib",
+          "payload_digest": "sha256:cfd490c3bc5980cc2e78473cd7f76e2992e43eabcc14515e17cf258c554332fb",
+          "size_bytes": 185520
+        },
+        {
+          "path": "/Users/akaashrp/homebrew/Cellar/zstd/1.5.7_1/lib/libzstd.1.5.7.dylib",
+          "payload_digest": "sha256:a9bb344d429edf9834fbcce3d759b9872af18586faf4dfaba55d52d879f5d73d",
+          "size_bytes": 670096
+        },
+        {
+          "path": "/bin/bash",
+          "payload_digest": "sha256:e84719e763139e3e9dfca5db7fad94bc93104885cdd608b79117471ce93c6d59",
+          "size_bytes": 1326752
+        },
+        {
+          "path": "/usr/bin/sandbox-exec",
+          "payload_digest": "sha256:578bc044edf1c628f8732e54b16727e03e6a96bb0b9f5da69465b0ffeabe272b",
+          "size_bytes": 151712
+        }
+      ],
+      "host": {
+        "host": [
+          "22.6.0",
+          "13.5",
+          false,
+          511,
+          511,
+          20,
+          20,
+          true
+        ],
+        "machine": "arm64",
+        "profile": "darwin-arm64"
+      }
+    },
+    "runtime_identities": [
+      {
+        "payload_digest": "sha256:281aea6c14730904e72d6e7d25e0991ff5cd33c524eb72e2fe9bacac992f0076",
+        "profile": "proofgraph.research.darwin-campaign-runtime/1"
+      }
+    ],
+    "type": "proofgraph.research.adaptive-darwin-preflight/1"
+  },
+  "packaging": {
+    "installed_cli_help": true,
+    "isolated_installed_imports_and_watchdog_packaging": true,
+    "wheel_built": true,
+    "wheel_digest": "sha256:ae2455475ef784b0134d3c392996ef672cb13e930936562e25e17e9694278351"
+  },
+  "profile": "proofgraph.research.native-macos-campaign-qualification/1",
+  "source_inventory": {
+    "src/proofgraph_research/_darwin_campaign_supervisor.py": "sha256:be78579afc2c5d916d08040d0ced31a9f6064ade24fb10132314a6019218289d",
+    "src/proofgraph_research/adaptive_codex.py": "sha256:abcdefb43aa313eb53c63de57697db6625c5c4450d784a6f267586c8be71a61f",
+    "src/proofgraph_research/adaptive_darwin.py": "sha256:c71e78efd06a51a0038687e290d5bfa34588e30f1c4382618fae2943441d5fed",
+    "src/proofgraph_research/adaptive_local.py": "sha256:9942554c1ab36bc910c9e82f5ca94ce2239e7ae37cde5af5427658a5634331c9",
+    "src/proofgraph_research/codex_worker.py": "sha256:5d7c1c69174115d381639c4ece2a199a9b45fe97726c3dc41b6734c3e58def3b",
+    "src/proofgraph_research/darwin_campaign.py": "sha256:75431082fe8cf4c8051eaf79b7f71aab38105bff19bf0fe0e859a156af5e826a",
+    "src/proofgraph_research/darwin_campaign_preflight.py": "sha256:f0ab29a965cd8d49499c5a301c762b5fff9b40c507b5ff20c1545fa06f4c63be",
+    "src/proofgraph_research/darwin_lean.py": "sha256:9d926202d6dbfcb896605db4fe1ce40dc86b435adff05c52ccb97078f708d780",
+    "src/proofgraph_research/experiment_adapters.py": "sha256:945e20882fd75cb46371e4f03dc320adb9b9b20490f20bd496b256ab6870855e",
+    "src/proofgraph_spider_research/end_to_end_lean.py": "sha256:37f214b7491865ff0c3d4132833096dfdccb1c872bd3b655c1d99fd13d464398",
+    "tests/test_research_adaptive_darwin.py": "sha256:5270b9b7bf5f93311bab636c2ddc295fcb9e13fb004213394f7b2cd15c39229a",
+    "tools/qualify_experiment_lean.py": "sha256:da465300162ea1acc8712aaf2e2d1abc4a46257161c6b02848e817fd6ab27073"
+  },
+  "transfer_qualification": {
+    "complete": true,
+    "independent_replay": {
+      "agrees": true,
+      "authority_effect": "none",
+      "receipt": {
+        "digest": "sha256:9fe10e38e51cd36e57c3ebb50f0e9c406cd66ec687089bb88332f5b33acfa1f1",
+        "value": {
+          "checked_lean_facts": {
+            "authority_effect": "none",
+            "dependency_semantics": "explicit constant references in checked pure terms, not a minimized kernel dependency graph",
+            "facts": [
+              {
+                "lemmas": [
+                  {
+                    "artifact": "000/proof.json",
+                    "artifact_digest": "sha256:403f121f5cda4a45eff001dcdd8964e663e9e4a924d80264eb86402ce3ce37e0",
+                    "axioms": [],
+                    "goal_digest": "sha256:dc1cc3db9cefc532731a72cfe711960aa3626665488570a07ac164ac848bf591",
+                    "id": "helper",
+                    "proof_ast": {
+                      "const": "True.intro"
+                    },
+                    "receipt": "lean-check-0000/receipt.json",
+                    "term_dependencies": [],
+                    "theorem": "ProofGraphExperiment.Lemma0",
+                    "type": "(@_root_.True)",
+                    "type_ast": {
+                      "const": "True"
+                    }
+                  }
+                ],
+                "obligation": "downstream",
+                "root": {
+                  "artifact": "000/proof.json",
+                  "artifact_digest": "sha256:403f121f5cda4a45eff001dcdd8964e663e9e4a924d80264eb86402ce3ce37e0",
+                  "axioms": [],
+                  "goal_digest": "sha256:d5e90d753e51384958cbd01e001db25de10290e0eea4b31a30578bdec572e0d0",
+                  "id": "downstream",
+                  "proof_ast": {
+                    "app": [
+                      {
+                        "const": "And.intro"
+                      },
+                      {
+                        "const": "True"
+                      },
+                      {
+                        "const": "True"
+                      },
+                      {
+                        "lemma": 0
+                      },
+                      {
+                        "lemma": 0
+                      }
+                    ]
+                  },
+                  "receipt": "lean-check-0001/receipt.json",
+                  "term_dependencies": [
+                    0
+                  ],
+                  "theorem": "ProofGraphExperiment.goal",
+                  "type": "(@_root_.And (@_root_.True) (@_root_.True))",
+                  "type_ast": {
+                    "app": [
+                      {
+                        "const": "And"
+                      },
+                      {
+                        "const": "True"
+                      },
+                      {
+                        "const": "True"
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "profile": "proofgraph.research.checked-lean-terms/1"
+          },
+          "process": {
+            "artifact_observations": [],
+            "elapsed_ms": 9235,
+            "events": [
+              {
+                "elapsed_ms": 1,
+                "instance": 0,
+                "kind": "process_started"
+              },
+              {
+                "elapsed_ms": 9234,
+                "instance": 0,
+                "kind": "process_exited"
+              }
+            ],
+            "processes": [
+              {
+                "elapsed_ms": 9234,
+                "returncode": 0
+              }
+            ],
+            "status": "completed"
+          },
+          "request_digest": "sha256:e1e5c7b978fc2e9f0f3cecb0289f0c7548f741a453d5565c0a2cdaa4ce861d5c",
+          "verdict": {
+            "obligations": {
+              "downstream": {
+                "artifacts": [
+                  "000/proof.json"
+                ],
+                "status": "proved"
+              }
+            },
+            "request_digest": "sha256:e1e5c7b978fc2e9f0f3cecb0289f0c7548f741a453d5565c0a2cdaa4ce861d5c",
+            "schema_version": 1
+          }
+        }
+      },
+      "trial": "lean--000--library-off"
+    },
+    "interpretation": "Both arms deliberately emit the same fixed proof; this tests dependency reporting and treatment isolation, not a causal benefit.",
+    "profile": "proofgraph.research.lean-transfer-qualification/1",
+    "toolchain_digest": "sha256:db7c66bd3b93e7333f75070b6883ff152deb53fe82bde16b7b84ce80dc70a3e1",
+    "trials": [
+      {
+        "arm": "library-off",
+        "obligation_count": 1,
+        "proved_count": 1,
+        "status": "completed",
+        "success": true,
+        "transfer_metrics": {
+          "new_roots_with_library_dependencies": 1,
+          "profile": "proofgraph.research.checked-term-transfer/1",
+          "roots": [
+            {
+              "checked_helpers": 1,
+              "duplicate_helper_terms": 0,
+              "library_helpers_copied": 1,
+              "library_helpers_reachable": 1,
+              "new_root_with_library_dependency": true,
+              "obligation": "downstream",
+              "reachable_helpers": 1,
+              "root_statement_absent_from_library": true,
+              "unused_helpers": 0
+            }
+          ],
+          "semantics": "exact checked term identities and transitive explicit references in the same frozen environment; no minimal dependency or novelty claim"
+        }
+      },
+      {
+        "arm": "library-on",
+        "obligation_count": 1,
+        "proved_count": 1,
+        "status": "completed",
+        "success": true,
+        "transfer_metrics": {
+          "new_roots_with_library_dependencies": 1,
+          "profile": "proofgraph.research.checked-term-transfer/1",
+          "roots": [
+            {
+              "checked_helpers": 1,
+              "duplicate_helper_terms": 0,
+              "library_helpers_copied": 1,
+              "library_helpers_reachable": 1,
+              "new_root_with_library_dependency": true,
+              "obligation": "downstream",
+              "reachable_helpers": 1,
+              "root_statement_absent_from_library": true,
+              "unused_helpers": 0
+            }
+          ],
+          "semantics": "exact checked term identities and transitive explicit references in the same frozen environment; no minimal dependency or novelty claim"
+        }
+      }
+    ]
+  }
+}

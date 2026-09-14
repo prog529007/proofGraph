@@ -1,0 +1,124 @@
+# Native macOS campaigns
+
+The adaptive launcher and comparison presets can run directly on Apple Silicon
+or Intel macOS. No Linux VM, root/systemd, bubblewrap, fleet worker, or remote
+broker is required. The scheduler, graph context, node/checkpoint handling,
+packet checker, and comparison reports are shared with the Linux path.
+
+Use Python 3.14 or later, a native Codex CLI supporting the existing strict
+configuration flags, native Lean 4.32.2/Lake, CaDiCaL, and Xcode command-line
+tools. Python, Codex and mathematical tools must match the selected architecture;
+Rosetta is rejected. Pass absolute native executable paths when the commands
+on PATH are wrappers or belong to another architecture. `--cadical` can select
+an existing native installation; the launcher does not require a global install.
+The named command permission settings follow the
+[official Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+
+From a clean checkout, run the command-only preflight first:
+
+```sh
+PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
+  --worker-platform darwin-arm64 \
+  --run-root "$PWD/runtime/mac-preflight-unused" \
+  --workers 1 --max-concurrent 1 \
+  --cadical /absolute/native/cadical --preflight-only
+```
+
+Use `darwin-x86_64` on Intel. The default `--worker-platform auto` selects the
+native Mac architecture on macOS and the existing Linux path on Linux.
+`--worker-platform linux` explicitly selects the latter. The Linux architecture
+flag remains `--linux-profile`; it does not select a macOS backend.
+
+Preflight does not call a model or start a campaign. It checks native architecture,
+critical executable/dependency identities, RAM capacity, client configuration
+support, and actual command-sandbox behavior. The installed client's sandbox
+runs Python and Lean, permits workspace writes and subprocesses, denies private
+file/credential reads and control-file writes, and verifies both disabled and
+enabled command networking against a local listener. Missing capabilities stop
+launch; there is no automatic unsandboxed command fallback.
+
+To start a campaign when ready, replace `--preflight-only` with
+`--problem /absolute/problem.txt` and choose a fresh run root. Existing
+`--max-nodes`, `--max-depth`, node/campaign deadlines, UI, and `--resume` options
+work unchanged. `--research-network disabled` disables command networking and
+hosted search while retaining the trusted client's model transport. Model calls
+require the usual authentication, or the comparison harness's gateway setup.
+
+## Execution and resource semantics
+
+The trusted Codex client runs outside Seatbelt so it can authenticate and contact
+the provider. It applies the runner-owned named filesystem/network policy to model
+commands. macOS rejects nesting another sandbox application inside an existing
+Seatbelt sandbox; wrapping the entire client in the verifier policy would also
+prevent useful agent execution. The existing native verifier backend remains
+separate and unchanged.
+
+Each attempt copies only `auth.json` to private ephemeral client state. Model
+commands cannot read that state, raw client output, or another campaign's files.
+Inputs/control files are readable but not writable. User configuration, rules,
+plugins, MCP, and delegated model agents remain disabled by the existing fixed
+client configuration. Declared tool installations are readable. Homebrew's `opt`
+alias directory is also readable where needed to traverse declared libraries;
+do not describe this as freezing every byte of the host or all agent knowledge.
+
+A separate watchdog keeps the original node deadline, samples descendant RSS,
+process count, and workspace bytes, and terminates observed work after a limit
+or launcher death. It also cleans up observed descendants after client exit.
+Receipts and worker identities explicitly name the sampled policy. These are
+not kernel-atomic cgroup limits: fast spikes or rapidly detached processes can
+escape observation. Linux `MemoryHigh` and per-node swap controls do not apply.
+Host admission checks total RAM against concurrent allowances plus the reserve;
+it does not reserve that RAM against other applications. Physical failover and
+hostile same-user process containment are not qualified by this path.
+
+Changing the runtime/profile/limits changes the worker identity and prevents
+resuming an old run under different settings. The gateway remains optional and
+uses the same shared token/cost ledger on macOS; no additional provider route or
+credential is given to model commands. Provider compatibility still needs its
+separate live check before relying on a particular client/provider combination.
+
+## Comparisons and independently checked Lean results
+
+Use the same `adaptive`, `adaptive-single`, and `adaptive-independent` adapters.
+Their arm options accept `--worker-platform`. All arms can execute sequentially
+on one Mac with matched budgets and information treatments. Distribution is
+unnecessary for measuring checked proof success, usage, lemma reuse, and transfer.
+
+For the structured Lean comparison checker, freeze both environment settings in
+the checker command:
+
+```json
+{
+  "PROOFGRAPH_LEAN_TOOLCHAIN_ROOT": "/absolute/lean-4.32.2",
+  "PROOFGRAPH_LEAN_EXECUTION_PROFILE": "darwin-arm64"
+}
+```
+
+This selects a distinct research execution identity, including the complete Lean
+runtime tree and Darwin execution implementation. It runs the fixed Lake build
+offline with read-only project/runtime inputs and only the build tree writable.
+The original worker/checker pair still parses exact theorem/axiom audit output
+and independently replays it. This is research acceptance, not approval or
+enablement of a production verifier deployment. Omitting the execution setting
+preserves the existing Linux checker behavior.
+
+Model-free qualification commands:
+
+```sh
+make check-adaptive-darwin
+PYTHONPATH=src python3 -B tools/qualify_experiment_lean.py \
+  --toolchain-root /absolute/lean-4.32.2 --execution-profile darwin-arm64 \
+  runtime/mac-lean-qualification
+PYTHONPATH=src python3 -B tools/qualify_experiment_lean.py \
+  --toolchain-root /absolute/lean-4.32.2 --execution-profile darwin-arm64 \
+  --transfer-from runtime/mac-lean-qualification runtime/mac-transfer-qualification
+```
+
+The transfer calibration deliberately emits the same fixed proof in both arms.
+It verifies checker/library/reporting integration, not efficacy or novelty.
+
+The [September 14 verification record](evidence/native-macos-campaigns-2026-09-14.json)
+captures the Apple Silicon command preflight, campaign/comparison tests, Linux
+regressions, real Lean qualification, frozen transfer replay, and package checks.
+No live model or baseline trials were run. Intel macOS still needs a native
+hardware qualification run.

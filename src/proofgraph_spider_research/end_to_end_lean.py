@@ -1142,6 +1142,9 @@ class _BoundedLeanExecutor(LocalExecutor):
         self.require_sealed_configuration()
         if type(request) is not ExecutionRequest:
             raise SchemaError("Lean execution request has wrong type")
+        if "PROOFGRAPH_LEAN_EXECUTION_PROFILE" in os.environ:
+            from proofgraph_research.darwin_lean import execute
+            return execute(self, request)
         if request.network_policy != "disabled":
             raise IsolationError("Lean executor requires disabled network")
         capabilities = sandbox_capabilities()
@@ -1297,6 +1300,13 @@ def _production_lean_toolchain_digest(command: tuple[str, ...]) -> str:
     lean = _direct_pinned_tool("lean")
     root = _pinned_toolchain_root()
     tree = _toolchain_tree_identity(root)
+    platform_identity = {}
+    if "PROOFGRAPH_LEAN_EXECUTION_PROFILE" in os.environ:
+        from proofgraph_research.darwin_campaign import native_identity, source_identity
+        from proofgraph_research import darwin_lean
+        platform_identity = {"research_execution": native_identity(os.environ["PROOFGRAPH_LEAN_EXECUTION_PROFILE"]),
+                             "darwin_containment": source_identity(),
+                             "darwin_lean": sha256_digest(Path(darwin_lean.__file__).read_bytes())}
     return sha256_digest(
         canonical_json_bytes(
             {
@@ -1311,6 +1321,7 @@ def _production_lean_toolchain_digest(command: tuple[str, ...]) -> str:
                 "toolchain_entry_count": tree.entry_count,
                 "toolchain_total_file_bytes": tree.total_file_bytes,
                 "toolchain_tree_payload_digest": tree.payload_digest,
+                **platform_identity,
             }
         )
     )

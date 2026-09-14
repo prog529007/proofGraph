@@ -18,11 +18,14 @@ from proofgraph_spider_research.end_to_end_lean import PINNED_LEAN_PRODUCTION_CO
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--toolchain-root', type=Path, required=True)
+    parser.add_argument('--execution-profile', choices=('darwin-arm64', 'darwin-x86_64'))
     parser.add_argument('--transfer-from', type=Path, help='reuse a qualified library for a deterministic frozen transfer calibration')
     parser.add_argument('destination', type=Path)
     args = parser.parse_args()
     runtime = args.toolchain_root.resolve(strict=True)
     os.environ['PROOFGRAPH_LEAN_TOOLCHAIN_ROOT'] = str(runtime)
+    if args.execution_profile:
+        os.environ['PROOFGRAPH_LEAN_EXECUTION_PROFILE'] = args.execution_profile
     version = subprocess.check_output([str(runtime/'bin/lean'), '--version'], text=True).strip()
     if 'version ' + PINNED_LEAN_TOOLCHAIN.split(':v')[1] + ',' not in version:
         raise ValueError('runtime version differs from pinned Lean')
@@ -99,7 +102,9 @@ def qualify_transfer(source, destination, digest):
     def command(argv):
         return {'argv':[str(Path(sys.executable).resolve()),'-B',*argv],
                 'bindings':[str(code/'proofgraph_research'),str(code/'proofgraph_spider_research'),str(code/'proofgraph')],
-                'env':{'PYTHONPATH':str(code),'PROOFGRAPH_LEAN_TOOLCHAIN_ROOT':os.environ['PROOFGRAPH_LEAN_TOOLCHAIN_ROOT']},'inherit_env':[]}
+                'env':{'PYTHONPATH':str(code),'PROOFGRAPH_LEAN_TOOLCHAIN_ROOT':os.environ['PROOFGRAPH_LEAN_TOOLCHAIN_ROOT'],
+                       **({'PROOFGRAPH_LEAN_EXECUTION_PROFILE':os.environ['PROOFGRAPH_LEAN_EXECUTION_PROFILE']}
+                          if 'PROOFGRAPH_LEAN_EXECUTION_PROFILE' in os.environ else {})},'inherit_env':[]}
     spec = {'schema_version':2,'name':'lean-transfer-qualification','comparison':'controlled','repetitions':1,'order_seed':0,
         'budget':{'wall_time_ms':5000,'worker_time_ms':5000,'checker_time_ms':120000,'output_bytes':16*1024*1024},
         'knowledge':{'network':'disabled','runtime_fingerprint':digest,'description':'Fixed proofs for integration qualification only.'},

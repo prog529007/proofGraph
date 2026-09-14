@@ -13,7 +13,7 @@ from .experiment_spec import ExperimentError
 # override the task, concurrency, model, resume behavior, or budget via options.
 ADAPTIVE_OPTIONS = {
     "--codex", "--codex-home", "--bubblewrap", "--python", "--shell", "--lean",
-    "--cadical", "--linux-profile", "--runtime-root", "--node-tool-calls",
+    "--cadical", "--linux-profile", "--worker-platform", "--runtime-root", "--node-tool-calls",
     "--node-search-events", "--node-memory-high-bytes", "--node-memory-bytes",
     "--node-swap-bytes", "--node-processes", "--host-memory-reserve-bytes",
     "--max-children",

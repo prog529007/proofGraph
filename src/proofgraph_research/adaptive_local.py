@@ -1758,6 +1758,9 @@ def open_adaptive_local_runtime(
     config.__post_init__()
     if not isinstance(component_builder, AdaptiveLocalComponentBuilder):
         raise AdaptiveLocalLaunchError("component builder has another interface")
+    from .adaptive_darwin import AdaptiveDarwinComponentBuilder
+    if type(component_builder) is AdaptiveDarwinComponentBuilder:
+        component_builder.require_launch(config)
     if type(component_builder) is AdaptiveLocalLiveComponentBuilder:
         if component_builder.research_network != config.research_network:
             raise AdaptiveLocalLaunchError("launch and worker research network profiles differ")
@@ -2217,7 +2220,13 @@ def _prepare_lean_runtime(
     return launcher, toolchain_root, launcher_root, identities
 
 
-def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalLiveComponentBuilder:
+def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalComponentBuilder:
+    selected = getattr(args, "worker_platform", "auto")
+    if selected == "auto":
+        selected = "darwin-" + os.uname().machine if sys.platform == "darwin" else "linux"
+    if selected.startswith("darwin-"):
+        from .adaptive_darwin import default_darwin_builder
+        return default_darwin_builder(args, selected)
     try:
         platform = resolve_adaptive_linux_profile(args.linux_profile)
         platform.require_current_host()
@@ -2522,25 +2531,25 @@ def _parser() -> argparse.ArgumentParser:
         "--node-memory-high-bytes",
         type=_positive_int,
         default=ADAPTIVE_CODEX_MEMORY_HIGH_BYTES,
-        help="per-node aggregate cgroup MemoryHigh in bytes",
+        help="Linux per-node cgroup MemoryHigh; unused on macOS",
     )
     parser.add_argument(
         "--node-memory-bytes",
         type=_positive_int,
         default=ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
-        help="per-node aggregate cgroup MemoryMax and advertised peak budget",
+        help="per-node memory ceiling: Linux cgroup MemoryMax, macOS sampled descendant RSS",
     )
     parser.add_argument(
         "--node-swap-bytes",
         type=_nonnegative_int,
         default=ADAPTIVE_CODEX_MAX_SWAP_BYTES,
-        help="per-node aggregate cgroup MemorySwapMax in bytes",
+        help="Linux per-node cgroup MemorySwapMax; macOS has no per-node swap limit",
     )
     parser.add_argument(
         "--node-processes",
         type=_positive_int,
         default=ADAPTIVE_CODEX_MAX_PROCESSES,
-        help="per-node aggregate cgroup TasksMax",
+        help="Linux cgroup TasksMax or macOS sampled descendant process count",
     )
     parser.add_argument(
         "--host-memory-reserve-bytes",
@@ -2566,6 +2575,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--shell", type=Path)
     parser.add_argument("--lean", type=Path)
     parser.add_argument("--cadical", type=Path)
+    parser.add_argument("--worker-platform", choices=("auto", "linux", "darwin-arm64", "darwin-x86_64"),
+                        default="auto", help="local campaign backend; auto selects native macOS on a Mac")
     parser.add_argument(
         "--linux-profile",
         choices=("linux-x86_64", "linux-arm64"),
@@ -2613,6 +2624,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         builder = default_live_component_builder(args)
         if args.preflight_only:
+            from .adaptive_darwin import AdaptiveDarwinComponentBuilder
+            if type(builder) is AdaptiveDarwinComponentBuilder:
+                print(canonical_json_bytes(builder.preflight_report()).decode("utf-8"))
+                return 0
             print(canonical_json_bytes({
                 "authority_effect": NO_AUTHORITY,
                 "campaign_started": False,
