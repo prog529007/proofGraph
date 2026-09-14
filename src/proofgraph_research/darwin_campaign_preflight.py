@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import socket
 
-from .adaptive_codex import adaptive_darwin_worker_config
+from .adaptive_codex import adaptive_darwin_worker_config, adaptive_model_config
 from .codex_worker import CodexFilesystemIsolation
 from .darwin_campaign import PERMISSION_PROFILE
 
@@ -46,6 +46,7 @@ def qualify_commands(builder):
             scratch_root=workspace, filesystem_isolation=isolation,
             toolchain=builder.toolchain, darwin_limits=builder.limits, research_network="disabled")
         config = builder.configure_commands(config)
+        config = adaptive_model_config(config, builder.model_profile)
         compiler = next((p for p in builder.critical_executables if p.name == "clang"), None)
         probe = """import os, pathlib, shutil, socket, ssl, subprocess, sys
 root = pathlib.Path.cwd()

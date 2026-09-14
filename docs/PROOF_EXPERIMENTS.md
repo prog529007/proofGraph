@@ -94,8 +94,14 @@ are published atomically without overwriting earlier records.
 
 For first-party arms use a command prefix such as
 `["/absolute/python", "-B", "-m", "proofgraph_research.adaptive_local"]`.
-Pin the package/runtime closure in `bindings`. The adaptive profile retains its
-existing `gpt-5.6-sol` model and maximum reasoning. `knowledge.network` selects
+Pin the package/runtime closure in `bindings`. The default adaptive profile retains
+`gpt-5.6-sol` with maximum reasoning. To select `gpt-6-astra` with high reasoning,
+set the arm's `model` to `"gpt-6-astra"` and include
+`["--model-profile", "gpt-6-astra-high"]` in its options. The declared model must
+match the selected profile; both settings are frozen, and changing the profile
+changes the worker identity. All comparison arms should use the same profile.
+This configures the client; account/provider availability still requires a live
+check. `knowledge.network` selects
 open research or the restricted profile described below. On Linux this uses
 bubblewrap/root-systemd. On macOS it uses the native ARM64 or Intel campaign
 backend, without a VM, fleet host, or root access. See
@@ -130,7 +136,8 @@ verification and independent checking are outside that search allowance and are
 included in whole-trial elapsed time.
 
 Native options are an allowlist of explicit flag/value pairs for tool paths,
-runtime setup and per-node resource limits. Task, model, worker count, run budget,
+runtime setup, named model/reasoning profiles and per-node resource limits. Task,
+arbitrary model overrides, worker count, run budget,
 and resume flags are managed by the harness and cannot be supplied as options.
 
 ### OpenProver compatibility

@@ -50,6 +50,11 @@ from .codex_worker import (
 ADAPTIVE_CODEX_PROFILE = "proofgraph.research.adaptive-codex/1"
 ADAPTIVE_CODEX_RESTRICTED_PROFILE = "proofgraph.research.adaptive-codex-restricted-research/1"
 ADAPTIVE_CODEX_FRONTIER_MODEL = "gpt-5.6-sol"
+ADAPTIVE_DEFAULT_MODEL_PROFILE = "gpt-5.6-sol-max"
+ADAPTIVE_MODEL_PROFILES = {
+    ADAPTIVE_DEFAULT_MODEL_PROFILE: (ADAPTIVE_CODEX_FRONTIER_MODEL, "max"),
+    "gpt-6-astra-high": ("gpt-6-astra", "high"),
+}
 ADAPTIVE_GRAPH_CONTEXT_PROFILE = "proofgraph.research.adaptive-graph-context/1"
 ADAPTIVE_WORKSPACE_CHECKPOINT_PROFILE = (
     "proofgraph.research.adaptive-workspace-checkpoint/1"
@@ -529,6 +534,17 @@ def adaptive_codex_restricted_worker_config(**kwargs) -> CodexWorkerConfig:
     """
     from dataclasses import replace
     return replace(adaptive_codex_worker_config(**kwargs), internet_access=False)
+
+
+def adaptive_model_config(config: CodexWorkerConfig, profile: str) -> CodexWorkerConfig:
+    """Select an explicit model/reasoning pair without changing tool permissions."""
+    from dataclasses import replace
+    if profile not in ADAPTIVE_MODEL_PROFILES:
+        _fail("unsupported adaptive model profile")
+    model, effort = ADAPTIVE_MODEL_PROFILES[profile]
+    return replace(config, model=model, config_overrides=tuple(
+        (key, json.dumps(effort) if key == "model_reasoning_effort" else value)
+        for key, value in config.config_overrides))
 
 
 def adaptive_codex_worker_config(

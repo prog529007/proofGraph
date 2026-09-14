@@ -7,7 +7,8 @@ import subprocess
 import sys
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
-from .adaptive_codex import AdaptiveCodexToolchain, adaptive_darwin_worker_config
+from .adaptive_codex import (AdaptiveCodexToolchain, adaptive_darwin_worker_config,
+    ADAPTIVE_DEFAULT_MODEL_PROFILE, ADAPTIVE_MODEL_PROFILES, adaptive_model_config)
 from .adaptive_codex_worker import AdaptiveCodexWorkerBoundary
 from .adaptive_node_campaign import AdaptiveCodexNodeCampaignFactory, AdaptivePacketOutcomeProjector
 from .adaptive_packet import AdaptiveResearchPacketChecker
@@ -44,6 +45,7 @@ class AdaptiveDarwinComponentBuilder:
     research_network: str = "open"
     model_gateway_url: str | None = None
     sdk_root: Path | None = None
+    model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
 
     @property
     def command_search_paths(self):
@@ -96,11 +98,13 @@ class AdaptiveDarwinComponentBuilder:
             scratch_root=context.scratch_root, filesystem_isolation=isolation,
             toolchain=self.toolchain, darwin_limits=self.limits, research_network=self.research_network)
         worker_config = self.configure_commands(replace(worker_config, model_gateway_url=self.model_gateway_url))
+        worker_config = adaptive_model_config(worker_config, self.model_profile)
         implementation = _source_closure_identity(AdaptiveDarwinComponentBuilder,
             AdaptiveCodexWorkerBoundary, CodexCliResearchWorker, CodexCliResearchExecutor,
             AdaptiveCodexNodeCampaignFactory)
         policy = {"profile": "proofgraph.research.adaptive-darwin-campaign/1",
                   "platform": self.platform, "runtime": self.runtime_facts,
+                  "model": worker_config.model,
                   "limits": self.limits.identity_dict(), "containment": source_identity(),
                   "config": [list(item) for item in worker_config.effective_config],
                   "read_roots": [str(path) for path in self.read_roots],
@@ -128,6 +132,9 @@ class AdaptiveDarwinComponentBuilder:
         return {"type": "proofgraph.research.adaptive-darwin-preflight/1",
                 "authority_effect": "none", "campaign_started": False,
                 "platform": self.platform, "runtime": self.runtime_facts,
+                "model_profile": self.model_profile,
+                "model": ADAPTIVE_MODEL_PROFILES[self.model_profile][0],
+                "reasoning_effort": ADAPTIVE_MODEL_PROFILES[self.model_profile][1],
                 "limits": self.limits.identity_dict(),
                 "runtime_identities": [{"profile": p, "payload_digest": d}
                                        for p, d in self.runtime_identities]}
@@ -200,6 +207,7 @@ def default_darwin_builder(args, platform):
         runtime_facts={"host": host, "executables": [_file_identity(p) for p in critical]},
         critical_executables=critical, research_network=args.research_network,
         model_gateway_url=args.model_gateway_url, sdk_root=sdk)
+    builder = replace(builder, model_profile=args.model_profile)
     builder.require_current_identity()
     require_host_capacity(builder.limits, builder.maximum_parallel_nodes, builder.host_memory_reserve_bytes)
     # Validate the real client configuration and command sandbox without a model call.
