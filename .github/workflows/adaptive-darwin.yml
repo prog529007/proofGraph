@@ -1,0 +1,111 @@
+name: Native macOS adaptive campaigns
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-campaign:
+    name: Native campaign and Lean replay / ${{ matrix.architecture }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            architecture: arm64
+          - runner: macos-15-intel
+            architecture: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+      - name: Install native tools without provider credentials
+        shell: bash
+        run: |
+          test "$(uname -m)" = "${{ matrix.architecture }}"
+          python3 -m pip install '.[network-runtime]'
+          brew install cadical
+          npm install --prefix "$RUNNER_TEMP/adaptive-codex" --ignore-scripts @openai/codex@0.154.0
+          printf '%s\n' "$RUNNER_TEMP/adaptive-codex/node_modules/.bin" >> "$GITHUB_PATH"
+          install -d -m 0700 "$RUNNER_TEMP/adaptive-auth-fixture"
+          printf '{}\n' > "$RUNNER_TEMP/adaptive-auth-fixture/auth.json"
+          chmod 0600 "$RUNNER_TEMP/adaptive-auth-fixture/auth.json"
+      - name: Qualify native commands and network worker profile without model calls
+        shell: bash
+        env:
+          WORKER_PLATFORM: darwin-${{ matrix.architecture }}
+        run: |
+          python3 -B -m proofgraph_research.adaptive_local \
+            --worker-platform "$WORKER_PLATFORM" --preflight-only \
+            --run-root "$RUNNER_TEMP/uncreated-adaptive-campaign" \
+            --workers 1 --max-concurrent 1 \
+            --codex-home "$RUNNER_TEMP/adaptive-auth-fixture" \
+            --node-memory-bytes 2147483648 --host-memory-reserve-bytes 1073741824
+          test ! -e "$RUNNER_TEMP/uncreated-adaptive-campaign"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          options = ["--workers", "1", "--max-concurrent", "1",
+                     "--worker-platform", os.environ["WORKER_PLATFORM"],
+                     "--codex-home", str(root / "adaptive-auth-fixture"),
+                     "--node-memory-bytes", "2147483648",
+                     "--host-memory-reserve-bytes", "1073741824"]
+          path = root / "network-live-options.json"
+          path.write_text(json.dumps(options))
+          path.chmod(0o600)
+          PY
+          python3 -B -m proofgraph_research.network_cli profile \
+            --state-root "$RUNNER_TEMP/native-network-profile" \
+            --live-options "$RUNNER_TEMP/network-live-options.json" \
+            --output "$RUNNER_TEMP/native-network-profile.json"
+      - name: Exercise native watchdog, sandbox, adaptive settlement and resume
+        run: make check-adaptive-darwin
+      - name: Exercise comparison adapters and mixed platform declarations
+        run: >-
+          python3 -B -m unittest -v
+          tests.test_research_experiment
+          tests.test_research_experiment_controls
+          tests.test_research_experiment_campaigns
+          tests.test_research_experiment_library
+          tests.test_research_experiment_lean
+          tests.test_research_experiment_gateway
+          tests.test_research_experiment_transfer
+          tests.test_research_network_portability
+      - name: Independently check Lean proofs and replay their transfer
+        shell: bash
+        run: |
+          lean_root="$(python3 -c 'import pathlib,subprocess; print(pathlib.Path(subprocess.check_output(["elan", "which", "lean"], text=True).strip()).resolve(strict=True).parent.parent)')"
+          python3 -B tools/qualify_experiment_lean.py \
+            --toolchain-root "$lean_root" --execution-profile "darwin-${{ matrix.architecture }}" \
+            "$RUNNER_TEMP/native-lean-qualification"
+          python3 -B tools/qualify_experiment_lean.py \
+            --toolchain-root "$lean_root" --execution-profile "darwin-${{ matrix.architecture }}" \
+            --transfer-from "$RUNNER_TEMP/native-lean-qualification" \
+            "$RUNNER_TEMP/native-transfer-qualification"
+      - name: Retain model-free native qualification results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adaptive-darwin-${{ matrix.architecture }}-qualification
+          path: |
+            ${{ runner.temp }}/native-network-profile.json
+            ${{ runner.temp }}/native-lean-qualification/qualification.json
+            ${{ runner.temp }}/native-transfer-qualification/qualification.json
+          if-no-files-found: warn
+          retention-days: 14

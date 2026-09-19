@@ -1,7 +1,10 @@
 from dataclasses import replace
 from pathlib import Path
+import plistlib
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_research.adaptive import AdaptiveNodeKind
@@ -16,6 +19,7 @@ from proofgraph_research.network_portability import (
 )
 from proofgraph_research.network_runtime import NetworkExecutionProfile, NetworkRunConfiguration
 from tests.test_research_network_routing import configuration
+from tests.test_research_network_runtime import execution_profile
 
 
 def digest(label):
@@ -105,6 +109,17 @@ class RoutingPlanTests(unittest.TestCase):
         self.assertTrue(self.config.to_dict()["profile"].endswith("/3"))
         self.assertNotEqual(self.plan.digest, replace(self.plan, contracts=()).digest)
 
+    def test_native_macos_profiles_participate_in_mixed_routing(self):
+        for platform in ("darwin-arm64", "darwin-x86_64"):
+            with self.subTest(platform=platform):
+                mac = replace(self.second, platform=platform)
+                self.assertEqual(NetworkExecutionProfile.from_dict(mac.to_dict()), mac)
+                mixed = replace(self.config, additional_executions=(mac,))
+                self.assertEqual(NetworkRunConfiguration.from_bytes(mixed.to_bytes()), mixed)
+                self.assertEqual(mixed.execution.platform, "linux-arm64")
+        with self.assertRaisesRegex(ValueError, "platform is unsupported"):
+            replace(self.second, platform="darwin-unknown")
+
     def test_unapproved_profiles_ambiguous_rules_and_unsafe_timeouts_fail(self):
         for plan in (replace(self.plan, pools=(replace(self.pool, members=((digest("unknown"), 1),)),)),
                      replace(self.plan, retry=NetworkRetryPolicy((digest("unknown"),))),
@@ -119,3 +134,100 @@ class RoutingPlanTests(unittest.TestCase):
             NetworkRoutingPlan.from_dict({**self.plan.to_dict(), "untrusted": True})
         with self.assertRaises(ValueError):
             replace(self.pool, members=((self.first.checker_identity_digest, 0),))
+
+
+class NativeNetworkWorkerTests(unittest.TestCase):
+    def test_platform_selection_uses_the_qualified_builder(self):
+        from proofgraph_research.adaptive_darwin import AdaptiveDarwinComponentBuilder
+        from proofgraph_research.adaptive_local import AdaptiveLocalLiveComponentBuilder
+        from proofgraph_research.network_cli import _worker_platform
+        linux = object.__new__(AdaptiveLocalLiveComponentBuilder)
+        mac = object.__new__(AdaptiveDarwinComponentBuilder)
+        with patch("proofgraph_research.network_cli.sys.platform", "linux"):
+            for selected in (None, "linux-arm64", "linux-x86_64"):
+                object.__setattr__(linux, "linux_profile", selected)
+                self.assertEqual(_worker_platform(linux), selected or "linux-x86_64")
+        with patch("proofgraph_research.network_cli.sys.platform", "darwin"):
+            for selected in ("darwin-arm64", "darwin-x86_64"):
+                object.__setattr__(mac, "platform", selected)
+                self.assertEqual(_worker_platform(mac), selected)
+            with self.assertRaisesRegex(ValueError, "qualified native"):
+                _worker_platform(linux)
+
+    def test_linux_host_identity_retains_existing_digest(self):
+        from proofgraph_research.network_cli import _host_identity_digest
+        machine = b"0123456789abcdef0123456789abcdef"
+        with patch("proofgraph_research.network_cli.sys.platform", "linux"), \
+                patch.object(Path, "read_bytes", return_value=machine + b"\n"):
+            for platform in ("linux-x86_64", "linux-arm64"):
+                self.assertEqual(_host_identity_digest(platform),
+                    sha256_digest(b"proofgraph-network-host/1:" + machine))
+
+    def test_darwin_hardware_identity_is_stable_and_requires_real_uuid(self):
+        from proofgraph_research.network_cli import _host_identity_digest
+        hardware = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+        expected = sha256_digest(b"proofgraph-network-host/darwin/1:" + hardware.lower().encode())
+        with patch("proofgraph_research.network_cli.sys.platform", "darwin"), \
+                patch("proofgraph_research.network_cli.subprocess.check_output") as probe:
+            for spelling in (hardware, hardware.lower()):
+                probe.return_value = plistlib.dumps([{"IOPlatformUUID": spelling}])
+                for platform in ("darwin-arm64", "darwin-x86_64"):
+                    self.assertEqual(_host_identity_digest(platform), expected)
+            self.assertEqual(probe.call_args.args[0],
+                ("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice", "-a"))
+            for value in ([], {}, [{}], [{"IOPlatformUUID": "not-a-uuid"}],
+                          [{"IOPlatformUUID": "00000000-0000-0000-0000-000000000000"}]):
+                probe.return_value = plistlib.dumps(value)
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "hardware UUID"):
+                    _host_identity_digest("darwin-arm64")
+            probe.side_effect = FileNotFoundError("ioreg unavailable")
+            with self.assertRaisesRegex(ValueError, "hardware UUID"):
+                _host_identity_digest("darwin-arm64")
+
+    def test_unknown_or_mismatched_worker_hosts_fail_explicitly(self):
+        from proofgraph_research.network_cli import _host_identity_digest, _worker_platform
+        with patch("proofgraph_research.network_cli.sys.platform", "linux"):
+            for platform in ("darwin-arm64", "windows", None):
+                with self.subTest(platform=platform), self.assertRaisesRegex(ValueError, "unsupported"):
+                    _host_identity_digest(platform)
+        with self.assertRaisesRegex(ValueError, "qualified native"):
+            _worker_platform(SimpleNamespace(platform="darwin-arm64"))
+
+    def test_network_components_export_selected_darwin_backend_not_linux_default(self):
+        from proofgraph_research.adaptive_darwin import AdaptiveDarwinComponentBuilder
+        from proofgraph_research.network_cli import _live_components
+        from proofgraph_research.network_pki import write_private_new
+        # Exercise CLI parsing, local journals and profile export while mocking
+        # only hardware qualification/execution, which require a real Mac.
+        builder = object.__new__(AdaptiveDarwinComponentBuilder)
+        object.__setattr__(builder, "platform", "darwin-arm64")
+        profile = execution_profile("native-mac-fixture")
+        components = SimpleNamespace(campaign_factory=profile,
+            worker_identity_digest=profile.worker_identity_digest)
+        hardware = plistlib.dumps([{"IOPlatformUUID": "ABCDEF01-2345-6789-ABCD-EF0123456789"}])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            options = root / "live-options.json"
+            write_private_new(options, canonical_json_bytes(["--workers", "1", "--worker-platform", "auto"]))
+            with patch("proofgraph_research.network_cli.sys.platform", "darwin"), \
+                    patch("proofgraph_research.network_cli.default_live_component_builder", return_value=builder), \
+                    patch("proofgraph_research.network_cli.subprocess.check_output", return_value=hardware), \
+                    patch.object(AdaptiveDarwinComponentBuilder, "__call__", return_value=components):
+                with _live_components(root, options, deadline_unix_ms=2_000_000_000_000) as (_, _, exported):
+                    self.assertEqual(exported["execution"]["platform"], "darwin-arm64")
+                    self.assertEqual(NetworkExecutionProfile.from_dict(exported["execution"]),
+                        replace(profile, platform="darwin-arm64"))
+
+    def test_network_restricted_policy_is_rejected_before_qualification(self):
+        from proofgraph_research.network_cli import _live_components
+        from proofgraph_research.network_pki import write_private_new
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            options = root / "live-options.json"
+            write_private_new(options, canonical_json_bytes([
+                "--workers", "1", "--research-network", "disabled"]))
+            with patch("proofgraph_research.network_cli.default_live_component_builder") as build:
+                with self.assertRaisesRegex(ValueError, "research-network open"):
+                    with _live_components(root, options, deadline_unix_ms=2_000_000_000_000):
+                        self.fail("restricted network profile was accepted")
+                build.assert_not_called()

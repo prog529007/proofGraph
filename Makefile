@@ -380,6 +380,7 @@ check-package-entry-points: check-python-version
 			--disable-pip-version-check --no-index "$$1"; \
 		for command in \
 			proofgraph \
+			proofgraph-adaptive \
 			proofgraph-network \
 			proofgraph-experiment \
 			proofgraph-native-linux-qualification-v2 \

@@ -4,6 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -441,7 +442,15 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         ):
             self.skipTest("live adaptive toolchain is unavailable on this host")
         args = _parser().parse_args(
-            ("--run-root", (self.root / "unused-live-run").as_posix())
+            (
+                "--run-root", (self.root / "unused-live-run").as_posix(),
+                "--node-memory-high-bytes", str(1024**3),
+                "--node-memory-bytes", str(2 * 1024**3),
+                "--node-swap-bytes", "0",
+                "--host-memory-reserve-bytes", str(1024**3),
+                "--linux-profile",
+                "linux-arm64" if os.uname().machine in ("aarch64", "arm64") else "linux-x86_64",
+            )
         )
         builder = default_live_component_builder(args)
         lean = next(tool for tool in builder.toolchain.tools if tool.name == "lean")

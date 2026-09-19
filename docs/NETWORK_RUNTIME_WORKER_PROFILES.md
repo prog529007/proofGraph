@@ -1,7 +1,7 @@
 # Multiple worker profiles in one network deployment
 
 A deployment can approve up to eight exact execution profiles, including
-qualified ARM64 and x86-64 Linux workers. Each node pins its worker and checker
+qualified ARM64 and x86-64 Linux or native macOS workers. Each node pins its worker and checker
 identities before its campaign is materialized. The coordinator needs the same
 source build and public declarations, without installing worker tools.
 
@@ -14,10 +14,14 @@ retries with transactional retirement of abandoned tasks. All are opt-in.
 Run `proofgraph-network profile` separately on each worker as described in the
 [network runbook](network-runtime-infrastructure.md#owner-deployment). Copy the
 private profile files to the owner. The exported declaration includes the
-selected `linux-arm64` or `linux-x86_64` platform and exact tool identities.
+selected `linux-arm64`, `linux-x86_64`, `darwin-arm64`, or `darwin-x86_64` platform and exact tool identities.
 Native containment, resource control, compiler, and Lean qualification remain
-required on each host. Mixed profiles do not remove sandbox or root-systemd
-prerequisites; native macOS workers remain unsupported by this Linux path.
+required on each host. Linux workers retain their sandbox and root-systemd
+prerequisites. Native Mac workers use the separately qualified
+[macOS campaign backend](NATIVE_MACOS_CAMPAIGNS.md), without root or systemd, with
+sampled resource limits. Native Mac network execution has not yet been qualified
+with a live model; the network tests use synthetic workers for mixed-platform
+handoffs. All network workers currently require open research networking.
 
 For fixed placement, extend the runbook's `create-owner` command with
 `--node-worker-profile formalize=/private/x86-profile.json` and

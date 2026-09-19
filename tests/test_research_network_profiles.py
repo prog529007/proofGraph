@@ -46,9 +46,10 @@ class NetworkProfileTests(unittest.TestCase):
     def setUp(self):
         runtime_tests.NetworkRuntimeTests.setUp(self)
         self.cleanup_database()  # Replace only this test's empty configuration.
-        self.second = runtime_tests.execution_profile('second')
+        self.second = replace(runtime_tests.execution_profile('second'), platform='darwin-arm64')
         budget = self.config.node_budget
-        self.config = replace(self.config, additional_executions=(self.second,), node_routes=(
+        self.config = replace(self.config, execution=replace(self.config.execution, platform='linux-x86_64'),
+            additional_executions=(self.second,), node_routes=(
             NetworkNodeRoute(AdaptiveNodeKind.FORMALIZE, *self.second.route),
             NetworkNodeRoute(AdaptiveNodeKind.VERIFY, *self.config.execution.route)),
             exploration_budget=replace(self.config.exploration_budget, max_nodes=5, max_concurrent_nodes=2,

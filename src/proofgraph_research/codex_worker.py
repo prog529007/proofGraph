@@ -1487,6 +1487,9 @@ class _ProcessCapture:
     peak_swap_bytes: int | None = None
     cgroup_oom_kills: int = 0
     cgroup_process_limit_hits: int = 0
+    finalization_prompt: bytes | None = None
+    finalization_reserve_ms: int = 0
+    invocation_argv: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2110,6 +2113,7 @@ class CodexCliResearchWorker:
             timeout_ms=timeout_ms,
             progress=progress,
         )
+        invocation = process.invocation_argv or invocation
         process_attempts = (*process.prior_attempts, process)
         stdout_bytes = sum(len(item.stdout) for item in process_attempts)
         stderr_bytes = sum(len(item.stderr) for item in process_attempts)
@@ -2131,6 +2135,13 @@ class CodexCliResearchWorker:
         cgroup_process_limit_hits = sum(
             attempt.cgroup_process_limit_hits for attempt in process_attempts
         )
+        known_memory_peaks = tuple(item.peak_memory_bytes for item in process_attempts
+                                   if item.peak_memory_bytes is not None)
+        complete_memory_measurement = len(known_memory_peaks) == len(process_attempts)
+        if (not complete_memory_measurement and known_memory_peaks
+            and max(known_memory_peaks) > envelope.budget.max_peak_memory_bytes):
+            # Missing measurements must not erase a known resource violation.
+            observed_limits.add("peak_memory_bytes")
         peak_swap_bytes = max(
             (
                 attempt.peak_swap_bytes
@@ -2153,9 +2164,10 @@ class CodexCliResearchWorker:
             stderr_bytes=stderr_bytes,
         )
         status = "succeeded"
+        capacity_retries = len(process.prior_attempts) - int(process.finalization_prompt is not None)
         diagnostic = (
-            f"provider-model-capacity-retries:{len(process.prior_attempts)}"
-            if process.prior_attempts
+            f"provider-model-capacity-retries:{capacity_retries}"
+            if capacity_retries
             else ""
         )
         outputs: RawWorkerOutputs = ()
@@ -2180,10 +2192,10 @@ class CodexCliResearchWorker:
         elif process.exit_code != 0:
             status = "process_failed"
             diagnostic = f"codex-exit:{process.exit_code}"
-            if process.prior_attempts:
+            if capacity_retries:
                 diagnostic += (
                     ";provider-model-capacity-retries-exhausted:"
-                    f"{len(process.prior_attempts)}"
+                    f"{capacity_retries}"
                 )
         else:
             try:
@@ -2278,6 +2290,8 @@ class CodexCliResearchWorker:
                 outputs = ()
 
         resource_notes: list[str] = []
+        if process.finalization_prompt is not None:
+            resource_notes.append("adaptive-finalization-after-soft-timeout")
         if cgroup_oom_kills:
             resource_notes.append(
                 f"cgroup-descendant-oom-kills:{cgroup_oom_kills}"
@@ -2318,14 +2332,7 @@ class CodexCliResearchWorker:
             cached_input_tokens=events.cached_input_tokens,
             output_tokens=events.output_tokens,
             reasoning_output_tokens=events.reasoning_output_tokens,
-            peak_memory_bytes=max(
-                (
-                    item.peak_memory_bytes
-                    for item in process_attempts
-                    if item.peak_memory_bytes is not None
-                ),
-                default=None,
-            ),
+            peak_memory_bytes=max(known_memory_peaks) if complete_memory_measurement else None,
         )
         retained_seed["raw/events.jsonl"] = (
             "codex_events",
@@ -2356,12 +2363,38 @@ class CodexCliResearchWorker:
                 canonical_json_bytes(
                     {
                         "attempts": len(process_attempts),
-                        "cause": "provider_model_capacity",
+                        "cause": (
+                            "provider_model_capacity" if process.finalization_prompt is None
+                            else "provider_model_capacity_then_research_soft_timeout" if capacity_retries
+                            else "research_soft_timeout"
+                        ),
                         "model": self.config.model,
                         "retry_backoff_ms": process.retry_backoff_ms,
                         "schema_version": 1,
                     }
                 ),
+            )
+        if process.finalization_prompt is not None:
+            retained_seed["raw/finalization-prompt.txt"] = (
+                "worker_prompt", "text/plain; charset=utf-8", process.finalization_prompt,
+            )
+            retained_seed["raw/finalization-summary.json"] = (
+                "run_telemetry", "application/json", canonical_json_bytes({
+                    "schema_version": 1,
+                    "cause": "research_soft_timeout",
+                    "reserve_ms": process.finalization_reserve_ms,
+                    "aggregate_wall_time_ms": process.wall_time_ms,
+                    "final_status": status,
+                    "final_attempt_peak_memory_bytes": process.peak_memory_bytes,
+                    "final_invocation_argv": list(invocation),
+                    "preceding_attempts": [
+                        {"exit_code": item.exit_code, "wall_time_ms": item.wall_time_ms,
+                         "timed_out": item.timed_out, "limits": list(item.limits),
+                         "peak_memory_bytes": item.peak_memory_bytes,
+                         "invocation_argv": list(item.invocation_argv)}
+                        for item in process.prior_attempts
+                    ],
+                }),
             )
         if last_message:
             retained_seed["raw/last-message.json"] = (

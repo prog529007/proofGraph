@@ -136,3 +136,14 @@ class NetworkProcessTests(unittest.TestCase):
         self.assertEqual(status["terminals"], 1)
         self.assertEqual(status["activations"], 1)
         self.assertEqual(status["host_bindings"][0]["host_id"], "host-one")
+        self.assertEqual(status["status"], "settled")
+        self.assertFalse(status["closure_created"])
+        # A graceful service stop retains the final view after transport closes.
+        standby.terminate()
+        standby.communicate(timeout=8)
+        self.assertEqual(standby.returncode, 0)
+        from proofgraph_research.network_status import read_status_snapshot
+        retained = read_status_snapshot(owner)
+        self.assertEqual(retained["status"], "settled")
+        self.assertEqual(retained["runtime_status"], "stopped")
+        self.assertTrue(retained["stale"])

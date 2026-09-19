@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 import tempfile
 import unittest
 
@@ -47,7 +48,10 @@ from proofgraph_research.adaptive_runtime import (
 )
 from proofgraph_research.campaign import ResearchCampaignRunner
 from proofgraph_research.codex_executor import CodexCliResearchExecutor
-from proofgraph_research.codex_worker import CodexWorkerResult, CodexWorkerTelemetry
+from proofgraph_research.codex_worker import (
+    CodexCliResearchWorker, CodexOutputRoleSpec, CodexWorkerConfig,
+    CodexWorkerResult, CodexWorkerTelemetry,
+)
 from proofgraph_research.distributed_control import (
     CONTROL_SCOPES,
     DistributedControlOperator,
@@ -61,6 +65,7 @@ from proofgraph_research.distributed_runtime import (
 from proofgraph_research.journal import ResearchJournal
 
 from tests import test_research_experimental_sqlite_broker as broker_fixtures
+from tests.test_research_adaptive_codex_worker import _FinalizingAdaptiveCodexBoundary
 
 
 def digest(label: str) -> str:
@@ -253,7 +258,7 @@ class AdaptiveEndToEndPOCTests(unittest.TestCase):
             expected_worker_identity_digest=self.worker_identity,
         )
         self.node_budget = AdaptiveNodeBudget(
-            max_wall_time_ms=60_000,
+            max_wall_time_ms=120_000,
             max_tool_calls=32,
             max_search_events=16,
             max_output_bytes=2 * 1024 * 1024,
@@ -347,7 +352,7 @@ class AdaptiveEndToEndPOCTests(unittest.TestCase):
                 max_depth=8,
                 max_children_per_node=10,
                 max_concurrent_nodes=3,
-                max_total_requested_wall_time_ms=12 * 60_000,
+                max_total_requested_wall_time_ms=12 * 120_000,
                 max_total_requested_tool_calls=12 * 32,
                 max_total_requested_search_events=12 * 16,
                 max_total_requested_output_bytes=12 * 2 * 1024 * 1024,
@@ -506,6 +511,55 @@ class AdaptiveEndToEndPOCTests(unittest.TestCase):
         )
         self.assertEqual(archived.child_campaign_count, 7)
         self.assertEqual(archived.terminal_child_campaign_count, 7)
+
+    def test_interrupted_root_finalizes_and_executes_checkpoint_continuation(self):
+        scratch = self.fixture.root / "finalization-scratch"
+        scratch.mkdir()
+        worker = CodexCliResearchWorker(CodexWorkerConfig(
+            codex_executable=Path("/usr/bin/true").resolve(), model="synthetic-full-model",
+            scratch_root=scratch, internet_access=True, max_wall_time_ms=120_000,
+            output_role_specs=(CodexOutputRoleSpec(role="research_report", min_count=1, max_count=8),),
+        ), environment={})
+        observed_continuation = []
+
+        def outputs(workspace, envelope):
+            inputs = {key: self.fixture.store.get(key) for key in
+                      (envelope.target_digest, *envelope.context_digests)}
+            packet_result = self.boundary.run(envelope, inputs)
+            packet = AdaptiveResearchPacket.from_bytes(packet_result.outputs[0][1])
+            node = self.adaptive_journal.load_node(packet.node_digest)
+            if node.kind is AdaptiveNodeKind.ROOT:
+                packet = replace(packet, successor_intents=tuple(
+                    item for item in packet.successor_intents
+                    if item.kind is AdaptiveSuccessorIntentKind.CONTINUATION
+                ))
+            else:
+                self.assertEqual(node.kind, AdaptiveNodeKind.CONTINUE_RESEARCH)
+                observed_continuation.append((workspace / "work" / "progress.md").read_text())
+            return ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, packet.to_bytes()),)
+
+        boundary = _FinalizingAdaptiveCodexBoundary(worker, output_provider=outputs)
+        self.executor = CodexCliResearchExecutor(
+            boundary, worker_identity_digest=self.worker_identity,
+            store=self.fixture.store, checkers={self.checker_identity: self.factory.checker},
+            peak_memory_resolver=lambda _result: 1024 * 1024,
+        )
+        self.fleet.tick(self.spec.exploration_digest)
+        self.assertEqual(len(self._complete_all_published()), 1)
+        closed = self.fleet.tick(self.spec.exploration_digest)
+        self.assertEqual(len(closed.recorded_terminals), 1)
+        self.assertEqual(len(closed.ensured_successor_proposals), 1)
+        self.assertEqual(len(closed.activated_after_tick), 1)
+        self.assertEqual(len(boundary.observed_timeouts), 2)
+        self.fleet.tick(self.spec.exploration_digest)
+        self.assertEqual(len(self._complete_all_published()), 1)
+        self.fleet.tick(self.spec.exploration_digest)
+        self.assertEqual(observed_continuation, ["Partial reduction; one case remains."])
+        state = self.adaptive_journal.resume(self.spec.exploration_digest)
+        self.assertEqual(len(state.node_terminals), 2)
+        self.assertTrue(all(item.checked_packet_digest is not None for item in state.node_terminals))
+        self.assertEqual(state.active_node_digests, ())
+        self.assertEqual(tuple(scratch.iterdir()), ())
 
 
 if __name__ == "__main__":

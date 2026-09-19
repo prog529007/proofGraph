@@ -1,0 +1,36 @@
+Research target
+==============
+Replace this template with a specific mathematical question before launching.
+
+Exact claim and scope
+--------------------
+State all quantifiers, graph conventions, parameter bounds, and definitions.
+State what would count as a counterexample. Distinguish a universal target
+from any finite slice used for initial experiments.
+
+Known work and starting information
+----------------------------------
+List relevant theorems, papers, source links, and any supplied code or data.
+Give the date of the literature/status check. Mark unresolved proof claims
+and any prior results supplied without independent replay. These are available
+resources, not mandatory approaches or assumptions that may silently weaken
+the target.
+
+Research objective
+------------------
+Try proof and counterexample directions as appropriate. Use computation to
+identify structure and discriminating cases. Revise the approach when evidence
+suggests a better route. Seek reusable intermediate lemmas and explicit
+remaining obligations; a partial result with precise scope is useful.
+
+Evidence and handoff
+--------------------
+Retain scripts, inputs, outputs, checkable certificates, and proof files in the
+workspace. State how another node can reproduce each claimed result. Record
+failed approaches and why they failed. Distinguish observations, conjectures,
+proof sketches, independently checked computations, and formal proofs.
+
+Propose concrete successor questions based on the results actually obtained.
+Use independent critics and later joins where they help assemble a proof.
+Do not infer a universal theorem from finite testing or declare the root solved
+because a packet was accepted. Keep the exact target visible in summaries.

@@ -1,5 +1,12 @@
 # Network runtime infrastructure (experimental)
 
+For current installation and complete Linux/macOS campaign commands, start
+with [Run a networked discovery campaign](NETWORK_CAMPAIGNS.md). The sections
+below retain the infrastructure design and historical acceptance evidence.
+Mainline now supports native Linux and macOS research workers; the original
+live acceptance result below used Linux workers and does not establish a live
+mixed-platform campaign on the latest build.
+
 This opt-in research prototype was developed on
 `feat/networked-runtime-infrastructure`, extending the composed
 `dev/framework-performance` work through `3cc7737` and the tested ARM64 branch
@@ -41,7 +48,7 @@ same request recovers the same certificate and bearer after a lost response.
 Revocation is retained and checked on every worker request, including
 activation and completion replay.
 
-Network workers qualify the existing Linux adaptive execution profile locally.
+Network workers qualify their native Linux or macOS adaptive execution profile locally.
 Coordinators use its exact public tool declarations without requiring those
 executables on the coordinator host. Declaration-only toolchains cannot create
 a live worker. Endpoint failover is restricted to owner-configured HTTPS
@@ -92,7 +99,7 @@ trusted; this is not hardware-backed worker attestation.
 Existing S3 adapters remain available elsewhere; this profile stores CAS bytes
 in PostgreSQL and does not require S3 or MinIO.
 
-On each Linux worker, create a private state directory and a 0600 JSON array
+On each worker, create a private state directory and a 0600 JSON array
 of the existing adaptive launcher's native options. For ARM64 select
 `--linux-profile linux-arm64` explicitly, the pinned tools, the worker's account
 auth home, and finite memory/process limits appropriate for that host. See
@@ -107,15 +114,16 @@ proofgraph-network profile --state-root /private/worker-state \
 
 This runs native containment/compiler/Lean preflight without a model call.
 Its public output binds the exact worker implementation and tools, runtime and
-Linux machine identity. Copy it to the owner for approval. It is an operator
+native host identity. Copy it to the owner for approval. It is an operator
 declaration, not remote attestation. Qualify each host; do not clone machine IDs.
 The default deployment approves one exact execution profile, including
 installation/auth-home paths. A new deployment can approve up to eight profiles
 and assign successor kinds with `--node-worker-profile KIND=PROFILE_PATH`, or use
 `--routing-plan PATH` for weighted pools, checkpoint contracts and bounded retries;
 see [multiple worker profiles](NETWORK_RUNTIME_WORKER_PROFILES.md). Each worker
-still qualifies and advertises only its own exact profile. The Mac can
-coordinate but cannot run this Linux worker profile directly.
+still qualifies and advertises only its own exact profile. Native Mac workers
+use `--worker-platform darwin-arm64` or `darwin-x86_64`; they do not execute a
+Linux worker profile. See the current [campaign guide](NETWORK_CAMPAIGNS.md).
 
 Create a fresh short-lived development CA and a bounded run. All referenced
 input files must be private regular files, owned by the invoking user. Paths

@@ -299,6 +299,27 @@ exploration values shown above. The host reserve is rechecked from the current
 launch value and may be raised conservatively without changing worker
 identity.
 
+Long actions (at least two minutes of available time) reserve ten percent of
+their existing allowance, capped at five minutes, for handoff finalization.
+For a 90-minute node, research has up to 85 minutes. If it reaches that soft
+cutoff, one fresh invocation of the same full-strength model receives the
+original context, the preserved workspace, and a bounded tail of the interrupted
+events. Its sole task is to consolidate findings into the normal packet and
+final manifest, with useful continuation intents when justified. The original
+node and campaign deadlines still bound both invocations together; tool, search,
+and output checks remain aggregate. There is no finalization retry loop. Input
+tampering, exhausted tool/search budgets, and channel failures prevent this pass.
+
+Nodes are instructed to keep `work/progress.md` and a packet draft current so
+the handoff can preserve incomplete calculations without inventing results.
+The finalizer's packet goes through the ordinary static packet checker before
+the coordinator can create successors. The first timeout, exact finalization
+prompt, and combined elapsed time remain in retained observations. If
+finalization also fails, its workspace is retained only as unaccepted recovery
+material. This fixes the observed Tuza root failure mode: a 90-minute action
+used its entire allowance before writing a packet, leaving no adaptive frontier
+despite useful partial work.
+
 This POC profile runs on root-owned Linux through the system systemd manager;
 startup rejects non-root launchers rather than allowing every node scope to
 fail later. User-manager and non-systemd containment are deliberately not

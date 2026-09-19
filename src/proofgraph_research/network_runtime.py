@@ -107,7 +107,7 @@ class NetworkExecutionProfile:
             validate_digest(getattr(self, name))
         if type(self.max_peak_memory_bytes) is not int or not 64 * 1024 * 1024 <= self.max_peak_memory_bytes <= 1024 ** 4:
             raise ValueError("network profile memory bound is invalid")
-        if self.platform not in (None, "linux-arm64", "linux-x86_64"):
+        if self.platform not in (None, "linux-arm64", "linux-x86_64", "darwin-arm64", "darwin-x86_64"):
             raise ValueError("network execution platform is unsupported")
 
     def to_dict(self):
@@ -665,12 +665,18 @@ class NetworkComposition:
         return application.receipt.to_dict()
 
     def status(self):
+        from .network_status import campaign_observation
         adaptive = self.adaptive.resume(self.manifest.exploration_digest)
         meta = self.state.metadata
+        control = self.control.snapshot()
+        observation = campaign_observation(adaptive, self.broker.counts, control,
+            self.steering_journal.resume(self.manifest.exploration_digest, adaptive_state=adaptive),
+            now_ms=self.now_ms(), deadline_ms=self.config.deadline_unix_ms, ready=self.ready())
         return {
+            **observation,
             "profile": "proofgraph.research.network-runtime-status/1", "operational_only": True,
             "authority_effect": "none", "ready": self.ready(), "admission_open": self.admission_open(),
-            "deployment": self.deployment.to_dict(), "control": self.control.snapshot().to_dict(),
+            "deployment": self.deployment.to_dict(), "control": control.to_dict(),
             "execution_routing": {
                 "default_route": list(self.config.execution.route),
                 "approved_routes": [list(item.route) for item in self.config.execution_profiles],

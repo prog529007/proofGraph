@@ -104,6 +104,10 @@ class NetworkRuntimeTests(unittest.TestCase):
         with first.session() as composition:
             before = composition.status()
             self.assertTrue(before["ready"])
+            self.assertEqual(before["status"], "waiting")
+            self.assertEqual(before["reason"], "awaiting_eligible_worker_claim")
+            self.assertFalse(before["quiescent"])
+            self.assertEqual(before["unfinished_nodes"], 1)
             self.assertEqual(before["deployment"]["object_service_identity_digest"], composition.state.objects.backend_identity_digest)
             self.assertEqual(before["activations"], 1)
             self.assertEqual(before["control"]["coordinator_epoch"], 1)

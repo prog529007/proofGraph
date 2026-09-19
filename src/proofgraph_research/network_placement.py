@@ -124,7 +124,7 @@ class NetworkRoutingPlan:
                 raise ValueError("a node kind cannot have both a fixed route and a pool")
             for checker, _ in pool.members:
                 if checker not in approved or approved[checker].platform is None:
-                    raise ValueError("pool members require approved profiles with declared Linux platforms")
+                    raise ValueError("pool members require approved profiles with declared native platforms")
         for contract in self.contracts:
             if any(checker not in approved for checker in contract.pair):
                 raise ValueError("portability contract references an unapproved profile")

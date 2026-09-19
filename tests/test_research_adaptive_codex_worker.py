@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 from collections.abc import Callable
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
@@ -40,6 +41,7 @@ from proofgraph_research.adaptive_packet import (
     AdaptiveResearchPacketChecker,
 )
 from proofgraph_research.codex_worker import (
+    CODEX_COMMAND_TOOL,
     CODEX_MANIFEST_SCHEMA_VERSION,
     CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
     CodexCliResearchWorker,
@@ -302,6 +304,63 @@ class _RetryingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
             )
         ) + b"\n"
         return _ProcessCapture(0, events, b"", 9, False, (), "")
+
+
+class _FinalizingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
+    """Only replace subprocess execution; exercise the real finalization path."""
+
+    def __init__(self, worker, *, output_provider=None, fail_finalizer=False,
+                 tamper_input=False, first_limits=(), first_events=b'{"type":"turn.started"}\n'):
+        super().__init__(worker, capacity_retry_delays_ms=(0, 0))
+        self.output_provider = output_provider
+        self.fail_finalizer = fail_finalizer
+        self.tamper_input = tamper_input
+        self.first_limits = first_limits
+        self.first_events = first_events
+        self.final_events = None
+        self.first_peak_memory_bytes = None
+        self.final_peak_memory_bytes = None
+        self.emitted_outputs = ()
+        self.observed_timeouts = []
+        self.observed_prompts = []
+        self.observed_argv = []
+        self.observed_scratch = []
+
+    def _execute_codex_attempt(self, argv, *, scratch, prompt, timeout_ms, progress):
+        self.observed_timeouts.append(timeout_ms)
+        self.observed_prompts.append(prompt)
+        self.observed_argv.append(argv)
+        self.observed_scratch.append(scratch)
+        if len(self.observed_timeouts) == 1:
+            (scratch / "work" / "progress.md").write_text("Partial reduction; one case remains.")
+            if self.tamper_input:
+                target = scratch / "inputs" / "target.bin"
+                target.chmod(0o600)
+                target.write_bytes(b"changed")
+            return _ProcessCapture(-9, self.first_events, b"", timeout_ms, True, self.first_limits, "",
+                                   peak_memory_bytes=self.first_peak_memory_bytes)
+        if self.fail_finalizer:
+            return _ProcessCapture(-9, b"", b"", timeout_ms, True, (), "")
+        outputs = (self.emitted_outputs if self.output_provider is None
+                   else self.output_provider(scratch, self._adaptive_local.envelope))
+        entries = []
+        for index, (media_type, payload) in enumerate(outputs):
+            relative = f"result-{index:03d}.bin"
+            (scratch / "outputs" / relative).write_bytes(payload)
+            entries.append({"media_type": media_type, "path": relative, "role": "research_report",
+                            "sha256": sha256_digest(payload), "size_bytes": len(payload)})
+        request = json.loads((scratch / "control" / "request.json").read_bytes())
+        (scratch / "raw" / "last-message.json").write_bytes(canonical_json_bytes({
+            "execution_metadata_digest": request["execution_metadata_digest"],
+            "outputs": entries, "schema_version": CODEX_MANIFEST_SCHEMA_VERSION,
+            "status": "completed", "summary": "Consolidated interrupted research.",
+        }))
+        events = b'\n'.join(canonical_json_bytes(item) for item in (
+            {"thread_id": "finalizer", "type": "thread.started"}, {"type": "turn.started"},
+            {"type": "turn.completed", "usage": {"cached_input_tokens": 0, "input_tokens": 2, "output_tokens": 1}},
+        )) + b'\n'
+        return _ProcessCapture(0, events if self.final_events is None else self.final_events,
+                               b"", 9, False, (), "", peak_memory_bytes=self.final_peak_memory_bytes)
 
 
 class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
@@ -1011,6 +1070,135 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
             result.telemetry.diagnostic,
         )
         self.assert_scratch_removed()
+
+    def finalization_fixture(self, *, wall_time_limit_ms=None, **options):
+        envelope = replace(self.envelope, budget=replace(
+            self.envelope.budget, max_wall_time_ms=120_000, max_tool_calls=8,
+        ), tool_policy=replace(self.envelope.tool_policy,
+                               allowed_tool_ids=(CODEX_COMMAND_TOOL,)))
+        worker = CodexCliResearchWorker(
+            replace(self.base_worker.config, max_wall_time_ms=120_000),
+            environment={}, wall_time_limit_ms=wall_time_limit_ms,
+        )
+        boundary = _FinalizingAdaptiveCodexBoundary(worker, **options)
+        boundary.emitted_outputs = ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, self.packet(envelope).to_bytes()),)
+        return boundary, envelope
+
+    def test_soft_timeout_finalizes_within_original_budget_and_retains_evidence(self):
+        boundary, envelope = self.finalization_fixture()
+        result = boundary.run(envelope, self.inputs)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        self.assertEqual(len(boundary.observed_timeouts), 2)
+        self.assertLessEqual(boundary.observed_timeouts[0], 108_000)
+        self.assertLessEqual(sum(boundary.observed_timeouts), 120_000)
+        self.assertGreaterEqual(result.telemetry.wall_time_ms, boundary.observed_timeouts[0] + 9)
+        self.assertLessEqual(result.telemetry.wall_time_ms, 120_000)
+        self.assertEqual(len(set(boundary.observed_scratch)), 1)
+        self.assertIn(b"ADAPTIVE HANDOFF FINALIZATION", boundary.observed_prompts[-1])
+        self.assertTrue(boundary.observed_prompts[-1].startswith(boundary.observed_prompts[0]))
+        self.assertIn("adaptive-finalization-after-soft-timeout", result.telemetry.diagnostic)
+        self.assertNotIn("provider-model-capacity", result.telemetry.diagnostic)
+        retained = {item.path: item for item in result.retained_artifacts}
+        report = json.loads(retained["raw/finalization-summary.json"].payload)
+        self.assertTrue(report["preceding_attempts"][0]["timed_out"])
+        self.assertEqual(report["reserve_ms"], 12_000)
+        self.assertEqual(retained["raw/finalization-prompt.txt"].payload, boundary.observed_prompts[-1])
+        self.assert_scratch_removed()
+
+    def test_finalization_timeout_is_bounded_and_keeps_unaccepted_workspace(self):
+        boundary, envelope = self.finalization_fixture(fail_finalizer=True)
+        result = boundary.run(envelope, self.inputs)
+        self.assertEqual(len(boundary.observed_timeouts), 2)
+        self.assertEqual(result.telemetry.status, "timed_out")
+        self.assertEqual(result.outputs, ())
+        recovered = self.restore_recovery_workspace(result, "finalization-timeout-recovery")
+        self.assertIn("one case remains", (recovered / "progress.md").read_text())
+        self.assert_scratch_removed()
+
+    def test_finalization_rechecks_campaign_deadline(self):
+        allowances = iter((120_000, 120_000, 120_000, 0))
+        boundary, envelope = self.finalization_fixture(wall_time_limit_ms=lambda: next(allowances))
+        result = boundary.run(envelope, self.inputs)
+        self.assertEqual(len(boundary.observed_timeouts), 1)
+        self.assertEqual(result.telemetry.status, "timed_out")
+        self.assertEqual(result.outputs, ())
+
+    def test_finalization_refuses_input_tampering_or_limit_failure(self):
+        for options in ({"tamper_input": True}, {"first_limits": ("stdout",)}):
+            with self.subTest(options=options):
+                boundary, envelope = self.finalization_fixture(**options)
+                result = boundary.run(envelope, self.inputs)
+                self.assertEqual(len(boundary.observed_timeouts), 1)
+                self.assertEqual(result.outputs, ())
+
+    def test_finalization_does_not_extend_exhausted_tool_budget(self):
+        boundary, envelope = self.finalization_fixture()
+        envelope = replace(envelope, budget=replace(envelope.budget, max_tool_calls=0))
+        result = boundary.run(envelope, self.inputs)
+        self.assertEqual(len(boundary.observed_timeouts), 1)
+        self.assertEqual(result.outputs, ())
+
+    def test_finalization_is_not_a_provider_failure_retry(self):
+        boundary, envelope = self.finalization_fixture(first_events=canonical_json_bytes({
+            "type": "turn.failed", "error": {"message": "Authentication expired"},
+        }) + b"\n")
+        result = boundary.run(envelope, self.inputs)
+        self.assertEqual(len(boundary.observed_timeouts), 1)
+        self.assertEqual(result.outputs, ())
+
+    def test_finalization_keeps_native_manager_bounds_aligned_with_each_attempt(self):
+        boundary, envelope = self.finalization_fixture()
+        def invocation(scratch, *, max_runtime_ms=None):
+            return ("fake-native-manager", str(max_runtime_ms))
+        with patch.object(boundary, "build_argv", side_effect=invocation):
+            result = boundary.run(envelope, self.inputs)
+        self.assertTrue(result.succeeded)
+        self.assertEqual([int(item[-1]) for item in boundary.observed_argv], boundary.observed_timeouts)
+        self.assertEqual(result.invocation_argv, boundary.observed_argv[-1])
+        report = json.loads(next(item.payload for item in result.retained_artifacts
+                                 if item.path == "raw/finalization-summary.json"))
+        self.assertEqual(report["preceding_attempts"][0]["invocation_argv"], list(boundary.observed_argv[0]))
+
+    def test_finalization_tool_use_is_checked_across_both_invocations(self):
+        def events(count, completed):
+            records = [{"type": "turn.started"}]
+            records.extend({"type": "item.completed", "item": {
+                "id": f"cmd-{i}", "type": "command_execution",
+            }} for i in range(count))
+            if completed:
+                records.append({"type": "turn.completed"})
+            return b"\n".join(canonical_json_bytes(item) for item in records) + b"\n"
+        boundary, envelope = self.finalization_fixture(first_events=events(7, False))
+        boundary.final_events = events(2, True)
+        result = boundary.run(envelope, self.inputs)
+        self.assertEqual(len(boundary.observed_timeouts), 2)
+        self.assertEqual(result.telemetry.tool_calls, 9)
+        self.assertEqual(result.telemetry.status, "tool_policy_violated")
+        self.assertEqual(result.outputs, ())
+
+    def test_finalization_preserves_partial_memory_measurement(self):
+        for first, final, expected in ((None, 200, None), (300, 200, 300)):
+            with self.subTest(first=first, final=final):
+                boundary, envelope = self.finalization_fixture()
+                boundary.first_peak_memory_bytes = first
+                boundary.final_peak_memory_bytes = final
+                result = boundary.run(envelope, self.inputs)
+                self.assertTrue(result.succeeded)
+                self.assertEqual(result.telemetry.peak_memory_bytes, expected)
+                summary = next(item for item in result.retained_artifacts
+                               if item.path == "raw/finalization-summary.json")
+                values = json.loads(summary.payload)
+                self.assertEqual(values["preceding_attempts"][0]["peak_memory_bytes"], first)
+                self.assertEqual(values["final_attempt_peak_memory_bytes"], final)
+
+    def test_finalization_missing_memory_does_not_hide_known_overrun(self):
+        boundary, envelope = self.finalization_fixture()
+        boundary.final_peak_memory_bytes = envelope.budget.max_peak_memory_bytes + 1
+        result = boundary.run(envelope, self.inputs)
+        self.assertEqual(result.telemetry.status, "channel_limit_exceeded")
+        self.assertIn("peak_memory_bytes", result.telemetry.limit_exceeded)
+        self.assertIsNone(result.telemetry.peak_memory_bytes)
+        self.assertEqual(result.outputs, ())
 
     def test_capacity_classifier_fails_closed_on_lookalikes(self) -> None:
         capacity_events = b"\n".join(

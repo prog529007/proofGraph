@@ -10,12 +10,15 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import plistlib
 import secrets
 import signal
 import ssl
+import subprocess
 import sys
 import threading
 import time
+import uuid
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.ledger import SQLiteLedger
@@ -58,6 +61,50 @@ def _private_directory(path, *, fresh=False):
     return path
 
 
+def _worker_platform(builder):
+    """Use the qualified backend, rather than a different backend's CLI default."""
+    from .adaptive_darwin import AdaptiveDarwinComponentBuilder
+    from .adaptive_local import AdaptiveLocalLiveComponentBuilder
+
+    if type(builder) is AdaptiveDarwinComponentBuilder:
+        platform = builder.platform
+        if platform in ("darwin-arm64", "darwin-x86_64") and sys.platform == "darwin":
+            return platform
+    elif type(builder) is AdaptiveLocalLiveComponentBuilder:
+        platform = builder.linux_profile or "linux-x86_64"
+        if platform in ("linux-arm64", "linux-x86_64") and sys.platform == "linux":
+            return platform
+    raise ValueError("network worker requires a qualified native Linux or macOS backend")
+
+
+def _host_identity_digest(platform):
+    """Bind worker processes on the same machine to one stable host identity."""
+    if platform in ("linux-arm64", "linux-x86_64") and sys.platform == "linux":
+        machine_id = Path("/etc/machine-id").read_bytes().strip()
+        if len(machine_id) != 32 or any(byte not in b"0123456789abcdef" for byte in machine_id):
+            raise ValueError("qualified Linux worker requires a machine identity")
+        # Preserve the identity of existing Linux deployments exactly.
+        return sha256_digest(b"proofgraph-network-host/1:" + machine_id)
+    if platform in ("darwin-arm64", "darwin-x86_64") and sys.platform == "darwin":
+        try:
+            payload = subprocess.check_output(
+                ("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice", "-a"), timeout=10)
+            devices = plistlib.loads(payload)
+            if type(devices) is not list or len(devices) != 1 or type(devices[0]) is not dict:
+                raise ValueError("missing platform device")
+            value = devices[0].get("IOPlatformUUID")
+            if type(value) is not str or len(value) != 36:
+                raise ValueError("missing hardware UUID")
+            identity = uuid.UUID(value)
+            if not identity.int or str(identity) != value.lower():
+                raise ValueError("invalid hardware UUID")
+        except (OSError, ValueError, TypeError, plistlib.InvalidFileException,
+                subprocess.SubprocessError) as exc:
+            raise ValueError("qualified macOS worker requires its hardware UUID") from exc
+        return sha256_digest(b"proofgraph-network-host/darwin/1:" + str(identity).encode("ascii"))
+    raise ValueError("network worker host and selected platform differ or are unsupported")
+
+
 @contextmanager
 def _live_components(state_root, options_file, *, deadline_unix_ms, node_budget=None):
     options = json.loads(_read(options_file))
@@ -69,7 +116,11 @@ def _live_components(state_root, options_file, *, deadline_unix_ms, node_budget=
     args = live_parser().parse_args(["--run-root", str(state_root), *options])
     if args.workers != 1:
         raise ValueError("one worker process owns each private state directory")
+    if args.research_network != "open":
+        raise ValueError("network campaigns currently require --research-network open")
     builder = default_live_component_builder(args)
+    platform = _worker_platform(builder)
+    host_identity_digest = _host_identity_digest(platform)
     (state_root / "scratch").mkdir(mode=0o700, exist_ok=True)
     launch = AdaptiveLocalLaunchConfig(run_root=state_root, problem_path=None, max_nodes=3,
         node_wall_time_ms=args.node_wall_time_ms, node_tool_calls=args.node_tool_calls,
@@ -80,11 +131,8 @@ def _live_components(state_root, options_file, *, deadline_unix_ms, node_budget=
         components = builder(AdaptiveLocalComponentContext(adaptive_journal=adaptive, research_journal=research,
             store=cache, scratch_root=state_root / "scratch", run_deadline=AdaptiveRunDeadline(deadline_unix_ms)),
             launch.node_budget if node_budget is None else node_budget)
-        machine_id = Path("/etc/machine-id").read_bytes().strip()
-        if len(machine_id) != 32 or any(byte not in b"0123456789abcdef" for byte in machine_id):
-            raise ValueError("qualified Linux worker requires a machine identity")
-        profile = {"execution": NetworkExecutionProfile.from_factory(components.campaign_factory, platform=args.linux_profile).to_dict(),
-            "host_identity_digest": sha256_digest(b"proofgraph-network-host/1:" + machine_id),
+        profile = {"execution": NetworkExecutionProfile.from_factory(components.campaign_factory, platform=platform).to_dict(),
+            "host_identity_digest": host_identity_digest,
             "runtime_identity_digest": components.worker_identity_digest}
         yield components, cache, profile
 
@@ -179,10 +227,12 @@ def load_runtime(root, *, allow_loopback_database=False, lease_ms=30_000):
 
 
 def serve(args):
+    from .network_status import NetworkStatusRecorder
     if not 0.05 <= args.poll_seconds <= min(5, args.lease_ms / 4000):
         raise ValueError("supervisor poll interval must fit within a quarter lease")
     root = Path(args.owner_root)
     runtime = load_runtime(root, allow_loopback_database=args.allow_loopback_database, lease_ms=args.lease_ms)
+    recorder = NetworkStatusRecorder(root, runtime)
     worker_tls = create_mtls_server_context(certificate_file=str(root / "server.pem"), private_key_file=str(root / "server.key"), client_ca_file=str(root / "ca.pem"))
     operator_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     operator_tls.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -201,6 +251,8 @@ def serve(args):
             servers.append(server)
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
         previous = None
+        next_observation = 0.0
+        previous_campaign = None
         while not stop.is_set():
             try:
                 status = runtime.step()
@@ -209,12 +261,25 @@ def serve(args):
             if status != previous:
                 print(json.dumps({"status": status, "epoch": None if runtime.lease is None else runtime.lease.epoch.epoch}), flush=True)
                 previous = status
+                next_observation = 0.0
+            if time.monotonic() >= next_observation:
+                observed = recorder.record(status)
+                next_observation = time.monotonic() + 10
+                if observed is not None:
+                    campaign = observed["status"], observed["reason"]
+                    if campaign != previous_campaign:
+                        print(json.dumps({"campaign_status": campaign[0], "reason": campaign[1],
+                            "observed_at_unix_ms": observed["observed_at_unix_ms"]}), flush=True)
+                        previous_campaign = campaign
             stop.wait(args.poll_seconds)
     finally:
         for server in servers:
             server.shutdown()
             server.server_close()
-        runtime.close()
+        try:
+            recorder.record("stopped")
+        finally:
+            runtime.close()
     return {"status": "stopped"}
 
 
@@ -223,6 +288,13 @@ def operator_client(args):
     endpoint = StaticCoordinatorEndpoint.from_dict(canonical_object(_read(args.endpoint_file or root / "operator-endpoint.json")))
     return NetworkOperatorClient(endpoint, _read(root / "operator-token").decode(), server_ca_file=root / "ca.pem",
         alternate_endpoints=tuple(StaticCoordinatorEndpoint.from_dict(canonical_object(_read(path))) for path in args.alternate_endpoint))
+
+
+def status_command(args):
+    if args.offline:
+        from .network_status import read_status_snapshot
+        return read_status_snapshot(args.owner_root)
+    return operator_client(args).call("/network/status", {})
 
 
 def invite(args):
@@ -415,7 +487,9 @@ def parser():
         operation.add_argument("--endpoint-file", type=Path)
         operation.add_argument("--alternate-endpoint", type=Path, action="append", default=[])
         if command == "status":
-            operation.set_defaults(run=lambda args: operator_client(args).call("/network/status", {}))
+            operation.add_argument("--offline", action="store_true",
+                help="read the last private owner/status.json observation, explicitly marked stale; no network request")
+            operation.set_defaults(run=status_command)
         elif command == "request":
             operation.add_argument("--action", choices=("steer", "revoke"), required=True)
             operation.add_argument("--request-file", type=Path, required=True)

@@ -21,8 +21,13 @@ PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
   --worker-platform darwin-arm64 \
   --run-root "$PWD/runtime/mac-preflight-unused" \
   --workers 1 --max-concurrent 1 \
+  --node-memory-bytes 8589934592 --host-memory-reserve-bytes 2147483648 \
   --cadical /absolute/native/cadical --preflight-only
 ```
+
+This example allows 8 GiB per node plus a 2 GiB host reserve. Choose a smaller
+allowance on an 8 GiB Mac, or a larger one for memory-heavy searches; the launcher
+defaults to 24 GiB per node and 4 GiB reserve, which will not fit smaller machines.
 
 Use `darwin-x86_64` on Intel. The default `--worker-platform auto` selects the
 native Mac architecture on macOS and the existing Linux path on Linux.
@@ -122,3 +127,38 @@ captures the Apple Silicon command preflight, campaign/comparison tests, Linux
 regressions, real Lean qualification, frozen transfer replay, and package checks.
 No live model or baseline trials were run. Intel macOS still needs a native
 hardware qualification run.
+
+## Joining a network campaign
+
+The same native backend is available to `proofgraph-network profile` and
+`proofgraph-network worker`. Follow the
+[network campaign guide](NETWORK_CAMPAIGNS.md), using a private
+live-options JSON array with `--workers 1`, `--worker-platform darwin-arm64`
+(or `darwin-x86_64`) and your native executable paths and resource allowances.
+The network runtime requires open research networking. Its separate coordinator
+can run on Linux without any Mac tool installations.
+
+Profile export records the selected Mac platform, exact worker/checker identities,
+and a hash of the machine's `IOPlatformUUID`. It does not read Linux's
+`/etc/machine-id`, and moving an enrolled worker's state to another machine fails
+the host binding. Linux host digests retain their existing format. Each physical
+machine must qualify and export its own profile before the owner approves it;
+different runtime paths or implementations can produce different profiles even
+on machines with the same architecture.
+
+Linux and Mac profiles can share a deployment through
+[explicit profile routing](NETWORK_RUNTIME_WORKER_PROFILES.md). Cross-profile
+research packets and declared output files are available to successors; a
+workspace checkpoint only crosses profiles with an approved source-only
+portability contract. Do not copy native binaries or compiled Lean caches between
+architectures. The coordinator's global concurrency must fit the aggregate node
+memory allowances on each host: separate worker-process preflights cannot reserve
+memory against one another.
+
+Portable tests cover Mac profile export, host binding, mixed profile routing,
+and PostgreSQL/mTLS handoffs with synthetic workers. The retained Apple Silicon
+qualification above covers native local execution; a native Mac network worker
+with a live model still requires qualification on the target machine.
+The `Native macOS adaptive campaigns` CI workflow now runs the model-free
+qualification and network-profile export on both architectures and retains the
+results. Adding that workflow is not evidence that its hosted jobs have passed.

@@ -17,6 +17,7 @@ browser-tests = ["playwright==1.62.0"]
 cubic3dc-solver = ["numpy==2.4.4", "scipy==1.17.1"]
 
 [project.scripts]
+proofgraph-adaptive = "proofgraph_research.adaptive_local:main"
 proofgraph-experiment = "proofgraph_research.experiment_cli:main"
 proofgraph-network = "proofgraph_research.network_cli:main"
 proofgraph = "proofgraph.cli:main"

@@ -20,7 +20,8 @@ rather than trusting the open-ended package lower-bound declaration.
 - `make check-package-entry-points` builds a wheel in a disposable directory,
   from a staged copy of the tracked and intended untracked source, installs it
   into a fresh virtual environment, runs `--help` through the core command and
-  all seven installed verifier/operator aliases, exercises all four installed
+  the adaptive, network, and experiment CLIs plus all seven installed
+  verifier/operator aliases, exercises all four installed
   native-Darwin operator subcommands and its deployment-review subcommand help
   surfaces, and confirms that retired deployment-review aliases were not
   installed. The dedicated CI job catches
@@ -31,6 +32,14 @@ rather than trusting the open-ended package lower-bound declaration.
 - `make check-portable` verifies frozen round scripts and Lean declarations,
   compiles Python sources, and runs the platform-independent research suite.
   CI runs this lane at the package and reference-verifier floor, Python 3.14.
+  Run it as an ordinary non-root user: verifier custody tests deliberately
+  require matching non-root real/effective UIDs, and root can write files whose
+  mode bits deny writes to the test owner. Running this lane as root therefore
+  produces credential and nonwritable-runtime failures unrelated to campaign
+  discovery. Use a user-owned checkout with no group/world-writable ancestors;
+  a checkout beneath `/tmp` fails that ancestry requirement even if its own
+  directory is private. Root-owned Linux adaptive/systemd checks below are a
+  separate lane with different privilege requirements.
   The target creates a fresh mode-0700 fixture root beneath an explicitly
   supplied `TMPDIR`, or beneath the canonical checkout when `TMPDIR` is
   absent. It never defaults verifier fixtures to `/tmp`; the verifier's normal
@@ -102,8 +111,9 @@ rather than trusting the open-ended package lower-bound declaration.
   adaptive sources and tests, checks the adaptive UI JavaScript syntax, and
   runs the focused exploration, packet, child-campaign, worker, distributed,
   archive, observer/UI, runtime, deadline, containment, and end-to-end suite.
-  Its live-builder coverage also enforces current RAM/swap admission, so run it
-  on an otherwise idle campaign host with room for the standard node envelope.
+  Its live-builder coverage also enforces current RAM/swap admission using a
+  test allocation of 2 GiB per node plus a 1 GiB host reserve. These smaller
+  test values do not change the ordinary campaign's default resource envelope.
 - `make check-browser` requires the pinned Playwright package and its Chromium
   binary, then drives the real observer-backed UI in a headless browser.
 - `make check-linux` requires x86-64 Linux, Landlock, seccomp, resource limits,

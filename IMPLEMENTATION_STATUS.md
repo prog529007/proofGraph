@@ -9,6 +9,28 @@ The source-of-truth file currently has SHA-256
 
 ## Active boundary
 
+- Mainline campaign integration (2026-09-19): the native-macOS and comparative
+  experiment branches are incorporated alongside the existing shared network
+  runtime and worker-routing work. Native Darwin profiles can qualify and enroll
+  as network workers using a stable hashed host identity. The campaign operator
+  entry points are `proofgraph-adaptive`, `proofgraph-network`, and
+  `proofgraph-experiment`; start with [the current local guide](docs/RUNNING_PROOFGRAPH.md)
+  or [the network guide](docs/NETWORK_CAMPAIGNS.md). Network service observations
+  now distinguish active, waiting, paused, settled, blocked, and exhausted
+  research and retain an explicitly stale offline-readable snapshot. macOS uses
+  sampled resource supervision, not Linux cgroups. Apple Silicon has retained
+  native command/Lean evidence; Intel and live mixed-OS campaign qualification
+  still require the corresponding hardware. Historical records below retain
+  their original scope; production verifier approval is separate from research
+  readiness.
+- Discovery handoff integration (2026-09-19): long adaptive nodes reserve ten
+  percent of their existing wall allowance, capped at five minutes, for one
+  same-model finalization after research timeout. Original context, retained
+  workspace, aggregate budgets, protected inputs, packet checking, and exact
+  interrupted-attempt evidence remain bound. This is not an automatic proof
+  acceptance or an extra research budget. Incremental packet/progress notes and
+  a checked continuation regression cover the previous timeout-without-handoff
+  failure mode.
 - Adaptive research POC: checked node results now create immutable successor
   proposals and deterministic expansion decisions in a replayable exploration
   DAG. Dependencies and joins wait for exact terminals, substantial nodes run
