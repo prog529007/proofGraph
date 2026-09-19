@@ -487,8 +487,13 @@ class GeneratedGF2OperationalCorpusV2Tests(unittest.TestCase):
             self.inputs.statement_artifact.problem_version,
             self.inputs.problem_manifest.version,
         )
-        self.assertIn("generated GF(2)", (ROOT / "README.md").read_text("utf-8"))
-        self.assertIn("PREAPPROVAL", (ROOT / "README.md").read_text("utf-8"))
+        # The operator README links to the retained implementation record;
+        # historical calibration authority must remain documented there.
+        record_path = "docs/history/README_IMPLEMENTATION_RECORD_2026-09-04.md"
+        self.assertIn(record_path, (ROOT / "README.md").read_text("utf-8"))
+        record = (ROOT / record_path).read_text("utf-8")
+        self.assertIn("generated GF(2)", record)
+        self.assertIn("PREAPPROVAL", record)
 
 
 if __name__ == "__main__":

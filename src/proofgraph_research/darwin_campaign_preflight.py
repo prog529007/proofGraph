@@ -45,9 +45,9 @@ def qualify_commands(builder):
         config = adaptive_darwin_worker_config(codex_executable=builder.codex_executable,
             scratch_root=workspace, filesystem_isolation=isolation,
             toolchain=builder.toolchain, darwin_limits=builder.limits, research_network="disabled")
-        config = replace(config, darwin_sdk_root=builder.sdk_root)
+        config = builder.configure_commands(config)
         compiler = next((p for p in builder.critical_executables if p.name == "clang"), None)
-        probe = """import os, pathlib, socket, ssl, subprocess, sys
+        probe = """import os, pathlib, shutil, socket, ssl, subprocess, sys
 root = pathlib.Path.cwd()
 os.environ['TMPDIR'] = str(root / 'tmp')
 if sys.argv[6]: os.environ['SDKROOT'] = sys.argv[6]
@@ -62,10 +62,23 @@ for path in (pathlib.Path(sys.argv[1]), root / '.codex-state/auth.json'):
     else: raise AssertionError('undeclared or credential read allowed')
 version = subprocess.check_output([sys.argv[2], '--version'])
 assert b'Lean (version 4.32.2,' in version, 'Lean version differs from the pinned runtime'
+assert pathlib.Path(shutil.which('lean')).resolve() == pathlib.Path(sys.argv[2]).resolve(), 'declared Lean is shadowed on PATH'
+for name in ('git', 'curl', 'file', 'xcrun'):
+    assert shutil.which(name), name + ' is absent from the command PATH'
 if sys.argv[5]:
-    subprocess.run([sys.argv[5], '-x', 'c', '-o', str(root / 'canary'), '-'],
-                   input=b'int main(void){return 0;}', check=True)
-    subprocess.run([str(root / 'canary')], check=True)
+    for name in ('git', 'curl', 'file', 'xcrun'):
+        subprocess.run([name, '--version'], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    git_helpers = pathlib.Path(subprocess.check_output(['git', '--exec-path'], text=True).strip())
+    helper = subprocess.run([str(git_helpers / 'git-remote-https')], input=b'',
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert helper.returncode >= 0, 'native Git HTTPS helper could not load'
+    assert pathlib.Path(shutil.which('clang')).resolve() == pathlib.Path(sys.argv[5]), 'qualified compiler is shadowed on PATH'
+    for alias, language, source in (
+        ('cc', 'c', b'int main(void){return 0;}'),
+        ('c++', 'c++', b'#include <iostream>\\nint main(){std::cout << "ok"; return 0;}')):
+        output = root / ('canary-' + language)
+        subprocess.run([alias, '-x', language, '-o', str(output), '-'], input=source, check=True)
+        subprocess.run([str(output)], check=True)
 s = socket.socket()
 try: s.connect(('127.0.0.1', int(sys.argv[3])))
 except PermissionError:
@@ -86,7 +99,7 @@ print('DARWIN_CAMPAIGN_PREFLIGHT_OK')
                      str(compiler) if compiler else "", str(builder.sdk_root) if builder.sdk_root else ""))
                 result = subprocess.run(command,
                     cwd=workspace, env={"CODEX_HOME": str(home), "HOME": str(home),
-                                        "TMPDIR": str(workspace), "PATH": ":".join(map(str, builder.toolchain.command_search_paths))},
+                                        "TMPDIR": str(workspace), "PATH": ":".join(map(str, configured.command_search_paths))},
                     capture_output=True, timeout=30)
                 if result.returncode or b"DARWIN_CAMPAIGN_PREFLIGHT_OK" not in result.stdout:
                     raise ValueError("native client command-sandbox preflight failed: " + result.stderr.decode(errors="replace")[-2000:])

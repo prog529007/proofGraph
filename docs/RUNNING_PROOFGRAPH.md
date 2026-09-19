@@ -47,7 +47,7 @@ install the distribution's native tools; for Debian/Ubuntu:
 ```sh
 apt-get update
 apt-get install -y git curl ca-certificates build-essential bubblewrap \
-  libseccomp2 cadical nodejs npm tmux
+  libseccomp2 cadical nodejs npm tmux ripgrep file
 ```
 
 Install Python 3.14 and its venv support using a distribution/runtime source
@@ -202,6 +202,11 @@ This allows adaptive growth until the fixed 24-hour deadline, with a
 90-minute maximum per node. For a short known-problem calibration, use a
 smaller explicit campaign/node duration and node ceiling. Such a calibration
 tests execution and handoff, not the chance of solving an open problem.
+Start with ten minutes per node (`--node-wall-time-ms 600000`) for a short live
+handoff calibration. A five-minute node leaves only 30 seconds for the optional
+same-model finalizer, which proved insufficient in the retained C5 calibration
+even after the mathematical computation was complete. Finalization is best
+effort within the original allowance, not a guarantee of accepted output.
 
 Save the exact command and `git rev-parse HEAD` with the run. An SSH disconnect
 should not own the campaign lifetime: start a persistent `tmux` session first

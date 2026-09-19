@@ -22,6 +22,8 @@ evidence, worker assignments, and collaboration as the campaign develops.
   [Comparative proof experiments](docs/PROOF_EXPERIMENTS.md).
 
 All of these paths use `main`. Development branches are not prerequisites.
+See the [mainline integration record](docs/MAINLINE_INTEGRATION_2026_09_19.md)
+for verified paths and outstanding hardware/CI checks.
 
 ## Install
 

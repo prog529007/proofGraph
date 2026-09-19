@@ -249,6 +249,13 @@ prefix the long-running command with `caffeinate -is`. A correctly configured
 systemd service is another Linux supervision option; its stop timeout must
 allow the remaining bounded worker action to drain.
 
+Before a full research campaign, run a small known-problem handoff calibration.
+Use at least ten minutes per node (`--node-wall-time-ms 600000`) in both worker
+options and owner creation, with a small node ceiling and campaign duration.
+This leaves 60 seconds for the optional same-model finalizer; a five-minute
+node leaves only 30 seconds, which was insufficient in one retained calibration.
+The ordinary 90-minute allowance above reserves up to five minutes.
+
 With `portable_checkpoints = False`, independently routed nodes receive checked
 packets and declared outputs, but start fresh workspaces on a different profile.
 Continuation, repair, and deepen nodes retain their source profile when no
@@ -351,7 +358,7 @@ the remaining campaign window; retained completion reconciliation can continue.
 Resume processes with the same saved commands/source, owner directory, worker
 state, and options. Do not repeat `create-owner` or reset the deadline.
 
-If creation stopped after writing owner files, `initialize-store --owner-root
+If creation stopped after writing owner files, `proofgraph-network initialize-store --owner-root
 "$PROOFGRAPH_RUN_DIR/owner" --allow-loopback-database` retries only database
 initialization. A lost invitation registration response can use `register-invite`;
 repeating `enroll` replays the saved request. See the

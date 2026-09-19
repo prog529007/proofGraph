@@ -22,6 +22,34 @@ from tests import test_research_codex_worker as worker_fixtures
 
 
 class DarwinSelectionTests(unittest.TestCase):
+    def test_command_config_keeps_declared_tools_before_native_utilities(self):
+        from tests.test_research_adaptive_codex import AdaptiveCodexFixture
+        from proofgraph_research.codex_worker import CodexWorkerConfig, CodexOutputRoleSpec
+        fixture = AdaptiveCodexFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        compiler_bin = fixture.root / "xcode-toolchain" / "bin"
+        git_bin = fixture.root / "xcode-developer" / "bin"
+        compiler_bin.mkdir(parents=True)
+        git_bin.mkdir(parents=True)
+        builder = object.__new__(AdaptiveDarwinComponentBuilder)
+        object.__setattr__(builder, "toolchain", fixture.toolchain)
+        object.__setattr__(builder, "critical_executables", (compiler_bin / "clang", git_bin / "git"))
+        object.__setattr__(builder, "sdk_root", None)
+        expected = (*fixture.toolchain.command_search_paths, compiler_bin, git_bin,
+                    Path("/usr/bin"), Path("/bin"))
+        config = CodexWorkerConfig(codex_executable=fixture.codex,
+            scratch_root=fixture.scratch, model="portable-path-fixture",
+            output_role_specs=(CodexOutputRoleSpec("research_report", 0, 1),))
+        configured = builder.configure_commands(config)
+        self.assertEqual(configured.command_search_paths, expected)
+        self.assertNotIn(Path("/usr/local/bin"), configured.command_search_paths)
+        self.assertNotIn(Path("/opt/homebrew/bin"), configured.command_search_paths)
+        expected_path = ":".join(map(str, expected))
+        self.assertEqual(json.loads(dict(configured.effective_config)["shell_environment_policy.set.PATH"]), expected_path)
+        worker = CodexCliResearchWorker(configured, environment={})
+        self.assertEqual(worker._process_environment(fixture.scratch)["PATH"], expected_path)
+
     def test_explicit_architectures_and_experiment_option(self):
         from proofgraph_research.experiment_adapters import validate_options
         for name in ("darwin-arm64", "darwin-x86_64"):

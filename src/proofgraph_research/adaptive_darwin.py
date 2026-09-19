@@ -46,6 +46,24 @@ class AdaptiveDarwinComponentBuilder:
     sdk_root: Path | None = None
 
     @property
+    def command_search_paths(self):
+        # Preserve declared Python/Lean/tool priority, then use the qualified
+        # compiler and Git installations before macOS's command shims. Do not
+        # expose the user's PATH or an entire Homebrew prefix.
+        system_paths = (Path("/usr/bin"), Path("/bin"))
+        candidates = (
+            *(path for path in self.toolchain.command_search_paths if path not in system_paths),
+            *(path.parent for path in self.critical_executables if path.name in {"clang", "git"}),
+            *system_paths,
+        )
+        return tuple(dict.fromkeys(candidates))
+
+    def configure_commands(self, config):
+        """Share the exact command environment between qualification and nodes."""
+        return replace(config, command_search_paths=self.command_search_paths,
+                       darwin_sdk_root=self.sdk_root)
+
+    @property
     def runtime_identities(self):
         return (("proofgraph.research.darwin-campaign-runtime/1",
                  sha256_digest(canonical_json_bytes(self.runtime_facts))),)
@@ -77,7 +95,7 @@ class AdaptiveDarwinComponentBuilder:
         worker_config = adaptive_darwin_worker_config(codex_executable=self.codex_executable,
             scratch_root=context.scratch_root, filesystem_isolation=isolation,
             toolchain=self.toolchain, darwin_limits=self.limits, research_network=self.research_network)
-        worker_config = replace(worker_config, model_gateway_url=self.model_gateway_url, darwin_sdk_root=self.sdk_root)
+        worker_config = self.configure_commands(replace(worker_config, model_gateway_url=self.model_gateway_url))
         implementation = _source_closure_identity(AdaptiveDarwinComponentBuilder,
             AdaptiveCodexWorkerBoundary, CodexCliResearchWorker, CodexCliResearchExecutor,
             AdaptiveCodexNodeCampaignFactory)
@@ -150,19 +168,25 @@ def default_darwin_builder(args, platform):
     cadical = (args.cadical or _which("cadical")).expanduser().resolve(strict=True)
     compiler = Path(subprocess.check_output(("/usr/bin/xcrun", "--find", "clang"),
                                             timeout=10).decode().strip()).resolve(strict=True)
+    git = Path(subprocess.check_output(("/usr/bin/xcrun", "--find", "git"),
+                                       timeout=10).decode().strip()).resolve(strict=True)
+    git_helpers = Path(subprocess.check_output((str(git), "--exec-path"), timeout=10,
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}).decode().strip()).resolve(strict=True)
+    git_https = (git_helpers / "git-remote-https").resolve(strict=True)
     sdk = Path(subprocess.check_output(("/usr/bin/xcrun", "--show-sdk-path"),
                                       timeout=10).decode().strip()).resolve(strict=True)
     auth = (args.codex_home or Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))).expanduser().resolve(strict=True)
     python_roots, extensions = python_runtime(python)
-    executables = (codex, python, shell, lean, lake, cadical, compiler, Path("/usr/bin/sandbox-exec"), *extensions)
+    executables = (codex, python, shell, lean, lake, cadical, compiler, git, git_https,
+                   Path("/usr/bin/sandbox-exec"), *extensions)
     dependencies = dylib_dependencies(executables)
     critical = tuple(sorted({*executables, *dependencies}, key=str))
     for path in critical:
         require_native(path, host["machine"])
     # Bind actual tool installations, not a Homebrew prefix or the user's home.
-    tool_roots = compact_roots((*python_roots, shell.parent,
+    tool_roots = compact_roots((*python_roots, shell.parent, Path("/usr/bin"), Path("/bin"),
                                lean.parent.parent, cadical.parent,
-                               compiler.parent.parent, sdk, *args.runtime_root,
+                               compiler.parent.parent, git.parent, git_helpers, sdk, *args.runtime_root,
                                *(path.parent for path in dependencies)))
     toolchain = AdaptiveCodexToolchain.capture(python_executable=python,
         shell_executable=shell, lean_executable=lean, cadical_executable=cadical,

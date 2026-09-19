@@ -40,6 +40,9 @@ rather than trusting the open-ended package lower-bound declaration.
   a checkout beneath `/tmp` fails that ancestry requirement even if its own
   directory is private. Root-owned Linux adaptive/systemd checks below are a
   separate lane with different privilege requirements.
+  Keep the Git history available: the frozen-source regressions read pinned
+  historical commits with `git show`; a source archive or shallow clone missing
+  those commits cannot run the complete lane.
   The target creates a fresh mode-0700 fixture root beneath an explicitly
   supplied `TMPDIR`, or beneath the canonical checkout when `TMPDIR` is
   absent. It never defaults verifier fixtures to `/tmp`; the verifier's normal

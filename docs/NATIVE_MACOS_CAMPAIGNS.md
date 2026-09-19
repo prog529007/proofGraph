@@ -66,6 +66,14 @@ client configuration. Declared tool installations are readable. Homebrew's `opt`
 alias directory is also readable where needed to traverse declared libraries;
 do not describe this as freezing every byte of the host or all agent knowledge.
 
+The model command PATH preserves declared research-tool priority, then includes
+the qualified compiler/Git installations and `/usr/bin`/`/bin`. Qualification
+and live execution share this PATH. The preflight checks `git`, `curl`, `file`,
+and `xcrun` by name, Git's native HTTPS helper loading, and C/C++ compilation
+through `cc`/`c++`. This does not import the operator's whole PATH or expose an
+entire Homebrew installation. The command-path follow-up remains subject to
+native hardware qualification; portable tests cannot establish these behaviors.
+
 A separate watchdog keeps the original node deadline, samples descendant RSS,
 process count, and workspace bytes, and terminates observed work after a limit
 or launcher death. It also cleans up observed descendants after client exit.
