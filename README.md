@@ -144,7 +144,9 @@ is not yet available; retained continuation examples are target-specific.
 
 This is a research implementation. PostgreSQL is one durable dependency;
 database HA and production-scale operation are not established. Recorded
-[live two-VM evidence](docs/NETWORK_RUNTIME_LIVE_ACCEPTANCE.md) and
+[live two-VM evidence](docs/NETWORK_RUNTIME_LIVE_ACCEPTANCE.md),
+[concurrent two-VM failover](docs/NETWORK_RUNTIME_CONCURRENT_ACCEPTANCE.md),
+[Mac Studio / fleet-catalyst coordinator partition](docs/NETWORK_RUNTIME_FLEET_ACCEPTANCE.md), and
 [native Mac evidence](docs/NATIVE_MACOS_CAMPAIGNS.md) have explicit hardware and
 test boundaries. Research campaigns do not require production-verifier approval.
 
