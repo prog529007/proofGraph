@@ -1234,8 +1234,12 @@ def verify_nested_standard_c_cxx_runtime(
     The Codex client offers a model-free ``codex sandbox`` probe, so the
     canary runs through the exact inner permission profile.  Claude Code
     applies its sandbox only around real tool calls; its canary runs inside
-    the outer namespace alone, and the inner sandbox is qualified by the live
-    readiness canary.
+    the outer namespace alone and additionally starts a nested bubblewrap
+    namespace there, the way the client's sandbox does, so that a host that
+    forbids nested user namespaces or the bound ``/proc`` fails here rather
+    than at the node's wall-time limit.  The client version must be a
+    qualified one, and the runner settings document must be accepted by the
+    client, which is checked without a model call.
     """
 
     claude = model_client == "claude-code"
@@ -1310,6 +1314,8 @@ int main() {
                 model_client=model_client,
             )
             worker = CodexCliResearchWorker(config, environment={})
+            if claude:
+                _qualify_claude_client(codex_executable, codex_home, config, scratch)
             outer_argv = worker.build_argv(scratch)
             codex_index = max(
                 index
@@ -1390,6 +1396,11 @@ int main() {
                     item for item in commands
                     if item not in ("test ! -r /proc/self/status", "proofgraph_canary_phase=proc-denial")
                 ]
+                commands.extend((
+                    "proofgraph_canary_phase=nested-sandbox",
+                    "bwrap --unshare-all --share-net --die-with-parent --ro-bind / / "
+                    "--dev /dev --tmpfs /tmp -- /usr/bin/true",
+                ))
                 command = "\n".join(commands)
                 sandbox_argv = (shell.as_posix(), "-c", command)
             else:
@@ -1432,6 +1443,34 @@ int main() {
             f"nested standard C/C++ compiler canary failed (exit {completed.returncode}): "
             + diagnostic
         )
+
+
+def _qualify_claude_client(executable, home, config, scratch):
+    """Refuse an unqualified client version or a rejected settings document."""
+    from .model_client import (
+        CLAUDE_LOGIN_FILE, CLAUDE_RUNNER_ENVIRONMENT, CLAUDE_STATE_DIRECTORY, ModelClientError, claude_argv,
+        config_to_settings, load_claude_credential, probe_claude_settings_acceptance,
+        require_qualified_claude_version, substitute_workspace,
+    )
+    state = scratch / CLAUDE_STATE_DIRECTORY
+    state.mkdir(mode=0o700)
+    credential = load_claude_credential(home)
+    if credential.login is not None:
+        (state / CLAUDE_LOGIN_FILE).write_bytes(credential.login)
+        (state / CLAUDE_LOGIN_FILE).chmod(0o600)
+    environment = {**_environment(), "HOME": scratch.as_posix(), "CLAUDE_CONFIG_DIR": state.as_posix(),
+                   **CLAUDE_RUNNER_ENVIRONMENT}
+    try:
+        version_text = subprocess.check_output((executable.as_posix(), "--version"), timeout=30,
+                                               env=environment).decode(errors="replace")
+        require_qualified_claude_version(version_text)
+        settings = substitute_workspace(config_to_settings(config.effective_config), scratch)
+        argv = claude_argv(executable=executable, model=config.model, effort="low", schema={"type": "object"},
+                           settings=settings, max_budget_usd=None, internet_access=False)
+        probe_claude_settings_acceptance(argv, cwd=scratch, environment=environment,
+                                         debug_log=scratch / "settings-probe.log")
+    except (ModelClientError, OSError, subprocess.SubprocessError) as exc:
+        raise AdaptiveCompilerRuntimeError(f"Claude Code client qualification failed: {exc}") from exc
 
 
 __all__ = [

@@ -344,6 +344,46 @@ class ClaudeWorkerTests(unittest.TestCase):
         worker = CodexCliResearchWorker(self.config(**config), environment={})
         return worker.run(self.envelope(scenario) if envelope is None else envelope, self.inputs)
 
+    def test_qualified_version_pin_admits_only_listed_versions(self) -> None:
+        from proofgraph_research.model_client import CLAUDE_QUALIFIED_VERSIONS, require_qualified_claude_version
+        qualified = ".".join(map(str, CLAUDE_QUALIFIED_VERSIONS[0]))
+        self.assertEqual(require_qualified_claude_version(f"{qualified} (Claude Code)"), CLAUDE_QUALIFIED_VERSIONS[0])
+        with self.assertRaisesRegex(ModelClientError, "not a qualified version"):
+            require_qualified_claude_version("9.9.9 (Claude Code)")
+        # The live preflight admits an unqualified version so that it can be qualified.
+        self.assertEqual(require_qualified_claude_version("9.9.9 (Claude Code)", admit_unqualified=True), (9, 9, 9))
+        with self.assertRaisesRegex(ModelClientError, "older than the required"):
+            require_qualified_claude_version("2.0.0 (Claude Code)", admit_unqualified=True)
+
+    def test_settings_acceptance_probe_requires_the_applied_rules_marker(self) -> None:
+        from proofgraph_research.model_client import (
+            CLAUDE_SETTINGS_ACCEPTED_MARKER, claude_argv, probe_claude_settings_acceptance)
+        # A stand-in client that writes the marker only when the settings it
+        # was handed carry the documented string value, the way the real client
+        # applies an accepted document and silently drops a rejected one.
+        client = install(self.bin_root / "claude-settings", '''#!/usr/bin/env python3
+import json, sys
+argv = sys.argv[1:]
+settings = json.loads(argv[argv.index("--settings") + 1])
+log = argv[argv.index("--debug-file") + 1]
+assert argv[argv.index("--max-turns") + 1] == "1"
+with open(log, "w") as handle:
+    if settings["permissions"]["disableBypassPermissionsMode"] == "disable":
+        handle.write(MARKER + "3 deny rule(s)\\n")
+'''.replace("MARKER", repr(CLAUDE_SETTINGS_ACCEPTED_MARKER)))
+        settings = claude_settings(isolation_mode="darwin-seatbelt", internet_access=False,
+                                  model_read_only_paths=(), workspace=self.scratch_root.as_posix())
+        argv = claude_argv(executable=client, model="claude-opus-5", effort="low", schema={"type": "object"},
+                           settings=settings, max_budget_usd=None)
+        log = self.root / "probe.log"
+        probe_claude_settings_acceptance(argv, cwd=self.scratch_root, environment={"PATH": "/usr/bin:/bin"}, debug_log=log)
+        settings["permissions"]["disableBypassPermissionsMode"] = True
+        argv = claude_argv(executable=client, model="claude-opus-5", effort="low", schema={"type": "object"},
+                           settings=settings, max_budget_usd=None)
+        log.unlink()
+        with self.assertRaisesRegex(ModelClientError, "rejected the runner settings document"):
+            probe_claude_settings_acceptance(argv, cwd=self.scratch_root, environment={"PATH": "/usr/bin:/bin"}, debug_log=log)
+
     def test_credentials_resolve_like_codex_auth(self) -> None:
         self.assertEqual(read_claude_credential(self.claude_home / "credentials.json"),
                          ("ANTHROPIC_API_KEY", "sk-ant-fixture"))
@@ -432,8 +472,7 @@ class ClaudeWorkerTests(unittest.TestCase):
         self.assertEqual(permissions["disableBypassPermissionsMode"], "disable")
         self.assertTrue(settings["disableAllHooks"])
 
-        online = claude_settings(isolation_mode="bubblewrap", internet_access=True, model_read_only_paths=roots,
-                                 nested_sandbox=True)
+        online = claude_settings(isolation_mode="bubblewrap", internet_access=True, model_read_only_paths=roots)
         self.assertEqual(online["sandbox"]["network"]["allowedDomains"], ["*"])
         self.assertNotIn("credentials", online["sandbox"])
         self.assertIn("/proc", online["sandbox"]["filesystem"]["denyRead"])
@@ -682,11 +721,11 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
         self.assertEqual(ADAPTIVE_MODEL_PROFILES["claude-fable-5-1-medium"], (CLAUDE_CLIENT, "claude-fable-5-1", "medium"))
         config = adaptive_codex_worker_config(codex_executable=self.claude, scratch_root=self.scratch,
                                               filesystem_isolation=self.isolation, toolchain=self.toolchain,
-                                              model_client=CLAUDE_CLIENT, claude_nested_sandbox=True)
+                                              model_client=CLAUDE_CLIENT)
         self.assertEqual((config.model_client, config.model, config.model_effort),
                          (CLAUDE_CLIENT, "claude-fable-5-1", "medium"))
         self.assertEqual(config.config_overrides, ())
-        self.assertTrue(config.claude_nested_sandbox)
+        self.assertEqual(dict(config.effective_config)["sandbox.enableWeakerNestedSandbox"], "true")
         selected = adaptive_model_config(config, "claude-opus-5-low")
         self.assertEqual((selected.model, selected.model_effort), ("claude-opus-5", "low"))
         self.assertEqual(selected.filesystem_isolation, config.filesystem_isolation)

@@ -620,7 +620,6 @@ def adaptive_codex_worker_config(
         ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS
     ),
     model_client: str = CODEX_CLIENT,
-    claude_nested_sandbox: bool = False,
 ) -> CodexWorkerConfig:
     """Compose the fixed Adaptive v1 worker configuration for the selected client.
 
@@ -634,7 +633,7 @@ def adaptive_codex_worker_config(
     return _adaptive_worker_config(codex_executable=codex_executable, scratch_root=scratch_root,
         filesystem_isolation=filesystem_isolation, toolchain=toolchain,
         process_scope=process_scope, output_role_specs=output_role_specs,
-        model_client=model_client, claude_nested_sandbox=claude_nested_sandbox)
+        model_client=model_client)
 
 
 def adaptive_darwin_worker_config(*, darwin_limits, research_network="open",
@@ -653,7 +652,7 @@ def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolat
                             toolchain, process_scope, output_role_specs,
                             isolation_mode="bubblewrap", darwin_limits=None,
                             internet_access=True, darwin_sdk_root=None,
-                            model_client=CODEX_CLIENT, claude_nested_sandbox=False,
+                            model_client=CODEX_CLIENT,
                             claude_denied_read_roots=(), claude_link_read_paths=()):
     if model_client not in MODEL_CLIENTS:
         _fail("unsupported adaptive model client")
@@ -691,7 +690,6 @@ def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolat
             darwin_sdk_root=darwin_sdk_root,
             model_client=model_client,
             model_effort=ADAPTIVE_CLAUDE_DEFAULT_EFFORT if claude else None,
-            claude_nested_sandbox=claude_nested_sandbox if claude else False,
             claude_denied_read_roots=tuple(claude_denied_read_roots) if claude else (),
             claude_link_read_paths=tuple(claude_link_read_paths) if claude else (),
             command_search_paths=toolchain.command_search_paths,

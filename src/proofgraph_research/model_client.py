@@ -93,6 +93,14 @@ CLAUDE_STATE_DIRECTORY = ".claude-state"
 # the terminal result as ``api_error_status`` after its own retries.
 CLAUDE_CAPACITY_STATUS = 529
 CLAUDE_MINIMUM_VERSION = (2, 1, 259)
+# Exact client versions whose command sandbox has been qualified by the live
+# preflight on a real host.  A campaign refuses any other version; a new
+# version is admitted by running the live preflight against it and adding it.
+CLAUDE_QUALIFIED_VERSIONS = ((2, 1, 278),)
+# The client records the accepted permission rules at this debug level when it
+# applies the runner's ``--settings`` document; a rejected document leaves no
+# trace at all, so this line is the acceptance signal the preflight looks for.
+CLAUDE_SETTINGS_ACCEPTED_MARKER = "Applying permission update: Adding "
 CLAUDE_RUNNER_ENVIRONMENT: dict[str, str] = {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
@@ -281,7 +289,6 @@ def claude_settings(
     credential_environment: str | None = None,
     denied_read_roots: tuple[Path, ...] = (),
     link_read_paths: tuple[Path, ...] = (),
-    nested_sandbox: bool = False,
     workspace: str = WORKSPACE_PLACEHOLDER,
 ) -> dict[str, Any]:
     """Build the runner-owned Claude Code settings for one worker profile.
@@ -339,7 +346,10 @@ def claude_settings(
     if credential_environment is not None:
         sandbox["credentials"] = {"envVars": {credential_environment: {"mode": "unset"}}}
     if isolation_mode == "bubblewrap":
-        sandbox["enableWeakerNestedSandbox"] = nested_sandbox
+        # Inside the outer namespace the nested sandbox cannot mount a fresh
+        # /proc; the client's weaker nested mode binds the outer one instead,
+        # and the outer namespace remains the containment boundary.
+        sandbox["enableWeakerNestedSandbox"] = True
     return {
         "disableAllHooks": True,
         "includeCoAuthoredBy": False,
@@ -467,6 +477,49 @@ def parse_claude_version(text: str) -> tuple[int, int, int]:
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
+def require_qualified_claude_version(text: str, *, admit_unqualified: bool = False) -> tuple[int, int, int]:
+    """Parse the client's version line and refuse versions outside the qualified set.
+
+    ``admit_unqualified`` lets the live preflight run against a newer client
+    so that it can be qualified; campaigns never pass it.
+    """
+
+    version = parse_claude_version(text)
+    if version < CLAUDE_MINIMUM_VERSION:
+        raise ModelClientError(f"Claude Code {text.strip()} is older than the required "
+                               + ".".join(map(str, CLAUDE_MINIMUM_VERSION)))
+    if version not in CLAUDE_QUALIFIED_VERSIONS and not admit_unqualified:
+        raise ModelClientError(
+            f"Claude Code {text.strip()} is not a qualified version; qualified: "
+            + ", ".join(".".join(map(str, item)) for item in CLAUDE_QUALIFIED_VERSIONS)
+            + " (run the live preflight against it and add it to CLAUDE_QUALIFIED_VERSIONS)")
+    return version
+
+
+def probe_claude_settings_acceptance(argv: tuple[str, ...], *, cwd: Path, environment: dict[str, str],
+                                     debug_log: Path) -> None:
+    """Start the client once with the campaign argv and require the settings to be accepted.
+
+    The client validates ``--settings`` against its schema and silently drops
+    a document that fails, sandbox included.  The probe points the client at
+    an unreachable API endpoint with retries disabled, so it exits within
+    seconds without a model call, after it has loaded the settings and, when
+    the document was accepted, logged the permission rules it applied.
+    """
+
+    probe_argv = list(argv)
+    probe_argv[probe_argv.index("--settings"):probe_argv.index("--settings")] = ["--max-turns", "1", "--debug-file", debug_log.as_posix()]
+    probe_environment = {**environment, "ANTHROPIC_BASE_URL": "http://127.0.0.1:1", "CLAUDE_CODE_MAX_RETRIES": "0"}
+    try:
+        subprocess.run(probe_argv, input=b"settings acceptance probe\n", cwd=cwd, env=probe_environment,
+                       capture_output=True, timeout=60, check=False)
+        log = debug_log.read_text(errors="replace")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ModelClientError("Claude Code settings acceptance probe could not run") from exc
+    if CLAUDE_SETTINGS_ACCEPTED_MARKER not in log:
+        raise ModelClientError("Claude Code rejected the runner settings document; no permission rules were applied")
+
+
 def claude_tool_use_blocks(event: dict[str, Any]) -> list[tuple[str, str]]:
     """Return ``(tool_use_id, tool_name)`` for each tool call in an assistant event."""
 
@@ -553,6 +606,8 @@ __all__ = [
     "CLAUDE_LOGIN_FILE",
     "CLAUDE_MANIFEST_TOOL",
     "CLAUDE_MINIMUM_VERSION",
+    "CLAUDE_QUALIFIED_VERSIONS",
+    "CLAUDE_SETTINGS_ACCEPTED_MARKER",
     "CLAUDE_RESEARCH_TOOLS",
     "CLAUDE_RUNNER_ENVIRONMENT",
     "CLAUDE_STATE_DIRECTORY",
@@ -574,7 +629,9 @@ __all__ = [
     "claude_usage_counters",
     "config_to_settings",
     "load_claude_credential",
+    "probe_claude_settings_acceptance",
     "parse_claude_version",
+    "require_qualified_claude_version",
     "read_claude_credential",
     "require_claude_effort",
     "require_max_budget_usd",

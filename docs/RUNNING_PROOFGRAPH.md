@@ -135,11 +135,34 @@ semantics, checks, and journals. Install Claude Code with its native installer
 and sign in once with `claude` (a file-backed sign-in under `~/.claude`); the
 launcher reuses that sign-in the way it reuses Codex's `auth.json`. Pass
 `--model-profile claude-fable-5-1-medium` (the Claude default) or another
-Claude profile. Linux workers additionally need `bwrap` and `socat` on the
-exposed command PATH for the client's own sandbox, the AppArmor `bwrap`
-profile on Ubuntu 24.04 and later, and `--claude-nested-sandbox`. A
-single-node calibration campaign has been qualified on a macOS host and on
-an Ubuntu 24.04 VM; see
+Claude profile. The client's version must be one the live preflight has
+qualified; a newer client is refused until it is qualified the same way.
+Linux workers additionally need `bwrap` and `socat` on the exposed command
+PATH for the client's own sandbox, which nests a second bubblewrap namespace
+inside ProofGraph's. On Ubuntu 24.04 and later that nesting is blocked by the
+AppArmor user-namespace restriction, and the stock `bwrap-userns-restrict`
+profile re-confines `bwrap` at every boot even when a permissive profile is
+installed beside it, so both steps below are needed once per host, as root:
+
+```sh
+mkdir -p /etc/apparmor.d/disable
+ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict 2>/dev/null || true
+cat > /etc/apparmor.d/bwrap <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+The Linux preflight starts a nested namespace inside the outer one and fails
+with `nested-sandbox` when either step is missing, so a freshly provisioned
+host is checked before any model call. A single-node calibration campaign has
+been qualified on a macOS host and on an Ubuntu 24.04 VM; see
 [Claude Code as a research client](CLAUDE_CODE_WORKER.md) for the credential
 rules, options, and the qualification status on each host.
 

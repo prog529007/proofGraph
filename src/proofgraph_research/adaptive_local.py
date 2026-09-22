@@ -712,10 +712,6 @@ class AdaptiveLocalLiveComponentBuilder:
     research_network: str = "open"
     model_gateway_url: str | None = None
     model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
-    # Claude Code's own Linux sandbox nests inside the outer bubblewrap
-    # namespace; the weaker nested mode is needed where that namespace cannot
-    # mount a fresh /proc.  Live qualification decides the value per host.
-    claude_nested_sandbox: bool = False
 
     @property
     def model_client(self) -> str:
@@ -911,7 +907,6 @@ class AdaptiveLocalLiveComponentBuilder:
             toolchain=self.toolchain,
             process_scope=self.process_scope,
             model_client=model_client,
-            claude_nested_sandbox=self.claude_nested_sandbox,
         )
         if self.model_gateway_url is not None:
             worker_config = replace(worker_config, model_gateway_url=self.model_gateway_url)
@@ -2475,7 +2470,6 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         research_network=args.research_network,
         model_gateway_url=args.model_gateway_url,
         model_profile=args.model_profile,
-        claude_nested_sandbox=args.claude_nested_sandbox,
         lean_runtime_compiler=lean_runtime_compiler,
     )
     try:
@@ -2655,8 +2649,6 @@ def _parser() -> argparse.ArgumentParser:
                         help="Claude Code configuration directory holding the sign-in "
                              "(.credentials.json) or a runner-owned credentials.json; "
                              "default $CLAUDE_CONFIG_DIR or ~/.claude")
-    parser.add_argument("--claude-nested-sandbox", action="store_true",
-                        help="use Claude Code's weaker nested Linux sandbox inside the outer bubblewrap namespace")
     parser.add_argument("--claude-live-preflight", action="store_true",
                         help="macOS: qualify the Claude command sandbox with one bounded real model call")
     parser.add_argument("--model-gateway-url")

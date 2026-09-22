@@ -764,7 +764,6 @@ class CodexWorkerConfig:
     model_client: str = CODEX_CLIENT
     model_effort: str | None = None
     max_budget_usd: str | None = None
-    claude_nested_sandbox: bool = False
     claude_denied_read_roots: tuple[Path, ...] = ()
     claude_link_read_paths: tuple[Path, ...] = ()
     max_wall_time_ms: int = 60 * 60 * 1000
@@ -793,8 +792,6 @@ class CodexWorkerConfig:
                 require_max_budget_usd(self.max_budget_usd)
         except ModelClientError as exc:
             raise CodexWorkerConfigurationError(str(exc)) from exc
-        if type(self.claude_nested_sandbox) is not bool:
-            raise CodexWorkerConfigurationError("claude_nested_sandbox must be boolean")
         if type(self.claude_denied_read_roots) is not tuple or any(
             type(path) is not type(Path()) or not path.is_absolute() or path == Path("/")
             or Path(os.path.normpath(path.as_posix())) != path
@@ -819,7 +816,6 @@ class CodexWorkerConfig:
             if (
                 self.model_effort is not None
                 or self.max_budget_usd is not None
-                or self.claude_nested_sandbox
                 or self.claude_denied_read_roots
                 or self.claude_link_read_paths
             ):
@@ -1127,7 +1123,6 @@ class CodexWorkerConfig:
             credential_environment=self.claude_credential_environment,
             denied_read_roots=self.claude_denied_read_roots,
             link_read_paths=self.claude_link_read_paths,
-            nested_sandbox=self.claude_nested_sandbox,
         )
 
     @property

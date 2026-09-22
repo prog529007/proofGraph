@@ -21,13 +21,14 @@ from .adaptive_codex import adaptive_darwin_worker_config, adaptive_model_config
 from .codex_worker import CodexFilesystemIsolation
 from .darwin_campaign import PERMISSION_PROFILE
 from .model_client import (
-    CLAUDE_MINIMUM_VERSION,
+    CLAUDE_LOGIN_FILE,
     CLAUDE_RUNNER_ENVIRONMENT,
     CLAUDE_STATE_DIRECTORY,
     claude_argv,
     config_to_settings,
     load_claude_credential,
-    parse_claude_version,
+    probe_claude_settings_acceptance,
+    require_qualified_claude_version,
     substitute_workspace,
 )
 
@@ -180,11 +181,13 @@ def _claude_probe_environment(config_dir):
 def qualify_claude_client(builder, *, live_probe=False):
     """Qualify the Claude Code client; return whether its sandbox was live-qualified.
 
-    Version and flag checks and the credential file never call a model.  With
-    ``live_probe`` the same command probe the Codex path runs is executed by
-    one bounded real turn per network profile, capped by turns, wall time,
-    and a client-enforced dollar budget.  A refusal, timeout, or any probe
-    assertion failure fails qualification.
+    Version and flag checks, the credential file, and the settings acceptance
+    probe never call a model.  The version must be one of the qualified
+    versions unless ``live_probe`` is set, which is how a newer client gets
+    qualified.  With ``live_probe`` the same command probe the Codex path
+    runs is executed by one bounded real turn per network profile, capped by
+    turns, wall time, and a client-enforced dollar budget.  A refusal,
+    timeout, or any probe assertion failure fails qualification.
     """
 
     executable = builder.codex_executable
@@ -195,18 +198,38 @@ def qualify_claude_client(builder, *, live_probe=False):
         environment = _claude_probe_environment(config_dir)
         version_text = subprocess.check_output((str(executable), "--version"), timeout=30,
                                                env=environment).decode(errors="replace")
-        version = parse_claude_version(version_text)
-        if version < CLAUDE_MINIMUM_VERSION:
-            raise ValueError(f"Claude Code {version_text.strip()} is older than the required "
-                             + ".".join(map(str, CLAUDE_MINIMUM_VERSION)))
+        require_qualified_claude_version(version_text, admit_unqualified=live_probe)
         help_text = subprocess.check_output((str(executable), "--help"), timeout=30, env=environment)
         for flag in CLAUDE_REQUIRED_FLAGS:
             if flag not in help_text:
                 raise ValueError("native Claude Code client lacks required flag " + flag.decode())
         load_claude_credential(builder.codex_home)
+        _probe_claude_settings(builder, root)
         if not live_probe:
             return False
         return _live_claude_probe(builder, root)
+
+
+def _probe_claude_settings(builder, root):
+    from .codex_worker import CodexCliResearchWorker
+    probe_root = root / "settings-probe"
+    probe_root.mkdir()
+    workspace, state = _probe_workspace(probe_root, state_directory=CLAUDE_STATE_DIRECTORY)
+    credential = load_claude_credential(builder.codex_home)
+    if credential.login is not None:
+        (state / CLAUDE_LOGIN_FILE).write_bytes(credential.login)
+        (state / CLAUDE_LOGIN_FILE).chmod(0o600)
+    config = builder.worker_config(workspace, research_network="disabled")
+    worker = CodexCliResearchWorker(config, environment={})
+    settings = substitute_workspace(config_to_settings(config.effective_config), workspace)
+    argv = claude_argv(executable=config.codex_executable, model=config.model, effort="low",
+                       schema={"type": "object"}, settings=settings, max_budget_usd=None,
+                       internet_access=False)
+    try:
+        probe_claude_settings_acceptance(argv, cwd=workspace, environment=worker._process_environment(workspace),
+                                         debug_log=root / "settings-probe.log")
+    except ValueError as exc:
+        raise ValueError(f"Claude settings acceptance preflight failed: {exc}") from exc
 
 
 def _answer_relay(listener):

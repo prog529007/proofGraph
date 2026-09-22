@@ -125,13 +125,17 @@ nesting. Ubuntu 24.04 and later restrict unprivileged user namespaces through
 AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`), which the
 outer namespace inherits, so the nested client sandbox cannot start until the
 host carries the AppArmor profile for `bwrap` that the client documentation
-prescribes (`profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }`);
-without it every sandboxed command fails and the node runs to its wall-time
-limit. Inside the outer namespace the nested sandbox cannot mount a fresh
-`/proc` either, so Linux campaigns pass `--claude-nested-sandbox`, which
-selects the client's weaker nested mode that binds the outer namespace's
-`/proc` instead; the outer namespace remains the containment boundary. macOS
-keeps the sampled resource watchdog and the client-applied
+prescribes and has the distribution's own `bwrap-userns-restrict` profile
+disabled, since that one loads after it at boot and re-confines `bwrap`
+(the exact steps are in [Running ProofGraph](RUNNING_PROOFGRAPH.md)); without
+them every sandboxed command fails and the node runs to its wall-time limit.
+Inside the outer namespace the nested sandbox cannot mount a fresh `/proc`
+either, so under the bubblewrap boundary the settings always select the
+client's weaker nested mode, which binds the outer namespace's `/proc`
+instead; the outer namespace remains the containment boundary. The Linux
+preflight starts a nested namespace of the same shape inside the outer one,
+as phase `nested-sandbox` of the compiler canary, so both conditions are
+checked without a model call. macOS keeps the sampled resource watchdog and the client-applied
 Seatbelt policy, exactly as for Codex; no outer sandbox is applied to either
 client on macOS. One difference remains on macOS: the Codex profile grants
 `:minimal` read plus declared roots, whereas the Claude sandbox leaves the host
@@ -150,9 +154,17 @@ On Linux the outer namespace exposes only declared roots to either client.
 
 The Codex preflight is model-free because `codex sandbox` applies the named
 policy to a local probe. Claude Code applies its sandbox only around the
-commands a model turn launches, so there is no model-free probe. The Claude
-preflight checks the client version, the required flags, and the credential
-without a model call. `--claude-live-preflight` additionally runs the same
+commands a model turn launches, so there is no model-free probe of the
+sandbox itself. The Claude preflight checks, without a model call, that the
+client version is one of `CLAUDE_QUALIFIED_VERSIONS`, that the required
+flags exist, that the credential resolves, and that the client accepts the
+runner's settings document: the client is started once with the campaign
+argv against an unreachable API endpoint with retries disabled, and the
+debug log must show the permission rules being applied, which a rejected
+document never produces. A client version outside the qualified set is
+refused on both platforms; only `--claude-live-preflight` admits it, which
+is how a newer client is qualified before it is added to the set.
+`--claude-live-preflight` additionally runs the same
 command probe through one bounded real turn per network profile, at effort
 `low`, four turns, and `--max-budget-usd 1.00`; the preflight report states
 whether that happened in `claude_sandbox_live_qualified`. The probe is
@@ -180,10 +192,14 @@ output tokens, an estimated 1.70 USD under the subscription sign-in, and a
 718 MB peak. An earlier attempt on both hosts appeared to succeed while the
 settings document was silently rejected (a boolean where the schema takes
 `"disable"`) and no command sandbox was applied; the live preflight caught
-it, and the probe now runs after every settings change. Write-back against a
-real token refresh has not been exercised by a campaign. Two hosts sharing
-one file-backed sign-in cannot run concurrently: a refresh on one host
-rotates the refresh token and the other host's copy stops authenticating.
+it, and the settings acceptance probe now runs in every preflight.
+Write-back against a real token refresh has not been exercised by a campaign
+and cannot be forced safely: a refresh rotates the refresh token
+server-side, so a copy refreshed on purpose invalidates the operator's own
+sign-in. It will be observed when a long campaign crosses a natural expiry.
+For the same reason two hosts sharing one file-backed sign-in cannot run
+concurrently: a refresh on one host leaves the other host's copy unable to
+authenticate.
 On the Ubuntu 24.04 aarch64 Lima VM with the AppArmor profile above and
 `--claude-nested-sandbox`, the same calibration settled with a
 `valid_candidate` verdict in 123 s, 22 turns, 20 tool calls (14 Bash, 2 Read,
