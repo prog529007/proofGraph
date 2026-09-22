@@ -96,7 +96,7 @@ CLAUDE_MINIMUM_VERSION = (2, 1, 259)
 # Exact client versions whose command sandbox has been qualified by the live
 # preflight on a real host.  A campaign refuses any other version; a new
 # version is admitted by running the live preflight against it and adding it.
-CLAUDE_QUALIFIED_VERSIONS = ((2, 1, 278),)
+CLAUDE_QUALIFIED_VERSIONS = ((2, 1, 280),)
 # The client records the accepted permission rules at this debug level when it
 # applies the runner's ``--settings`` document; a rejected document leaves no
 # trace at all, so this line is the acceptance signal the preflight looks for.

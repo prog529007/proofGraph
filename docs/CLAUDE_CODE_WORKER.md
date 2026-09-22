@@ -183,8 +183,9 @@ sign-in copy and write-back, and a fake end-to-end macOS campaign. They use a
 stand-in client and never call a model. The installed client's version, flags,
 and credential are qualified on this Mac without a model call.
 
-On this macOS 13.5 Apple Silicon host with Claude Code 2.1.278, the live
-preflight qualified both network profiles, and a single-node calibration
+On this macOS 13.5 Apple Silicon host the live preflight qualified both
+network profiles with Claude Code 2.1.278 and again with 2.1.280, the
+pinned version; with 2.1.278 a single-node calibration
 campaign at `claude-opus-5-low` on a known-result target settled with a
 `valid_candidate` verdict in 189 s, 30 client turns, 29 tool calls (18 Bash,
 4 Read, 6 Write, 1 Edit), 1.13 M cached and 56 uncached input tokens, 13.9 k
