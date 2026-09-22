@@ -105,6 +105,10 @@ set the arm's `model` to `"gpt-6-astra"` and include
 `["--model-profile", "gpt-6-astra-high"]` in its options. The declared model must
 match the selected profile; both settings are frozen, and changing the profile
 changes the worker identity. All comparison arms should use the same profile.
+A `claude-*` profile (for example `"model": "claude-opus-5"` with
+`["--model-profile", "claude-opus-5-xhigh"]`) drives Claude Code through the
+same boundary; see [the Claude Code worker](CLAUDE_CODE_WORKER.md). The native
+model gateway supports Codex profiles only.
 This configures the client; account/provider availability still requires a live
 check. `knowledge.network` selects
 open research or the restricted profile described below. On Linux this uses

@@ -45,16 +45,47 @@ from .codex_worker import (
     CodexWorkerConfig,
     CodexWorkerConfigurationError,
 )
+from .model_client import (
+    CLAUDE_CLIENT,
+    CLAUDE_COMMAND_TOOL,
+    CLAUDE_FILE_CHANGE_TOOL,
+    CLAUDE_FILE_READ_TOOL,
+    CODEX_CLIENT,
+    MODEL_CLIENTS,
+)
 
 
 ADAPTIVE_CODEX_PROFILE = "proofgraph.research.adaptive-codex/1"
 ADAPTIVE_CODEX_RESTRICTED_PROFILE = "proofgraph.research.adaptive-codex-restricted-research/1"
+ADAPTIVE_CLAUDE_PROFILE = "proofgraph.research.adaptive-claude-code/1"
+ADAPTIVE_CLAUDE_RESTRICTED_PROFILE = "proofgraph.research.adaptive-claude-code-restricted-research/1"
 ADAPTIVE_CODEX_FRONTIER_MODEL = "gpt-5.6-sol"
+ADAPTIVE_CLAUDE_FRONTIER_MODEL = "claude-opus-5"
+ADAPTIVE_CLAUDE_DEFAULT_EFFORT = "xhigh"
 ADAPTIVE_DEFAULT_MODEL_PROFILE = "gpt-5.6-sol-max"
-ADAPTIVE_MODEL_PROFILES = {
-    ADAPTIVE_DEFAULT_MODEL_PROFILE: (ADAPTIVE_CODEX_FRONTIER_MODEL, "max"),
-    "gpt-6-astra-high": ("gpt-6-astra", "high"),
+# profile name -> (model client, model, reasoning effort).  Codex applies the
+# effort through its config overrides; Claude Code through ``--effort``.
+ADAPTIVE_MODEL_PROFILES: dict[str, tuple[str, str, str]] = {
+    ADAPTIVE_DEFAULT_MODEL_PROFILE: (CODEX_CLIENT, ADAPTIVE_CODEX_FRONTIER_MODEL, "max"),
+    "gpt-6-astra-high": (CODEX_CLIENT, "gpt-6-astra", "high"),
+    "claude-opus-5-xhigh": (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, "xhigh"),
+    "claude-opus-5-max": (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, "max"),
+    "claude-fable-5-1-xhigh": (CLAUDE_CLIENT, "claude-fable-5-1", "xhigh"),
+    "claude-fable-5-1-max": (CLAUDE_CLIENT, "claude-fable-5-1", "max"),
+    "claude-sonnet-5-high": (CLAUDE_CLIENT, "claude-sonnet-5", "high"),
 }
+
+
+def adaptive_model_profile_fields(profile: str) -> tuple[str, str, str]:
+    """Return ``(model client, model, effort)`` for one declared profile."""
+
+    if type(profile) is not str or profile not in ADAPTIVE_MODEL_PROFILES:
+        _fail("unsupported adaptive model profile")
+    return ADAPTIVE_MODEL_PROFILES[profile]
+
+
+def adaptive_model_client(profile: str) -> str:
+    return adaptive_model_profile_fields(profile)[0]
 ADAPTIVE_GRAPH_CONTEXT_PROFILE = "proofgraph.research.adaptive-graph-context/1"
 ADAPTIVE_WORKSPACE_CHECKPOINT_PROFILE = (
     "proofgraph.research.adaptive-workspace-checkpoint/1"
@@ -69,6 +100,11 @@ ADAPTIVE_CODEX_CONFIG_OVERRIDES: tuple[tuple[str, str], ...] = (
 )
 ADAPTIVE_CODEX_ALLOWED_TOOL_IDS: tuple[str, ...] = tuple(
     sorted((CODEX_COMMAND_TOOL, CODEX_FILE_CHANGE_TOOL, CODEX_WEB_SEARCH_TOOL))
+)
+# Bare-mode Claude Code has no hosted web tool; network research in the open
+# profile runs through sandboxed shell commands and is not a counted search.
+ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS: tuple[str, ...] = tuple(
+    sorted((CLAUDE_COMMAND_TOOL, CLAUDE_FILE_CHANGE_TOOL, CLAUDE_FILE_READ_TOOL))
 )
 ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS: tuple[CodexOutputRoleSpec, ...] = (
     CodexOutputRoleSpec(
@@ -503,21 +539,41 @@ class AdaptiveDeclaredToolchain:
         return [tool.to_dict() for tool in self.tools]
 
 
-def adaptive_codex_tool_policy(sandbox_policy_digest: str, research_network: str = "open") -> ResearchToolPolicy:
-    """Bind the existing Codex command/file/search channels for adaptive work."""
+def adaptive_codex_tool_policy(
+    sandbox_policy_digest: str,
+    research_network: str = "open",
+    model_client: str = CODEX_CLIENT,
+) -> ResearchToolPolicy:
+    """Bind the selected client's command/file/search channels for adaptive work."""
 
     _digest(sandbox_policy_digest, "sandbox_policy_digest")
     return ResearchToolPolicy(
         sandbox_policy_digest=sandbox_policy_digest,
-        allowed_tool_ids=adaptive_codex_allowed_tools(research_network),
+        allowed_tool_ids=adaptive_codex_allowed_tools(research_network, model_client),
     )
 
 
-def adaptive_codex_allowed_tools(research_network: str = "open") -> tuple[str, ...]:
+def adaptive_codex_allowed_tools(
+    research_network: str = "open",
+    model_client: str = CODEX_CLIENT,
+) -> tuple[str, ...]:
     if research_network not in {"open", "disabled"}:
         _fail("unsupported adaptive research network profile")
+    if model_client not in MODEL_CLIENTS:
+        _fail("unsupported adaptive model client")
+    if model_client == CLAUDE_CLIENT:
+        return ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS
     return tuple(tool for tool in ADAPTIVE_CODEX_ALLOWED_TOOL_IDS
                  if research_network == "open" or tool != CODEX_WEB_SEARCH_TOOL)
+
+
+def adaptive_client_profile(research_network: str, model_client: str = CODEX_CLIENT) -> str:
+    """Return the fixed worker profile name recorded in campaign declarations."""
+
+    adaptive_codex_allowed_tools(research_network, model_client)
+    if model_client == CLAUDE_CLIENT:
+        return ADAPTIVE_CLAUDE_PROFILE if research_network == "open" else ADAPTIVE_CLAUDE_RESTRICTED_PROFILE
+    return ADAPTIVE_CODEX_PROFILE if research_network == "open" else ADAPTIVE_CODEX_RESTRICTED_PROFILE
 
 
 def adaptive_codex_network_policy(research_network: str = "open") -> ResearchNetworkPolicy:
@@ -539,9 +595,11 @@ def adaptive_codex_restricted_worker_config(**kwargs) -> CodexWorkerConfig:
 def adaptive_model_config(config: CodexWorkerConfig, profile: str) -> CodexWorkerConfig:
     """Select an explicit model/reasoning pair without changing tool permissions."""
     from dataclasses import replace
-    if profile not in ADAPTIVE_MODEL_PROFILES:
-        _fail("unsupported adaptive model profile")
-    model, effort = ADAPTIVE_MODEL_PROFILES[profile]
+    model_client, model, effort = adaptive_model_profile_fields(profile)
+    if model_client != config.model_client:
+        _fail("adaptive model profile belongs to another model client")
+    if model_client == CLAUDE_CLIENT:
+        return replace(config, model=model, model_effort=effort)
     return replace(config, model=model, config_overrides=tuple(
         (key, json.dumps(effort) if key == "model_reasoning_effort" else value)
         for key, value in config.config_overrides))
@@ -557,38 +615,52 @@ def adaptive_codex_worker_config(
     output_role_specs: tuple[CodexOutputRoleSpec, ...] = (
         ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS
     ),
+    model_client: str = CODEX_CLIENT,
+    claude_nested_sandbox: bool = False,
 ) -> CodexWorkerConfig:
-    """Compose the fixed Adaptive v1 Codex worker configuration.
+    """Compose the fixed Adaptive v1 worker configuration for the selected client.
 
     The profile intentionally accepts no model, network, reasoning, inherited
     environment, or scratch-retention override.  Authentication remains the
-    runner's exact ``auth.json`` mount and is unreadable to model commands.
+    runner's exact credential file: Codex's ``auth.json`` is mounted read-only
+    and unreadable to model commands; Claude Code's ``credentials.json`` is
+    read on the trusted side and reaches only the client environment.
     """
 
     return _adaptive_worker_config(codex_executable=codex_executable, scratch_root=scratch_root,
         filesystem_isolation=filesystem_isolation, toolchain=toolchain,
-        process_scope=process_scope, output_role_specs=output_role_specs)
+        process_scope=process_scope, output_role_specs=output_role_specs,
+        model_client=model_client, claude_nested_sandbox=claude_nested_sandbox)
 
 
-def adaptive_darwin_worker_config(*, darwin_limits, research_network="open", **kwargs):
-    adaptive_codex_allowed_tools(research_network)
+def adaptive_darwin_worker_config(*, darwin_limits, research_network="open",
+                                  model_client=CODEX_CLIENT, claude_denied_read_roots=(), **kwargs):
+    adaptive_codex_allowed_tools(research_network, model_client)
     return _adaptive_worker_config(**kwargs, process_scope=None,
         output_role_specs=ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS,
         isolation_mode="darwin-seatbelt", darwin_limits=darwin_limits,
-        internet_access=research_network == "open")
+        internet_access=research_network == "open", model_client=model_client,
+        claude_denied_read_roots=claude_denied_read_roots)
 
 
 def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolation,
                             toolchain, process_scope, output_role_specs,
                             isolation_mode="bubblewrap", darwin_limits=None,
-                            internet_access=True, darwin_sdk_root=None):
+                            internet_access=True, darwin_sdk_root=None,
+                            model_client=CODEX_CLIENT, claude_nested_sandbox=False,
+                            claude_denied_read_roots=()):
+    if model_client not in MODEL_CLIENTS:
+        _fail("unsupported adaptive model client")
+    claude = model_client == CLAUDE_CLIENT
     if type(filesystem_isolation) is not CodexFilesystemIsolation:
-        _fail("adaptive Codex requires a CodexFilesystemIsolation")
+        _fail("adaptive workers require a CodexFilesystemIsolation")
     filesystem_isolation.__post_init__()
     if filesystem_isolation.mode != isolation_mode:
-        _fail(f"adaptive Codex requires the {isolation_mode} isolation boundary")
+        _fail(f"adaptive workers require the {isolation_mode} isolation boundary")
+    if filesystem_isolation.model_client != model_client:
+        _fail("adaptive isolation was declared for another model client")
     if type(toolchain) is not AdaptiveCodexToolchain:
-        _fail("adaptive Codex requires an exact toolchain")
+        _fail("adaptive workers require an exact toolchain")
     toolchain.__post_init__()
     for root in toolchain.read_only_runtime_roots:
         if not any(
@@ -600,20 +672,24 @@ def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolat
         _contains(root, codex_executable)
         for root in toolchain.read_only_runtime_roots
     ):
-        _fail("the Codex client cannot be exposed to model-launched commands")
+        _fail("the Codex client or Claude Code client cannot be exposed to model-launched commands")
     try:
         return CodexWorkerConfig(
             codex_executable=codex_executable,
-            model=ADAPTIVE_CODEX_FRONTIER_MODEL,
+            model=ADAPTIVE_CLAUDE_FRONTIER_MODEL if claude else ADAPTIVE_CODEX_FRONTIER_MODEL,
             scratch_root=scratch_root,
             output_role_specs=output_role_specs,
             filesystem_isolation=filesystem_isolation,
             process_scope=process_scope,
             darwin_limits=darwin_limits,
             darwin_sdk_root=darwin_sdk_root,
+            model_client=model_client,
+            model_effort=ADAPTIVE_CLAUDE_DEFAULT_EFFORT if claude else None,
+            claude_nested_sandbox=claude_nested_sandbox if claude else False,
+            claude_denied_read_roots=tuple(claude_denied_read_roots) if claude else (),
             command_search_paths=toolchain.command_search_paths,
             model_read_only_paths=toolchain.read_only_runtime_roots,
-            config_overrides=ADAPTIVE_CODEX_CONFIG_OVERRIDES,
+            config_overrides=() if claude else ADAPTIVE_CODEX_CONFIG_OVERRIDES,
             inherited_environment_names=(),
             internet_access=internet_access,
             max_wall_time_ms=ADAPTIVE_CODEX_MAX_WALL_TIME_MS,
@@ -630,7 +706,7 @@ def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolat
             retain_scratch=False,
         )
     except CodexWorkerConfigurationError as exc:
-        raise AdaptiveCodexError("adaptive Codex worker configuration is unsafe") from exc
+        raise AdaptiveCodexError("adaptive worker configuration is unsafe") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -1442,8 +1518,19 @@ class AdaptiveWorkspaceCheckpoint:
 
 
 __all__ = [
+    "ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS",
+    "ADAPTIVE_CLAUDE_DEFAULT_EFFORT",
+    "ADAPTIVE_CLAUDE_FRONTIER_MODEL",
+    "ADAPTIVE_CLAUDE_PROFILE",
+    "ADAPTIVE_CLAUDE_RESTRICTED_PROFILE",
     "ADAPTIVE_CODEX_ALLOWED_TOOL_IDS",
     "ADAPTIVE_CODEX_CONFIG_OVERRIDES",
+    "ADAPTIVE_DEFAULT_MODEL_PROFILE",
+    "ADAPTIVE_MODEL_PROFILES",
+    "adaptive_client_profile",
+    "adaptive_model_client",
+    "adaptive_model_config",
+    "adaptive_model_profile_fields",
     "ADAPTIVE_CODEX_FRONTIER_MODEL",
     "ADAPTIVE_CODEX_MEMORY_HIGH_BYTES",
     "ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES",

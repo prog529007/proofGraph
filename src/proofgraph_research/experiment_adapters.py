@@ -12,7 +12,7 @@ from .experiment_spec import ExperimentError
 # Everything else is owned by the experiment. In particular, users cannot
 # override the task, concurrency, model, resume behavior, or budget via options.
 ADAPTIVE_OPTIONS = {
-    "--codex", "--codex-home", "--bubblewrap", "--python", "--shell", "--lean",
+    "--codex", "--codex-home", "--claude", "--claude-home", "--bubblewrap", "--python", "--shell", "--lean",
     "--cadical", "--linux-profile", "--worker-platform", "--runtime-root", "--node-tool-calls",
     "--node-search-events", "--node-memory-high-bytes", "--node-memory-bytes",
     "--node-swap-bytes", "--node-processes", "--host-memory-reserve-bytes",
@@ -48,7 +48,7 @@ def adaptive_model_profile(arm):
     profile = options.get("--model-profile", ADAPTIVE_DEFAULT_MODEL_PROFILE)
     if profile not in ADAPTIVE_MODEL_PROFILES:
         raise ExperimentError("unsupported adaptive model profile")
-    if arm["model"] != ADAPTIVE_MODEL_PROFILES[profile][0]:
+    if arm["model"] != ADAPTIVE_MODEL_PROFILES[profile][1]:
         raise ExperimentError("declared model differs from adaptive model profile")
     return profile
 

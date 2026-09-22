@@ -1227,12 +1227,21 @@ def verify_nested_standard_c_cxx_runtime(
     codex_home: Path,
     toolchain: AdaptiveCodexToolchain,
     isolation_read_only_paths: tuple[Path, ...],
+    model_client: str = "codex",
 ) -> None:
-    """Exercise C/C++ and ARM Python/Lean through outer bwrap and inner policy."""
+    """Exercise C/C++ and ARM Python/Lean through outer bwrap and inner policy.
 
+    The Codex client offers a model-free ``codex sandbox`` probe, so the
+    canary runs through the exact inner permission profile.  Claude Code
+    applies its sandbox only around real tool calls; its canary runs inside
+    the outer namespace alone, and the inner sandbox is qualified by the live
+    readiness canary.
+    """
+
+    claude = model_client == "claude-code"
     runtime.require_current_identity()
     runtime.require_worker_program_selection(toolchain.command_search_paths)
-    auth_source = codex_home / "auth.json"
+    auth_source = codex_home / ("credentials.json" if claude else "auth.json")
     if runtime.architecture == "aarch64":
         try:
             auth_metadata = auth_source.stat(follow_symlinks=False)
@@ -1284,13 +1293,17 @@ int main() {
                 bubblewrap_executable=bubblewrap_executable,
                 read_only_paths=isolation_read_only_paths,
                 codex_home=codex_home,
-                bind_codex_runtime_executable=(runtime.architecture == "aarch64"),
+                bind_codex_runtime_executable=(
+                    not claude and runtime.architecture == "aarch64"
+                ),
+                model_client=model_client,
             )
             config = adaptive_codex_worker_config(
                 codex_executable=codex_executable,
                 scratch_root=scratch,
                 filesystem_isolation=isolation,
                 toolchain=toolchain,
+                model_client=model_client,
             )
             worker = CodexCliResearchWorker(config, environment={})
             outer_argv = worker.build_argv(scratch)
@@ -1299,10 +1312,11 @@ int main() {
                 for index, value in enumerate(outer_argv)
                 if value == codex_executable.as_posix()
             )
-            permission_key = (
-                f"permissions.{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
-            )
-            permission_value = dict(config.effective_config)[permission_key]
+            if not claude:
+                permission_key = (
+                    f"permissions.{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
+                )
+                permission_value = dict(config.effective_config)[permission_key]
             shell = next(
                 tool.executable_path
                 for tool in toolchain.tools
@@ -1343,7 +1357,9 @@ int main() {
                     if tool.name == "cadical"
                 )
                 for phase, phase_command in (
-                    ("auth-mount-denial", "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT)),
+                    *(() if claude else (
+                        ("auth-mount-denial", "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT)),
+                    )),
                     ("auth-source-denial", "test ! -r " + shlex.quote(auth_source.as_posix())),
                     ("python-stdlib", " ".join(shlex.quote(item) for item in (
                             python.as_posix(), "-I", "-S", "-B", "/workspace/canary.py",
@@ -1360,20 +1376,31 @@ int main() {
                 ):
                     commands.extend((f"proofgraph_canary_phase={phase}", phase_command))
             command = "\n".join(commands)
-            sandbox_argv = (
-                codex_executable.as_posix(),
-                "sandbox",
-                "--permission-profile",
-                CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
-                "--cd",
-                "/workspace",
-                "--config",
-                f"{permission_key}={permission_value}",
-                "--",
-                shell.as_posix(),
-                "-c",
-                command,
-            )
+            if claude:
+                # Outer namespace only; /proc is unmounted for the canary by
+                # the outer policy's inner-sandbox equivalent being absent, so
+                # drop the proc-denial phase that only the inner profile enforces.
+                commands = [
+                    item for item in commands
+                    if item not in ("test ! -r /proc/self/status", "proofgraph_canary_phase=proc-denial")
+                ]
+                command = "\n".join(commands)
+                sandbox_argv = (shell.as_posix(), "-c", command)
+            else:
+                sandbox_argv = (
+                    codex_executable.as_posix(),
+                    "sandbox",
+                    "--permission-profile",
+                    CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
+                    "--cd",
+                    "/workspace",
+                    "--config",
+                    f"{permission_key}={permission_value}",
+                    "--",
+                    shell.as_posix(),
+                    "-c",
+                    command,
+                )
             completed = subprocess.run(
                 (*outer_argv[:codex_index], *sandbox_argv),
                 check=False,

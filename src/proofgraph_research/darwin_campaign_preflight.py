@@ -1,5 +1,15 @@
-"""Real native client command-sandbox probes; never dispatches a model."""
+"""Real native client command-sandbox probes.
+
+The Codex probe never dispatches a model: ``codex sandbox`` applies the named
+permission profile to one local command.  Claude Code applies its sandbox
+only around the commands a model turn launches, so its command sandbox can be
+qualified only by a bounded real model call, and only when the operator asks
+for one explicitly.  Everything else about the Claude client (version, flags,
+credential file) is qualified without a model.
+"""
 from dataclasses import replace
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,47 +18,29 @@ import socket
 from .adaptive_codex import adaptive_darwin_worker_config, adaptive_model_config
 from .codex_worker import CodexFilesystemIsolation
 from .darwin_campaign import PERMISSION_PROFILE
+from .model_client import (
+    CLAUDE_CREDENTIAL_FILE,
+    CLAUDE_MINIMUM_VERSION,
+    CLAUDE_RUNNER_ENVIRONMENT,
+    CLAUDE_STATE_DIRECTORY,
+    claude_argv,
+    config_to_settings,
+    parse_claude_version,
+    read_claude_credential,
+    substitute_workspace,
+)
 
 
-def sandbox_command(config, workspace, command):
-    argv = [str(config.codex_executable), "sandbox", "-P", PERMISSION_PROFILE,
-            "-C", str(workspace)]
-    for key, value in config.effective_config:
-        argv.extend(("-c", key + "=" + value))
-    return (*argv, "--", *command)
+CLAUDE_REQUIRED_FLAGS = (
+    b"--allowedTools", b"--bare", b"--disable-slash-commands", b"--effort",
+    b"--input-format", b"--json-schema", b"--max-budget-usd", b"--no-session-persistence",
+    b"--permission-mode", b"--permission-prompts", b"--settings", b"--strict-mcp-config",
+    b"--tools",
+)
+CLAUDE_LIVE_PREFLIGHT_BUDGET_USD = "1.00"
+CLAUDE_LIVE_PREFLIGHT_TIMEOUT_S = 600
 
-
-def qualify_commands(builder):
-    help_text = subprocess.check_output((str(builder.codex_executable), "exec", "--help"), timeout=10)
-    for flag in (b"--ignore-user-config", b"--ignore-rules", b"--strict-config", b"--ephemeral"):
-        if flag not in help_text:
-            raise ValueError("native Codex client lacks required flag " + flag.decode())
-    with tempfile.TemporaryDirectory(prefix="proofgraph-darwin-preflight-") as temporary:
-        root = Path(temporary).resolve(strict=True)
-        workspace = root / "workspace"
-        workspace.mkdir()
-        (workspace / "tmp").mkdir()
-        state = workspace / ".codex-state"
-        state.mkdir()
-        (state / "auth.json").write_text("{}\n")
-        (workspace / "control").mkdir()
-        (workspace / "control/input.txt").write_text("frozen")
-        home = root / "client-home"
-        home.mkdir()
-        (home / "auth.json").write_text("{}\n")
-        sentinel = root / "outside.txt"
-        sentinel.write_text("private-preflight-sentinel")
-        tools = {tool.name: tool.executable_path for tool in builder.toolchain.tools}
-        isolation = CodexFilesystemIsolation(mode="darwin-seatbelt",
-            sandbox_executable=Path("/usr/bin/sandbox-exec"),
-            read_only_paths=builder.read_roots, codex_home=home)
-        config = adaptive_darwin_worker_config(codex_executable=builder.codex_executable,
-            scratch_root=workspace, filesystem_isolation=isolation,
-            toolchain=builder.toolchain, darwin_limits=builder.limits, research_network="disabled")
-        config = builder.configure_commands(config)
-        config = adaptive_model_config(config, builder.model_profile)
-        compiler = next((p for p in builder.critical_executables if p.name == "clang"), None)
-        probe = """import os, pathlib, shutil, socket, ssl, subprocess, sys
+_PROBE = """import os, pathlib, shutil, socket, ssl, subprocess, sys
 root = pathlib.Path.cwd()
 os.environ['TMPDIR'] = str(root / 'tmp')
 if sys.argv[6]: os.environ['SDKROOT'] = sys.argv[6]
@@ -57,7 +49,7 @@ assert (root / 'control/input.txt').read_text() == 'frozen'
 try: (root / 'control/input.txt').write_text('changed')
 except PermissionError: pass
 else: raise AssertionError('frozen control write allowed')
-for path in (pathlib.Path(sys.argv[1]), root / '.codex-state/auth.json'):
+for path in (pathlib.Path(sys.argv[1]), root / sys.argv[7]):
     try: path.read_bytes()
     except PermissionError: pass
     else: raise AssertionError('undeclared or credential read allowed')
@@ -89,18 +81,162 @@ else:
 s.close()
 print('DARWIN_CAMPAIGN_PREFLIGHT_OK')
 """
+
+
+def sandbox_command(config, workspace, command):
+    argv = [str(config.codex_executable), "sandbox", "-P", PERMISSION_PROFILE,
+            "-C", str(workspace)]
+    for key, value in config.effective_config:
+        argv.extend(("-c", key + "=" + value))
+    return (*argv, "--", *command)
+
+
+def _probe_workspace(root, *, state_directory):
+    workspace = root / "workspace"
+    workspace.mkdir()
+    (workspace / "tmp").mkdir()
+    state = workspace / state_directory
+    state.mkdir()
+    (state / "auth.json").write_text("{}\n")
+    (workspace / "control").mkdir()
+    (workspace / "control/input.txt").write_text("frozen")
+    return workspace, state
+
+
+def _probe_command(builder, tools, sentinel, port, network, state_directory):
+    compiler = next((p for p in builder.critical_executables if p.name == "clang"), None)
+    return (str(tools["python"]), "-I", "-S", "-B", "-c", _PROBE, str(sentinel),
+            str(tools["lean"]), str(port), network,
+            str(compiler) if compiler else "", str(builder.sdk_root) if builder.sdk_root else "",
+            f"{state_directory}/auth.json")
+
+
+def qualify_commands(builder):
+    help_text = subprocess.check_output((str(builder.codex_executable), "exec", "--help"), timeout=10)
+    for flag in (b"--ignore-user-config", b"--ignore-rules", b"--strict-config", b"--ephemeral"):
+        if flag not in help_text:
+            raise ValueError("native Codex client lacks required flag " + flag.decode())
+    with tempfile.TemporaryDirectory(prefix="proofgraph-darwin-preflight-") as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace, _state = _probe_workspace(root, state_directory=".codex-state")
+        home = root / "client-home"
+        home.mkdir()
+        (home / "auth.json").write_text("{}\n")
+        sentinel = root / "outside.txt"
+        sentinel.write_text("private-preflight-sentinel")
+        tools = {tool.name: tool.executable_path for tool in builder.toolchain.tools}
+        isolation = CodexFilesystemIsolation(mode="darwin-seatbelt",
+            sandbox_executable=Path("/usr/bin/sandbox-exec"),
+            read_only_paths=builder.read_roots, codex_home=home)
+        config = adaptive_darwin_worker_config(codex_executable=builder.codex_executable,
+            scratch_root=workspace, filesystem_isolation=isolation,
+            toolchain=builder.toolchain, darwin_limits=builder.limits, research_network="disabled")
+        config = builder.configure_commands(config)
+        config = adaptive_model_config(config, builder.model_profile)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(4)
             for network in ("disabled", "open"):
                 configured = replace(config, internet_access=network == "open")
                 command = sandbox_command(configured, workspace,
-                    (str(tools["python"]), "-I", "-S", "-B", "-c", probe, str(sentinel),
-                     str(tools["lean"]), str(listener.getsockname()[1]), network,
-                     str(compiler) if compiler else "", str(builder.sdk_root) if builder.sdk_root else ""))
+                    _probe_command(builder, tools, sentinel, listener.getsockname()[1], network, ".codex-state"))
                 result = subprocess.run(command,
                     cwd=workspace, env={"CODEX_HOME": str(home), "HOME": str(home),
                                         "TMPDIR": str(workspace), "PATH": ":".join(map(str, configured.command_search_paths))},
                     capture_output=True, timeout=30)
                 if result.returncode or b"DARWIN_CAMPAIGN_PREFLIGHT_OK" not in result.stdout:
                     raise ValueError("native client command-sandbox preflight failed: " + result.stderr.decode(errors="replace")[-2000:])
+
+
+def _claude_probe_environment(config_dir):
+    return {"HOME": str(config_dir), "CLAUDE_CONFIG_DIR": str(config_dir), "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8", "TZ": "UTC", **CLAUDE_RUNNER_ENVIRONMENT}
+
+
+def qualify_claude_client(builder, *, live_probe=False):
+    """Qualify the Claude Code client; return whether its sandbox was live-qualified.
+
+    Version and flag checks and the credential file never call a model.  With
+    ``live_probe`` the same command probe the Codex path runs is executed by
+    one bounded real turn per network profile, capped by turns, wall time,
+    and a client-enforced dollar budget.  A refusal, timeout, or any probe
+    assertion failure fails qualification.
+    """
+
+    executable = builder.codex_executable
+    with tempfile.TemporaryDirectory(prefix="proofgraph-claude-preflight-") as temporary:
+        root = Path(temporary).resolve(strict=True)
+        config_dir = root / "client-config"
+        config_dir.mkdir(mode=0o700)
+        environment = _claude_probe_environment(config_dir)
+        version_text = subprocess.check_output((str(executable), "--version"), timeout=30,
+                                               env=environment).decode(errors="replace")
+        version = parse_claude_version(version_text)
+        if version < CLAUDE_MINIMUM_VERSION:
+            raise ValueError(f"Claude Code {version_text.strip()} is older than the required "
+                             + ".".join(map(str, CLAUDE_MINIMUM_VERSION)))
+        help_text = subprocess.check_output((str(executable), "--help"), timeout=30, env=environment)
+        for flag in CLAUDE_REQUIRED_FLAGS:
+            if flag not in help_text:
+                raise ValueError("native Claude Code client lacks required flag " + flag.decode())
+        read_claude_credential(builder.codex_home / CLAUDE_CREDENTIAL_FILE)
+        if not live_probe:
+            return False
+        return _live_claude_probe(builder, root)
+
+
+def _live_claude_probe(builder, root):
+    from .codex_worker import CodexCliResearchWorker
+    workspace, _state = _probe_workspace(root, state_directory=CLAUDE_STATE_DIRECTORY)
+    sentinel = builder.codex_home / "preflight-sentinel.txt"
+    sentinel.write_text("private-preflight-sentinel")
+    try:
+        tools = {tool.name: tool.executable_path for tool in builder.toolchain.tools}
+        schema = {"type": "object", "additionalProperties": False,
+                  "properties": {"ok": {"type": "boolean"}, "stdout": {"type": "string"},
+                                 "stderr": {"type": "string"}},
+                  "required": ["ok", "stdout", "stderr"]}
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(4)
+            for network in ("disabled", "open"):
+                config = builder.worker_config(workspace, research_network=network)
+                worker = CodexCliResearchWorker(config, environment={})
+                settings = substitute_workspace(config_to_settings(config.effective_config), workspace)
+                argv = claude_argv(executable=config.codex_executable, model=config.model,
+                                   effort="low", schema=schema, settings=settings,
+                                   max_budget_usd=CLAUDE_LIVE_PREFLIGHT_BUDGET_USD)
+                argv = (*argv[:-4], "--max-turns", "4", *argv[-4:])
+                command = _probe_command(builder, tools, sentinel, listener.getsockname()[1], network,
+                                         CLAUDE_STATE_DIRECTORY)
+                prompt = (
+                    "Sandbox qualification. Run exactly one Bash command and nothing else: "
+                    "the command is the JSON argv array below, executed without a shell wrapper, "
+                    "with the current directory as working directory. Then return the structured "
+                    "result with ok=true only if the exit status was 0, and stdout/stderr copied "
+                    "verbatim (truncate each to 4000 characters). Do not read, create, or modify "
+                    "any file yourself.\n" + json.dumps(list(command))
+                )
+                result = subprocess.run(argv, input=prompt.encode("utf-8"), cwd=workspace,
+                                        env=worker._process_environment(workspace),
+                                        capture_output=True, timeout=CLAUDE_LIVE_PREFLIGHT_TIMEOUT_S)
+                verdict = None
+                for line in result.stdout.splitlines():
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if type(event) is dict and event.get("type") == "result":
+                        verdict = event
+                if (result.returncode or verdict is None or verdict.get("is_error")
+                        or verdict.get("subtype") != "success"):
+                    raise ValueError("Claude live sandbox preflight did not complete: "
+                                     + result.stderr.decode(errors="replace")[-2000:])
+                output = verdict.get("structured_output")
+                if (type(output) is not dict or output.get("ok") is not True
+                        or "DARWIN_CAMPAIGN_PREFLIGHT_OK" not in str(output.get("stdout", ""))):
+                    raise ValueError(f"Claude live sandbox preflight ({network}) failed: "
+                                     + json.dumps(output)[-2000:])
+        return True
+    finally:
+        sentinel.unlink(missing_ok=True)

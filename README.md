@@ -40,10 +40,13 @@ proofgraph-adaptive --help
 proofgraph-network --help
 ```
 
-Workers also need an authenticated native Codex CLI, internet access, Lean
-**4.32.2**/Lake, CaDiCaL, and a native compiler. The
-[installation guide](docs/RUNNING_PROOFGRAPH.md#install-worker-tools) covers these
-dependencies and authentication. A coordinator needs Python and PostgreSQL
+Workers also need an authenticated native Codex CLI (or, with a `claude-*`
+model profile, a native Claude Code client with a runner-owned credential
+file), internet access, Lean **4.32.2**/Lake, CaDiCaL, and a native compiler.
+The [installation guide](docs/RUNNING_PROOFGRAPH.md#install-worker-tools) covers
+these dependencies and authentication; the
+[Claude Code worker](docs/CLAUDE_CODE_WORKER.md) page covers the second client
+and its qualification status. A coordinator needs Python and PostgreSQL
 connectivity; it does not need the workers' mathematical tools or model credentials.
 
 | Worker platform | Execution requirements |

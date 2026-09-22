@@ -13,6 +13,11 @@ on PATH are wrappers or belong to another architecture. `--cadical` can select
 an existing native installation; the launcher does not require a global install.
 The named command permission settings follow the
 [official Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+With a `claude-*` model profile the launcher selects a native Claude Code
+executable instead and drives the client's own Seatbelt command sandbox from
+runner-owned settings; the model-free command preflight is then replaced by a
+version/flag/credential check, and `--claude-live-preflight` runs the command
+probe through one bounded real turn. See [the Claude Code worker](CLAUDE_CODE_WORKER.md).
 
 From a clean checkout, run the command-only preflight first:
 

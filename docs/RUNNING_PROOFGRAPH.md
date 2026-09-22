@@ -126,6 +126,18 @@ comparison experiments; do not use it for ordinary network discovery.
 Preflight uses no model calls, so a short real calibration is still the way to
 check account/model availability before committing a full day.
 
+### Claude Code as an alternative client
+
+A `claude-*` model profile drives Anthropic's Claude Code instead of Codex
+through the same worker boundary, with the same scratch tree, sandbox
+semantics, checks, and journals. Install Claude Code with its native installer,
+create the runner-owned `~/.proofgraph-claude/credentials.json`, and pass
+`--model-profile claude-opus-5-xhigh` (or another Claude profile) to the
+launcher. Linux workers additionally need `bwrap` and `socat` on the exposed
+command PATH for the client's own sandbox. The client has not been qualified by
+a live run yet; see [the Claude Code worker](CLAUDE_CODE_WORKER.md) for the
+credential format, the option list, and the qualification status.
+
 ### Lean and Lake
 
 Install [Elan](https://github.com/leanprover/elan) under the worker's account,

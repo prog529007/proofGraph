@@ -78,7 +78,9 @@ from .adaptive_linux_platform import (
 from .adaptive_codex import (
     ADAPTIVE_DEFAULT_MODEL_PROFILE,
     ADAPTIVE_MODEL_PROFILES,
+    adaptive_model_client,
     adaptive_model_config,
+    adaptive_model_profile_fields,
     ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
     ADAPTIVE_CODEX_MAX_PROCESSES,
     ADAPTIVE_CODEX_MAX_SWAP_BYTES,
@@ -115,6 +117,7 @@ from .adaptive_steering import (
 )
 from .campaign import ResearchAttemptExecutor, ResearchCampaignRunner
 from .codex_executor import CodexCliResearchExecutor
+from .model_client import CLAUDE_CLIENT, CODEX_CLIENT, claude_settings
 from .codex_worker import (
     CodexCliResearchWorker,
     CodexFilesystemIsolation,
@@ -709,6 +712,14 @@ class AdaptiveLocalLiveComponentBuilder:
     research_network: str = "open"
     model_gateway_url: str | None = None
     model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
+    # Claude Code's own Linux sandbox nests inside the outer bubblewrap
+    # namespace; the weaker nested mode is needed where that namespace cannot
+    # mount a fresh /proc.  Live qualification decides the value per host.
+    claude_nested_sandbox: bool = False
+
+    @property
+    def model_client(self) -> str:
+        return adaptive_model_client(self.model_profile)
 
     def native_executables(self) -> tuple[Path, ...]:
         # The Lean tool binding is a reviewed shell wrapper; qualify the real
@@ -876,14 +887,17 @@ class AdaptiveLocalLiveComponentBuilder:
             raise AdaptiveLocalLaunchError(
                 "live components require the retained campaign deadline"
             )
+        model_client = self.model_client
         isolation = CodexFilesystemIsolation(
             mode="bubblewrap",
             bubblewrap_executable=self.bubblewrap_executable,
             read_only_paths=self.isolation_read_only_paths,
             codex_home=self.codex_home,
             bind_codex_runtime_executable=(
-                self.standard_c_cxx_runtime.architecture == "aarch64"
+                model_client == CODEX_CLIENT
+                and self.standard_c_cxx_runtime.architecture == "aarch64"
             ),
+            model_client=model_client,
         )
         if self.research_network not in {"open", "disabled"}:
             raise AdaptiveLocalLaunchError("unsupported research network profile")
@@ -896,17 +910,27 @@ class AdaptiveLocalLiveComponentBuilder:
             filesystem_isolation=isolation,
             toolchain=self.toolchain,
             process_scope=self.process_scope,
+            model_client=model_client,
+            claude_nested_sandbox=self.claude_nested_sandbox,
         )
         if self.model_gateway_url is not None:
             worker_config = replace(worker_config, model_gateway_url=self.model_gateway_url)
         worker_config = adaptive_model_config(worker_config, self.model_profile)
+        client_identity = (
+            {"claude": _file_identity(self.codex_executable),
+             "claude_home": self.codex_home.as_posix(),
+             "model_client": CLAUDE_CLIENT,
+             "model_effort": worker_config.model_effort}
+            if model_client == CLAUDE_CLIENT
+            else {"codex": _file_identity(self.codex_executable),
+                  "codex_home": self.codex_home.as_posix()}
+        )
         worker_identity = sha256_digest(
             canonical_json_bytes(
                 {
                     "boundary_profile": AdaptiveCodexWorkerBoundary.interface_version,
                     "bubblewrap": _file_identity(self.bubblewrap_executable),
-                    "codex": _file_identity(self.codex_executable),
-                    "codex_home": self.codex_home.as_posix(),
+                    **client_identity,
                     "model": worker_config.model,
                     "effective_config": [
                         list(item) for item in worker_config.effective_config
@@ -921,6 +945,7 @@ class AdaptiveLocalLiveComponentBuilder:
                         AdaptiveCodexWorkerBoundary,
                         CodexCliResearchWorker,
                         CodexCliResearchExecutor,
+                        claude_settings,
                         verify_nested_standard_c_cxx_runtime,
                         resolve_adaptive_linux_profile,
                     ),
@@ -948,6 +973,7 @@ class AdaptiveLocalLiveComponentBuilder:
             AdaptiveCompilerRuntimeGuardedAttemptExecutor,
             AdaptiveCodexWorkerBoundary,
             CodexCliResearchExecutor,
+            claude_settings,
         )
         sandbox_policy = sha256_digest(
             canonical_json_bytes(
@@ -973,6 +999,9 @@ class AdaptiveLocalLiveComponentBuilder:
             execution_implementation_identity_digest=execution_implementation,
             max_peak_memory_bytes=self.process_scope.memory_max_bytes,
             research_network=self.research_network,
+            model_client=model_client,
+            model=worker_config.model,
+            model_effort=worker_config.model_effort,
         )
         projector = AdaptivePacketOutcomeProjector(
             adaptive_journal=context.adaptive_journal,
@@ -2134,6 +2163,24 @@ def _default_codex() -> Path:
     return matches[0].resolve(strict=True)
 
 
+def _default_claude() -> Path:
+    """Resolve the installed Claude Code executable through its ``claude`` alias.
+
+    The native installer links ``~/.local/bin/claude`` to one versioned
+    single-file executable; the resolved file, not the alias, is bound into
+    the worker identity.
+    """
+
+    return _which("claude")
+
+
+def default_claude_home() -> Path:
+    """Return the runner-owned directory holding Claude Code ``credentials.json``."""
+
+    configured = os.environ.get("PROOFGRAPH_CLAUDE_HOME")
+    return Path(configured) if configured else Path.home() / ".proofgraph-claude"
+
+
 def _default_outer_bubblewrap(codex_executable: Path) -> Path:
     """Select the static outer helper, leaving system bwrap for inner policy."""
 
@@ -2238,16 +2285,31 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         platform.require_current_host()
     except AdaptiveLinuxPlatformError as exc:
         raise AdaptiveLocalLaunchError(f"adaptive Linux profile rejected: {exc}") from exc
-    codex = (
-        _default_codex()
-        if args.codex is None
-        else args.codex.expanduser().resolve(strict=True)
-    )
-    bwrap = (
-        _default_outer_bubblewrap(codex)
-        if args.bubblewrap is None
-        else args.bubblewrap.expanduser().resolve(strict=True)
-    )
+    model_client = adaptive_model_client(args.model_profile)
+    if model_client == CLAUDE_CLIENT:
+        codex = (
+            _default_claude()
+            if args.claude is None
+            else args.claude.expanduser().resolve(strict=True)
+        )
+        # Claude Code ships no static bubblewrap; the outer namespace uses
+        # the system bwrap, which its inner sandbox also expects on PATH.
+        bwrap = (
+            _which("bwrap")
+            if args.bubblewrap is None
+            else args.bubblewrap.expanduser().resolve(strict=True)
+        )
+    else:
+        codex = (
+            _default_codex()
+            if args.codex is None
+            else args.codex.expanduser().resolve(strict=True)
+        )
+        bwrap = (
+            _default_outer_bubblewrap(codex)
+            if args.bubblewrap is None
+            else args.bubblewrap.expanduser().resolve(strict=True)
+        )
     python = (
         _which("python3")
         if args.python is None
@@ -2268,11 +2330,16 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         if args.cadical is None
         else args.cadical.expanduser().resolve(strict=True)
     )
-    codex_home = (
-        Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
-        if args.codex_home is None
-        else args.codex_home
-    ).expanduser().resolve(strict=True)
+    if model_client == CLAUDE_CLIENT:
+        codex_home = (
+            default_claude_home() if args.claude_home is None else args.claude_home
+        ).expanduser().resolve(strict=True)
+    else:
+        codex_home = (
+            Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
+            if args.codex_home is None
+            else args.codex_home
+        ).expanduser().resolve(strict=True)
     process_scope = CodexSystemdScopeConfig(
         systemd_run_executable=_which("systemd-run"),
         systemctl_executable=_which("systemctl"),
@@ -2403,6 +2470,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         research_network=args.research_network,
         model_gateway_url=args.model_gateway_url,
         model_profile=args.model_profile,
+        claude_nested_sandbox=args.claude_nested_sandbox,
         lean_runtime_compiler=lean_runtime_compiler,
     )
     try:
@@ -2413,6 +2481,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
             codex_home=codex_home,
             toolchain=toolchain,
             isolation_read_only_paths=isolation_roots,
+            model_client=model_client,
         )
     except AdaptiveCompilerRuntimeError as exc:
         raise AdaptiveLocalLaunchError(
@@ -2576,6 +2645,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--ui-port", type=int, default=8765)
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--codex-home", type=Path)
+    parser.add_argument("--claude", type=Path, help="native Claude Code executable for claude-* model profiles")
+    parser.add_argument("--claude-home", type=Path,
+                        help="directory holding the runner-owned Claude credentials.json "
+                             "(default $PROOFGRAPH_CLAUDE_HOME or ~/.proofgraph-claude)")
+    parser.add_argument("--claude-nested-sandbox", action="store_true",
+                        help="use Claude Code's weaker nested Linux sandbox inside the outer bubblewrap namespace")
+    parser.add_argument("--claude-live-preflight", action="store_true",
+                        help="macOS: qualify the Claude command sandbox with one bounded real model call")
     parser.add_argument("--model-gateway-url")
     parser.add_argument("--model-profile", choices=tuple(ADAPTIVE_MODEL_PROFILES),
                         default=ADAPTIVE_DEFAULT_MODEL_PROFILE,
@@ -2644,8 +2721,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "compiler_runtime_digest": builder.standard_c_cxx_runtime.identity_digest,
                 "linux_profile": args.linux_profile,
                 "model_profile": args.model_profile,
-                "model": ADAPTIVE_MODEL_PROFILES[args.model_profile][0],
-                "reasoning_effort": ADAPTIVE_MODEL_PROFILES[args.model_profile][1],
+                "model_client": adaptive_model_profile_fields(args.model_profile)[0],
+                "model": adaptive_model_profile_fields(args.model_profile)[1],
+                "reasoning_effort": adaptive_model_profile_fields(args.model_profile)[2],
                 "runtime_identities": [
                     {"profile": profile, "payload_digest": digest}
                     for profile, digest in builder.runtime_identities

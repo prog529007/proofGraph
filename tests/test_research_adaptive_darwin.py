@@ -214,6 +214,93 @@ pathlib.Path('allowed').write_text('ok')
         codex = _select_codex(None, os.uname().machine)
         qualify_commands(self.builder(codex))
 
+    def test_installed_claude_client_is_qualified_without_a_model_call(self):
+        from proofgraph_research.adaptive_darwin import _select_claude
+        from proofgraph_research.darwin_campaign_preflight import qualify_claude_client
+        if not shutil.which("claude"):
+            self.skipTest("native Claude Code client is unavailable")
+        claude = _select_claude(None, os.uname().machine)
+        claude_home = self.root / "claude-home"
+        claude_home.mkdir(mode=0o700)
+        (claude_home / "credentials.json").write_text('{"kind":"api_key","secret":"sk-ant-fixture"}\n')
+        builder = replace(self.builder(claude), codex_home=claude_home, model_profile="claude-opus-5-xhigh")
+        self.assertFalse(qualify_claude_client(builder, live_probe=False))
+        config = builder.worker_config(self.scratch, research_network="disabled")
+        self.assertEqual(config.model_client, "claude-code")
+        self.assertEqual(dict(config.effective_config)["sandbox.network.allowedDomains"], "[]")
+        self.assertIn(str(Path.home().resolve()), dict(config.effective_config)["sandbox.filesystem.denyRead"])
+        (claude_home / "credentials.json").write_text("{}\n")
+        with self.assertRaises(ValueError):
+            qualify_claude_client(builder, live_probe=False)
+
+    def test_claude_campaign_builder_runs_fake_client_with_the_same_boundary(self):
+        from proofgraph_research.adaptive_local import AdaptiveLocalLaunchConfig, open_adaptive_local_runtime
+        from proofgraph_research.adaptive_packet import AdaptiveResearchPacket, AdaptivePacketStatus, AdaptiveProgressClaim
+        digest = sha256_digest(b"fixture")
+        packet = AdaptiveResearchPacket(exploration_digest=digest, node_digest=digest,
+            child_campaign_digest=digest, node_envelope_digest=digest, target_input_digest=digest,
+            context_input_digests=(), status=AdaptivePacketStatus.PROGRESS,
+            summary="Deterministic native campaign fixture", progress_claims=(AdaptiveProgressClaim(
+                claim_id="fixture", statement="Fixture process ran", basis="Local deterministic test",
+                related_input_digests=()),), blockers=(),
+            citations=(), workspace_checkpoint_output_digest=None, successor_intents=()).to_dict()
+        claude_home = self.root / "claude-home"
+        claude_home.mkdir(mode=0o700)
+        (claude_home / "credentials.json").write_text('{"kind":"api_key","secret":"sk-ant-fixture"}\n')
+        fake = self.bin / "claude"
+        fake.write_text("#!" + str(self.python) + "\n" + """import hashlib,json,os,pathlib,sys
+sys.stdin.buffer.read()
+assert sys.argv[sys.argv.index('--model')+1] == 'claude-opus-5'
+assert sys.argv[sys.argv.index('--effort')+1] == 'xhigh'
+assert '--bare' in sys.argv and 'bypassPermissions' not in sys.argv
+settings=json.loads(sys.argv[sys.argv.index('--settings')+1])
+assert settings['sandbox']['enabled'] and settings['sandbox']['network']['allowedDomains'] == []
+assert os.environ['ANTHROPIC_API_KEY'] == 'sk-ant-fixture'
+assert pathlib.Path(os.environ['CLAUDE_CONFIG_DIR']).is_dir()
+def encode(v): return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+def digest(v): return 'sha256:'+hashlib.sha256(v).hexdigest()
+request=json.loads(pathlib.Path('control/request.json').read_bytes())
+contexts=[]
+for item in request['contexts']:
+    payload=pathlib.Path(item['path']).read_bytes()
+    if payload.startswith(b'{'): contexts.append(json.loads(payload))
+binding=next(value for value in contexts if 'child_campaign_digest' in value and 'allowed_dependency_node_digests' in value)
+packet=""" + repr(packet) + """
+for key in ('exploration_digest','node_digest','child_campaign_digest'): packet[key]=binding[key]
+packet['node_envelope_digest']=request['node_envelope_digest']
+packet['target_input_digest']=request['target']['digest']
+packet['context_input_digests']=sorted(item['digest'] for item in request['contexts'])
+payload=encode(packet)
+pathlib.Path('outputs/packet.json').write_bytes(payload)
+manifest={'schema_version':request['schema_version'],'status':'completed','summary':'fixture',
+ 'execution_metadata_digest':request['execution_metadata_digest'],
+ 'outputs':[{'path':'packet.json','role':'research_report','media_type':'application/vnd.proofgraph.adaptive-research-packet+json;version=1',
+             'size_bytes':len(payload),'sha256':digest(payload)}]}
+print(encode({'type':'assistant','message':{'content':[{'type':'tool_use','id':'toolu_1','name':'Bash','input':{}}]}}).decode())
+print(encode({'type':'result','subtype':'success','is_error':False,'total_cost_usd':0.01,'usage':{'input_tokens':10,'output_tokens':5},'structured_output':manifest}).decode())
+""")
+        fake.chmod(0o700)
+        problem = self.root / "problem.txt"
+        problem.write_text("SCENARIO=success\\nProve True")
+        config = AdaptiveLocalLaunchConfig(run_root=self.root / "claude-campaign", problem_path=problem,
+            worker_count=1, max_concurrent_nodes=1, max_nodes=1, max_depth=0,
+            research_network="disabled", node_search_events=0, ui_port=0,
+            run_wall_time_ms=15000, node_wall_time_ms=3000)
+        builder = replace(self.builder(fake), codex_home=claude_home, model_profile="claude-opus-5-xhigh")
+        self.assertEqual(builder.preflight_report()["model_client"], "claude-code")
+        self.assertFalse(builder.preflight_report()["claude_sandbox_live_qualified"])
+        runtime = open_adaptive_local_runtime(config, builder)
+        result = runtime.run()
+        self.assertEqual(result.status, "settled", result)
+        self.assertEqual(result.terminal_nodes, 1)
+        resumed = open_adaptive_local_runtime(replace(config, resume=True), builder)
+        self.assertEqual(resumed.manifest.worker_identity_digest, runtime.manifest.worker_identity_digest)
+        resumed.close()
+        from proofgraph_research.adaptive_local import AdaptiveLocalLaunchError
+        with self.assertRaises(AdaptiveLocalLaunchError):
+            open_adaptive_local_runtime(replace(config, resume=True),
+                replace(builder, model_profile="claude-opus-5-max"))
+
     def test_campaign_builder_runs_fake_agent_and_can_resume(self):
         from proofgraph_research.adaptive_local import AdaptiveLocalLaunchConfig, open_adaptive_local_runtime
         from proofgraph_research.adaptive_packet import AdaptiveResearchPacket, AdaptivePacketStatus, AdaptiveProgressClaim

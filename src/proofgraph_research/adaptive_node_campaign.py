@@ -53,6 +53,7 @@ from .adaptive_codex import (
     ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
     ADAPTIVE_CODEX_PROFILE,
     ADAPTIVE_CODEX_RESTRICTED_PROFILE,
+    adaptive_client_profile,
     adaptive_codex_allowed_tools,
     AdaptiveCodexToolchain,
     AdaptiveDeclaredToolchain,
@@ -62,6 +63,7 @@ from .adaptive_codex import (
     adaptive_codex_network_policy,
     adaptive_codex_tool_policy,
 )
+from .model_client import CLAUDE_CLIENT, CODEX_CLIENT
 from .adaptive_distributed import (
     AdaptiveCampaignOutcome,
     AdaptiveCampaignOutcomeProjector,
@@ -176,9 +178,20 @@ class AdaptiveNodeExecutionProfile:
     packet_emitter_digest: str
     toolchain: AdaptiveCodexToolchain
     research_network: str = "open"
+    model_client: str = CODEX_CLIENT
+    model: str = ADAPTIVE_CODEX_FRONTIER_MODEL
+    model_effort: str | None = None
 
     def __post_init__(self) -> None:
         adaptive_codex_network_policy(self.research_network)
+        adaptive_codex_allowed_tools(self.research_network, self.model_client)
+        if type(self.model) is not str or not self.model:
+            raise AdaptiveNodeCampaignError("adaptive execution profile model is invalid")
+        if self.model_client == CLAUDE_CLIENT:
+            if type(self.model_effort) is not str or not self.model_effort:
+                raise AdaptiveNodeCampaignError("Claude execution profile requires an effort level")
+        elif self.model_effort is not None:
+            raise AdaptiveNodeCampaignError("Codex execution profile carries no separate effort")
         _digest(
             self.execution_implementation_identity_digest,
             "adaptive execution implementation identity",
@@ -200,24 +213,36 @@ class AdaptiveNodeExecutionProfile:
 
     def to_dict(self) -> dict[str, object]:
         self.__post_init__()
+        claude = self.model_client == CLAUDE_CLIENT
+        # Codex declarations keep their historical field set; the Claude
+        # client adds its own fields so the two never share a digest.
+        client_fields: dict[str, object] = (
+            {
+                "model_client": CLAUDE_CLIENT,
+                "model_effort": self.model_effort,
+            }
+            if claude
+            else {}
+        )
         return {
             "action_kind": ADAPTIVE_NODE_ACTION_KIND,
             "adapter_id": ADAPTIVE_NODE_ADAPTER_ID,
-            "allowed_tool_ids": list(adaptive_codex_allowed_tools(self.research_network)),
+            "allowed_tool_ids": list(adaptive_codex_allowed_tools(self.research_network, self.model_client)),
             "campaign_profile": ADAPTIVE_NODE_CAMPAIGN_PROFILE,
             "checker_capability": ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
             "checker_identity_digest": self.checker_identity_digest,
             "checker_implementation_identity_digest": (
                 self.checker_implementation_identity_digest
             ),
-            "codex_config_overrides": [
+            "codex_config_overrides": [] if claude else [
                 [key, value] for key, value in ADAPTIVE_CODEX_CONFIG_OVERRIDES
             ],
-            "codex_profile": ADAPTIVE_CODEX_PROFILE if self.research_network == "open" else ADAPTIVE_CODEX_RESTRICTED_PROFILE,
+            "codex_profile": adaptive_client_profile(self.research_network, self.model_client),
             "execution_implementation_identity_digest": (
                 self.execution_implementation_identity_digest
             ),
-            "model": ADAPTIVE_CODEX_FRONTIER_MODEL,
+            "model": self.model,
+            **client_fields,
             "network_policy": adaptive_codex_network_policy(self.research_network).to_dict(),
             "packet_contract_digest": self.packet_contract_digest,
             "packet_emitter_digest": self.packet_emitter_digest,
@@ -230,7 +255,7 @@ class AdaptiveNodeExecutionProfile:
             "schema_version": SCHEMA_VERSION,
             "strategy_id": ADAPTIVE_NODE_STRATEGY_ID,
             "tool_policy": adaptive_codex_tool_policy(
-                self.sandbox_policy_digest, self.research_network
+                self.sandbox_policy_digest, self.research_network, self.model_client
             ).to_dict(),
             "tools": self.toolchain.to_dicts(),
             "worker_identity_digest": self.worker_identity_digest,
@@ -564,7 +589,11 @@ def adaptive_packet_contract_payload() -> bytes:
     return canonical_json_bytes(payload)
 
 
-def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
+def _instruction(
+    node: AdaptiveNodeSpec,
+    research_network: str = "open",
+    model_client: str = CODEX_CLIENT,
+) -> str:
     """Return the graph-native, full-agent output contract for one node.
 
     The envelope digest is deliberately not interpolated here: doing so would
@@ -572,6 +601,13 @@ def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
     ``control/envelope.json`` which the boundary materializes.
     """
 
+    if research_network != "open":
+        network_text = "only supplied research context (no web or network), "
+    elif model_client == CLAUDE_CLIENT:
+        network_text = "network research through sandboxed shell commands, "
+    else:
+        network_text = "live internet research, "
+    client_name = "Claude Code" if model_client == CLAUDE_CLIENT else "Codex/ChatGPT"
     return (
         "proofgraph.adaptive-node-prompt/1\n"
         f"Node kind: {node.kind.value}\n"
@@ -586,7 +622,7 @@ def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
         "percent, capped at five minutes, for a single handoff finalization "
         "within this same allowance if research runs out of time.\n\n"
         "You are a full mathematical research agent at one node of an adaptive "
-        f"exploration DAG. Use deep reasoning, {'live internet research, ' if research_network == 'open' else 'only supplied research context (no web or network), '}shell, "
+        f"exploration DAG. Use deep reasoning, {network_text}shell, "
         "Python, Lean, CaDiCaL, and standard `cc`/`c++` compilation whenever "
         "useful. Compiled programs and their results are authority-inert "
         "research aids, not proof claims. Make substantive progress "
@@ -610,7 +646,7 @@ def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
         "until a complete proof is found. Record unfinished calculations and "
         "specific continuation objectives, with their uncertainty explicit. "
         "Do not attempt to invoke another "
-        "Codex/ChatGPT process.\n\n"
+        f"{client_name} process.\n\n"
         "The target is the exact root problem statement. One context is the "
         "AdaptiveGraphContextManifest and exactly one is the "
         "AdaptiveExecutionBinding. Read control/request.json to map every "
@@ -809,6 +845,9 @@ class AdaptiveCodexNodeCampaignFactory:
         execution_implementation_identity_digest: str,
         max_peak_memory_bytes: int = ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
         research_network: str = "open",
+        model_client: str = CODEX_CLIENT,
+        model: str = ADAPTIVE_CODEX_FRONTIER_MODEL,
+        model_effort: str | None = None,
     ) -> None:
         if type(adaptive_journal) is not AdaptiveJournal:
             raise AdaptiveNodeCampaignError("factory requires an adaptive journal")
@@ -850,6 +889,9 @@ class AdaptiveCodexNodeCampaignFactory:
             )
         adaptive_codex_network_policy(research_network)
         self.research_network = research_network
+        self.model_client = model_client
+        self.model = model
+        self.model_effort = model_effort
         self.max_peak_memory_bytes = max_peak_memory_bytes
         self.checker = AdaptiveResearchPacketChecker(
             expected_worker_identity_digest=self.worker_identity_digest,
@@ -885,6 +927,9 @@ class AdaptiveCodexNodeCampaignFactory:
             packet_emitter_digest=self.packet_emitter_digest,
             toolchain=self.toolchain,
             research_network=self.research_network,
+            model_client=self.model_client,
+            model=self.model,
+            model_effort=self.model_effort,
         )
 
     def materialize(
@@ -1033,13 +1078,13 @@ class AdaptiveCodexNodeCampaignFactory:
             frontier_digest=initial.initial_state_digest,
             target_digest=target_digest,
             context_digests=context_digests,
-            instruction=_instruction(node, self.research_network),
+            instruction=_instruction(node, self.research_network, self.model_client),
             budget=_node_resource_budget(
                 node.requested_budget,
                 max_peak_memory_bytes=self.max_peak_memory_bytes,
                 research_network=self.research_network,
             ),
-            tool_policy=adaptive_codex_tool_policy(self.sandbox_policy_digest, self.research_network),
+            tool_policy=adaptive_codex_tool_policy(self.sandbox_policy_digest, self.research_network, self.model_client),
             network_policy=adaptive_codex_network_policy(self.research_network),
         )
         action = ProposedResearchAction(
