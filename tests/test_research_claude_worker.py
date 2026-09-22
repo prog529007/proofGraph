@@ -450,7 +450,7 @@ with open(log, "w") as handle:
         self.assertTrue(sandbox["autoAllowBashIfSandboxed"])
         self.assertEqual(sandbox["network"]["allowedDomains"], [])
         self.assertTrue(sandbox["network"]["strictAllowlist"])
-        self.assertEqual(sandbox["credentials"]["envVars"], {"ANTHROPIC_API_KEY": {"mode": "unset"}})
+        self.assertEqual(sandbox["credentials"]["envVars"], [{"name": "ANTHROPIC_API_KEY", "mode": "deny"}])
         workspace = WORKSPACE_PLACEHOLDER
         self.assertIn(f"{workspace}/{CLAUDE_STATE_DIRECTORY}", sandbox["filesystem"]["denyRead"])
         self.assertIn("/Users/operator", sandbox["filesystem"]["denyRead"])
@@ -489,11 +489,11 @@ with open(log, "w") as handle:
         config = self.config()
         effective = dict(config.effective_config)
         self.assertEqual(effective["sandbox.enabled"], "true")
-        self.assertEqual(effective["sandbox.credentials.envVars.ANTHROPIC_API_KEY.mode"], '"unset"')
+        self.assertEqual(effective["sandbox.credentials.envVars"], '[{"mode":"deny","name":"ANTHROPIC_API_KEY"}]')
         self.assertNotIn("approval_policy", effective)
         login_config = self.config(filesystem_isolation=CodexFilesystemIsolation(
             mode="scratch_cwd", codex_home=self.login_home, model_client=CLAUDE_CLIENT))
-        self.assertNotIn("sandbox.credentials.envVars.ANTHROPIC_API_KEY.mode", dict(login_config.effective_config))
+        self.assertNotIn("sandbox.credentials.envVars", dict(login_config.effective_config))
         worker = CodexCliResearchWorker(config, environment={})
         metadata = worker._execution_metadata(self.envelope("success"))
         self.assertEqual(metadata["model_client"], CLAUDE_CLIENT)
@@ -738,7 +738,7 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
         effective = dict(config.effective_config)
         self.assertEqual(effective["sandbox.network.allowedDomains"], '["*"]')
         self.assertEqual(effective["sandbox.enableWeakerNestedSandbox"], "true")
-        self.assertNotIn("sandbox.credentials.envVars.ANTHROPIC_API_KEY.mode", effective)
+        self.assertNotIn("sandbox.credentials.envVars", effective)
         self.assertIn(self.tools_runtime.as_posix(), effective["permissions.additionalDirectories"])
 
     def test_claude_tool_policy_and_campaign_profile_names(self) -> None:

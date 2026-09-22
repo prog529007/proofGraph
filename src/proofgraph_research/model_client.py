@@ -344,7 +344,9 @@ def claude_settings(
         },
     }
     if credential_environment is not None:
-        sandbox["credentials"] = {"envVars": {credential_environment: {"mode": "unset"}}}
+        # The secret is unset before each sandboxed command; the documented
+        # entry shape is a list of name/mode records.
+        sandbox["credentials"] = {"envVars": [{"name": credential_environment, "mode": "deny"}]}
     if isolation_mode == "bubblewrap":
         # Inside the outer namespace the nested sandbox cannot mount a fresh
         # /proc; the client's weaker nested mode binds the outer one instead,
@@ -517,7 +519,8 @@ def probe_claude_settings_acceptance(argv: tuple[str, ...], *, cwd: Path, enviro
     except (OSError, subprocess.SubprocessError) as exc:
         raise ModelClientError("Claude Code settings acceptance probe could not run") from exc
     if CLAUDE_SETTINGS_ACCEPTED_MARKER not in log:
-        raise ModelClientError("Claude Code rejected the runner settings document; no permission rules were applied")
+        raise ModelClientError("Claude Code rejected the runner settings document; no permission rules were applied: "
+                               + log[-1500:])
 
 
 def claude_tool_use_blocks(event: dict[str, Any]) -> list[tuple[str, str]]:
