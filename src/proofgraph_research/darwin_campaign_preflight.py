@@ -10,6 +10,7 @@ credential file) is qualified without a model.
 from dataclasses import replace
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -102,12 +103,12 @@ def _probe_workspace(root, *, state_directory):
     return workspace, state
 
 
-def _probe_command(builder, tools, sentinel, port, network, state_directory):
+def _probe_command(builder, tools, sentinel, port, network, state_directory, hidden_file="auth.json"):
     compiler = next((p for p in builder.critical_executables if p.name == "clang"), None)
     return (str(tools["python"]), "-I", "-S", "-B", "-c", _PROBE, str(sentinel),
             str(tools["lean"]), str(port), network,
             str(compiler) if compiler else "", str(builder.sdk_root) if builder.sdk_root else "",
-            f"{state_directory}/auth.json")
+            f"{state_directory}/{hidden_file}")
 
 
 def qualify_commands(builder):
@@ -186,7 +187,17 @@ def qualify_claude_client(builder, *, live_probe=False):
 
 def _live_claude_probe(builder, root):
     from .codex_worker import CodexCliResearchWorker
-    workspace, _state = _probe_workspace(root, state_directory=CLAUDE_STATE_DIRECTORY)
+    from .model_client import CLAUDE_LOGIN_FILE
+    workspace, state = _probe_workspace(root, state_directory=CLAUDE_STATE_DIRECTORY)
+    # The campaign worker copies the sign-in during materialization; the probe
+    # bypasses that step, so seed the private configuration directory here and
+    # verify that the copied secret itself is unreadable to model commands.
+    credential = load_claude_credential(builder.codex_home)
+    hidden_file = "auth.json"
+    if credential.login is not None:
+        (state / CLAUDE_LOGIN_FILE).write_bytes(credential.login)
+        (state / CLAUDE_LOGIN_FILE).chmod(0o600)
+        hidden_file = CLAUDE_LOGIN_FILE
     sentinel = builder.codex_home / "preflight-sentinel.txt"
     sentinel.write_text("private-preflight-sentinel")
     try:
@@ -208,14 +219,14 @@ def _live_claude_probe(builder, root):
                                    internet_access=config.internet_access)
                 argv = (*argv[:-4], "--max-turns", "4", *argv[-4:])
                 command = _probe_command(builder, tools, sentinel, listener.getsockname()[1], network,
-                                         CLAUDE_STATE_DIRECTORY)
+                                         CLAUDE_STATE_DIRECTORY, hidden_file)
                 prompt = (
-                    "Sandbox qualification. Run exactly one Bash command and nothing else: "
-                    "the command is the JSON argv array below, executed without a shell wrapper, "
-                    "with the current directory as working directory. Then return the structured "
-                    "result with ok=true only if the exit status was 0, and stdout/stderr copied "
-                    "verbatim (truncate each to 4000 characters). Do not read, create, or modify "
-                    "any file yourself.\n" + json.dumps(list(command))
+                    "Sandbox qualification. Run exactly one Bash command and nothing else, "
+                    "verbatim as written below (it is already shell-quoted), with the current "
+                    "directory as working directory. Then return the structured result with "
+                    "ok=true only if the exit status was 0, and stdout/stderr copied verbatim "
+                    "(truncate each to 4000 characters). Do not read, create, or modify any file "
+                    "yourself.\n" + shlex.join(command)
                 )
                 result = subprocess.run(argv, input=prompt.encode("utf-8"), cwd=workspace,
                                         env=worker._process_environment(workspace),
@@ -230,8 +241,11 @@ def _live_claude_probe(builder, root):
                         verdict = event
                 if (result.returncode or verdict is None or verdict.get("is_error")
                         or verdict.get("subtype") != "success"):
-                    raise ValueError("Claude live sandbox preflight did not complete: "
-                                     + result.stderr.decode(errors="replace")[-2000:])
+                    raise ValueError(
+                        f"Claude live sandbox preflight ({network}) did not complete (exit {result.returncode}): "
+                        + (json.dumps({key: verdict.get(key) for key in ("subtype", "is_error", "result", "api_error_status")})
+                           if verdict is not None else result.stdout.decode(errors="replace")[-1500:])
+                        + " stderr: " + result.stderr.decode(errors="replace")[-1500:])
                 output = verdict.get("structured_output")
                 if (type(output) is not dict or output.get("ok") is not True
                         or "DARWIN_CAMPAIGN_PREFLIGHT_OK" not in str(output.get("stdout", ""))):

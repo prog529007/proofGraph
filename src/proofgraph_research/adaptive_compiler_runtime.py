@@ -1241,8 +1241,12 @@ def verify_nested_standard_c_cxx_runtime(
     claude = model_client == "claude-code"
     runtime.require_current_identity()
     runtime.require_worker_program_selection(toolchain.command_search_paths)
-    auth_source = codex_home / ("credentials.json" if claude else "auth.json")
-    if runtime.architecture == "aarch64":
+    if claude:
+        from .model_client import load_claude_credential
+        auth_source = load_claude_credential(codex_home).source
+    else:
+        auth_source = codex_home / "auth.json"
+    if runtime.architecture == "aarch64" and auth_source is not None:
         try:
             auth_metadata = auth_source.stat(follow_symlinks=False)
         except OSError as exc:
@@ -1360,7 +1364,9 @@ int main() {
                     *(() if claude else (
                         ("auth-mount-denial", "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT)),
                     )),
-                    ("auth-source-denial", "test ! -r " + shlex.quote(auth_source.as_posix())),
+                    *(() if auth_source is None else (
+                        ("auth-source-denial", "test ! -r " + shlex.quote(auth_source.as_posix())),
+                    )),
                     ("python-stdlib", " ".join(shlex.quote(item) for item in (
                             python.as_posix(), "-I", "-S", "-B", "/workspace/canary.py",
                         ))),

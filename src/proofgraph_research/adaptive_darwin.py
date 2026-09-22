@@ -58,13 +58,20 @@ class AdaptiveDarwinComponentBuilder:
 
     @property
     def command_search_paths(self):
-        # Preserve declared Python/Lean/tool priority, then use the qualified
-        # compiler and Git installations before macOS's command shims. Do not
-        # expose the user's PATH or an entire Homebrew prefix.
+        # The declared Python comes first, then the qualified compiler and Git
+        # installations, then the remaining declared tool directories, then
+        # macOS's command shims. Elan's Lean toolchain ships its own clang, so
+        # the compiler directory must precede it for `clang` to select the
+        # qualified compiler; the Python directory precedes Xcode's, which also
+        # ships a python3. Do not expose the user's PATH or a Homebrew prefix.
         system_paths = (Path("/usr/bin"), Path("/bin"))
+        python_directory = next(tool.executable_path.parent for tool in self.toolchain.tools
+                                if tool.name == "python")
+        tool_paths = tuple(path for path in self.toolchain.command_search_paths if path not in system_paths)
         candidates = (
-            *(path for path in self.toolchain.command_search_paths if path not in system_paths),
+            *(path for path in tool_paths if path == python_directory),
             *(path.parent for path in self.critical_executables if path.name in {"clang", "git"}),
+            *(path for path in tool_paths if path != python_directory),
             *system_paths,
         )
         return tuple(dict.fromkeys(candidates))
