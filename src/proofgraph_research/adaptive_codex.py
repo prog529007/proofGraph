@@ -638,13 +638,15 @@ def adaptive_codex_worker_config(
 
 
 def adaptive_darwin_worker_config(*, darwin_limits, research_network="open",
-                                  model_client=CODEX_CLIENT, claude_denied_read_roots=(), **kwargs):
+                                  model_client=CODEX_CLIENT, claude_denied_read_roots=(),
+                                  claude_link_read_paths=(), **kwargs):
     adaptive_codex_allowed_tools(research_network, model_client)
     return _adaptive_worker_config(**kwargs, process_scope=None,
         output_role_specs=ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS,
         isolation_mode="darwin-seatbelt", darwin_limits=darwin_limits,
         internet_access=research_network == "open", model_client=model_client,
-        claude_denied_read_roots=claude_denied_read_roots)
+        claude_denied_read_roots=claude_denied_read_roots,
+        claude_link_read_paths=claude_link_read_paths)
 
 
 def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolation,
@@ -652,7 +654,7 @@ def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolat
                             isolation_mode="bubblewrap", darwin_limits=None,
                             internet_access=True, darwin_sdk_root=None,
                             model_client=CODEX_CLIENT, claude_nested_sandbox=False,
-                            claude_denied_read_roots=()):
+                            claude_denied_read_roots=(), claude_link_read_paths=()):
     if model_client not in MODEL_CLIENTS:
         _fail("unsupported adaptive model client")
     claude = model_client == CLAUDE_CLIENT
@@ -691,6 +693,7 @@ def _adaptive_worker_config(*, codex_executable, scratch_root, filesystem_isolat
             model_effort=ADAPTIVE_CLAUDE_DEFAULT_EFFORT if claude else None,
             claude_nested_sandbox=claude_nested_sandbox if claude else False,
             claude_denied_read_roots=tuple(claude_denied_read_roots) if claude else (),
+            claude_link_read_paths=tuple(claude_link_read_paths) if claude else (),
             command_search_paths=toolchain.command_search_paths,
             model_read_only_paths=toolchain.read_only_runtime_roots,
             config_overrides=() if claude else ADAPTIVE_CODEX_CONFIG_OVERRIDES,

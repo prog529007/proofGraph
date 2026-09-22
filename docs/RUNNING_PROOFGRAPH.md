@@ -136,10 +136,12 @@ and sign in once with `claude` (a file-backed sign-in under `~/.claude`); the
 launcher reuses that sign-in the way it reuses Codex's `auth.json`. Pass
 `--model-profile claude-fable-5-1-medium` (the Claude default) or another
 Claude profile. Linux workers additionally need `bwrap` and `socat` on the
-exposed command PATH for the client's own sandbox. No live Claude Code
-campaign has been qualified yet; see
+exposed command PATH for the client's own sandbox, the AppArmor `bwrap`
+profile on Ubuntu 24.04 and later, and `--claude-nested-sandbox`. A
+single-node calibration campaign has been qualified on a macOS host and on
+an Ubuntu 24.04 VM; see
 [Claude Code as a research client](CLAUDE_CODE_WORKER.md) for the credential
-rules, options, and the qualification status.
+rules, options, and the qualification status on each host.
 
 ### Lean and Lake
 

@@ -399,9 +399,12 @@ class ClaudeWorkerTests(unittest.TestCase):
         roots = (Path("/opt/research"), Path("/usr/local/lean"))
         settings = claude_settings(isolation_mode="darwin-seatbelt", internet_access=False,
                                   model_read_only_paths=roots, credential_environment="ANTHROPIC_API_KEY",
-                                  denied_read_roots=(Path("/Users/operator"),))
+                                  denied_read_roots=(Path("/Users/operator"),),
+                                  link_read_paths=(Path("/Users/operator/homebrew/opt/openssl@3"),))
         sandbox = settings["sandbox"]
         self.assertTrue(sandbox["enabled"])
+        self.assertIn("/Users/operator/homebrew/opt/openssl@3", sandbox["filesystem"]["allowRead"])
+        self.assertIn("/Users/operator/homebrew/opt/openssl@3", sandbox["filesystem"]["denyWrite"])
         self.assertTrue(sandbox["failIfUnavailable"])
         self.assertFalse(sandbox["allowUnsandboxedCommands"])
         self.assertTrue(sandbox["autoAllowBashIfSandboxed"])
@@ -420,8 +423,13 @@ class ClaudeWorkerTests(unittest.TestCase):
         self.assertTrue(permissions["blockReadsOutsideWorkingDirectories"])
         self.assertIn(f"Read(//{workspace}/raw/**)", permissions["deny"])
         self.assertIn(f"Read(//{workspace}/{CLAUDE_STATE_DIRECTORY}/**)", permissions["deny"])
-        self.assertIn(f"Write(//{workspace}/inputs/**)", permissions["deny"])
+        self.assertIn(f"Edit(//{workspace}/inputs/**)", permissions["deny"])
         self.assertIn("Edit(//opt/research/**)", permissions["deny"])
+        # Only Read(path) and Edit(path) rules take part in file permission
+        # checks; the schema takes the string "disable", and a boolean makes
+        # the client drop the whole settings document, sandbox included.
+        self.assertTrue(all(rule.startswith(("Read(", "Edit(")) for rule in permissions["deny"]))
+        self.assertEqual(permissions["disableBypassPermissionsMode"], "disable")
         self.assertTrue(settings["disableAllHooks"])
 
         online = claude_settings(isolation_mode="bubblewrap", internet_access=True, model_read_only_paths=roots,

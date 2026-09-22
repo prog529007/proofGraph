@@ -223,12 +223,23 @@ pathlib.Path('allowed').write_text('ok')
         claude_home = self.root / "claude-home"
         claude_home.mkdir(mode=0o700)
         (claude_home / "credentials.json").write_text('{"kind":"api_key","secret":"sk-ant-fixture"}\n')
-        builder = replace(self.builder(claude), codex_home=claude_home, model_profile="claude-opus-5-low")
+        from proofgraph_research.darwin_campaign import dylib_link_roots
+        links = dylib_link_roots((self.python, *python_runtime(self.python)[1]))
+        builder = replace(self.builder(claude), codex_home=claude_home, model_profile="claude-opus-5-low",
+                          link_roots=links)
         self.assertFalse(qualify_claude_client(builder, live_probe=False))
         config = builder.worker_config(self.scratch, research_network="disabled")
         self.assertEqual(config.model_client, "claude-code")
-        self.assertEqual(dict(config.effective_config)["sandbox.network.allowedDomains"], "[]")
-        self.assertIn(str(Path.home().resolve()), dict(config.effective_config)["sandbox.filesystem.denyRead"])
+        effective = dict(config.effective_config)
+        self.assertEqual(effective["sandbox.network.allowedDomains"], "[]")
+        self.assertIn(str(Path.home().resolve()), effective["sandbox.filesystem.denyRead"])
+        # Links the declared Python loads libraries through are re-opened by
+        # their unresolved path inside the denied home and never writable.
+        self.assertTrue(all(link.is_symlink() for link in links))
+        for link in links:
+            self.assertIn(str(link), effective["sandbox.filesystem.allowRead"])
+            self.assertIn(str(link), effective["sandbox.filesystem.denyWrite"])
+        self.assertEqual(builder.preflight_report()["link_roots"], [str(link) for link in links])
         (claude_home / "credentials.json").write_text("{}\n")
         with self.assertRaises(ValueError):
             qualify_claude_client(builder, live_probe=False)

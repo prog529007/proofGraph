@@ -13,6 +13,7 @@ import os
 import shlex
 from pathlib import Path
 import subprocess
+import threading
 import tempfile
 import socket
 
@@ -72,13 +73,36 @@ if sys.argv[5]:
         output = root / ('canary-' + language)
         subprocess.run([alias, '-x', language, '-o', str(output), '-'], input=source, check=True)
         subprocess.run([str(output)], check=True)
+# Codex opens sockets directly under the open profile.  The Claude Code
+# sandbox never grants sockets; its open profile relays HTTP through the
+# proxy it publishes in the environment, and the listener answers over HTTP.
+relay = len(sys.argv) > 8 and sys.argv[8] == 'proxy'
 s = socket.socket()
 try: s.connect(('127.0.0.1', int(sys.argv[3])))
 except PermissionError:
-    assert sys.argv[4] == 'disabled', 'open research connection denied'
+    assert sys.argv[4] == 'disabled' or relay, 'open research connection denied'
 else:
-    assert sys.argv[4] == 'open', 'restricted research connection allowed'
+    assert sys.argv[4] == 'open' and not relay, 'restricted research connection allowed'
 s.close()
+if relay:
+    # Speak to the proxy directly: urllib would honour the NO_PROXY the
+    # sandbox publishes for loopback and bypass it.
+    import base64, http.client, urllib.parse
+    proxy = urllib.parse.urlsplit(os.environ.get('HTTP_PROXY', ''))
+    headers = {}
+    if proxy.username:
+        credentials = urllib.parse.unquote(proxy.username) + ':' + urllib.parse.unquote(proxy.password or '')
+        headers['Proxy-Authorization'] = 'Basic ' + base64.b64encode(credentials.encode()).decode()
+    relayed = False
+    if proxy.hostname:
+        try:
+            connection = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=10)
+            connection.request('GET', 'http://127.0.0.1:' + sys.argv[3] + '/', headers=headers)
+            response = connection.getresponse()
+            relayed = response.status == 200 and response.read() == b'preflight-ok'
+        except OSError: pass
+    assert relayed == (sys.argv[4] == 'open'), ('open research relay denied' if sys.argv[4] == 'open'
+                                                 else 'restricted research relay allowed')
 print('DARWIN_CAMPAIGN_PREFLIGHT_OK')
 """
 
@@ -185,6 +209,23 @@ def qualify_claude_client(builder, *, live_probe=False):
         return _live_claude_probe(builder, root)
 
 
+def _answer_relay(listener):
+    # The sandbox proxy connects here on the probe's behalf; answer each
+    # request with a fixed HTTP body until the listener closes.
+    while True:
+        try:
+            connection, _address = listener.accept()
+        except OSError:
+            return
+        with connection:
+            connection.settimeout(5)
+            try:
+                connection.recv(4096)
+                connection.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 12\r\n\r\npreflight-ok")
+            except OSError:
+                pass
+
+
 def _live_claude_probe(builder, root):
     from .codex_worker import CodexCliResearchWorker
     from .model_client import CLAUDE_LOGIN_FILE
@@ -209,6 +250,7 @@ def _live_claude_probe(builder, root):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(4)
+            threading.Thread(target=_answer_relay, args=(listener,), daemon=True).start()
             for network in ("disabled", "open"):
                 config = builder.worker_config(workspace, research_network=network)
                 worker = CodexCliResearchWorker(config, environment={})
@@ -218,8 +260,16 @@ def _live_claude_probe(builder, root):
                                    max_budget_usd=CLAUDE_LIVE_PREFLIGHT_BUDGET_USD,
                                    internet_access=config.internet_access)
                 argv = (*argv[:-4], "--max-turns", "4", *argv[-4:])
-                command = _probe_command(builder, tools, sentinel, listener.getsockname()[1], network,
-                                         CLAUDE_STATE_DIRECTORY, hidden_file)
+                command = (*_probe_command(builder, tools, sentinel, listener.getsockname()[1], network,
+                                           CLAUDE_STATE_DIRECTORY, hidden_file), "proxy")
+                # The client's permission layer denies a Bash command whose
+                # text names a denied path before the sandbox ever runs it.
+                # The probe is therefore materialized as a workspace script
+                # with its arguments embedded, so that only the sandbox
+                # boundary itself is exercised.
+                script = workspace / "preflight-probe.py"
+                script.write_text("import sys\nsys.argv = " + repr([script.name, *command[6:]]) + "\n" + _PROBE)
+                command = (*command[:4], script.name)
                 prompt = (
                     "Sandbox qualification. Run exactly one Bash command and nothing else, "
                     "verbatim as written below (it is already shell-quoted), with the current "

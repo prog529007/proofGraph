@@ -80,12 +80,25 @@ Sandboxed commands may write only the workspace; `control/` and `inputs/` are
 frozen; `raw/`, the client state directory, and the Darwin monitor receipt are
 unreadable; declared runtime roots are readable and never writable; command
 network follows the explicit network bit as an allowlist of `[]` or `["*"]`.
+The client never grants sockets to sandboxed commands: under `["*"]` it
+publishes an authenticated HTTP proxy in the command environment and relays
+HTTP and HTTPS through it to any host, loopback included, while a direct
+connection fails with `EPERM`; under `[]` the proxy refuses every request.
+Tools that speak HTTP through the proxy environment (`curl`, `git` over
+HTTPS, `urllib`) work under the open profile; raw TCP does not.
 The file tools receive the same paths through `permissions.deny` rules,
 `blockReadsOutsideWorkingDirectories`, and the declared roots as
-`additionalDirectories`. The permission mode is `acceptEdits` with allow
+`additionalDirectories`. Only `Read(path)` and `Edit(path)` deny rules take
+part in the client's file permission checks (`Edit` covers every editing
+tool, `Read` covers `Glob` and `Grep`), so those are the only forms written.
+The permission mode is `acceptEdits` with allow
 rules for exactly the research tools and `--permission-prompts none`;
 `bypassPermissions` is never used because the client refuses it for root, and
-the Linux launcher runs as root. Hooks, user and project settings, MCP
+the Linux launcher runs as root; `disableBypassPermissionsMode` carries its
+documented string value `"disable"`. The client validates the `--settings`
+document against its schema and, on any violation, drops the whole document
+without a message, sandbox included, so the settings are exercised by the
+live preflight rather than trusted. Hooks, user and project settings, MCP
 servers, plugins, skills, and slash commands are absent. Nothing outside the
 scratch tree is read as context, so a scratch root must not sit below a
 directory holding a `CLAUDE.md`.
@@ -107,15 +120,31 @@ ceiling per attempt.
 The Linux outer boundary is unchanged: the outer bubblewrap namespace mounts
 only the declared runtime roots, the scratch tree, and a private state tmpfs,
 and the systemd scope enforces memory and task limits. The client's own Linux
-sandbox nests inside that namespace; where the nested namespace cannot mount a
-fresh `/proc`, `--claude-nested-sandbox` selects the client's weaker nested
-mode. macOS keeps the sampled resource watchdog and the client-applied
+sandbox nests inside that namespace. Two host conditions govern that
+nesting. Ubuntu 24.04 and later restrict unprivileged user namespaces through
+AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`), which the
+outer namespace inherits, so the nested client sandbox cannot start until the
+host carries the AppArmor profile for `bwrap` that the client documentation
+prescribes (`profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }`);
+without it every sandboxed command fails and the node runs to its wall-time
+limit. Inside the outer namespace the nested sandbox cannot mount a fresh
+`/proc` either, so Linux campaigns pass `--claude-nested-sandbox`, which
+selects the client's weaker nested mode that binds the outer namespace's
+`/proc` instead; the outer namespace remains the containment boundary. macOS
+keeps the sampled resource watchdog and the client-applied
 Seatbelt policy, exactly as for Codex; no outer sandbox is applied to either
 client on macOS. One difference remains on macOS: the Codex profile grants
 `:minimal` read plus declared roots, whereas the Claude sandbox leaves the host
 readable except denied paths. The worker denies the operator home directory
-and re-opens the workspace and declared roots inside it. On Linux the outer
-namespace exposes only declared roots to either client.
+and re-opens the workspace and declared roots inside it. A denied region also
+hides the symbolic links inside it: Homebrew records install names through
+its `opt/<formula>` links, and the declared Python cannot load its libraries
+through a link the sandbox cannot follow, although the resolved files sit in
+declared roots. The launcher therefore collects, for the Claude client only,
+the first symbolic-link component of every non-system install name the
+declared executables load (`link_roots` in the preflight report and the
+worker identity) and re-opens each link by its unresolved path, read-only.
+On Linux the outer namespace exposes only declared roots to either client.
 
 ## Preflight and qualification status
 
@@ -126,7 +155,14 @@ preflight checks the client version, the required flags, and the credential
 without a model call. `--claude-live-preflight` additionally runs the same
 command probe through one bounded real turn per network profile, at effort
 `low`, four turns, and `--max-budget-usd 1.00`; the preflight report states
-whether that happened in `claude_sandbox_live_qualified`.
+whether that happened in `claude_sandbox_live_qualified`. The probe is
+materialized as a workspace script with its arguments embedded, because the
+client's permission layer denies a Bash command whose text names a denied
+path before the sandbox runs it, and only the sandbox boundary is under test.
+Its network step follows the client's semantics: a direct loopback connection
+must fail under both profiles, and a request relayed through the published
+proxy to the preflight listener must succeed under `open` and fail under
+`disabled`.
 
 Portable tests cover configuration, settings, argv, event folding, manifest
 materialization, tool and network accounting, capacity classification, live
@@ -135,11 +171,24 @@ sign-in copy and write-back, and a fake end-to-end macOS campaign. They use a
 stand-in client and never call a model. The installed client's version, flags,
 and credential are qualified on this Mac without a model call.
 
-No live Claude Code campaign has been qualified on any host. The `["*"]`
-allowlist semantics, the nested Linux sandbox, the macOS read policy above,
-model availability under the subscription, and write-back against a real
-token refresh all remain to be established by `--preflight-only
---claude-live-preflight` on the target host followed by a short real
-calibration. Worker identities change with this release for both clients
+On this macOS 13.5 Apple Silicon host with Claude Code 2.1.278, the live
+preflight qualified both network profiles, and a single-node calibration
+campaign at `claude-opus-5-low` on a known-result target settled with a
+`valid_candidate` verdict in 189 s, 30 client turns, 29 tool calls (18 Bash,
+4 Read, 6 Write, 1 Edit), 1.13 M cached and 56 uncached input tokens, 13.9 k
+output tokens, an estimated 1.70 USD under the subscription sign-in, and a
+718 MB peak. An earlier attempt on both hosts appeared to succeed while the
+settings document was silently rejected (a boolean where the schema takes
+`"disable"`) and no command sandbox was applied; the live preflight caught
+it, and the probe now runs after every settings change. Write-back against a
+real token refresh has not been exercised by a campaign. Two hosts sharing
+one file-backed sign-in cannot run concurrently: a refresh on one host
+rotates the refresh token and the other host's copy stops authenticating.
+On the Ubuntu 24.04 aarch64 Lima VM with the AppArmor profile above and
+`--claude-nested-sandbox`, the same calibration settled with a
+`valid_candidate` verdict in 123 s, 22 turns, 20 tool calls (14 Bash, 2 Read,
+1 Grep, 3 Write), 590 k cached input tokens, 10.8 k output tokens, an
+estimated 0.90 USD, and a 260 MB peak, with no nested-sandbox failure in the
+retained events. Worker identities change with this release for both clients
 because the shared boundary source changed; finish running campaigns before
 upgrading.

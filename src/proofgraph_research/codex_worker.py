@@ -757,12 +757,16 @@ class CodexWorkerConfig:
     # Claude Code client takes its reasoning level from ``model_effort`` and
     # an optional client-enforced dollar ceiling; Codex takes reasoning from
     # ``config_overrides``.  ``claude_denied_read_roots`` closes host regions
-    # the client sandbox would otherwise leave readable (macOS home).
+    # the client sandbox would otherwise leave readable (macOS home);
+    # ``claude_link_read_paths`` re-open, by their unresolved link path, the
+    # symbolic links inside those regions through which declared tools load
+    # their libraries.
     model_client: str = CODEX_CLIENT
     model_effort: str | None = None
     max_budget_usd: str | None = None
     claude_nested_sandbox: bool = False
     claude_denied_read_roots: tuple[Path, ...] = ()
+    claude_link_read_paths: tuple[Path, ...] = ()
     max_wall_time_ms: int = 60 * 60 * 1000
     max_total_input_bytes: int = 64 * 1024 * 1024
     max_prompt_bytes: int = 512 * 1024
@@ -801,12 +805,23 @@ class CodexWorkerConfig:
             raise CodexWorkerConfigurationError(
                 "claude_denied_read_roots must be sorted unique absolute paths"
             )
+        if type(self.claude_link_read_paths) is not tuple or any(
+            type(path) is not type(Path()) or not path.is_absolute()
+            or Path(os.path.normpath(path.as_posix())) != path or not path.is_symlink()
+            for path in self.claude_link_read_paths
+        ) or self.claude_link_read_paths != tuple(
+            sorted(set(self.claude_link_read_paths), key=lambda item: item.as_posix())
+        ):
+            raise CodexWorkerConfigurationError(
+                "claude_link_read_paths must be sorted unique absolute symbolic links"
+            )
         if self.model_client == CODEX_CLIENT:
             if (
                 self.model_effort is not None
                 or self.max_budget_usd is not None
                 or self.claude_nested_sandbox
                 or self.claude_denied_read_roots
+                or self.claude_link_read_paths
             ):
                 raise CodexWorkerConfigurationError(
                     "Claude client options require the Claude client"
@@ -1111,6 +1126,7 @@ class CodexWorkerConfig:
             model_read_only_paths=self._effective_model_read_only_paths(),
             credential_environment=self.claude_credential_environment,
             denied_read_roots=self.claude_denied_read_roots,
+            link_read_paths=self.claude_link_read_paths,
             nested_sandbox=self.claude_nested_sandbox,
         )
 

@@ -280,6 +280,7 @@ def claude_settings(
     model_read_only_paths: tuple[Path, ...],
     credential_environment: str | None = None,
     denied_read_roots: tuple[Path, ...] = (),
+    link_read_paths: tuple[Path, ...] = (),
     nested_sandbox: bool = False,
     workspace: str = WORKSPACE_PLACEHOLDER,
 ) -> dict[str, Any]:
@@ -293,21 +294,26 @@ def claude_settings(
     ``denied_read_roots`` closes broad host regions (the operator home
     directory on macOS) that the client's sandbox would otherwise leave
     readable; the workspace and declared roots re-open their own paths inside
-    those regions.
+    those regions.  ``link_read_paths`` are the unresolved symbolic links
+    (Homebrew ``opt`` links) through which declared tools load their
+    libraries; they are re-opened read-only by their link path because the
+    sandbox cannot otherwise follow a link that sits inside a denied region.
     """
 
     if credential_environment is not None and credential_environment not in CLAUDE_CREDENTIAL_ENVIRONMENT.values():
         raise ModelClientError("unsupported Claude credential environment name")
     roots = [path.as_posix() for path in model_read_only_paths]
+    links = [path.as_posix() for path in link_read_paths]
     hidden = [f"{workspace}/.darwin-monitor.json", f"{workspace}/raw", claude_state_directory(workspace)]
     frozen = [f"{workspace}/control", f"{workspace}/inputs"]
+    # File permission checks match only ``Read(path)`` and ``Edit(path)``
+    # rules; ``Edit`` covers every editing tool and ``Read`` covers Glob and
+    # Grep.  Rules under other tool names are ignored with a warning.
     deny_rules: set[str] = set()
     for path in (*hidden, *frozen, *roots):
-        for tool in ("Edit", "MultiEdit", "NotebookEdit", "Write"):
-            deny_rules.add(f"{tool}(//{path.lstrip('/')}/**)")
+        deny_rules.add(f"Edit(//{path.lstrip('/')}/**)")
     for path in hidden:
-        for tool in ("Glob", "Grep", "Read"):
-            deny_rules.add(f"{tool}(//{path.lstrip('/')}/**)")
+        deny_rules.add(f"Read(//{path.lstrip('/')}/**)")
     deny_read = [*hidden, *(path.as_posix() for path in denied_read_roots)]
     if isolation_mode == "bubblewrap":
         deny_read.append("/proc")
@@ -318,10 +324,10 @@ def claude_settings(
         "excludedCommands": [],
         "failIfUnavailable": True,
         "filesystem": {
-            "allowRead": sorted({workspace, *roots}),
+            "allowRead": sorted({workspace, *roots, *links}),
             "allowWrite": [workspace],
             "denyRead": sorted(set(deny_read)),
-            "denyWrite": sorted({*hidden, *frozen, *roots}),
+            "denyWrite": sorted({*hidden, *frozen, *roots, *links}),
         },
         "network": {
             "allowAllUnixSockets": False,
@@ -341,7 +347,10 @@ def claude_settings(
             "additionalDirectories": roots,
             "blockReadsOutsideWorkingDirectories": True,
             "deny": sorted(deny_rules),
-            "disableBypassPermissionsMode": True,
+            # The schema takes the string "disable"; a boolean here fails
+            # validation and the client silently drops the whole document,
+            # sandbox included.
+            "disableBypassPermissionsMode": "disable",
         },
         "sandbox": sandbox,
     }

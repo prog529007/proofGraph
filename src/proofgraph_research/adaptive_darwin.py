@@ -17,7 +17,8 @@ from .codex_executor import CodexCliResearchExecutor
 from .codex_worker import CodexCliResearchWorker, CodexFilesystemIsolation
 from .model_client import CLAUDE_CLIENT, claude_settings
 from .darwin_campaign import (DarwinCampaignLimits, compact_roots, native_identity,
-                              require_native, require_host_capacity, source_identity, dylib_dependencies, python_runtime)
+                              require_native, require_host_capacity, source_identity, dylib_dependencies, dylib_link_roots,
+                              python_runtime)
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,9 @@ class AdaptiveDarwinComponentBuilder:
     codex_home: Path
     toolchain: AdaptiveCodexToolchain
     read_roots: tuple[Path, ...]
+    # Unresolved Homebrew links the declared tools load libraries through;
+    # only the Claude Code client needs them re-opened inside the denied home.
+    link_roots: tuple[Path, ...] = ()
     limits: DarwinCampaignLimits
     maximum_parallel_nodes: int
     host_memory_reserve_bytes: int
@@ -117,6 +121,7 @@ class AdaptiveDarwinComponentBuilder:
                   "limits": self.limits.identity_dict(), "containment": source_identity(),
                   "config": [list(item) for item in worker_config.effective_config],
                   "read_roots": [str(path) for path in self.read_roots],
+                  "link_roots": [str(path) for path in self.link_roots],
                   "tools": self.toolchain.to_dicts(), "implementation": implementation}
         if self.model_client == CLAUDE_CLIENT:
             policy.update(model_client=CLAUDE_CLIENT, model_effort=worker_config.model_effort)
@@ -154,7 +159,8 @@ class AdaptiveDarwinComponentBuilder:
             # The client sandbox leaves the operator home readable by default;
             # close it and let the workspace and declared roots re-open themselves.
             claude_denied_read_roots=(Path.home().resolve(strict=True),)
-            if self.model_client == CLAUDE_CLIENT else ())
+            if self.model_client == CLAUDE_CLIENT else (),
+            claude_link_read_paths=self.link_roots if self.model_client == CLAUDE_CLIENT else ())
         config = self.configure_commands(replace(config, model_gateway_url=self.model_gateway_url))
         return adaptive_model_config(config, self.model_profile)
 
@@ -172,6 +178,7 @@ class AdaptiveDarwinComponentBuilder:
                                          for p, d in self.runtime_identities]}
         if model_client == CLAUDE_CLIENT:
             report["claude_sandbox_live_qualified"] = self.claude_sandbox_live_qualified
+            report["link_roots"] = [str(path) for path in self.link_roots]
         return report
 
 
@@ -242,6 +249,7 @@ def default_darwin_builder(args, platform):
     executables = (codex, python, shell, lean, lake, cadical, compiler, git, git_https,
                    Path("/usr/bin/sandbox-exec"), *extensions)
     dependencies = dylib_dependencies(executables)
+    link_roots = dylib_link_roots(executables) if claude else ()
     critical = tuple(sorted({*executables, *dependencies}, key=str))
     for path in critical:
         require_native(path, host["machine"])
@@ -255,7 +263,7 @@ def default_darwin_builder(args, platform):
         read_only_runtime_roots=tool_roots)
     read_roots = compact_roots((*tool_roots, codex.parent))
     builder = AdaptiveDarwinComponentBuilder(platform=platform, codex_executable=codex,
-        codex_home=auth, toolchain=toolchain, read_roots=read_roots,
+        codex_home=auth, toolchain=toolchain, read_roots=read_roots, link_roots=link_roots,
         limits=DarwinCampaignLimits(args.node_memory_bytes, args.node_processes),
         maximum_parallel_nodes=min(args.workers, args.max_concurrent),
         host_memory_reserve_bytes=args.host_memory_reserve_bytes,
