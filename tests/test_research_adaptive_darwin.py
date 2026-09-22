@@ -223,7 +223,7 @@ pathlib.Path('allowed').write_text('ok')
         claude_home = self.root / "claude-home"
         claude_home.mkdir(mode=0o700)
         (claude_home / "credentials.json").write_text('{"kind":"api_key","secret":"sk-ant-fixture"}\n')
-        builder = replace(self.builder(claude), codex_home=claude_home, model_profile="claude-opus-5-xhigh")
+        builder = replace(self.builder(claude), codex_home=claude_home, model_profile="claude-opus-5-low")
         self.assertFalse(qualify_claude_client(builder, live_probe=False))
         config = builder.worker_config(self.scratch, research_network="disabled")
         self.assertEqual(config.model_client, "claude-code")
@@ -251,8 +251,9 @@ pathlib.Path('allowed').write_text('ok')
         fake.write_text("#!" + str(self.python) + "\n" + """import hashlib,json,os,pathlib,sys
 sys.stdin.buffer.read()
 assert sys.argv[sys.argv.index('--model')+1] == 'claude-opus-5'
-assert sys.argv[sys.argv.index('--effort')+1] == 'xhigh'
-assert '--bare' in sys.argv and 'bypassPermissions' not in sys.argv
+assert sys.argv[sys.argv.index('--effort')+1] == 'low'
+assert '--bare' not in sys.argv and 'bypassPermissions' not in sys.argv
+assert sys.argv[sys.argv.index('--setting-sources')+1] == ''
 settings=json.loads(sys.argv[sys.argv.index('--settings')+1])
 assert settings['sandbox']['enabled'] and settings['sandbox']['network']['allowedDomains'] == []
 assert os.environ['ANTHROPIC_API_KEY'] == 'sk-ant-fixture'
@@ -286,7 +287,7 @@ print(encode({'type':'result','subtype':'success','is_error':False,'total_cost_u
             worker_count=1, max_concurrent_nodes=1, max_nodes=1, max_depth=0,
             research_network="disabled", node_search_events=0, ui_port=0,
             run_wall_time_ms=15000, node_wall_time_ms=3000)
-        builder = replace(self.builder(fake), codex_home=claude_home, model_profile="claude-opus-5-xhigh")
+        builder = replace(self.builder(fake), codex_home=claude_home, model_profile="claude-opus-5-low")
         self.assertEqual(builder.preflight_report()["model_client"], "claude-code")
         self.assertFalse(builder.preflight_report()["claude_sandbox_live_qualified"])
         runtime = open_adaptive_local_runtime(config, builder)
@@ -299,7 +300,7 @@ print(encode({'type':'result','subtype':'success','is_error':False,'total_cost_u
         from proofgraph_research.adaptive_local import AdaptiveLocalLaunchError
         with self.assertRaises(AdaptiveLocalLaunchError):
             open_adaptive_local_runtime(replace(config, resume=True),
-                replace(builder, model_profile="claude-opus-5-max"))
+                replace(builder, model_profile="claude-fable-5-1-medium"))
 
     def test_campaign_builder_runs_fake_agent_and_can_resume(self):
         from proofgraph_research.adaptive_local import AdaptiveLocalLaunchConfig, open_adaptive_local_runtime
@@ -315,8 +316,8 @@ print(encode({'type':'result','subtype':'success','is_error':False,'total_cost_u
             citations=(), workspace_checkpoint_output_digest=None, successor_intents=()).to_dict()
         self.fake.write_text("#!" + str(self.python) + "\n" + """import hashlib,json,pathlib,sys
 sys.stdin.buffer.read()
-assert sys.argv[sys.argv.index('--model')+1] == 'gpt-6-astra'
-assert 'model_reasoning_effort="high"' in sys.argv
+assert sys.argv[sys.argv.index('--model')+1] == 'gpt-5.6-sol'
+assert 'model_reasoning_effort="low"' in sys.argv
 def encode(v): return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
 def digest(v): return 'sha256:'+hashlib.sha256(v).hexdigest()
 request=json.loads(pathlib.Path('control/request.json').read_bytes())
@@ -345,7 +346,7 @@ print(encode({'type':'turn.completed','usage':{'input_tokens':10,'output_tokens'
             worker_count=1, max_concurrent_nodes=1, max_nodes=1, max_depth=0,
             research_network="disabled", node_search_events=0, ui_port=0,
             run_wall_time_ms=15000, node_wall_time_ms=3000)
-        builder = replace(self.builder(self.fake), model_profile="gpt-6-astra-high")
+        builder = replace(self.builder(self.fake), model_profile="gpt-5.6-sol-low")
         runtime = open_adaptive_local_runtime(config, builder)
         result = runtime.run()
         self.assertEqual(result.status, "settled", result)

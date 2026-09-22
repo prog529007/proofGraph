@@ -152,7 +152,7 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.producer.write_text(fixture.producer.read_text().replace('    output = args.run_root',
             '    import urllib.request\n'
-            '    request_body = json.dumps({"model":"gpt-5.6-sol","input":"fixture","stream":True}).encode()\n'
+            '    request_body = json.dumps({"model":"gpt-6-astra","input":"fixture","stream":True}).encode()\n'
             '    with urllib.request.urlopen(urllib.request.Request(args.model_gateway_url+"/responses", data=request_body)) as response:\n'
             '        assert b"response.completed" in response.read()\n'
             '    output = args.run_root'))
@@ -160,7 +160,7 @@ class GatewayTests(unittest.TestCase):
         fixture.spec['controls'] = {'isolation':'declared','read_paths':[],'faults':[],
             'model_gateway':CONFIG,'admission_budget':{'input_tokens':100,'output_tokens':20,'cost_microusd':400,'model_requests':1},
             'candidate_files':['campaign/root.json']}
-        fixture.spec['arms'][0].update(adapter='adaptive-single',model='gpt-5.6-sol',
+        fixture.spec['arms'][0].update(adapter='adaptive-single',model='gpt-6-astra',
                                       command=fixture.command([str(fixture.producer),'native']))
         validate(fixture.spec)
         with patch('proofgraph_research.experiment_gateway.ResponsesTransport',return_value=self.provider), \

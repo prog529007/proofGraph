@@ -6,6 +6,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.research import (
@@ -16,7 +17,9 @@ from proofgraph.research import (
 )
 from proofgraph_research.adaptive_codex import (
     ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS,
+    ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE,
     ADAPTIVE_CODEX_ALLOWED_TOOL_IDS,
+    ADAPTIVE_DEFAULT_MODEL_PROFILE,
     ADAPTIVE_MODEL_PROFILES,
     AdaptiveCodexError,
     AdaptiveCodexToolchain,
@@ -40,13 +43,16 @@ from proofgraph_research.model_client import (
     CLAUDE_COMMAND_TOOL,
     CLAUDE_FILE_CHANGE_TOOL,
     CLAUDE_FILE_READ_TOOL,
-    CLAUDE_REQUESTED_TOOLS,
+    CLAUDE_LOGIN_FILE,
+    CLAUDE_RESEARCH_TOOLS,
     CLAUDE_STATE_DIRECTORY,
     CLAUDE_WEB_SEARCH_TOOL,
+    CLAUDE_WEB_TOOLS,
     WORKSPACE_PLACEHOLDER,
     ModelClientError,
     claude_settings,
     config_to_settings,
+    load_claude_credential,
     read_claude_credential,
     settings_to_config,
 )
@@ -89,19 +95,28 @@ def manifest(*, role: str = "proof_memo") -> dict:
     specification = request()
     target = specification["target"]
     settings = json.loads(option("--settings"))
+    config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR", "/nonexistent"))
+    tools_index = argv.index("--tools") + 1
+    tools = []
+    while tools_index < len(argv) and not argv[tools_index].startswith("--"):
+        tools.append(argv[tools_index])
+        tools_index += 1
     observed = {
         "argv_has_bare": "--bare" in argv,
         "argv_has_print": "-p" in argv,
+        "setting_sources": option("--setting-sources"),
         "permission_mode": option("--permission-mode"),
         "permission_prompts": option("--permission-prompts"),
         "effort": option("--effort") if "--effort" in argv else None,
         "model": option("--model"),
+        "tools": tools,
         "schema_has_dollar_schema": "$schema" in json.loads(option("--json-schema")),
         "sandbox_enabled": settings["sandbox"]["enabled"],
         "allowed_domains": settings["sandbox"]["network"]["allowedDomains"],
         "settings_workspace_substituted": "${WORKSPACE}" not in option("--settings"),
-        "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
-        "config_dir_exists": Path(os.environ.get("CLAUDE_CONFIG_DIR", "/nonexistent")).is_dir(),
+        "config_dir": str(config_dir),
+        "config_dir_exists": config_dir.is_dir(),
+        "login_copy": (config_dir / ".credentials.json").read_text() if (config_dir / ".credentials.json").is_file() else None,
         "credential": os.environ.get("ANTHROPIC_API_KEY"),
         "codex_home": os.environ.get("CODEX_HOME"),
         "telemetry_disabled": os.environ.get("DISABLE_TELEMETRY"),
@@ -189,6 +204,14 @@ if scenario == "success":
     document = manifest()
     emit(assistant(tool_use("toolu_2", "StructuredOutput", **document)))
     emit(result(structured=document))
+elif scenario == "refresh_login":
+    login = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".credentials.json"
+    login.write_text(json.dumps({"claudeAiOauth": {"accessToken": "refreshed-access", "refreshToken": "refreshed-refresh",
+                                                    "expiresAt": 2000000000000}}))
+    emit(assistant(tool_use("toolu_1", "Bash", command="ls")))
+    emit(tool_result("toolu_1"))
+    document = manifest()
+    emit(result(structured=document))
 elif scenario == "file_tools":
     emit(assistant(tool_use("toolu_1", "Read", file_path="inputs/target.bin"), tool_use("toolu_2", "Write", file_path="outputs/x")))
     emit(tool_result("toolu_1"))
@@ -231,6 +254,10 @@ else:
     raise SystemExit("unknown scenario " + scenario)
 '''
 
+LOGIN_FIXTURE = json.dumps({"claudeAiOauth": {
+    "accessToken": "fixture-access", "refreshToken": "fixture-refresh", "expiresAt": 1900000000000,
+    "scopes": ["user:inference"], "subscriptionType": "max"}}) + "\n"
+
 
 def digest(label: str) -> str:
     return sha256_digest(label.encode("utf-8"))
@@ -257,6 +284,9 @@ class ClaudeWorkerTests(unittest.TestCase):
         (self.claude_home / "credentials.json").write_text(
             json.dumps({"kind": "api_key", "secret": "sk-ant-fixture"}), encoding="utf-8",
         )
+        self.login_home = self.root / "login-home"
+        self.login_home.mkdir(mode=0o700)
+        (self.login_home / CLAUDE_LOGIN_FILE).write_text(LOGIN_FIXTURE, encoding="utf-8")
         self.target = b"exact target bytes"
         self.context = b"exact context bytes"
         self.inputs = {
@@ -287,7 +317,7 @@ class ClaudeWorkerTests(unittest.TestCase):
             "codex_executable": self.fake_claude,
             "model": "claude-opus-5",
             "model_client": CLAUDE_CLIENT,
-            "model_effort": "xhigh",
+            "model_effort": "low",
             "scratch_root": self.scratch_root,
             "filesystem_isolation": CodexFilesystemIsolation(mode="scratch_cwd", codex_home=self.claude_home,
                                                              model_client=CLAUDE_CLIENT),
@@ -314,17 +344,32 @@ class ClaudeWorkerTests(unittest.TestCase):
         worker = CodexCliResearchWorker(self.config(**config), environment={})
         return worker.run(self.envelope(scenario) if envelope is None else envelope, self.inputs)
 
-    def test_credential_file_is_strict_and_selects_the_environment_variable(self) -> None:
+    def test_credentials_resolve_like_codex_auth(self) -> None:
         self.assertEqual(read_claude_credential(self.claude_home / "credentials.json"),
                          ("ANTHROPIC_API_KEY", "sk-ant-fixture"))
-        oauth = self.root / "oauth.json"
-        oauth.write_text(json.dumps({"kind": "oauth_token", "secret": "sk-ant-oat01-fixture"}))
-        self.assertEqual(read_claude_credential(oauth)[0], "CLAUDE_CODE_OAUTH_TOKEN")
+        explicit = load_claude_credential(self.claude_home)
+        self.assertEqual((explicit.environment, explicit.secret, explicit.login),
+                         ("ANTHROPIC_API_KEY", "sk-ant-fixture", None))
+        login = load_claude_credential(self.login_home)
+        self.assertIsNone(login.environment)
+        self.assertEqual(login.login, LOGIN_FIXTURE.encode())
+        self.assertEqual(login.source, self.login_home / CLAUDE_LOGIN_FILE)
+        # An explicit runner-owned secret wins over the client's own sign-in.
+        (self.login_home / "credentials.json").write_text(json.dumps({"kind": "oauth_token", "secret": "sk-ant-oat01-x"}))
+        self.assertEqual(load_claude_credential(self.login_home).environment, "CLAUDE_CODE_OAUTH_TOKEN")
+        empty = self.root / "empty-home"
+        empty.mkdir()
+        with self.assertRaisesRegex(ModelClientError, "no Claude credential"):
+            with mock.patch("proofgraph_research.model_client._keychain_login", return_value=None):
+                load_claude_credential(empty)
+        (empty / CLAUDE_LOGIN_FILE).write_text('{"claudeAiOauth":{}}')
+        with self.assertRaisesRegex(ModelClientError, "access token"):
+            load_claude_credential(empty)
         for payload in ('{"kind":"password","secret":"x"}', '{"secret":"x"}', '{"kind":"api_key","secret":"has space"}',
                         '{"kind":"api_key","secret":""}', "[]"):
-            oauth.write_text(payload)
+            (empty / "credentials.json").write_text(payload)
             with self.subTest(payload=payload), self.assertRaises(ModelClientError):
-                read_claude_credential(oauth)
+                load_claude_credential(empty)
 
     def test_configuration_binds_client_options_to_the_selected_client(self) -> None:
         with self.assertRaisesRegex(CodexWorkerConfigurationError, "another model client"):
@@ -339,10 +384,14 @@ class ClaudeWorkerTests(unittest.TestCase):
             self.config(model_client=CODEX_CLIENT,
                         filesystem_isolation=CodexFilesystemIsolation(mode="scratch_cwd"))
         with self.assertRaisesRegex(CodexWorkerConfigurationError, "auth.json"):
-            CodexFilesystemIsolation(mode="scratch_cwd", codex_home=self.claude_home, model_client=CODEX_CLIENT,
-                                     bind_codex_runtime_executable=False)
             CodexFilesystemIsolation(mode="darwin-seatbelt", sandbox_executable=Path("/usr/bin/sandbox-exec"),
                                      read_only_paths=(self.bin_root,), codex_home=self.claude_home)
+        with self.assertRaisesRegex(CodexWorkerConfigurationError, "usable Claude credential"):
+            empty = self.root / "empty-home"
+            empty.mkdir()
+            with mock.patch("proofgraph_research.model_client._keychain_login", return_value=None):
+                CodexFilesystemIsolation(mode="darwin-seatbelt", sandbox_executable=Path("/usr/bin/sandbox-exec"),
+                                         read_only_paths=(self.bin_root,), codex_home=empty, model_client=CLAUDE_CLIENT)
         with self.assertRaisesRegex(CodexWorkerConfigurationError, "Codex client only"):
             self.config(model_client=CLAUDE_CLIENT, model_gateway_url="http://127.0.0.1:1/v1/" + "a" * 32)
 
@@ -370,16 +419,17 @@ class ClaudeWorkerTests(unittest.TestCase):
         self.assertEqual(permissions["additionalDirectories"], ["/opt/research", "/usr/local/lean"])
         self.assertTrue(permissions["blockReadsOutsideWorkingDirectories"])
         self.assertIn(f"Read(//{workspace}/raw/**)", permissions["deny"])
+        self.assertIn(f"Read(//{workspace}/{CLAUDE_STATE_DIRECTORY}/**)", permissions["deny"])
         self.assertIn(f"Write(//{workspace}/inputs/**)", permissions["deny"])
         self.assertIn("Edit(//opt/research/**)", permissions["deny"])
         self.assertTrue(settings["disableAllHooks"])
 
         online = claude_settings(isolation_mode="bubblewrap", internet_access=True, model_read_only_paths=roots,
-                                 credential_environment="CLAUDE_CODE_OAUTH_TOKEN", nested_sandbox=True)
+                                 nested_sandbox=True)
         self.assertEqual(online["sandbox"]["network"]["allowedDomains"], ["*"])
+        self.assertNotIn("credentials", online["sandbox"])
         self.assertIn("/proc", online["sandbox"]["filesystem"]["denyRead"])
-        self.assertIn("/proofgraph-state", online["sandbox"]["filesystem"]["denyRead"])
-        self.assertNotIn(f"{workspace}/{CLAUDE_STATE_DIRECTORY}", online["sandbox"]["filesystem"]["denyRead"])
+        self.assertIn(f"{workspace}/{CLAUDE_STATE_DIRECTORY}", online["sandbox"]["filesystem"]["denyRead"])
         self.assertTrue(online["sandbox"]["enableWeakerNestedSandbox"])
         flattened = settings_to_config(online)
         self.assertEqual(config_to_settings(flattened), online)
@@ -394,28 +444,38 @@ class ClaudeWorkerTests(unittest.TestCase):
         self.assertEqual(effective["sandbox.enabled"], "true")
         self.assertEqual(effective["sandbox.credentials.envVars.ANTHROPIC_API_KEY.mode"], '"unset"')
         self.assertNotIn("approval_policy", effective)
+        login_config = self.config(filesystem_isolation=CodexFilesystemIsolation(
+            mode="scratch_cwd", codex_home=self.login_home, model_client=CLAUDE_CLIENT))
+        self.assertNotIn("sandbox.credentials.envVars.ANTHROPIC_API_KEY.mode", dict(login_config.effective_config))
         worker = CodexCliResearchWorker(config, environment={})
         metadata = worker._execution_metadata(self.envelope("success"))
         self.assertEqual(metadata["model_client"], CLAUDE_CLIENT)
-        self.assertEqual(metadata["model_effort"], "xhigh")
+        self.assertEqual(metadata["model_effort"], "low")
         self.assertEqual(metadata["claude_executable_digest"], sha256_digest(self.fake_claude.read_bytes()))
         self.assertNotIn("codex_executable_digest", metadata)
-        self.assertEqual(metadata["requested_tools"], list(CLAUDE_REQUESTED_TOOLS))
+        self.assertEqual(metadata["requested_tools"], list(CLAUDE_RESEARCH_TOOLS))
         self.assertEqual(metadata["hosted_web_search"], "disabled")
+        online = CodexCliResearchWorker(self.config(internet_access=True), environment={})
+        online_metadata = online._execution_metadata(self.envelope("success", internet_access=True, max_network_requests=1))
+        self.assertEqual(online_metadata["requested_tools"], list(CLAUDE_RESEARCH_TOOLS + CLAUDE_WEB_TOOLS))
+        self.assertEqual(online_metadata["hosted_web_search"], "live")
 
-    def test_argv_is_headless_bare_print_with_inline_schema_and_settings(self) -> None:
+    def test_argv_is_headless_print_with_no_host_setting_sources(self) -> None:
         worker = CodexCliResearchWorker(self.config(max_budget_usd="12.50"), environment={})
         scratch = self.scratch_root / "workspace"
         scratch.mkdir()
         argv = worker.build_argv(scratch)
-        self.assertEqual(argv[:3], (self.fake_claude.as_posix(), "--bare", "-p"))
+        self.assertEqual(argv[:2], (self.fake_claude.as_posix(), "-p"))
+        self.assertNotIn("--bare", argv)
+        self.assertEqual(argv[argv.index("--setting-sources") + 1], "")
         self.assertIn("--no-session-persistence", argv)
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
         self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
         self.assertNotIn("bypassPermissions", argv)
         tools_index = argv.index("--tools")
-        self.assertEqual(argv[tools_index + 1: tools_index + 1 + len(CLAUDE_REQUESTED_TOOLS)], CLAUDE_REQUESTED_TOOLS)
-        self.assertEqual(argv[argv.index("--effort") + 1], "xhigh")
+        self.assertEqual(argv[tools_index + 1: tools_index + 1 + len(CLAUDE_RESEARCH_TOOLS)], CLAUDE_RESEARCH_TOOLS)
+        self.assertEqual(argv[tools_index + 1 + len(CLAUDE_RESEARCH_TOOLS)], "--allowedTools")
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
         self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "12.50")
         schema = json.loads(argv[argv.index("--json-schema") + 1])
         self.assertNotIn("$schema", schema)
@@ -424,7 +484,9 @@ class ClaudeWorkerTests(unittest.TestCase):
         self.assertIn(f"{scratch.as_posix()}/raw", settings["sandbox"]["filesystem"]["denyRead"])
         self.assertNotIn(WORKSPACE_PLACEHOLDER, argv[argv.index("--settings") + 1])
         self.assertEqual(argv[-1], argv[argv.index("--settings") + 1])
-        self.assertNotIn("-", argv[3:])
+        online = CodexCliResearchWorker(self.config(internet_access=True), environment={}).build_argv(scratch)
+        online_tools = online.index("--tools")
+        self.assertEqual(online[online_tools + 1: online_tools + 1 + 8], CLAUDE_RESEARCH_TOOLS + CLAUDE_WEB_TOOLS)
 
     def test_success_folds_stream_json_and_materializes_the_structured_manifest(self) -> None:
         result = self.run_scenario("success")
@@ -432,15 +494,19 @@ class ClaudeWorkerTests(unittest.TestCase):
         media_type, payload = result.outputs[0]
         self.assertEqual(media_type, "application/json")
         observed = json.loads(payload)
-        self.assertTrue(observed["argv_has_bare"] and observed["argv_has_print"])
+        self.assertFalse(observed["argv_has_bare"])
+        self.assertTrue(observed["argv_has_print"])
+        self.assertEqual(observed["setting_sources"], "")
         self.assertTrue(observed["prompt_on_stdin"])
         self.assertTrue(observed["sandbox_enabled"])
         self.assertTrue(observed["settings_workspace_substituted"])
         self.assertFalse(observed["schema_has_dollar_schema"])
         self.assertEqual(observed["allowed_domains"], [])
-        self.assertEqual(observed["effort"], "xhigh")
+        self.assertEqual(observed["tools"], list(CLAUDE_RESEARCH_TOOLS))
+        self.assertEqual(observed["effort"], "low")
         self.assertEqual(observed["model"], "claude-opus-5")
         self.assertEqual(observed["credential"], "sk-ant-fixture")
+        self.assertIsNone(observed["login_copy"])
         self.assertIsNone(observed["codex_home"])
         self.assertEqual(observed["telemetry_disabled"], "1")
         self.assertTrue(observed["config_dir"].endswith(CLAUDE_STATE_DIRECTORY))
@@ -458,7 +524,28 @@ class ClaudeWorkerTests(unittest.TestCase):
         events = [json.loads(line) for line in retained["raw/events.jsonl"].payload.splitlines()]
         structured = [event for event in events if event["type"] == "result"][0]["structured_output"]
         self.assertEqual(retained["raw/last-message.json"].payload, canonical_json_bytes(structured))
-        self.assertEqual(result.invocation_argv[:3], (self.fake_claude.as_posix(), "--bare", "-p"))
+        self.assertEqual(result.invocation_argv[:2], (self.fake_claude.as_posix(), "-p"))
+
+    def test_existing_sign_in_is_copied_privately_and_refreshes_write_back(self) -> None:
+        isolation = CodexFilesystemIsolation(mode="scratch_cwd", codex_home=self.login_home, model_client=CLAUDE_CLIENT)
+        result = self.run_scenario("success", filesystem_isolation=isolation)
+        self.assertTrue(result.succeeded, result.telemetry)
+        observed = json.loads(result.outputs[0][1])
+        self.assertIsNone(observed["credential"])
+        self.assertEqual(observed["login_copy"], LOGIN_FIXTURE)
+        self.assertEqual((self.login_home / CLAUDE_LOGIN_FILE).read_text(), LOGIN_FIXTURE)
+        refreshed = self.run_scenario("refresh_login", filesystem_isolation=isolation)
+        self.assertTrue(refreshed.succeeded, refreshed.telemetry)
+        written = json.loads((self.login_home / CLAUDE_LOGIN_FILE).read_text())
+        self.assertEqual(written["claudeAiOauth"]["accessToken"], "refreshed-access")
+        self.assertEqual(stat.S_IMODE((self.login_home / CLAUDE_LOGIN_FILE).stat().st_mode), 0o600)
+        # A source that changed under the run is never overwritten.
+        (self.login_home / CLAUDE_LOGIN_FILE).write_text(LOGIN_FIXTURE)
+        worker = CodexCliResearchWorker(self.config(filesystem_isolation=isolation), environment={})
+        (self.login_home / CLAUDE_LOGIN_FILE).write_text(LOGIN_FIXTURE.replace("fixture-access", "other-session"))
+        again = worker.run(self.envelope("refresh_login"), self.inputs)
+        self.assertTrue(again.succeeded, again.telemetry)
+        self.assertIn("other-session", (self.login_home / CLAUDE_LOGIN_FILE).read_text())
 
     def test_file_tools_count_as_tool_calls_and_web_tools_need_network(self) -> None:
         both = self.run_scenario("file_tools", envelope=self.envelope(
@@ -476,6 +563,7 @@ class ClaudeWorkerTests(unittest.TestCase):
             max_network_requests=2))
         self.assertTrue(online_web.succeeded, online_web.telemetry)
         self.assertEqual(online_web.telemetry.network_requests, 1)
+        self.assertEqual(json.loads(online_web.outputs[0][1])["tools"], list(CLAUDE_RESEARCH_TOOLS + CLAUDE_WEB_TOOLS))
 
     def test_unknown_tools_failures_and_missing_manifest_are_nonthrowing(self) -> None:
         self.assertEqual(self.run_scenario("unknown_tool").telemetry.status, "invalid_events")
@@ -564,7 +652,7 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
         self.bwrap = self._executable(self.root / "bwrap", b"synthetic-bwrap")
         self.claude_home = self.root / "claude-home"
         self.claude_home.mkdir(mode=0o700)
-        (self.claude_home / "credentials.json").write_text(json.dumps({"kind": "api_key", "secret": "sk-ant-x"}))
+        (self.claude_home / CLAUDE_LOGIN_FILE).write_text(LOGIN_FIXTURE)
         self.isolation = CodexFilesystemIsolation(
             mode="bubblewrap", bubblewrap_executable=self.bwrap,
             read_only_paths=tuple(sorted((self.client_runtime, tools), key=lambda item: item.as_posix())),
@@ -578,18 +666,23 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
         return path
 
     def test_profiles_name_their_client_and_select_model_and_effort(self) -> None:
+        self.assertEqual(ADAPTIVE_DEFAULT_MODEL_PROFILE, "gpt-6-astra-high")
+        self.assertEqual(ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE, "claude-fable-5-1-medium")
         self.assertEqual(adaptive_model_client("gpt-6-astra-high"), CODEX_CLIENT)
-        self.assertEqual(adaptive_model_client("claude-opus-5-xhigh"), CLAUDE_CLIENT)
-        self.assertEqual(ADAPTIVE_MODEL_PROFILES["claude-fable-5-1-max"], (CLAUDE_CLIENT, "claude-fable-5-1", "max"))
+        self.assertEqual(adaptive_model_client("claude-opus-5-low"), CLAUDE_CLIENT)
+        self.assertEqual(ADAPTIVE_MODEL_PROFILES["gpt-5.6-sol-low"], (CODEX_CLIENT, "gpt-5.6-sol", "low"))
+        self.assertEqual(ADAPTIVE_MODEL_PROFILES["claude-fable-5-1-medium"], (CLAUDE_CLIENT, "claude-fable-5-1", "medium"))
         config = adaptive_codex_worker_config(codex_executable=self.claude, scratch_root=self.scratch,
                                               filesystem_isolation=self.isolation, toolchain=self.toolchain,
                                               model_client=CLAUDE_CLIENT, claude_nested_sandbox=True)
-        self.assertEqual((config.model_client, config.model, config.model_effort), (CLAUDE_CLIENT, "claude-opus-5", "xhigh"))
+        self.assertEqual((config.model_client, config.model, config.model_effort),
+                         (CLAUDE_CLIENT, "claude-fable-5-1", "medium"))
         self.assertEqual(config.config_overrides, ())
         self.assertTrue(config.claude_nested_sandbox)
-        selected = adaptive_model_config(config, "claude-sonnet-5-high")
-        self.assertEqual((selected.model, selected.model_effort), ("claude-sonnet-5", "high"))
+        selected = adaptive_model_config(config, "claude-opus-5-low")
+        self.assertEqual((selected.model, selected.model_effort), ("claude-opus-5", "low"))
         self.assertEqual(selected.filesystem_isolation, config.filesystem_isolation)
+        self.assertEqual(adaptive_model_config(selected, ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE), config)
         with self.assertRaisesRegex(AdaptiveCodexError, "another model client"):
             adaptive_model_config(config, "gpt-6-astra-high")
         with self.assertRaisesRegex(AdaptiveCodexError, "another model client"):
@@ -598,11 +691,13 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
         effective = dict(config.effective_config)
         self.assertEqual(effective["sandbox.network.allowedDomains"], '["*"]')
         self.assertEqual(effective["sandbox.enableWeakerNestedSandbox"], "true")
+        self.assertNotIn("sandbox.credentials.envVars.ANTHROPIC_API_KEY.mode", effective)
         self.assertIn(self.tools_runtime.as_posix(), effective["permissions.additionalDirectories"])
 
     def test_claude_tool_policy_and_campaign_profile_names(self) -> None:
         self.assertEqual(adaptive_codex_allowed_tools("open", CLAUDE_CLIENT), ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS)
-        self.assertEqual(adaptive_codex_allowed_tools("disabled", CLAUDE_CLIENT), ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS)
+        self.assertEqual(adaptive_codex_allowed_tools("disabled", CLAUDE_CLIENT),
+                         tuple(tool for tool in ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS if tool != CLAUDE_WEB_SEARCH_TOOL))
         self.assertEqual(adaptive_codex_allowed_tools("open"), ADAPTIVE_CODEX_ALLOWED_TOOL_IDS)
         self.assertTrue(set(ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS).isdisjoint(ADAPTIVE_CODEX_ALLOWED_TOOL_IDS))
         self.assertEqual(adaptive_client_profile("open", CLAUDE_CLIENT), "proofgraph.research.adaptive-claude-code/1")
@@ -620,12 +715,12 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
                     toolchain=self.toolchain)
         codex = AdaptiveNodeExecutionProfile(**base).to_dict()
         self.assertNotIn("model_client", codex)
-        self.assertEqual(codex["model"], "gpt-5.6-sol")
+        self.assertEqual(codex["model"], "gpt-6-astra")
         self.assertEqual(codex["allowed_tool_ids"], list(ADAPTIVE_CODEX_ALLOWED_TOOL_IDS))
         claude = AdaptiveNodeExecutionProfile(**base, model_client=CLAUDE_CLIENT, model="claude-opus-5",
-                                              model_effort="xhigh").to_dict()
+                                              model_effort="low").to_dict()
         self.assertEqual(claude["model_client"], CLAUDE_CLIENT)
-        self.assertEqual(claude["model_effort"], "xhigh")
+        self.assertEqual(claude["model_effort"], "low")
         self.assertEqual(claude["codex_config_overrides"], [])
         self.assertEqual(claude["codex_profile"], "proofgraph.research.adaptive-claude-code/1")
         self.assertEqual(claude["allowed_tool_ids"], list(ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS))
@@ -647,13 +742,13 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
         codex = NetworkExecutionProfile(declared, **fields)
         self.assertNotIn("model_client", codex.to_dict())
         claude = NetworkExecutionProfile(declared, **fields, model_client=CLAUDE_CLIENT, model="claude-opus-5",
-                                         model_effort="xhigh", platform="linux-x86_64")
+                                         model_effort="low", platform="linux-x86_64")
         encoded = claude.to_dict()
         self.assertEqual(encoded["model_client"], CLAUDE_CLIENT)
         self.assertEqual(NetworkExecutionProfile.from_dict(encoded), claude)
         self.assertEqual(claude.campaign_model_fields(),
-                         {"model_client": CLAUDE_CLIENT, "model": "claude-opus-5", "model_effort": "xhigh"})
-        self.assertEqual(codex.campaign_model_fields()["model"], "gpt-5.6-sol")
+                         {"model_client": CLAUDE_CLIENT, "model": "claude-opus-5", "model_effort": "low"})
+        self.assertEqual(codex.campaign_model_fields()["model"], "gpt-6-astra")
         with self.assertRaises(ValueError):
             NetworkExecutionProfile(declared, **fields, model_client=CLAUDE_CLIENT)
         with self.assertRaises(ValueError):
@@ -662,10 +757,11 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
     def test_experiment_arm_profile_must_match_the_declared_model(self) -> None:
         from proofgraph_research.experiment_adapters import adaptive_model_profile
         from proofgraph_research.experiment_spec import ExperimentError
-        arm = {"model": "claude-opus-5", "options": ["--model-profile", "claude-opus-5-xhigh"]}
-        self.assertEqual(adaptive_model_profile(arm), "claude-opus-5-xhigh")
+        arm = {"model": "claude-opus-5", "options": ["--model-profile", "claude-opus-5-low"]}
+        self.assertEqual(adaptive_model_profile(arm), "claude-opus-5-low")
+        self.assertEqual(adaptive_model_profile({"model": "gpt-6-astra", "options": []}), "gpt-6-astra-high")
         with self.assertRaises(ExperimentError):
-            adaptive_model_profile({"model": "gpt-6-astra", "options": ["--model-profile", "claude-opus-5-xhigh"]})
+            adaptive_model_profile({"model": "gpt-6-astra", "options": ["--model-profile", "claude-opus-5-low"]})
 
 
 if __name__ == "__main__":

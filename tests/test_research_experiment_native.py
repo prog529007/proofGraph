@@ -25,7 +25,7 @@ class RestrictedNativeTests(unittest.TestCase):
         config = adaptive_codex_restricted_worker_config(codex_executable=f.codex,
             scratch_root=f.scratch, filesystem_isolation=f.isolation, toolchain=f.toolchain)
         self.assertFalse(config.internet_access)
-        self.assertEqual(config.model, 'gpt-5.6-sol')
+        self.assertEqual(config.model, 'gpt-6-astra')
         self.assertEqual(config.filesystem_isolation, f.isolation)
         self.assertEqual(config.inherited_environment_names, ())
         settings = dict(config.effective_config)
@@ -91,7 +91,7 @@ class RestrictedNativeTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         arm=fixture.spec['arms'][0]
-        arm.update(adapter='adaptive-single',model='gpt-5.6-sol',
+        arm.update(adapter='adaptive-single',model='gpt-6-astra',
                    command=fixture.command([str(fixture.producer),'native']))
         result=fixture.execute()
         self.assertTrue(result['trials'][0]['success'],result['trials'][0])

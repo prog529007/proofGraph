@@ -119,9 +119,10 @@ for the account. Credential storage and device login are documented in the
 test -r "${CODEX_HOME:-$HOME/.codex}/auth.json"
 ```
 
-Each worker needs access to the source-pinned `gpt-5.6-sol` model. Internet
-access is enabled for normal discovery: model transport, hosted search, and
-research commands. `--research-network disabled` is for local restricted
+Each worker needs access to the default `gpt-6-astra` model with high
+reasoning; `--model-profile gpt-5.6-sol-max` selects the earlier source-pinned
+model. Internet access is enabled for normal discovery: model transport,
+hosted search, and research commands. `--research-network disabled` is for local restricted
 comparison experiments; do not use it for ordinary network discovery.
 Preflight uses no model calls, so a short real calibration is still the way to
 check account/model availability before committing a full day.
@@ -130,13 +131,15 @@ check account/model availability before committing a full day.
 
 A `claude-*` model profile drives Anthropic's Claude Code instead of Codex
 through the same worker boundary, with the same scratch tree, sandbox
-semantics, checks, and journals. Install Claude Code with its native installer,
-create the runner-owned `~/.proofgraph-claude/credentials.json`, and pass
-`--model-profile claude-opus-5-xhigh` (or another Claude profile) to the
-launcher. Linux workers additionally need `bwrap` and `socat` on the exposed
-command PATH for the client's own sandbox. The client has not been qualified by
-a live run yet; see [the Claude Code worker](CLAUDE_CODE_WORKER.md) for the
-credential format, the option list, and the qualification status.
+semantics, checks, and journals. Install Claude Code with its native installer
+and sign in once with `claude` (a file-backed sign-in under `~/.claude`); the
+launcher reuses that sign-in the way it reuses Codex's `auth.json`. Pass
+`--model-profile claude-fable-5-1-medium` (the Claude default) or another
+Claude profile. Linux workers additionally need `bwrap` and `socat` on the
+exposed command PATH for the client's own sandbox. No live Claude Code
+campaign has been qualified yet; see
+[Claude Code as a research client](CLAUDE_CODE_WORKER.md) for the credential
+rules, options, and the qualification status.
 
 ### Lean and Lake
 

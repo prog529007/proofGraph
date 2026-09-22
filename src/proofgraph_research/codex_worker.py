@@ -50,33 +50,35 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_d
 from proofgraph.research import RawWorkerOutputs, ResearchNodeEnvelope
 
 from .model_client import (
-    CLAUDE_BUBBLEWRAP_STATE_MOUNT,
     CLAUDE_CAPACITY_STATUS,
     CLAUDE_CLIENT,
+    CLAUDE_CREDENTIAL_ENVIRONMENT,
     CLAUDE_ITEM_TYPES,
+    CLAUDE_LOGIN_FILE,
     CLAUDE_MANIFEST_TOOL,
-    CLAUDE_REQUESTED_TOOLS,
     CLAUDE_RUNNER_ENVIRONMENT,
     CLAUDE_STATE_DIRECTORY,
     CLAUDE_TOOL_NAMES,
     CLAUDE_WEB_SEARCH_TOOL,
     CODEX_CLIENT,
     SUPPORTED_CLAUDE_TOOL_IDS,
+    ClaudeCredential,
     ModelClientError,
     claude_argv,
+    claude_requested_tools,
     claude_settings,
     claude_state_directory,
     claude_tool_result_ids,
     claude_tool_use_blocks,
     claude_usage_counters,
     config_to_settings,
-    credential_file_name,
-    read_claude_credential,
+    load_claude_credential,
     require_claude_effort,
     require_max_budget_usd,
     require_model_client,
     settings_to_config,
     substitute_workspace,
+    sync_claude_login,
 )
 
 
@@ -378,12 +380,21 @@ class CodexFilesystemIsolation:
     bind_codex_runtime_executable: bool = False
     sandbox_executable: Path | None = None
     # ``codex_home`` is the credential source directory of the selected client:
-    # Codex reads its ``auth.json``; Claude Code reads ``credentials.json``.
+    # Codex reads its ``auth.json``; Claude Code reads its own file-backed
+    # sign-in or a runner-owned ``credentials.json`` from the same directory.
     model_client: str = CODEX_CLIENT
 
-    @property
-    def credential_file(self) -> str:
-        return credential_file_name(self.model_client)
+    def _require_credential_source(self) -> None:
+        assert self.codex_home is not None
+        if self.model_client == CODEX_CLIENT:
+            _canonical_file(self.codex_home / "auth.json", "codex_home/auth.json")
+            return
+        try:
+            load_claude_credential(self.codex_home)
+        except (OSError, ModelClientError) as exc:
+            raise CodexWorkerConfigurationError(
+                f"codex_home has no usable Claude credential: {exc}"
+            ) from exc
 
     def __post_init__(self) -> None:
         if type(self.mode) is not str or self.mode not in _ISOLATION_MODES:
@@ -480,7 +491,7 @@ class CodexFilesystemIsolation:
             if not self.read_only_paths or self.codex_home is None:
                 raise CodexWorkerConfigurationError("Darwin requires declared runtimes and a client credential source")
             _canonical_directory(self.codex_home, "codex_home")
-            _canonical_file(self.codex_home / self.credential_file, f"codex_home/{self.credential_file}")
+            self._require_credential_source()
             if any(_paths_overlap(self.codex_home, path) for path in self.read_only_paths):
                 raise CodexWorkerConfigurationError("client credential source overlaps runtime roots")
             return
@@ -503,7 +514,7 @@ class CodexFilesystemIsolation:
                 "bubblewrap mode requires an explicit minimal client credential home"
             )
         _canonical_directory(self.codex_home, "codex_home")
-        _canonical_file(self.codex_home / self.credential_file, f"codex_home/{self.credential_file}")
+        self._require_credential_source()
         if any(_paths_overlap(self.codex_home, path) for path in self.read_only_paths):
             raise CodexWorkerConfigurationError(
                 "client credential home must be a separate, narrowly mounted root"
@@ -649,8 +660,8 @@ class CodexSystemdScopeConfig:
         """Start ``argv`` inside the configured scope before it can fork."""
 
         self.__post_init__()
-        if type(argv) is not tuple or not argv or any(
-            type(item) is not str or not item or "\x00" in item for item in argv
+        if type(argv) is not tuple or not argv or not argv[0] or any(
+            type(item) is not str or "\x00" in item for item in argv
         ):
             raise CodexWorkerConfigurationError("scope argv is malformed")
         if max_runtime_ms is not None and (type(max_runtime_ms) is not int or not 1 <= max_runtime_ms <= 7 * 86400_000):
@@ -1057,22 +1068,30 @@ class CodexWorkerConfig:
                     "read-only runtime paths do not expose the Codex executable"
                 )
 
-    @property
-    def claude_credential_environment(self) -> str:
-        """Return the environment variable that carries the Claude credential."""
+    def claude_credential(self) -> ClaudeCredential | None:
+        """Resolve the Claude credential; ``None`` means an inherited variable."""
 
         isolation = self.filesystem_isolation
-        if isolation.codex_home is not None:
-            try:
-                name, _secret = read_claude_credential(
-                    isolation.codex_home / isolation.credential_file
-                )
-            except (OSError, ModelClientError) as exc:
-                raise CodexWorkerConfigurationError(
-                    "Claude credential file is unreadable or malformed"
-                ) from exc
-            return name
-        from .model_client import CLAUDE_CREDENTIAL_ENVIRONMENT
+        if isolation.codex_home is None:
+            return None
+        try:
+            return load_claude_credential(isolation.codex_home)
+        except (OSError, ModelClientError) as exc:
+            raise CodexWorkerConfigurationError(
+                "Claude credential is unreadable or malformed"
+            ) from exc
+
+    @property
+    def claude_credential_environment(self) -> str | None:
+        """Return the environment variable carrying the Claude secret, if any.
+
+        A copied sign-in file needs no variable; the client reads it from its
+        private configuration directory, which model commands cannot read.
+        """
+
+        credential = self.claude_credential()
+        if credential is not None:
+            return credential.environment
         inherited = [
             name for name in self.inherited_environment_names
             if name in CLAUDE_CREDENTIAL_ENVIRONMENT.values()
@@ -1541,10 +1560,12 @@ class CodexWorkerResult:
             raise CodexWorkerConfigurationError(
                 "only a successful Codex run may return model outputs"
             )
+        # An empty element is a legitimate argument value (Claude Code takes
+        # an empty setting-source list that way); only NUL is malformed.
         if type(self.invocation_argv) is not tuple or any(
-            type(item) is not str or not item or "\x00" in item
+            type(item) is not str or "\x00" in item
             for item in self.invocation_argv
-        ):
+        ) or (self.invocation_argv and not self.invocation_argv[0]):
             raise CodexWorkerConfigurationError("Codex invocation argv is malformed")
         if self.scratch_directory is not None and type(self.scratch_directory) is not type(
             Path()
@@ -2023,18 +2044,9 @@ class CodexCliResearchWorker:
         # The Claude credential is read once here, on the trusted side, and
         # reaches only the client process environment; the client's sandbox
         # settings unset it for every model-launched command.
-        self._client_credential: dict[str, str] = {}
-        isolation = config.filesystem_isolation
-        if config.model_client == CLAUDE_CLIENT and isolation.codex_home is not None:
-            try:
-                name, secret = read_claude_credential(
-                    isolation.codex_home / isolation.credential_file
-                )
-            except (OSError, ModelClientError) as exc:
-                raise CodexWorkerConfigurationError(
-                    "Claude credential file is unreadable or malformed"
-                ) from exc
-            self._client_credential = {name: secret}
+        self._client_credential: ClaudeCredential | None = (
+            config.claude_credential() if config.model_client == CLAUDE_CLIENT else None
+        )
         if progress_sink is not None and not callable(progress_sink):
             raise CodexWorkerConfigurationError("progress_sink must be callable")
         if wall_time_limit_ms is not None and not callable(wall_time_limit_ms):
@@ -2179,7 +2191,7 @@ class CodexCliResearchWorker:
                 f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/home",
                 "--setenv",
                 "CLAUDE_CONFIG_DIR" if claude else "CODEX_HOME",
-                CLAUDE_BUBBLEWRAP_STATE_MOUNT if claude else CODEX_BUBBLEWRAP_STATE_MOUNT,
+                claude_state_directory(workspace.as_posix()) if claude else CODEX_BUBBLEWRAP_STATE_MOUNT,
                 "--setenv",
                 "TMPDIR",
                 "/tmp",
@@ -2317,6 +2329,12 @@ class CodexCliResearchWorker:
         )
         invocation = process.invocation_argv or invocation
         self._run_local.output_schema = None
+        if self._client_credential is not None:
+            # A refreshed OAuth pair in the private copy replaces the source
+            # sign-in only when the source still holds the bytes copied here.
+            sync_claude_login(
+                self._client_credential, scratch / CLAUDE_STATE_DIRECTORY / CLAUDE_LOGIN_FILE,
+            )
         process_attempts = (*process.prior_attempts, process)
         stdout_bytes = sum(len(item.stdout) for item in process_attempts)
         stderr_bytes = sum(len(item.stderr) for item in process_attempts)
@@ -2673,6 +2691,7 @@ class CodexCliResearchWorker:
             schema=schema,
             settings=settings,
             max_budget_usd=self.config.max_budget_usd,
+            internet_access=self.config.internet_access,
         )
 
     def _current_output_schema(self) -> dict[str, Any]:
@@ -2824,10 +2843,16 @@ class CodexCliResearchWorker:
             directory.mkdir(mode=0o700)
 
         if self.config.model_client == CLAUDE_CLIENT:
-            if self.config.filesystem_isolation.mode != "bubblewrap":
-                # The client's mutable state (settings cache, session files)
-                # stays inside scratch, hidden from model commands and tools.
-                (scratch / CLAUDE_STATE_DIRECTORY).mkdir(mode=0o700)
+            # The client's mutable state (settings cache, session files, and
+            # the copied sign-in it may refresh) stays inside scratch, hidden
+            # from model commands and file tools by the sandbox settings.
+            state = scratch / CLAUDE_STATE_DIRECTORY
+            state.mkdir(mode=0o700)
+            credential = self._client_credential
+            if credential is not None and credential.login is not None:
+                login = state / CLAUDE_LOGIN_FILE
+                login.write_bytes(credential.login)
+                login.chmod(0o600)
         elif self.config.filesystem_isolation.mode == "darwin-seatbelt":
             state = scratch / ".codex-state"
             state.mkdir(mode=0o700)
@@ -3009,8 +3034,7 @@ class CodexCliResearchWorker:
                 model_effort=self.config.model_effort,
                 max_budget_usd=self.config.max_budget_usd,
                 sandbox="claude-code-settings",
-                requested_tools=list(CLAUDE_REQUESTED_TOOLS),
-                hosted_web_search="disabled",
+                requested_tools=list(claude_requested_tools(self.config.internet_access)),
             )
         return metadata
 
@@ -3143,12 +3167,11 @@ object required by the schema.
         roles: str,
     ) -> bytes:
         network_instruction = (
-            "enabled-unrestricted for sandboxed shell commands (for example curl); "
-            "there is no hosted web search tool. Do not use subagents, skills, "
-            "plugins, or MCP."
+            "enabled-unrestricted. Hosted web search and fetch are enabled; use "
+            "them when useful, and do not use subagents, skills, plugins, or MCP."
             if self.config.internet_access
             else "disabled. Sandboxed commands cannot reach the network. Do not "
-            "use subagents, skills, plugins, or MCP."
+            "use web search, subagents, skills, plugins, or MCP."
         )
         text = f"""ProofGraph live research worker boundary
 
@@ -3240,11 +3263,12 @@ manifest object required by the schema.
         }
         isolation = self.config.filesystem_isolation
         if self.config.model_client == CLAUDE_CLIENT:
-            environment["CLAUDE_CONFIG_DIR"] = claude_state_directory(
-                isolation.mode, scratch.as_posix(),
-            )
+            workspace = "/workspace" if isolation.mode == "bubblewrap" else scratch.as_posix()
+            environment["CLAUDE_CONFIG_DIR"] = claude_state_directory(workspace)
             environment.update(CLAUDE_RUNNER_ENVIRONMENT)
-            environment.update(self._client_credential)
+            credential = self._client_credential
+            if credential is not None and credential.secret is not None:
+                environment[credential.environment] = credential.secret
             environment.update(self._inherited_environment)
             return environment
         if isolation.codex_home is not None:

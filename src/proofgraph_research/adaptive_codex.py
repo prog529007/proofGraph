@@ -50,6 +50,7 @@ from .model_client import (
     CLAUDE_COMMAND_TOOL,
     CLAUDE_FILE_CHANGE_TOOL,
     CLAUDE_FILE_READ_TOOL,
+    CLAUDE_WEB_SEARCH_TOOL,
     CODEX_CLIENT,
     MODEL_CLIENTS,
 )
@@ -59,20 +60,24 @@ ADAPTIVE_CODEX_PROFILE = "proofgraph.research.adaptive-codex/1"
 ADAPTIVE_CODEX_RESTRICTED_PROFILE = "proofgraph.research.adaptive-codex-restricted-research/1"
 ADAPTIVE_CLAUDE_PROFILE = "proofgraph.research.adaptive-claude-code/1"
 ADAPTIVE_CLAUDE_RESTRICTED_PROFILE = "proofgraph.research.adaptive-claude-code-restricted-research/1"
-ADAPTIVE_CODEX_FRONTIER_MODEL = "gpt-5.6-sol"
-ADAPTIVE_CLAUDE_FRONTIER_MODEL = "claude-opus-5"
-ADAPTIVE_CLAUDE_DEFAULT_EFFORT = "xhigh"
-ADAPTIVE_DEFAULT_MODEL_PROFILE = "gpt-5.6-sol-max"
+ADAPTIVE_CODEX_FRONTIER_MODEL = "gpt-6-astra"
+ADAPTIVE_CODEX_DEFAULT_EFFORT = "high"
+ADAPTIVE_CLAUDE_FRONTIER_MODEL = "claude-fable-5-1"
+ADAPTIVE_CLAUDE_DEFAULT_EFFORT = "medium"
+ADAPTIVE_DEFAULT_MODEL_PROFILE = "gpt-6-astra-high"
+ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE = "claude-fable-5-1-medium"
 # profile name -> (model client, model, reasoning effort).  Codex applies the
-# effort through its config overrides; Claude Code through ``--effort``.
+# effort through its config overrides; Claude Code through ``--effort``.  The
+# two low-effort profiles exist for deterministic tests and short calibration
+# runs; they are never selected by default.
 ADAPTIVE_MODEL_PROFILES: dict[str, tuple[str, str, str]] = {
-    ADAPTIVE_DEFAULT_MODEL_PROFILE: (CODEX_CLIENT, ADAPTIVE_CODEX_FRONTIER_MODEL, "max"),
-    "gpt-6-astra-high": (CODEX_CLIENT, "gpt-6-astra", "high"),
-    "claude-opus-5-xhigh": (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, "xhigh"),
-    "claude-opus-5-max": (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, "max"),
-    "claude-fable-5-1-xhigh": (CLAUDE_CLIENT, "claude-fable-5-1", "xhigh"),
-    "claude-fable-5-1-max": (CLAUDE_CLIENT, "claude-fable-5-1", "max"),
-    "claude-sonnet-5-high": (CLAUDE_CLIENT, "claude-sonnet-5", "high"),
+    ADAPTIVE_DEFAULT_MODEL_PROFILE: (CODEX_CLIENT, ADAPTIVE_CODEX_FRONTIER_MODEL, ADAPTIVE_CODEX_DEFAULT_EFFORT),
+    "gpt-5.6-sol-max": (CODEX_CLIENT, "gpt-5.6-sol", "max"),
+    "gpt-5.6-sol-low": (CODEX_CLIENT, "gpt-5.6-sol", "low"),
+    ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE: (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, ADAPTIVE_CLAUDE_DEFAULT_EFFORT),
+    "claude-fable-5-1-xhigh": (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, "xhigh"),
+    "claude-opus-5-xhigh": (CLAUDE_CLIENT, "claude-opus-5", "xhigh"),
+    "claude-opus-5-low": (CLAUDE_CLIENT, "claude-opus-5", "low"),
 }
 
 
@@ -94,17 +99,15 @@ ADAPTIVE_SCHEMA_VERSION = 1
 NO_AUTHORITY = "none"
 
 ADAPTIVE_CODEX_CONFIG_OVERRIDES: tuple[tuple[str, str], ...] = (
-    ("model_reasoning_effort", '"max"'),
+    ("model_reasoning_effort", json.dumps(ADAPTIVE_CODEX_DEFAULT_EFFORT)),
     ("model_reasoning_summary", '"detailed"'),
     ("model_verbosity", '"high"'),
 )
 ADAPTIVE_CODEX_ALLOWED_TOOL_IDS: tuple[str, ...] = tuple(
     sorted((CODEX_COMMAND_TOOL, CODEX_FILE_CHANGE_TOOL, CODEX_WEB_SEARCH_TOOL))
 )
-# Bare-mode Claude Code has no hosted web tool; network research in the open
-# profile runs through sandboxed shell commands and is not a counted search.
 ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS: tuple[str, ...] = tuple(
-    sorted((CLAUDE_COMMAND_TOOL, CLAUDE_FILE_CHANGE_TOOL, CLAUDE_FILE_READ_TOOL))
+    sorted((CLAUDE_COMMAND_TOOL, CLAUDE_FILE_CHANGE_TOOL, CLAUDE_FILE_READ_TOOL, CLAUDE_WEB_SEARCH_TOOL))
 )
 ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS: tuple[CodexOutputRoleSpec, ...] = (
     CodexOutputRoleSpec(
@@ -562,7 +565,8 @@ def adaptive_codex_allowed_tools(
     if model_client not in MODEL_CLIENTS:
         _fail("unsupported adaptive model client")
     if model_client == CLAUDE_CLIENT:
-        return ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS
+        return tuple(tool for tool in ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS
+                     if research_network == "open" or tool != CLAUDE_WEB_SEARCH_TOOL)
     return tuple(tool for tool in ADAPTIVE_CODEX_ALLOWED_TOOL_IDS
                  if research_network == "open" or tool != CODEX_WEB_SEARCH_TOOL)
 
@@ -1520,6 +1524,8 @@ class AdaptiveWorkspaceCheckpoint:
 __all__ = [
     "ADAPTIVE_CLAUDE_ALLOWED_TOOL_IDS",
     "ADAPTIVE_CLAUDE_DEFAULT_EFFORT",
+    "ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE",
+    "ADAPTIVE_CODEX_DEFAULT_EFFORT",
     "ADAPTIVE_CLAUDE_FRONTIER_MODEL",
     "ADAPTIVE_CLAUDE_PROFILE",
     "ADAPTIVE_CLAUDE_RESTRICTED_PROFILE",

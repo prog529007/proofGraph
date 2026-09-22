@@ -10,22 +10,27 @@ process talks to its model service; it applies its own sandbox to every
 model-launched command; and it returns a schema-constrained final manifest for
 regular files below ``outputs/``.  Nothing here creates ProofGraph authority.
 
-Claude Code is driven through its headless print mode.  ``--bare`` keeps the
-host's hooks, plugins, MCP servers, memory, and ``CLAUDE.md`` out of the run,
-so the only context is the runner's prompt and the scratch tree.  The client's
-built-in Bash sandbox (Seatbelt on macOS, bubblewrap on Linux) is enabled from
+Claude Code is driven through its headless print mode with a private,
+per-attempt configuration directory and no host setting sources, so the only
+context is the runner's prompt and the scratch tree.  The client's built-in
+Bash sandbox (Seatbelt on macOS, bubblewrap on Linux) is enabled from
 runner-owned ``--settings`` and mirrors the named Codex permission profiles:
 the workspace is writable, control inputs and runner state are frozen or
 hidden, declared runtime roots are readable, and command network follows the
-explicit ``internet_access`` bit.  The model credential reaches only the
-client process through its environment and is unset inside that sandbox.
+explicit ``internet_access`` bit.  The existing Claude Code sign-in is reused
+the way Codex reuses ``auth.json``: the client's own login file is copied into
+the private configuration directory, which model commands cannot read.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 from typing import Any
 
 from proofgraph.canonical import canonical_json_bytes
@@ -65,10 +70,8 @@ CLAUDE_TOOL_NAMES: dict[str, str] = {
 # The schema-constrained final manifest is delivered through this tool; it is
 # not a research tool and is never counted against the tool-call budget.
 CLAUDE_MANIFEST_TOOL = "StructuredOutput"
-# Requested research tools.  Bare mode exposes only its built-in file and
-# shell tools; hosted web tools are absent there, so network research runs
-# through sandboxed shell commands when the network bit is set.
-CLAUDE_REQUESTED_TOOLS: tuple[str, ...] = ("Bash", "Edit", "Glob", "Grep", "Read", "Write")
+CLAUDE_RESEARCH_TOOLS: tuple[str, ...] = ("Bash", "Edit", "Glob", "Grep", "Read", "Write")
+CLAUDE_WEB_TOOLS: tuple[str, ...] = ("WebFetch", "WebSearch")
 CLAUDE_ITEM_TYPES: dict[str, str] = {
     CLAUDE_COMMAND_TOOL: "command_execution",
     CLAUDE_FILE_CHANGE_TOOL: "file_change",
@@ -76,13 +79,16 @@ CLAUDE_ITEM_TYPES: dict[str, str] = {
     CLAUDE_WEB_SEARCH_TOOL: "web_search",
 }
 CLAUDE_EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+# ``credentials.json`` is a runner-owned explicit secret; ``.credentials.json``
+# is the client's own file-backed sign-in, the analogue of Codex ``auth.json``.
 CLAUDE_CREDENTIAL_FILE = "credentials.json"
+CLAUDE_LOGIN_FILE = ".credentials.json"
+CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
 CLAUDE_CREDENTIAL_ENVIRONMENT: dict[str, str] = {
     "api_key": "ANTHROPIC_API_KEY",
     "oauth_token": "CLAUDE_CODE_OAUTH_TOKEN",
 }
 CLAUDE_STATE_DIRECTORY = ".claude-state"
-CLAUDE_BUBBLEWRAP_STATE_MOUNT = "/proofgraph-state"
 # HTTP 529 is the Anthropic API's overloaded status; the client reports it in
 # the terminal result as ``api_error_status`` after its own retries.
 CLAUDE_CAPACITY_STATUS = 529
@@ -95,9 +101,6 @@ CLAUDE_RUNNER_ENVIRONMENT: dict[str, str] = {
     "DISABLE_ERROR_REPORTING": "1",
     "DISABLE_TELEMETRY": "1",
 }
-CLAUDE_RUNNER_ENVIRONMENT_KEYS = frozenset(
-    {"CLAUDE_CONFIG_DIR", *CLAUDE_RUNNER_ENVIRONMENT, *CLAUDE_CREDENTIAL_ENVIRONMENT.values()}
-)
 # Settings are part of the worker identity, but the scratch directory is
 # chosen per run.  Identity-bound settings carry this placeholder and the
 # worker substitutes the exact workspace path immediately before launch.
@@ -130,8 +133,22 @@ def require_max_budget_usd(value: object) -> str:
     return value
 
 
-def credential_file_name(model_client: str) -> str:
-    return "auth.json" if require_model_client(model_client) == CODEX_CLIENT else CLAUDE_CREDENTIAL_FILE
+@dataclass(frozen=True, slots=True)
+class ClaudeCredential:
+    """One resolved Claude credential: an environment secret or a login file."""
+
+    environment: str | None = None
+    secret: str | None = None
+    login: bytes | None = None
+    source: Path | None = None
+
+    def __post_init__(self) -> None:
+        if (self.login is None) == (self.secret is None):
+            raise ModelClientError("Claude credential must be exactly a secret or a login file")
+        if self.secret is not None and self.environment not in CLAUDE_CREDENTIAL_ENVIRONMENT.values():
+            raise ModelClientError("Claude credential secret requires its environment name")
+        if self.login is not None and (self.environment is not None or type(self.login) is not bytes):
+            raise ModelClientError("Claude login credential carries no environment name")
 
 
 def read_claude_credential(path: Path) -> tuple[str, str]:
@@ -155,10 +172,105 @@ def read_claude_credential(path: Path) -> tuple[str, str]:
     return CLAUDE_CREDENTIAL_ENVIRONMENT[kind], secret
 
 
-def claude_state_directory(isolation_mode: str, workspace: str = WORKSPACE_PLACEHOLDER) -> str:
-    if isolation_mode == "bubblewrap":
-        return CLAUDE_BUBBLEWRAP_STATE_MOUNT
+def validate_claude_login(payload: bytes) -> dict[str, Any]:
+    """Check the shape of the client's own login file without keeping its secrets."""
+
+    if type(payload) is not bytes or not 0 < len(payload) <= _MAX_CREDENTIAL_BYTES:
+        raise ModelClientError("Claude login file is outside its byte bound")
+    try:
+        decoded = json.loads(payload.decode("utf-8", errors="strict"))
+    except (UnicodeError, ValueError) as exc:
+        raise ModelClientError("Claude login file is not JSON") from exc
+    oauth = decoded.get("claudeAiOauth") if type(decoded) is dict else None
+    if type(oauth) is not dict or type(oauth.get("accessToken")) is not str or not oauth["accessToken"]:
+        raise ModelClientError("Claude login file carries no OAuth access token")
+    expires = oauth.get("expiresAt")
+    return {"expires_at_unix_ms": expires if type(expires) is int else None,
+            "subscription": oauth.get("subscriptionType") if type(oauth.get("subscriptionType")) is str else None}
+
+
+def _keychain_login() -> bytes | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        completed = subprocess.run(
+            ("/usr/bin/security", "find-generic-password", "-s", CLAUDE_KEYCHAIN_SERVICE, "-w"),
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return None
+    return completed.stdout.strip() + b"\n"
+
+
+def load_claude_credential(home: Path) -> ClaudeCredential:
+    """Resolve the credential under ``home`` the way Codex resolves ``auth.json``.
+
+    A runner-owned ``credentials.json`` wins.  Otherwise the client's own
+    file-backed sign-in ``.credentials.json`` is used, and on macOS a Keychain
+    sign-in under the same configuration directory is exported.  The login
+    bytes are validated for shape only and are never logged or bound into an
+    identity.
+    """
+
+    explicit = home / CLAUDE_CREDENTIAL_FILE
+    if explicit.is_file() and not explicit.is_symlink():
+        environment, secret = read_claude_credential(explicit)
+        return ClaudeCredential(environment=environment, secret=secret, source=explicit)
+    login = home / CLAUDE_LOGIN_FILE
+    if login.is_file() and not login.is_symlink():
+        payload = login.read_bytes()
+        validate_claude_login(payload)
+        return ClaudeCredential(login=payload, source=login)
+    payload = _keychain_login()
+    if payload is not None:
+        validate_claude_login(payload)
+        return ClaudeCredential(login=payload)
+    raise ModelClientError(
+        f"no Claude credential under {home}: expected {CLAUDE_CREDENTIAL_FILE} or a {CLAUDE_LOGIN_FILE} sign-in"
+    )
+
+
+def sync_claude_login(credential: ClaudeCredential, private_copy: Path) -> bool:
+    """Write a refreshed login back to its source; return whether anything changed.
+
+    The client refreshes an expiring OAuth pair inside its private copy.  If
+    the source file still holds the bytes copied at launch, the refreshed pair
+    replaces it atomically so later attempts and the operator's own sessions
+    keep a working sign-in.  A source that changed meanwhile is left alone.
+    """
+
+    if credential.login is None or credential.source is None:
+        return False
+    try:
+        refreshed = private_copy.read_bytes()
+    except OSError:
+        return False
+    if refreshed == credential.login:
+        return False
+    try:
+        validate_claude_login(refreshed)
+        if credential.source.read_bytes() != credential.login:
+            return False
+        temporary = credential.source.with_name(credential.source.name + ".proofgraph-tmp")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(descriptor, refreshed)
+        finally:
+            os.close(descriptor)
+        os.replace(temporary, credential.source)
+    except (OSError, ModelClientError):
+        return False
+    return True
+
+
+def claude_state_directory(workspace: str = WORKSPACE_PLACEHOLDER) -> str:
     return f"{workspace}/{CLAUDE_STATE_DIRECTORY}"
+
+
+def claude_requested_tools(internet_access: bool) -> tuple[str, ...]:
+    return CLAUDE_RESEARCH_TOOLS + (CLAUDE_WEB_TOOLS if internet_access else ())
 
 
 def claude_settings(
@@ -166,7 +278,7 @@ def claude_settings(
     isolation_mode: str,
     internet_access: bool,
     model_read_only_paths: tuple[Path, ...],
-    credential_environment: str,
+    credential_environment: str | None = None,
     denied_read_roots: tuple[Path, ...] = (),
     nested_sandbox: bool = False,
     workspace: str = WORKSPACE_PLACEHOLDER,
@@ -175,21 +287,19 @@ def claude_settings(
 
     The result mirrors the Codex permission profiles.  File tools and
     sandboxed commands may write only the workspace; ``control/`` and
-    ``inputs/`` stay frozen; ``raw/``, the client state directory, and the
-    Darwin monitor receipt stay unreadable; declared runtime roots are
-    readable and never writable.  ``denied_read_roots`` closes broad host
-    regions (the operator home directory on macOS) that the client's sandbox
-    would otherwise leave readable; the workspace and declared roots re-open
-    their own paths inside those regions.
+    ``inputs/`` stay frozen; ``raw/``, the client state directory (which holds
+    the copied sign-in), and the Darwin monitor receipt stay unreadable;
+    declared runtime roots are readable and never writable.
+    ``denied_read_roots`` closes broad host regions (the operator home
+    directory on macOS) that the client's sandbox would otherwise leave
+    readable; the workspace and declared roots re-open their own paths inside
+    those regions.
     """
 
-    if credential_environment not in CLAUDE_CREDENTIAL_ENVIRONMENT.values():
+    if credential_environment is not None and credential_environment not in CLAUDE_CREDENTIAL_ENVIRONMENT.values():
         raise ModelClientError("unsupported Claude credential environment name")
     roots = [path.as_posix() for path in model_read_only_paths]
-    state = claude_state_directory(isolation_mode, workspace)
-    hidden = [f"{workspace}/.darwin-monitor.json", f"{workspace}/raw"]
-    if isolation_mode != "bubblewrap":
-        hidden.append(state)
+    hidden = [f"{workspace}/.darwin-monitor.json", f"{workspace}/raw", claude_state_directory(workspace)]
     frozen = [f"{workspace}/control", f"{workspace}/inputs"]
     deny_rules: set[str] = set()
     for path in (*hidden, *frozen, *roots):
@@ -200,11 +310,10 @@ def claude_settings(
             deny_rules.add(f"{tool}(//{path.lstrip('/')}/**)")
     deny_read = [*hidden, *(path.as_posix() for path in denied_read_roots)]
     if isolation_mode == "bubblewrap":
-        deny_read.extend(("/proc", CLAUDE_BUBBLEWRAP_STATE_MOUNT))
+        deny_read.append("/proc")
     sandbox: dict[str, Any] = {
         "allowUnsandboxedCommands": False,
         "autoAllowBashIfSandboxed": True,
-        "credentials": {"envVars": {credential_environment: {"mode": "unset"}}},
         "enabled": True,
         "excludedCommands": [],
         "failIfUnavailable": True,
@@ -221,6 +330,8 @@ def claude_settings(
             "strictAllowlist": True,
         },
     }
+    if credential_environment is not None:
+        sandbox["credentials"] = {"envVars": {credential_environment: {"mode": "unset"}}}
     if isolation_mode == "bubblewrap":
         sandbox["enableWeakerNestedSandbox"] = nested_sandbox
     return {
@@ -287,12 +398,19 @@ def claude_argv(
     schema: dict[str, Any],
     settings: dict[str, Any],
     max_budget_usd: str | None,
+    internet_access: bool = False,
 ) -> tuple[str, ...]:
-    """Return the exact headless Claude Code invocation; the prompt arrives on stdin."""
+    """Return the exact headless Claude Code invocation; the prompt arrives on stdin.
 
+    Bare mode would drop every host setting source, but it also refuses the
+    client's stored sign-in.  The equivalent isolation is assembled explicitly:
+    an empty setting-source list, a private configuration directory, no MCP
+    servers, no slash commands, and the runner's settings document.
+    """
+
+    tools = claude_requested_tools(internet_access)
     argv: list[str] = [
         executable.as_posix(),
-        "--bare",
         "-p",
         "--input-format",
         "text",
@@ -300,6 +418,8 @@ def claude_argv(
         "stream-json",
         "--verbose",
         "--no-session-persistence",
+        "--setting-sources",
+        "",
         "--strict-mcp-config",
         "--disable-slash-commands",
         # bypassPermissions is refused for root, which the Linux launcher
@@ -310,9 +430,9 @@ def claude_argv(
         "--permission-prompts",
         "none",
         "--tools",
-        *CLAUDE_REQUESTED_TOOLS,
+        *tools,
         "--allowedTools",
-        *CLAUDE_REQUESTED_TOOLS,
+        *tools,
         "--model",
         model,
     ]
@@ -410,17 +530,7 @@ def claude_usage_counters(result_event: dict[str, Any]) -> dict[str, int | None]
     return counters
 
 
-def claude_result_cost_usd(result_event: dict[str, Any]) -> str | None:
-    value = result_event.get("total_cost_usd")
-    if value is None:
-        return None
-    if type(value) not in (int, float) or value < 0:
-        raise ModelClientError("Claude result cost is malformed")
-    return f"{value:.6f}"
-
-
 __all__ = [
-    "CLAUDE_BUBBLEWRAP_STATE_MOUNT",
     "CLAUDE_CAPACITY_STATUS",
     "CLAUDE_CLIENT",
     "CLAUDE_COMMAND_TOOL",
@@ -430,28 +540,31 @@ __all__ = [
     "CLAUDE_FILE_CHANGE_TOOL",
     "CLAUDE_FILE_READ_TOOL",
     "CLAUDE_ITEM_TYPES",
+    "CLAUDE_KEYCHAIN_SERVICE",
+    "CLAUDE_LOGIN_FILE",
     "CLAUDE_MANIFEST_TOOL",
     "CLAUDE_MINIMUM_VERSION",
-    "CLAUDE_REQUESTED_TOOLS",
+    "CLAUDE_RESEARCH_TOOLS",
     "CLAUDE_RUNNER_ENVIRONMENT",
-    "CLAUDE_RUNNER_ENVIRONMENT_KEYS",
     "CLAUDE_STATE_DIRECTORY",
     "CLAUDE_TOOL_NAMES",
     "CLAUDE_WEB_SEARCH_TOOL",
+    "CLAUDE_WEB_TOOLS",
     "CODEX_CLIENT",
+    "ClaudeCredential",
     "MODEL_CLIENTS",
     "ModelClientError",
     "SUPPORTED_CLAUDE_TOOL_IDS",
     "WORKSPACE_PLACEHOLDER",
     "claude_argv",
-    "claude_result_cost_usd",
+    "claude_requested_tools",
     "claude_settings",
     "claude_state_directory",
     "claude_tool_result_ids",
     "claude_tool_use_blocks",
     "claude_usage_counters",
     "config_to_settings",
-    "credential_file_name",
+    "load_claude_credential",
     "parse_claude_version",
     "read_claude_credential",
     "require_claude_effort",
@@ -459,4 +572,6 @@ __all__ = [
     "require_model_client",
     "settings_to_config",
     "substitute_workspace",
+    "sync_claude_login",
+    "validate_claude_login",
 ]

@@ -19,23 +19,22 @@ from .adaptive_codex import adaptive_darwin_worker_config, adaptive_model_config
 from .codex_worker import CodexFilesystemIsolation
 from .darwin_campaign import PERMISSION_PROFILE
 from .model_client import (
-    CLAUDE_CREDENTIAL_FILE,
     CLAUDE_MINIMUM_VERSION,
     CLAUDE_RUNNER_ENVIRONMENT,
     CLAUDE_STATE_DIRECTORY,
     claude_argv,
     config_to_settings,
+    load_claude_credential,
     parse_claude_version,
-    read_claude_credential,
     substitute_workspace,
 )
 
 
 CLAUDE_REQUIRED_FLAGS = (
-    b"--allowedTools", b"--bare", b"--disable-slash-commands", b"--effort",
+    b"--allowedTools", b"--disable-slash-commands", b"--effort",
     b"--input-format", b"--json-schema", b"--max-budget-usd", b"--no-session-persistence",
-    b"--permission-mode", b"--permission-prompts", b"--settings", b"--strict-mcp-config",
-    b"--tools",
+    b"--permission-mode", b"--permission-prompts", b"--setting-sources", b"--settings",
+    b"--strict-mcp-config", b"--tools",
 )
 CLAUDE_LIVE_PREFLIGHT_BUDGET_USD = "1.00"
 CLAUDE_LIVE_PREFLIGHT_TIMEOUT_S = 600
@@ -179,7 +178,7 @@ def qualify_claude_client(builder, *, live_probe=False):
         for flag in CLAUDE_REQUIRED_FLAGS:
             if flag not in help_text:
                 raise ValueError("native Claude Code client lacks required flag " + flag.decode())
-        read_claude_credential(builder.codex_home / CLAUDE_CREDENTIAL_FILE)
+        load_claude_credential(builder.codex_home)
         if not live_probe:
             return False
         return _live_claude_probe(builder, root)
@@ -205,7 +204,8 @@ def _live_claude_probe(builder, root):
                 settings = substitute_workspace(config_to_settings(config.effective_config), workspace)
                 argv = claude_argv(executable=config.codex_executable, model=config.model,
                                    effort="low", schema=schema, settings=settings,
-                                   max_budget_usd=CLAUDE_LIVE_PREFLIGHT_BUDGET_USD)
+                                   max_budget_usd=CLAUDE_LIVE_PREFLIGHT_BUDGET_USD,
+                                   internet_access=config.internet_access)
                 argv = (*argv[:-4], "--max-turns", "4", *argv[-4:])
                 command = _probe_command(builder, tools, sentinel, listener.getsockname()[1], network,
                                          CLAUDE_STATE_DIRECTORY)

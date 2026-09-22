@@ -2175,10 +2175,15 @@ def _default_claude() -> Path:
 
 
 def default_claude_home() -> Path:
-    """Return the runner-owned directory holding Claude Code ``credentials.json``."""
+    """Return the Claude Code configuration directory holding the existing sign-in.
 
-    configured = os.environ.get("PROOFGRAPH_CLAUDE_HOME")
-    return Path(configured) if configured else Path.home() / ".proofgraph-claude"
+    This mirrors ``CODEX_HOME``/``~/.codex``: the client's own file-backed
+    ``.credentials.json`` is reused, or a runner-owned ``credentials.json``
+    placed in the same directory takes precedence.
+    """
+
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(configured) if configured else Path.home() / ".claude"
 
 
 def _default_outer_bubblewrap(codex_executable: Path) -> Path:
@@ -2647,8 +2652,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--claude", type=Path, help="native Claude Code executable for claude-* model profiles")
     parser.add_argument("--claude-home", type=Path,
-                        help="directory holding the runner-owned Claude credentials.json "
-                             "(default $PROOFGRAPH_CLAUDE_HOME or ~/.proofgraph-claude)")
+                        help="Claude Code configuration directory holding the sign-in "
+                             "(.credentials.json) or a runner-owned credentials.json; "
+                             "default $CLAUDE_CONFIG_DIR or ~/.claude")
     parser.add_argument("--claude-nested-sandbox", action="store_true",
                         help="use Claude Code's weaker nested Linux sandbox inside the outer bubblewrap namespace")
     parser.add_argument("--claude-live-preflight", action="store_true",
