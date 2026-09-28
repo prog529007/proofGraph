@@ -20,7 +20,7 @@ from proofgraph_spider_research.end_to_end_lean import (
     build_deterministic_lean_audit_source, build_lean_check_action,
     build_lean_project_archive, build_lean_source_archive,
 )
-from .experiment_spec import ExperimentError, exact, identifier, integer, read_json, regular_bytes, write_new
+from .experiment_spec import MAX_BYTES, ExperimentError, exact, identifier, integer, read_json, regular_bytes, write_new
 
 CERTIFICATE_PROFILE = 'proofgraph.research.lean-term-certificate/1'
 MODULE = 'ProofGraphSpiderUniversal.ExperimentCandidate'
@@ -156,6 +156,8 @@ def evaluate(request):
     output = Path(request['result']).parent
     index = 0
     for name in request['artifact_inventory']:
+        if request['artifact_inventory'][name]['size'] > MAX_BYTES:
+            continue  # Large opaque runtime evidence is not a Lean candidate.
         payload = regular_bytes(Path(request['artifacts']) / name)
         if CERTIFICATE_PROFILE.encode() not in payload:
             continue

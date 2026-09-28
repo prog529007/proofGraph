@@ -7,16 +7,18 @@ from pathlib import Path
 import shutil
 
 from .experiment_spec import ExperimentError
+from .codex_worker import validate_systemd_slice_name
 
 
 # Everything else is owned by the experiment. In particular, users cannot
-# override the task, concurrency, model, resume behavior, or budget via options.
+# override the task, concurrency, model, resume behavior, or enclosing budget
+# via options. The optional per-node wall cap can only shorten that allocation.
 ADAPTIVE_OPTIONS = {
-    "--codex", "--codex-home", "--bubblewrap", "--python", "--shell", "--lean",
+    "--codex", "--codex-home", "--codex-auth-pool", "--bubblewrap", "--python", "--shell", "--lean",
     "--cadical", "--linux-profile", "--worker-platform", "--runtime-root", "--node-tool-calls",
     "--node-search-events", "--node-memory-high-bytes", "--node-memory-bytes",
     "--node-swap-bytes", "--node-processes", "--host-memory-reserve-bytes",
-    "--max-children",
+    "--max-children", "--node-wall-time-ms", "--systemd-slice",
 }
 OPENPROVER_OPTIONS = {"--provider-url", "--effort", "--repl-dir"}
 
@@ -32,6 +34,23 @@ def validate_options(arm):
         raise ExperimentError("adapter option is not an allowed flag/value pair")
     if any(item.startswith("-") for item in options[1::2]):
         raise ExperimentError("adapter option value cannot be another flag")
+    if "--systemd-slice" in options[::2]:
+        if options[::2].count("--systemd-slice") != 1:
+            raise ExperimentError("systemd slice option must occur exactly once")
+        try:
+            validate_systemd_slice_name(options[options.index("--systemd-slice") + 1])
+        except ValueError as exc:
+            raise ExperimentError(str(exc)) from exc
+    if "--node-wall-time-ms" in options[::2]:
+        if options[::2].count("--node-wall-time-ms") != 1:
+            raise ExperimentError("per-node wall-time option must occur exactly once")
+        value = options[options.index("--node-wall-time-ms") + 1]
+        try:
+            cap = int(value)
+        except ValueError as exc:
+            raise ExperimentError("per-node wall-time cap must be a positive integer") from exc
+        if cap < 1 or str(cap) != value:
+            raise ExperimentError("per-node wall-time cap must be a positive integer")
     # A command prefix is an executable / interpreter invocation, not a second
     # place to smuggle native CLI options. No shell parsing is ever performed.
     if any(item.startswith("--") for item in arm["command"]["argv"]):
@@ -77,6 +96,7 @@ def protocol_argv(command, request):
 
 
 def producer_argv(arm, task, request_path, request):
+    validate_options(arm)
     if arm["adapter"] == "command":
         return protocol_argv(arm["command"], request_path)
     prefix = arm["command"]["argv"]
@@ -84,20 +104,41 @@ def producer_argv(arm, task, request_path, request):
     artifacts = Path(request["artifacts"])
     duration = request["allocation"]["instance_wall_time_ms"]
     if arm["adapter"].startswith("adaptive"):
-        single = arm["adapter"] != "adaptive"
+        stream = arm["adapter"] == "adaptive-stream"
+        single = arm["adapter"] in {"adaptive-single", "adaptive-independent"}
         count = 1 if single else arm["workers"]
+        node_limit = "unlimited" if arm["node_limit"] is None else str(arm["node_limit"])
+        node_duration = min(duration, 90 * 60_000)
+        options = []
+        for flag, value in zip(arm["options"][::2], arm["options"][1::2]):
+            if flag == "--node-wall-time-ms":
+                node_duration = min(node_duration, int(value))
+            else:
+                options.extend((flag, value))
+        deadline_options = []
+        if "deadline_unix_ms" in request:
+            deadline = request["deadline_unix_ms"]
+            headroom = request.get("native_export_headroom_ms", 0)
+            if (type(deadline) is not int or deadline < 1 or type(headroom) is not int
+                    or not 0 <= headroom < duration or deadline <= headroom):
+                raise ExperimentError("invalid native experiment deadline")
+            # Keep process cleanup/export inside the enclosing allocation. The
+            # launcher also clamps this absolute cutoff by its relative cap.
+            deadline_options = ["--deadline-unix-ms", str(deadline - headroom)]
         return prefix + [
             "--run-root", str(artifacts / "campaign"), "--problem", str(inputs / task["problem"]),
             "--workers", str(count), "--max-concurrent", str(count),
-            "--max-nodes", str(1 if single else arm["node_limit"]),
-            "--max-depth", str(0 if single else arm["node_limit"]),
+            "--max-nodes", "1" if single else node_limit,
+            "--max-depth", "0" if single else node_limit,
             "--ui-port", "0",
             "--research-network", request["network"],
-            "--node-wall-time-ms", str(min(duration, 90 * 60_000)),
+            "--node-wall-time-ms", str(node_duration),
             "--run-wall-time-ms", str(duration),
             "--node-output-bytes", str(min(request["output_bytes"], 4 * 1024 * 1024)),
-        ] + (["--model-gateway-url", request["model_gateway_url"], "--codex-home", request["gateway_codex_home"]]
-             if "model_gateway_url" in request else []) + arm["options"]
+        ] + deadline_options + (["--research-mode", "single-stream"] if stream else []) + (
+            ["--scratch-root", request["scratch_root"]] if "scratch_root" in request else []
+        ) + (["--model-gateway-url", request["model_gateway_url"], "--codex-home", request["gateway_codex_home"]]
+             if "model_gateway_url" in request else []) + options
     # The original project remains frozen; OpenProver builds in a private copy.
     project = artifacts / "lean-project"
     shutil.copytree(inputs / task["lean_project"], project)

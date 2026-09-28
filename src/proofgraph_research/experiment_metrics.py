@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import json
+import stat
 import tomllib
 
 from proofgraph.canonical import sha256_digest
@@ -60,13 +61,21 @@ def retained_usage(arm, output):
     """
     records = []
     if arm["adapter"].startswith("adaptive"):
-        from .codex_executor import CodexRunObservation
+        from .codex_executor import CodexRunObservation, _MAX_OBSERVATION_BYTES
 
         seen = set()
         for path in sorted((output / "campaign" / "objects" / "v1" / "objects" / "sha256").rglob("*")):
-            if not path.is_file():
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode):
                 continue
-            payload = regular_bytes(path)
+            if not stat.S_ISREG(info.st_mode):
+                raise ExperimentError(f"telemetry source is not a regular file: {path}")
+            # Retained evidence may include much larger opaque workspace/CAS
+            # blobs. They cannot be observations under the observation schema
+            # and must not consume the JSON read bound or invalidate the trial.
+            if info.st_size > _MAX_OBSERVATION_BYTES:
+                continue
+            payload = regular_bytes(path, limit=_MAX_OBSERVATION_BYTES)
             if b'"record_type":"CodexRunObservation@1"' not in payload:
                 continue
             try:

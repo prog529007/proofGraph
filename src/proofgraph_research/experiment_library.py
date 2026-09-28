@@ -15,7 +15,7 @@ from .experiment_spec import ExperimentError, inventory, load, read_json, regula
 
 
 def export_library(root, trial_id, destination):
-    from .experiment_runner import report, replay
+    from .experiment_runner import evidence_inventory, report, replay
     from .experiment_metrics import USAGE_FIELDS, aggregate
     from .experiment_spider_checker import evaluate as spider_check
     from .experiment_cubic_checker import evaluate as cubic_check
@@ -31,7 +31,7 @@ def export_library(root, trial_id, destination):
     inputs = Path(request['inputs'])
     record = load(root)
     task = next(task for task in record['spec']['tasks'] if task['id'] == row['task'])
-    if inventory(inputs) != task['inputs'] or inventory(Path(request['artifacts'])) != row['artifact_inventory']:
+    if inventory(inputs) != task['inputs'] or evidence_inventory(Path(request['artifacts']), record['spec']) != row['artifact_inventory']:
         raise ExperimentError('source checker inputs or evidence changed')
     if (inputs / 'lean-obligations.json').is_file():
         from .experiment_lean_library import export_lean_library

@@ -236,6 +236,8 @@ python -m json.tool "$HOME/proofgraph-runs/my-campaign-001/status.json"
 ```
 
 `settled` means the research frontier finished; inspect its mathematical results.
+`finalized` means the deadline consolidation phase finished (possibly with a
+partial evidence inventory); it does **not** mean the conjecture was proved.
 `budget_exhausted` is an expected bounded outcome and the local CLI returns
 exit code 2 for it. A systemd `failed (exit-code)` label alone is therefore not
 enough to diagnose infrastructure failure. Inspect diagnostics and node evidence.
@@ -245,9 +247,37 @@ Ctrl-C closes admission and drains existing finite work. To resume, rerun the
 budget/resource/path/platform option and the original source/runtime identical.
 Resume preserves the original absolute deadline; it does not buy another day.
 
-At the campaign deadline, a running node is clamped to the remaining time and
-completion reconciliation runs within a bounded drain. Keep broker/journal
-state and worker completion outboxes until results are imported. Network
+Fresh campaigns lasting at least ten minutes reserve the last 10% of their
+window, capped at one hour, for deadline consolidation. For a 24-hour campaign:
+
+- At hour 23, stop admitting research and ask active agents to hand off.
+- By hour 23:10, research processes finish their reporting allowance.
+- Accumulator nodes consolidate disjoint evidence bundles on the same workers,
+  until approximately hour 23:40.
+- One final synthesis combines their results, leaving a small export allowance
+  inside the original deadline. Bounded completion drain can slightly shorten
+  the synthesis window; it never extends the research allowance.
+
+Workers receive absolute UTC cutoffs and remaining time. The existing per-node
+tool, time, memory and output limits still apply. No extra researcher or extra
+campaign hour is allocated. If the frontier settles early, consolidation can
+start early. Use `--synthesis-reserve-ms 1800000` for a 30-minute reserve, or
+`--synthesis-reserve-ms 0` to disable it. The plan is pinned on creation and
+does not reset on resume; older manifests without a plan keep their behavior.
+
+Inspect `synthesis/report.md`, `synthesis/findings.json`, and
+`synthesis/source-snapshot.json` under the run root. `status.json` links the
+separate accumulator and synthesis explorations. These use ordinary checked
+research packets; they are not invented successors in the original discovery
+DAG. The source inventory is saved before model synthesis and exported again
+after drain, so unsuccessful synthesis still leaves usable source-indexed
+findings. Input bundles are bounded: truncated artifacts, omitted sources,
+unresolved conflicts and incomplete coverage must remain explicit. A packet
+schema check is not an independent proof check.
+
+The hard deadline remains a final process bound, not a promise that filesystem
+cleanup or completion delivery is instantaneous. Keep broker/journal state and
+worker completion outboxes until results are imported. Network
 campaigns have a separate service lifecycle and a retained offline status
 command, described in [their runbook](NETWORK_CAMPAIGNS.md).
 

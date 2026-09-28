@@ -20,6 +20,24 @@ from proofgraph_research.adaptive_linux_platform import (
 
 
 class AdaptiveLinuxLauncherTests(unittest.TestCase):
+    def test_auth_pool_selects_canary_home_and_requires_enough_slots(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pool = Path(directory).resolve()
+            args = local._parser().parse_args(("--run-root", "/unused", "--workers", "2", "--max-concurrent", "2",
+                                               "--codex-auth-pool", str(pool)))
+            with patch("proofgraph_research.codex_worker.codex_auth_pool_slots",
+                       return_value=(pool / "slot-00",)):
+                with self.assertRaisesRegex(local.AdaptiveLocalLaunchError, "one independent login"):
+                    local.default_live_component_builder(args)
+            slots = (pool / "slot-00", pool / "slot-01")
+            with (patch("proofgraph_research.codex_worker.codex_auth_pool_slots", return_value=slots),
+                  patch.object(local, "resolve_adaptive_linux_profile",
+                               side_effect=AdaptiveLinuxPlatformError("qualification sentinel"))):
+                with self.assertRaisesRegex(local.AdaptiveLocalLaunchError, "qualification sentinel"):
+                    local.default_live_component_builder(args)
+            self.assertEqual(args.codex_home, slots[0])
+            self.assertEqual(args.codex_auth_pool, pool)
+
     def test_arm64_is_explicit_and_preflight_is_not_a_campaign(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             run_root = Path(directory) / "uncreated-run"
@@ -274,6 +292,7 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
                     bubblewrap_executable=bubblewrap,
                     read_only_paths=read_only_paths,
                     codex_home=codex_home,
+                    auth_pool=None,
                     bind_codex_runtime_executable=expected_bind,
                 )
 

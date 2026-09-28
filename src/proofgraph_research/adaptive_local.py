@@ -86,6 +86,8 @@ from .adaptive_codex import (
     adaptive_codex_restricted_worker_config,
 )
 from .adaptive_codex_worker import AdaptiveCodexWorkerBoundary
+from .deadline_synthesis import DeadlineSynthesisPlan
+from .worker_deadline import parse_deadline_instruction
 from .adaptive_distributed import (
     AdaptiveCampaignOutcomeProjector,
     ExperimentalAdaptiveDistributedFleet,
@@ -97,6 +99,11 @@ from .adaptive_node_campaign import (
 from .adaptive_packet import (
     ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
     AdaptiveResearchPacketChecker,
+)
+from .single_stream import (
+    SINGLE_STREAM_EXPECTED,
+    SINGLE_STREAM_OBJECTIVE,
+    SingleStreamPacketOutcomeProjector,
 )
 from .adaptive_runtime import (
     ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE,
@@ -116,6 +123,7 @@ from .codex_worker import (
     CodexCliResearchWorker,
     CodexFilesystemIsolation,
     CodexSystemdScopeConfig,
+    validate_systemd_slice_name,
 )
 from .distributed_control import (
     CONTROL_SCOPES,
@@ -318,7 +326,7 @@ class AdaptiveLocalPaths:
     worker_secret: Path
 
     @classmethod
-    def under(cls, run_root: str | Path) -> "AdaptiveLocalPaths":
+    def under(cls, run_root: str | Path, *, scratch_root: Path | None = None) -> "AdaptiveLocalPaths":
         root = Path(run_root).expanduser()
         if not root.is_absolute():
             root = (Path.cwd() / root).resolve()
@@ -331,7 +339,7 @@ class AdaptiveLocalPaths:
             broker=root / "broker.sqlite3",
             fence=root / "coordinator-fence",
             recovery=root / "coordinator-recovery.sqlite3",
-            scratch=root / "scratch",
+            scratch=root / "scratch" if scratch_root is None else scratch_root,
             workers=root / "workers",
             manifest=root / "launch.json",
             status=root / "status.json",
@@ -351,7 +359,8 @@ def _require_fenced_fresh_root(paths: AdaptiveLocalPaths) -> None:
     authority as a fresh run and replacing its finite deadline.
     """
 
-    expected = frozenset((paths.store, paths.scratch, paths.workers, paths.fence))
+    expected = frozenset(path for path in (paths.store, paths.scratch, paths.workers, paths.fence)
+                         if path.parent == paths.run_root)
     try:
         entries = frozenset(paths.run_root.iterdir())
     except OSError as exc:
@@ -392,6 +401,7 @@ class AdaptiveLocalLaunchConfig:
 
     run_root: Path
     problem_path: Path | None
+    scratch_root: Path | None = None
     resume: bool = False
     worker_count: int = DEFAULT_LOCAL_WORKERS
     max_nodes: int | None = DEFAULT_MAX_NODES
@@ -403,8 +413,11 @@ class AdaptiveLocalLaunchConfig:
     node_tool_calls: int = DEFAULT_NODE_TOOL_CALLS
     node_search_events: int = DEFAULT_NODE_SEARCH_EVENTS
     research_network: str = "open"
+    research_mode: str = "adaptive"
     node_output_bytes: int = DEFAULT_NODE_OUTPUT_BYTES
     run_wall_time_ms: int = DEFAULT_RUN_WALL_TIME_MS
+    deadline_unix_ms: int | None = None
+    synthesis_reserve_ms: int | None = None
     ui_host: str = "127.0.0.1"
     ui_port: int = 8765
     coordinator_poll_seconds: float = 0.20
@@ -413,10 +426,21 @@ class AdaptiveLocalLaunchConfig:
     def __post_init__(self) -> None:
         if type(self.run_root) is not type(Path()) or not self.run_root.is_absolute():
             raise AdaptiveLocalLaunchError("run_root must be an absolute Path")
+        if self.scratch_root is not None:
+            scratch = self.scratch_root
+            if (type(scratch) is not type(Path()) or not scratch.is_absolute()
+                    or scratch.resolve() != scratch
+                    or scratch.is_relative_to(self.run_root.resolve())
+                    or self.run_root.resolve().is_relative_to(scratch)):
+                raise AdaptiveLocalLaunchError("explicit scratch_root must be canonical and disjoint from run_root")
         if self.problem_path is not None and type(self.problem_path) is not type(Path()):
             raise AdaptiveLocalLaunchError("problem_path must be a Path or None")
         if type(self.resume) is not bool:
             raise AdaptiveLocalLaunchError("resume must be boolean")
+        if self.deadline_unix_ms is not None and (type(self.deadline_unix_ms) is not int or self.deadline_unix_ms <= 0):
+            raise AdaptiveLocalLaunchError("deadline_unix_ms must be positive")
+        if self.synthesis_reserve_ms is not None and (type(self.synthesis_reserve_ms) is not int or self.synthesis_reserve_ms < 0):
+            raise AdaptiveLocalLaunchError("synthesis_reserve_ms must be nonnegative")
         if type(self.worker_count) is not int or not 1 <= self.worker_count <= 4:
             raise AdaptiveLocalLaunchError("worker_count must be in 1..4")
         for value, label, minimum, maximum in (
@@ -446,6 +470,17 @@ class AdaptiveLocalLaunchConfig:
                 )
         if self.research_network not in {"open", "disabled"}:
             raise AdaptiveLocalLaunchError("unsupported research_network")
+        if self.research_mode not in {"adaptive", "single-stream"}:
+            raise AdaptiveLocalLaunchError("unsupported research_mode")
+        if self.research_mode == "single-stream" and (
+            self.worker_count != 1 or self.max_concurrent_nodes != 1
+            or self.max_nodes is not None or self.max_depth is not None
+            or self.handoff_reserve_nodes is not None
+        ):
+            raise AdaptiveLocalLaunchError(
+                "single-stream requires one worker, one concurrent session, "
+                "unlimited nodes/depth, and no handoff reserve"
+            )
         if ((self.research_network == "open" and self.node_search_events == 0) or
                 (self.research_network == "disabled" and self.node_search_events != 0)):
             raise AdaptiveLocalLaunchError("node_search_events differs from research_network policy")
@@ -508,7 +543,9 @@ class AdaptiveLocalLaunchConfig:
         return AdaptiveExplorationBudget(
             max_nodes=finite_nodes,
             max_depth=self.max_depth,
-            max_children_per_node=self.max_children_per_node,
+            max_children_per_node=(
+                1 if self.research_mode == "single-stream" else self.max_children_per_node
+            ),
             max_concurrent_nodes=self.max_concurrent_nodes,
             max_total_requested_wall_time_ms=(
                 None
@@ -541,6 +578,8 @@ class AdaptiveLocalComponentContext:
     store: FilesystemContentAddressedStore
     scratch_root: Path
     run_deadline: AdaptiveRunDeadline | None = None
+    research_mode: str = "adaptive"
+    deadline_plan: dict[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -705,6 +744,7 @@ class AdaptiveLocalLiveComponentBuilder:
     lean_runtime_compiler: Path = SPIDER_LEAN_ROLE_RUNTIME_COMPILER
     research_network: str = "open"
     model_gateway_url: str | None = None
+    codex_auth_pool: Path | None = None
 
     def native_executables(self) -> tuple[Path, ...]:
         # The Lean tool binding is a reviewed shell wrapper; qualify the real
@@ -877,6 +917,7 @@ class AdaptiveLocalLiveComponentBuilder:
             bubblewrap_executable=self.bubblewrap_executable,
             read_only_paths=self.isolation_read_only_paths,
             codex_home=self.codex_home,
+            auth_pool=self.codex_auth_pool,
             bind_codex_runtime_executable=(
                 self.standard_c_cxx_runtime.architecture == "aarch64"
             ),
@@ -902,6 +943,8 @@ class AdaptiveLocalLiveComponentBuilder:
                     "bubblewrap": _file_identity(self.bubblewrap_executable),
                     "codex": _file_identity(self.codex_executable),
                     "codex_home": self.codex_home.as_posix(),
+                    **({"codex_auth_pool": self.codex_auth_pool.as_posix()}
+                       if self.codex_auth_pool is not None else {}),
                     "effective_config": [
                         list(item) for item in worker_config.effective_config
                     ],
@@ -910,6 +953,7 @@ class AdaptiveLocalLiveComponentBuilder:
                     ],
                     "implementation_identity_digest": _source_closure_identity(
                         AdaptiveRunDeadline,
+                        parse_deadline_instruction,
                         AdaptiveStandardCCxxRuntime,
                         AdaptiveCompilerRuntimeGuardedAttemptExecutor,
                         AdaptiveCodexWorkerBoundary,
@@ -938,6 +982,7 @@ class AdaptiveLocalLiveComponentBuilder:
         )
         execution_implementation = _source_closure_identity(
             AdaptiveRunDeadline,
+            parse_deadline_instruction,
             AdaptiveCodexNodeCampaignFactory,
             AdaptiveCompilerRuntimeGuardedAttemptExecutor,
             AdaptiveCodexWorkerBoundary,
@@ -967,6 +1012,8 @@ class AdaptiveLocalLiveComponentBuilder:
             execution_implementation_identity_digest=execution_implementation,
             max_peak_memory_bytes=self.process_scope.memory_max_bytes,
             research_network=self.research_network,
+            research_mode=context.research_mode,
+            deadline_plan=context.deadline_plan,
         )
         projector = AdaptivePacketOutcomeProjector(
             adaptive_journal=context.adaptive_journal,
@@ -1014,6 +1061,8 @@ class AdaptiveLocalRunManifest:
     exploration_budget: AdaptiveExplorationBudget
     created_at_unix_ms: int
     deadline_unix_ms: int
+    scratch_root: str | None = None
+    deadline_plan: dict[str, int] | None = None
     schema_version: int = SCHEMA_VERSION
     profile: str = ADAPTIVE_LOCAL_LAUNCH_PROFILE
     authority_effect: str = NO_AUTHORITY
@@ -1031,6 +1080,15 @@ class AdaptiveLocalRunManifest:
             validate_digest(value)
         self.node_budget.__post_init__()
         self.exploration_budget.__post_init__()
+        if self.deadline_plan is not None:
+            plan = DeadlineSynthesisPlan.from_dict(self.deadline_plan)
+            if plan.deadline_unix_ms != self.deadline_unix_ms or plan.created_at_unix_ms != self.created_at_unix_ms:
+                raise AdaptiveLocalLaunchError("synthesis plan differs from campaign clock")
+        if self.scratch_root is not None and (
+            type(self.scratch_root) is not str or not Path(self.scratch_root).is_absolute()
+            or str(Path(self.scratch_root)) != self.scratch_root
+        ):
+            raise AdaptiveLocalLaunchError("local scratch root identity is invalid")
         if (
             type(self.created_at_unix_ms) is not int
             or type(self.deadline_unix_ms) is not int
@@ -1063,6 +1121,8 @@ class AdaptiveLocalRunManifest:
             "root_question_digest": self.root_question_digest,
             "schema_version": self.schema_version,
             "worker_identity_digest": self.worker_identity_digest,
+            **({"scratch_root": self.scratch_root} if self.scratch_root is not None else {}),
+            **({"deadline_plan": self.deadline_plan} if self.deadline_plan is not None else {}),
         }
 
     def to_bytes(self) -> bytes:
@@ -1098,6 +1158,10 @@ class AdaptiveLocalRunManifest:
             "schema_version",
             "worker_identity_digest",
         }
+        if "scratch_root" in value:
+            expected.add("scratch_root")
+        if "deadline_plan" in value:
+            expected.add("deadline_plan")
         if set(value) != expected:
             raise AdaptiveLocalLaunchError("local launch manifest fields changed")
         try:
@@ -1114,6 +1178,8 @@ class AdaptiveLocalRunManifest:
                 ),
                 created_at_unix_ms=value["created_at_unix_ms"],
                 deadline_unix_ms=value["deadline_unix_ms"],
+                scratch_root=value.get("scratch_root"),
+                deadline_plan=value.get("deadline_plan"),
                 schema_version=value["schema_version"],
                 profile=value["profile"],
                 authority_effect=value["authority_effect"],
@@ -1291,6 +1357,22 @@ class AdaptiveLocalRuntime:
         self._ui_server: ResearchWebUIServer | None = None
         self._ui_thread: threading.Thread | None = None
         self._closed = False
+        self.deadline_campaign = None
+        if manifest.deadline_plan is not None:
+            plan = DeadlineSynthesisPlan.from_dict(manifest.deadline_plan)
+            if plan.enabled:
+                from .deadline_campaign import DeadlineCampaign
+                self.deadline_campaign = DeadlineCampaign(
+                    directory=config.run_root / "synthesis", plan=plan,
+                    exploration_digest=manifest.exploration_digest, fleet=fleet,
+                    store=store, node_budget=manifest.node_budget,
+                    checker_identity_digest=manifest.checker_identity_digest,
+                    worker_count=min(config.worker_count, config.max_concurrent_nodes),
+                    clock_ms=lambda: self.manifest.deadline_unix_ms - self.run_deadline.remaining_ms(),
+                    admission_open=lambda: (self.recovery.gate()
+                                            and not self._stop.is_set()
+                                            and not self.run_deadline.expired),
+                )
 
     @property
     def ui_url(self) -> str:
@@ -1327,6 +1409,16 @@ class AdaptiveLocalRuntime:
             "terminal_nodes": len(state.node_terminals),
             "updated_at_unix_ms": time.time_ns() // 1_000_000,
         }
+        if self.config.research_mode == "single-stream":
+            status_payload["research_mode"] = "single-stream"
+        if self.deadline_campaign is not None:
+            status_payload["deadline_synthesis"] = {
+                "phase": self.deadline_campaign.state["phase"],
+                "plan": self.deadline_campaign.plan.to_dict(),
+                "accumulator_explorations": [e["exploration_digest"] for e in self.deadline_campaign.state["accumulators"]],
+                "synthesis_explorations": [e["exploration_digest"] for e in self.deadline_campaign.state["synthesis"]],
+                "report_path": "synthesis/report.md", "findings_path": "synthesis/findings.json",
+            }
         if reserve:
             status_payload["handoff_reserve"] = {
                 "ordinary_node_limit": state.spec.budget.max_nodes - reserve,
@@ -1377,6 +1469,7 @@ class AdaptiveLocalRuntime:
             self.broker,
             self.fence,
             object_service=self.store,
+            claim_campaign_priorities=(None if self.deadline_campaign is None else self.deadline_campaign.claim_priorities),
             claim_admission_open=lambda: (
                 self.recovery.gate()
                 and not self._stop.is_set()
@@ -1548,12 +1641,23 @@ class AdaptiveLocalRuntime:
                     diagnostic = "broker_dead_letter"
                     self._stop.set()
                     break
+                if self.deadline_campaign is not None and not self.deadline_campaign.research_open():
+                    self.deadline_campaign.tick()
+                    if self.deadline_campaign.done:
+                        status = "finalized"
+                        diagnostic = "deadline_synthesis_complete"
+                        self._stop.set()
+                        break
+                    self._write_status(self.deadline_campaign.state["phase"])
+                    self._stop.wait(self.config.coordinator_poll_seconds)
+                    continue
                 self.fleet.tick(
                     self.manifest.exploration_digest,
                     admission_open=lambda: (
                         self.recovery.gate()
                         and not self._stop.is_set()
                         and not self.run_deadline.expired
+                        and (self.deadline_campaign is None or self.deadline_campaign.research_open())
                     ),
                 )
                 if self.broker.counts.dead_letter:
@@ -1562,6 +1666,9 @@ class AdaptiveLocalRuntime:
                     self._stop.set()
                     break
                 if self._settled():
+                    if self.deadline_campaign is not None:
+                        self.deadline_campaign.tick(early=True)
+                        continue
                     state = self.adaptive_journal.resume(
                         self.manifest.exploration_digest
                     )
@@ -1608,6 +1715,8 @@ class AdaptiveLocalRuntime:
                 self.fleet.reconcile_completed(
                     self.manifest.exploration_digest
                 )
+                if self.deadline_campaign is not None:
+                    self.deadline_campaign.finalize()
             except BaseException as exc:
                 with self._worker_error_lock:
                     self._worker_errors.append(exc)
@@ -1637,10 +1746,11 @@ class AdaptiveLocalRuntime:
                         f"{len(postflight_failed_nodes)}:"
                         f"{postflight_failed_nodes[0].node_digest}"
                     )
-                    if status == "budget_exhausted":
+                    if status in {"budget_exhausted", "finalized"}:
                         # A process clamped by the campaign deadline is still
-                        # an honest budget stop. Retain the node failure in the
-                        # diagnostic rather than misreporting the stop cause.
+                        # an honest budget stop. A finalized report can also
+                        # contain failed research; it is not theorem success.
+                        # Preserve those failures in diagnostics.
                         diagnostic = f"{diagnostic};{failure_detail}"
                     else:
                         status = "failed"
@@ -1714,15 +1824,35 @@ def _root_node(
     checker_identity_digest: str,
     policy_identity_digest: str,
     node_budget: AdaptiveNodeBudget,
+    research_mode: str = "adaptive",
 ) -> AdaptiveNodeSpec:
-    objective = (
-        "Analyze the exact open finite graph problem, make concrete progress, "
-        "and adaptively propose the strongest causally useful next research nodes."
-    )
-    expected = (
-        "Return one statically checked adaptive research packet containing "
-        "precise progress, blockers, evidence, and any justified successor intents."
-    )
+    direct = spec.budget.max_nodes == 1 or spec.budget.max_depth == 0
+    if research_mode == "single-stream":
+        objective = SINGLE_STREAM_OBJECTIVE
+        expected = SINGLE_STREAM_EXPECTED
+    elif direct:
+        objective = (
+            "Solve the exact root problem directly within this single-node run. "
+            "Persist through obstacles, revise unsuccessful approaches, and "
+            "check your candidate results internally using the available tools. "
+            "No successor nodes can run: do not delegate or defer solving to "
+            "future nodes. Produce the requested proof or certificate yourself."
+        )
+        expected = (
+            "Return the exact requested deliverables and one statically checked "
+            "adaptive research packet reporting precise results, evidence, and "
+            "any unresolved blockers. Set successor_intents to an empty list; "
+            "the research packet alone does not establish mathematical success."
+        )
+    else:
+        objective = (
+            "Analyze the exact open finite graph problem, make concrete progress, "
+            "and adaptively propose the strongest causally useful next research nodes."
+        )
+        expected = (
+            "Return one statically checked adaptive research packet containing "
+            "precise progress, blockers, evidence, and any justified successor intents."
+        )
     return AdaptiveNodeSpec(
         exploration_digest=spec.exploration_digest,
         root_node_digest=None,
@@ -1739,7 +1869,9 @@ def _root_node(
             coordinator_policy_digest=policy_identity_digest,
         ),
         objective=objective,
-        display_label="Adaptive root investigation",
+        display_label=("Single research stream: session 1" if research_mode == "single-stream"
+                       else "Direct single-node investigation" if direct
+                       else "Adaptive root investigation"),
         kind=AdaptiveNodeKind.ROOT,
         expected_output=expected,
         checker_capability=ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
@@ -1771,7 +1903,7 @@ def open_adaptive_local_runtime(
                 component_builder.host_memory_reserve_bytes
             ),
         )
-    paths = AdaptiveLocalPaths.under(config.run_root)
+    paths = AdaptiveLocalPaths.under(config.run_root, scratch_root=config.scratch_root)
     if paths.run_root.exists() and paths.run_root.is_symlink():
         raise AdaptiveLocalLaunchError("run root must not be a symbolic link")
     if config.resume:
@@ -1811,11 +1943,26 @@ def open_adaptive_local_runtime(
                     maximum=_MAX_MANIFEST_BYTES,
                 )
             )
+            if retained_manifest.scratch_root != (str(config.scratch_root) if config.scratch_root is not None else None):
+                raise AdaptiveLocalLaunchError("resume scratch root differs from the launch manifest")
             created_at_unix_ms = retained_manifest.created_at_unix_ms
             deadline_unix_ms = retained_manifest.deadline_unix_ms
         else:
             created_at_unix_ms = time.time_ns() // 1_000_000
             deadline_unix_ms = created_at_unix_ms + config.run_wall_time_ms
+            if config.deadline_unix_ms is not None:
+                deadline_unix_ms = min(deadline_unix_ms, config.deadline_unix_ms)
+            if deadline_unix_ms <= created_at_unix_ms:
+                raise AdaptiveLocalLaunchError("campaign deadline has already expired")
+        deadline_plan = (
+            retained_manifest.deadline_plan if retained_manifest is not None
+            else DeadlineSynthesisPlan.create(
+                created_at_unix_ms, deadline_unix_ms,
+                reserve_ms=config.synthesis_reserve_ms,
+            ).to_dict()
+        )
+        if deadline_plan is not None and not DeadlineSynthesisPlan.from_dict(deadline_plan).enabled:
+            deadline_plan = None
         run_deadline = AdaptiveRunDeadline(deadline_unix_ms)
         components = component_builder(
             AdaptiveLocalComponentContext(
@@ -1824,11 +1971,35 @@ def open_adaptive_local_runtime(
                 store=store,
                 scratch_root=paths.scratch,
                 run_deadline=run_deadline,
+                research_mode=config.research_mode,
+                deadline_plan=(None if deadline_plan is None else {
+                    key: value for key, value in deadline_plan.items()
+                    if key.endswith("cutoff_unix_ms") or key == "deadline_unix_ms"
+                }),
             ),
             config.node_budget,
         )
         components.__post_init__()
+        if config.research_mode == "single-stream":
+            if getattr(components.campaign_factory, "research_mode", None) != "single-stream":
+                raise AdaptiveLocalLaunchError(
+                    "component builder does not support single-stream prompts"
+                )
+            components = replace(
+                components,
+                outcome_projector=SingleStreamPacketOutcomeProjector(
+                    adaptive_journal=adaptive_journal,
+                    research_journal=research_journal,
+                    checker_identity_digest=components.checker_identity_digest,
+                    successor_budget=config.node_budget,
+                ),
+            )
         policy = AdaptiveExpansionPolicy(
+            allowed_node_kinds=(
+                (AdaptiveNodeKind.CONTINUE_RESEARCH,)
+                if config.research_mode == "single-stream"
+                else AdaptiveExpansionPolicy().allowed_node_kinds
+            ),
             require_checker_identity=True,
             outcome_projection_identity_digest=(
                 components.outcome_projector.identity_digest
@@ -1904,6 +2075,7 @@ def open_adaptive_local_runtime(
                 checker_identity_digest=components.checker_identity_digest,
                 policy_identity_digest=policy.identity_digest,
                 node_budget=config.node_budget,
+                research_mode=config.research_mode,
             )
             adaptive_coordinator.initialize(spec, root)
             manifest = AdaptiveLocalRunManifest(
@@ -1917,6 +2089,8 @@ def open_adaptive_local_runtime(
                 exploration_budget=config.exploration_budget,
                 created_at_unix_ms=created_at_unix_ms,
                 deadline_unix_ms=deadline_unix_ms,
+                scratch_root=str(config.scratch_root) if config.scratch_root is not None else None,
+                deadline_plan=deadline_plan,
             )
             _write_atomic(paths.manifest, manifest.to_bytes())
 
@@ -2221,10 +2395,28 @@ def _prepare_lean_runtime(
 
 
 def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalComponentBuilder:
+    auth_pool = getattr(args, "codex_auth_pool", None)
+    if auth_pool is not None:
+        from .codex_worker import codex_auth_pool_slots
+        auth_pool = auth_pool.expanduser().resolve(strict=True)
+        for root in (args.run_root, getattr(args, "scratch_root", None)):
+            if root is not None:
+                root = root.expanduser().resolve()
+                if auth_pool == root or auth_pool in root.parents or root in auth_pool.parents:
+                    raise AdaptiveLocalLaunchError("Codex authentication pool must be outside campaign and scratch trees")
+        slots = codex_auth_pool_slots(auth_pool)
+        if len(slots) < min(args.workers, args.max_concurrent):
+            raise AdaptiveLocalLaunchError("Codex authentication pool needs one independent login per concurrent worker")
+        if getattr(args, "model_gateway_url", None) is not None:
+            raise AdaptiveLocalLaunchError("Codex authentication pools cannot be combined with a model gateway")
+        args.codex_home = slots[0]
+        args.codex_auth_pool = auth_pool
     selected = getattr(args, "worker_platform", "auto")
     if selected == "auto":
         selected = "darwin-" + os.uname().machine if sys.platform == "darwin" else "linux"
     if selected.startswith("darwin-"):
+        if getattr(args, "systemd_slice", None) is not None:
+            raise AdaptiveLocalLaunchError("--systemd-slice is supported only on Linux")
         from .adaptive_darwin import default_darwin_builder
         return default_darwin_builder(args, selected)
     try:
@@ -2274,6 +2466,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         memory_max_bytes=args.node_memory_bytes,
         memory_swap_max_bytes=args.node_swap_bytes,
         tasks_max=args.node_processes,
+        systemd_slice=getattr(args, "systemd_slice", None),
     )
     _require_scope_host_capacity(
         process_scope,
@@ -2289,11 +2482,9 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         raise AdaptiveLocalLaunchError(
             "the standard C/C++ research runtime is unavailable"
         ) from exc
-    lean_runtime_compiler = (
-        standard_c_cxx_runtime.c_compiler
-        if platform.architecture == "aarch64"
-        else SPIDER_LEAN_ROLE_RUNTIME_COMPILER
-    )
+    # Use the identity-bound native GCC discovered on this host, rather than
+    # requiring the historical x86_64 fixture's particular GCC version.
+    lean_runtime_compiler = standard_c_cxx_runtime.c_compiler
     try:
         for executable in (
             codex, bwrap, python, shell, lean, cadical, lean_runtime_compiler,
@@ -2396,6 +2587,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         linux_profile=args.linux_profile,
         research_network=args.research_network,
         model_gateway_url=args.model_gateway_url,
+        codex_auth_pool=auth_pool,
         lean_runtime_compiler=lean_runtime_compiler,
     )
     try:
@@ -2461,6 +2653,8 @@ def _parser() -> argparse.ArgumentParser:
         description="Run or resume the local Adaptive ProofGraph v1 POC."
     )
     parser.add_argument("--run-root", required=True, type=Path)
+    parser.add_argument("--scratch-root", type=Path,
+                        help="optional separate native scratch directory, pinned on resume")
     parser.add_argument("--problem", type=Path)
     parser.add_argument(
         "--resume",
@@ -2468,6 +2662,10 @@ def _parser() -> argparse.ArgumentParser:
         help="resume exact retained state without extending its original deadline",
     )
     parser.add_argument("--workers", type=int, default=DEFAULT_LOCAL_WORKERS)
+    parser.add_argument(
+        "--research-mode", choices=("adaptive", "single-stream"), default="adaptive",
+        help="adaptive discovery or one non-branching stream of checkpointed sessions",
+    )
     parser.add_argument(
         "--max-nodes",
         type=_optional_positive_int,
@@ -2558,6 +2756,11 @@ def _parser() -> argparse.ArgumentParser:
         help="RAM kept outside all admitted Codex scopes for the host and coordinator",
     )
     parser.add_argument(
+        "--systemd-slice",
+        type=validate_systemd_slice_name,
+        help="Linux parent slice for all Codex scopes; configure its shared limits externally",
+    )
+    parser.add_argument(
         "--run-wall-time-ms",
         type=_positive_int,
         default=DEFAULT_RUN_WALL_TIME_MS,
@@ -2567,8 +2770,14 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--ui-port", type=int, default=8765)
+    parser.add_argument("--deadline-unix-ms", type=_positive_int,
+                        help="absolute outer deadline; may shorten, never extend the run window")
+    parser.add_argument("--synthesis-reserve-ms", type=_nonnegative_int,
+                        help="reserved handoff/synthesis window; default auto, 0 disables")
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--codex-home", type=Path)
+    parser.add_argument("--codex-auth-pool", type=Path,
+                        help="private directory of independently logged-in slot directories; one per concurrent worker")
     parser.add_argument("--model-gateway-url")
     parser.add_argument("--bubblewrap", type=Path)
     parser.add_argument("--python", type=Path)
@@ -2607,6 +2816,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = AdaptiveLocalLaunchConfig(
             run_root=run_root,
             problem_path=problem,
+            scratch_root=None if args.scratch_root is None else args.scratch_root.expanduser().absolute(),
             resume=args.resume,
             worker_count=args.workers,
             max_nodes=args.max_nodes,
@@ -2618,8 +2828,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             node_tool_calls=args.node_tool_calls,
             node_search_events=0 if args.research_network == "disabled" else args.node_search_events,
             research_network=args.research_network,
+            research_mode=args.research_mode,
             node_output_bytes=args.node_output_bytes,
             run_wall_time_ms=args.run_wall_time_ms,
+            deadline_unix_ms=args.deadline_unix_ms,
+            synthesis_reserve_ms=args.synthesis_reserve_ms,
             ui_port=args.ui_port,
         )
         builder = default_live_component_builder(args)
@@ -2658,7 +2871,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"{result.status}: {result.terminal_nodes}/"
             f"{result.materialized_nodes} nodes terminal"
         )
-        return 0 if result.status in {"settled", "interrupted"} else 2
+        return 0 if result.status in {"settled", "interrupted", "finalized"} else 2
     except (AdaptiveLocalLaunchError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from collections.abc import Callable
@@ -58,6 +59,7 @@ from proofgraph_research.models import (
     ResearchActionBinding,
     ResearchCheckVerdict,
 )
+from proofgraph_research.worker_deadline import deadline_instruction, parse_deadline_instruction
 
 
 def digest(label: str) -> str:
@@ -1083,6 +1085,89 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         boundary = _FinalizingAdaptiveCodexBoundary(worker, **options)
         boundary.emitted_outputs = ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, self.packet(envelope).to_bytes()),)
         return boundary, envelope
+
+    def deadline_envelope(self, envelope, *, role="research", research_ms=30_000,
+                          handoff_ms=90_000, accumulator_ms=120_000):
+        now = time.time_ns() // 1_000_000
+        descriptor = {
+            "profile": "proofgraph.campaign-deadline/1", "role": role,
+            "research_cutoff_unix_ms": now + research_ms,
+            "handoff_cutoff_unix_ms": now + handoff_ms,
+            "accumulation_cutoff_unix_ms": now + accumulator_ms,
+            "synthesis_cutoff_unix_ms": now + 180_000,
+            "deadline_unix_ms": now + 240_000,
+            "execution_cutoff_unix_ms": now + {
+                "research": handoff_ms, "accumulator": accumulator_ms,
+                "synthesis": 180_000,
+            }[role],
+        }
+        return replace(envelope, instruction=envelope.instruction + deadline_instruction(descriptor))
+
+    def test_campaign_research_cutoff_reserves_handoff_and_informs_worker(self):
+        boundary, envelope = self.finalization_fixture()
+        envelope = self.deadline_envelope(envelope)
+        boundary.emitted_outputs = ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, self.packet(envelope).to_bytes()),)
+        result = boundary.run(envelope, self.inputs)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        self.assertEqual(len(boundary.observed_timeouts), 2)
+        self.assertLessEqual(boundary.observed_timeouts[0], 30_000)
+        self.assertGreater(boundary.observed_timeouts[1], 45_000)
+        self.assertLessEqual(sum(boundary.observed_timeouts), 90_000)
+        self.assertIn(b"Current UTC:", boundary.observed_prompts[0])
+        self.assertIn(b"Role: research", boundary.observed_prompts[0])
+        self.assertIn(b"Handoff closes:", boundary.observed_prompts[0])
+        self.assertFalse(hasattr(boundary._adaptive_local, "campaign_deadline"))
+
+    def test_accumulator_does_not_inherit_expired_research_cutoff(self):
+        boundary, envelope = self.finalization_fixture()
+        envelope = self.deadline_envelope(envelope, role="accumulator", research_ms=-20_000,
+                                          handoff_ms=-10_000)
+        boundary.emitted_outputs = ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, self.packet(envelope).to_bytes()),)
+        result = boundary.run(envelope, self.inputs)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        self.assertGreater(boundary.observed_timeouts[0], 100_000)
+        self.assertIn(b"Role: accumulator", boundary.observed_prompts[0])
+
+    def test_expired_research_action_cannot_borrow_accumulator_time(self):
+        boundary, envelope = self.finalization_fixture()
+        envelope = self.deadline_envelope(envelope, research_ms=-20_000, handoff_ms=-10_000)
+        result = boundary.run(envelope, self.inputs)
+        self.assertEqual(result.telemetry.diagnostic, "campaign-wall-deadline-before-launch")
+        self.assertEqual(boundary.observed_timeouts, [])
+
+    def test_role_deadline_cannot_be_extended_by_wall_clock_rollback(self):
+        boundary, envelope = self.finalization_fixture()
+        descriptor = parse_deadline_instruction(self.deadline_envelope(envelope).instruction)
+        boundary._adaptive_local.campaign_deadline = descriptor
+        boundary._adaptive_local.deadline_monotonic_ns = {
+            "execution_cutoff_unix_ms": 90_000_000_000,
+        }
+        rolled_back_wall = descriptor["execution_cutoff_unix_ms"] - 120_000
+        with patch("proofgraph_research.adaptive_codex_worker.time.time_ns", return_value=rolled_back_wall * 1_000_000), \
+             patch("proofgraph_research.adaptive_codex_worker.time.monotonic_ns", return_value=5_000_000_000):
+            self.assertEqual(boundary._external_wall_time_limit_ms(), 85_000)
+        boundary._clear_run_state()
+
+    def test_malformed_or_duplicate_campaign_deadline_rejected_before_launch(self):
+        for suffix in (
+            '\nPROOFGRAPH_CAMPAIGN_DEADLINE_V1 {"profile":"wrong"}\n',
+            self.deadline_envelope(self.envelope).instruction * 2,
+        ):
+            boundary, envelope = self.finalization_fixture()
+            envelope = replace(envelope, instruction=envelope.instruction + suffix)
+            result = boundary.run(envelope, self.inputs)
+            self.assertEqual(result.telemetry.status, "policy_rejected")
+            self.assertEqual(boundary.observed_timeouts, [])
+
+    def test_campaign_handoff_skips_new_research_even_for_short_node(self):
+        boundary, envelope = self.finalization_fixture()
+        envelope = self.deadline_envelope(envelope, research_ms=-1_000, handoff_ms=60_000)
+        boundary.observed_timeouts.append(0)  # Make fake subprocess behave as its finalizer.
+        boundary.emitted_outputs = ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, self.packet(envelope).to_bytes()),)
+        result = boundary.run(envelope, self.inputs)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        self.assertEqual(len(boundary.observed_prompts), 1)
+        self.assertIn(b"ADAPTIVE HANDOFF FINALIZATION", boundary.observed_prompts[0])
 
     def test_soft_timeout_finalizes_within_original_budget_and_retains_evidence(self):
         boundary, envelope = self.finalization_fixture()

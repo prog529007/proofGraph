@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 import os
 from pathlib import Path
 import shutil
@@ -271,6 +272,17 @@ elif scenario == "repeated_prefixed_path":
 elif scenario == "extra_output":
     emit_success_events()
     write_manifest(extra_output=True)
+elif scenario in {"python_bytecode_cache", "nested_python_bytecode_cache"}:
+    import py_compile
+
+    emit_success_events()
+    path = (
+        "proof/verifier.py"
+        if scenario == "nested_python_bytecode_cache"
+        else "verifier.py"
+    )
+    write_manifest(declared_path=path, actual_path=path)
+    py_compile.compile(str(Path("outputs") / path), doraise=True)
 elif scenario == "invalid_role":
     emit_success_events()
     write_manifest(role="Bad Role")
@@ -876,6 +888,90 @@ class CodexWorkerTests(unittest.TestCase):
         with self.assertRaisesRegex(CodexWorkerExecutionError, "another envelope"):
             worker(self.envelope("malformed_schema"))
 
+    def test_explicit_python_compile_cache_is_not_a_manifest_deliverable(self) -> None:
+        for scenario, path in (
+            ("python_bytecode_cache", "verifier.py"),
+            ("nested_python_bytecode_cache", "proof/verifier.py"),
+        ):
+            with self.subTest(scenario=scenario):
+                result = self.run_scenario(scenario)
+                self.assertTrue(result.succeeded, result.telemetry)
+                self.assertEqual(len(result.outputs), 1)
+                retained = {item.path for item in result.retained_artifacts}
+                self.assertIn(f"outputs/{path}", retained)
+                self.assertFalse(any("__pycache__" in item for item in retained))
+
+    def test_python_cache_collection_preserves_safety_and_resource_caps(self) -> None:
+        worker = CodexCliResearchWorker(self.config(), environment={})
+        output_root = self.root / "outputs"
+        cache = output_root / "__pycache__"
+        cache.mkdir(parents=True)
+        (output_root / "proof.py").write_bytes(b"pass\n")
+        bytecode = cache / "proof.cpython-314.pyc"
+        bytecode.write_bytes(b"generated-cache")
+        caps = {
+            "maximum_entries": 3,
+            "maximum_file_bytes": 15,
+            "maximum_total_bytes": 20,
+        }
+        self.assertEqual(
+            worker._capture_output_tree(output_root, **caps),
+            {"proof.py": b"pass\n"},
+        )
+        for cap, value in (
+            ("maximum_entries", 2),
+            ("maximum_file_bytes", 14),
+            ("maximum_total_bytes", 19),
+        ):
+            with self.subTest(cap=cap):
+                with self.assertRaises(ValueError):
+                    worker._capture_output_tree(output_root, **(caps | {cap: value}))
+
+        bytecode.unlink()
+        bytecode.symlink_to(output_root / "proof.py")
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            worker._capture_output_tree(output_root, **caps)
+        bytecode.unlink()
+        os.mkfifo(bytecode)
+        with self.assertRaisesRegex(ValueError, "special file"):
+            worker._capture_output_tree(output_root, **caps)
+        bytecode.unlink()
+        cache.rmdir()
+        cache.symlink_to(self.scratch_root, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            worker._capture_output_tree(output_root, **caps)
+
+    def test_python_cache_exception_does_not_accept_other_files_or_manifest_paths(self) -> None:
+        worker = CodexCliResearchWorker(self.config(), environment={})
+        output_root = self.root / "outputs"
+        cache = output_root / "__pycache__"
+        cache.mkdir(parents=True)
+        bytecode = cache / "proof.cpython-314.pyc"
+        bytecode.write_bytes(b"cache")
+        other_file = cache / "notes.txt"
+        other_file.write_bytes(b"not bytecode")
+        caps = {
+            "maximum_entries": 16,
+            "maximum_file_bytes": 4096,
+            "maximum_total_bytes": 8192,
+        }
+        with self.assertRaisesRegex(ValueError, "forbidden component"):
+            worker._capture_output_tree(output_root, **caps)
+        other_file.unlink()
+        (output_root / "proof.pyc").write_bytes(b"ordinary undeclared file")
+        self.assertEqual(
+            worker._capture_output_tree(output_root, **caps),
+            {"proof.pyc": b"ordinary undeclared file"},
+        )
+        for path in (
+            "__pycache__/proof.cpython-314.pyc",
+            "outputs/__pycache__/proof.cpython-314.pyc",
+            "__pycache__/notes.txt",
+        ):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, "forbidden component"):
+                    worker._manifest_output_path(path)
+
     def test_internet_access_is_explicit_and_preserves_offline_default(self) -> None:
         offline = CodexCliResearchWorker(self.config(), environment={})
         online = CodexCliResearchWorker(
@@ -1426,6 +1522,38 @@ class CodexWorkerTests(unittest.TestCase):
             sha256_digest(canonical_json_bytes(base_metadata)),
             sha256_digest(canonical_json_bytes(changed_metadata)),
         )
+
+    def test_systemd_scope_slice_is_bound_and_default_argv_is_unchanged(self) -> None:
+        base = CodexSystemdScopeConfig(
+            systemd_run_executable=self.fake_codex,
+            systemctl_executable=self.fake_codex,
+            memory_high_bytes=128 * 1024 * 1024,
+            memory_max_bytes=192 * 1024 * 1024,
+            memory_swap_max_bytes=0,
+            tasks_max=64,
+        )
+        selected = replace(base, systemd_slice="proofgraph-benchmark-baseline.slice")
+        expected_identity = base.identity_dict()
+        self.assertNotIn("systemd_slice", expected_identity)
+        self.assertEqual(set(expected_identity), {
+            "memory_high_bytes", "memory_max_bytes", "memory_swap_max_bytes",
+            "profile", "systemctl", "systemd_run", "tasks_max", "unit_prefix",
+        })
+        expected_identity["systemd_slice"] = "proofgraph-benchmark-baseline.slice"
+        self.assertEqual(selected.identity_dict(), expected_identity)
+        argv = (str(self.fake_codex), "exec")
+        base_argv = base.wrap_argv(argv, self.root)
+        selected_argv = selected.wrap_argv(argv, self.root)
+        self.assertFalse(any(item.startswith("--slice=") for item in base_argv))
+        slice_argument = "--slice=proofgraph-benchmark-baseline.slice"
+        self.assertEqual(selected_argv.count(slice_argument), 1)
+        self.assertLess(selected_argv.index(slice_argument), selected_argv.index("--"))
+        self.assertEqual(tuple(item for item in selected_argv if item != slice_argument), base_argv)
+        for name in ("", "../other.slice", "/system.slice", "proofgraph.service",
+                     "--slice=other.slice", "a--b.slice", "a-.slice", "a.slice\n",
+                     "a" * 250 + ".slice", 17, False):
+            with self.subTest(name=name), self.assertRaises(CodexWorkerConfigurationError):
+                replace(base, systemd_slice=name)
 
     def test_systemd_scope_keeps_parent_alive_after_descendant_oom(self) -> None:
         scope = self.live_scope(memory_high_bytes=192 * 1024 * 1024)

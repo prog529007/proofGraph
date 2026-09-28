@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
@@ -66,6 +67,7 @@ from proofgraph_research.adaptive_runtime import (
 from proofgraph_research.journal import ResearchJournal
 from proofgraph_research.models import ResearchCheckVerdict
 from proofgraph_research.observer import ResearchObserver
+from proofgraph_research.worker_deadline import parse_deadline_instruction, validate_deadline_plan
 
 
 def digest(label: str) -> str:
@@ -173,6 +175,63 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
             ),
         )
         self.projector = provisional
+
+    def deadline_plan(self):
+        return {
+            "research_cutoff_unix_ms": 1_800_000_000_000,
+            "handoff_cutoff_unix_ms": 1_800_000_300_000,
+            "accumulation_cutoff_unix_ms": 1_800_001_800_000,
+            "synthesis_cutoff_unix_ms": 1_800_003_000_000,
+            "deadline_unix_ms": 1_800_003_600_000,
+        }
+
+    def test_deadline_is_bound_to_action_and_child_campaign_identity(self):
+        original = self.factory.materialize_with_context(self.root_node, ())
+        self.factory.deadline_plan = self.deadline_plan()
+        timed = self.factory.materialize_with_context(self.root_node, ())
+        deadline = parse_deadline_instruction(timed.action.envelope.instruction)
+        self.assertEqual(deadline["role"], "research")
+        self.assertEqual(deadline["execution_cutoff_unix_ms"], self.deadline_plan()["handoff_cutoff_unix_ms"])
+        self.assertNotEqual(original.action.envelope.payload_digest, timed.action.envelope.payload_digest)
+        self.assertNotEqual(original.slot.campaign_digest, timed.slot.campaign_digest)
+        self.assertEqual(timed.action, self.factory.materialize_with_context(self.root_node, ()).action)
+        self.assertIn(sha256_digest(canonical_json_bytes(deadline)), timed.slot.initial_graph.opaque_observation_digests)
+
+    def test_synthesis_root_selects_reserved_role_and_disables_serial_continuation(self):
+        self.factory.deadline_plan = self.deadline_plan()
+        self.factory.research_mode = "single-stream"
+        question = canonical_json_bytes({
+            "profile": "proofgraph.deadline-synthesis-input/1", "role": "accumulator",
+            "execution_cutoff_unix_ms": self.deadline_plan()["accumulation_cutoff_unix_ms"],
+            "findings": [],
+        })
+        spec = replace(self.spec, root_question_digest=self.store.put(question)).with_digest()
+        node = replace(self.root_node, exploration_digest=spec.exploration_digest).with_digest()
+        self.coordinator.initialize(spec, node)
+        material = self.factory.materialize_with_context(node, ())
+        instruction = material.action.envelope.instruction
+        self.assertEqual(parse_deadline_instruction(instruction)["role"], "accumulator")
+        self.assertIn("CAMPAIGN WRAP-UP OVERRIDE", instruction)
+        self.assertNotIn("automatic serial continuation", instruction)
+        self.assertIn("Set successor_intents to an empty list", instruction)
+
+    def test_synthesis_root_cannot_extend_reserved_cutoff(self):
+        self.factory.deadline_plan = self.deadline_plan()
+        question_digest = self.store.put(canonical_json_bytes({
+            "profile": "proofgraph.deadline-synthesis-input/1", "role": "synthesis",
+            "execution_cutoff_unix_ms": self.deadline_plan()["deadline_unix_ms"] + 1,
+        }))
+        with self.assertRaisesRegex(ValueError, "execution cutoff"):
+            self.factory._deadline_descriptor(question_digest)
+
+    def test_deadline_plan_rejects_unordered_bool_and_unrecognized_fields(self):
+        for patch_values in (
+            {"research_cutoff_unix_ms": True},
+            {"research_cutoff_unix_ms": self.deadline_plan()["deadline_unix_ms"] + 1},
+            {"extra": 3},
+        ):
+            with self.subTest(patch_values=patch_values), self.assertRaises(ValueError):
+                validate_deadline_plan({**self.deadline_plan(), **patch_values})
 
     def test_factory_is_deterministic_and_binds_static_checker_dynamic_context(self) -> None:
         activated = self.coordinator.activate_ready(

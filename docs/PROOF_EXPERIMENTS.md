@@ -7,6 +7,37 @@ The framework supports repeatable local comparisons, optional offline process
 isolation, request admission, and library input treatments. Native model campaigns
 still require additional controls for a closed-knowledge or equal-token benchmark.
 
+For the one-problem, two-method live case study (six hours per method, sequential),
+see the [September 20 total-coloring protocol](TOTAL_COLORING_SIXHOUR_2026_09_20.md).
+The [September 22 follow-up](TOTAL_COLORING_TWELVEHOUR_2026_09_22.md) uses the same
+task with twelve hours per method and corrected scratch limits on both arms.
+The [September 24 AWS pilot](AWS_TWELVEHOUR_2026_09_24.md) initially allocated
+the whole 32-CPU host sequentially. Measured underutilization led to the user's
+approved [concurrent replacement](AWS_CONCURRENT_2026_09_24.md): two fresh
+twelve-hour arms, each with 16 research CPUs and 48 GiB, running simultaneously.
+The [September 25 comparison](AWS_24HOUR_2026_09_25.md) runs both methods for
+24 hours with explicitly asymmetric research allocations: baseline 8 CPUs /
+16 GiB, adaptive 24 CPUs / 72 GiB across four researchers. It also fixes the
+previous baseline's incidental Python-bytecode output-packaging failure.
+
+## Deadline-aware result consolidation
+
+New long native campaigns reserve time *inside* their allocation for worker
+handoffs, evidence accumulation and final synthesis. Both adaptive and
+single-stream arms use this policy; the latter keeps one serial worker.
+The trial pins one clock before input preparation. The gateway and supervisor
+share that absolute limit, and the native launcher stops slightly earlier to
+leave bounded export headroom. Preparation, restart and synthesis do not reset
+or extend the budget.
+
+Campaign artifacts include `campaign/synthesis/report.md`, `findings.json`, and
+`source-snapshot.json`. Use these to review mathematical contributions and
+coverage, but do not score an editorial summary as an independently verified
+proof. An unfinished synthesis yields an explicit partial evidence inventory.
+Compare campaign allocations and charged model/worker use, including the
+accumulation and synthesis sessions. Old trials are unchanged; reruns using
+this policy are a new experimental condition.
+
 ## Run the offline calibration
 
 From a source checkout with Python 3.14:
@@ -47,8 +78,10 @@ or protection against an operator who rewrites the entire archive.
 The schema rejects unknown fields, duplicate JSON keys, nonfinite numbers,
 unsafe paths, symlinks, and special files. Paths naming commands, input roots,
 and implementation bindings are absolute. File bindings can be up to 2 GiB;
-directory bindings and each input/artifact inventory are limited to 64 MiB and
-8,192 files. The input inventory limit includes any generated task bundle.
+directory bindings and each input inventory are limited to 64 MiB and 8,192
+files. The input inventory limit includes any generated task bundle. Retained
+evidence has the same default maximum; the native storage control below permits
+explicitly frozen larger aggregate, entry-count, and individual-file allowances.
 
 | Field | Meaning |
 | --- | --- |
@@ -86,9 +119,10 @@ are published atomically without overwriting earlier records.
 
 | Adapter | Execution |
 | --- | --- |
-| `adaptive-single` | Existing adaptive launcher, one worker, one root node, depth zero. |
-| `adaptive-independent` | N concurrent private one-node campaigns on the same task, with no exchange through this harness. |
-| `adaptive` | Existing adaptive DAG with up to N workers and the specified total node ceiling. The local launcher currently supports at most four workers. |
+| `adaptive-single` | Direct single-node ProofGraph: one worker and root, depth zero, instructed to solve and verify internally without successor delegation. |
+| `adaptive-stream` | Persistent single-worker research chain: no branching, one fixed continuation after each checked packet, preserving workspace/checkpoint context until the campaign deadline. Requires `node_limit: null`. |
+| `adaptive-independent` | N concurrent private direct-solving one-node campaigns on the same task, with no exchange through this harness. |
+| `adaptive` | Existing adaptive DAG with up to N workers and the specified total node ceiling, or `node_limit: null` for deadline-governed growth. The local launcher currently supports at most four workers. |
 | `openprover` | External OpenProver CLI in its own environment, with planner/worker concurrency and a private copy of the initial Lean project. Systems comparisons only. |
 | `command` | An external protocol wrapper; it receives one standalone `{request}` argument. Its declared internal concurrency must be enforced by that wrapper/backend. |
 
@@ -113,11 +147,21 @@ the supporting files in their own workspaces. The bundle must fit the existing
 campaign archives. Checker commands and implementation bindings are not included
 in that ZIP. Plain per-instance input copies are also retained for checking.
 
-The preset controls are one-node adaptive agents, including that runner's packet
-format and tools. They are not implementations of an unrelated published agent.
+The preset controls are direct single-node ProofGraph agents, including that
+runner's packet format, checkpoint handling, full model, and tools. They are
+not vanilla Codex or implementations of an unrelated published agent. A frozen
+exploration with `max_nodes: 1` or `max_depth: 0` tells the root to persist,
+revise, and check the exact target itself and return empty successor intents;
+the common instructions do not ask it to defer work to unavailable nodes.
 Single and independent arms require `node_limit: 1`. Native nodes retain their
 90-minute and 4 MiB output ceilings. Use per-instance allocations of at most
 90 minutes when comparing a single node's ability to consume its full allowance.
+For longer investigations use `adaptive-stream`, whose successive sessions
+retain the same 90-minute per-node maximum and one enclosing deadline. This is
+a persistent native ProofGraph control, not a single uninterrupted model
+conversation or a vanilla Codex baseline. Its deterministic continuation policy
+does not choose mathematical subproblems or launch competing agents. It does
+not treat an agent's own completion claim as independently verified success.
 
 For N independent workers, each receives
 `min(wall_time_ms, floor(worker_time_ms / N))`. A full adaptive arm uses the same
@@ -132,6 +176,63 @@ included in whole-trial elapsed time.
 Native options are an allowlist of explicit flag/value pairs for tool paths,
 runtime setup and per-node resource limits. Task, model, worker count, run budget,
 and resume flags are managed by the harness and cannot be supplied as options.
+The optional `--node-wall-time-ms` cap is consumed by the adapter, clamped to
+both the per-instance trial allocation and the native 90-minute ceiling, and
+emitted exactly once. It cannot extend the enclosing run. Omitting it gives each
+node the per-instance allocation, capped at 90 minutes. For a one-hour-capacity
+pilot, for example, adaptive arms can use `900000` (15 minutes per node) while
+direct arms omit it and receive their full allocation. A one-worker `adaptive`
+arm still supports an adaptive DAG; it is distinct from `adaptive-single`.
+
+### Separate native scratch and retained evidence
+
+A schema-2 plan containing only native adaptive arms may opt into:
+
+```json
+"native_storage": {
+  "scratch_bytes": 34359738368,
+  "scratch_entries": 2000000,
+  "retained_bytes": 536870912
+}
+```
+
+This optional `controls` member gives the whole trial 32 GiB of native scratch
+and 512 MiB of retained evidence, aggregated across instances. It leaves
+`budget.output_bytes` as the checker-output allowance and the input to the
+native node-output cap (still at most 4 MiB). Without this member the previous
+layout and output limit are unchanged. The retained aggregate can be explicitly
+configured up to 4 GiB. Optional `retained_entries` and `retained_file_bytes`
+controls raise their default limits of 8,192 entries and 64 MiB per file, up to
+100,000 entries (including directories) and 512 MiB per evidence file. These
+allowances are frozen with the experiment; they do not enlarge the task-input,
+JSON, checkpoint, or per-node output limits.
+`scratch_entries` is a separate per-instance traversal allowance, counting files,
+directories, and symlinks without following the latter. If omitted, it retains
+the earlier 100,000-entry setting; large dependencies such as Mathlib require a
+larger explicit allowance. The example uses two million, not an evidence-file
+limit. An adaptive campaign's workers share one native instance.
+
+The runner places native scratch outside `artifacts/`, passes its path as an
+owned `--scratch-root`, and monitors scratch separately. The native manifest
+pins that optional path and rejects a different path on resume. Logical file
+sizes are sampled, not enforced by a filesystem quota; scratch symlinks are
+never followed. Scratch is measured approximately every five seconds, separately
+from deadline/process supervision, and again after cleanup. A storage breach
+remains `output_limit`, with producer `limit_kind: "scratch"`, `"scratch_entries"`,
+or `"retained"`, and cannot earn checked success. Entry overruns retain their
+measurements and cleanup receipts rather than becoming unexplained invalid trials.
+
+After stopping producers and verifying their native scopes are empty, the
+runner may harvest remaining regular files from native `outputs/` and `work/`
+into `cutoff-candidates/`. Outputs have priority, then work, with lexical paths
+and explicit skipped-file counts under the remaining evidence budget. It never
+follows symlinks or copies `tmp/`, `raw/`, inputs, credentials, or model state.
+If bounded candidate traversal is exhausted, its receipt records truncation;
+this does not invalidate evidence already retained.
+This is an independently checkable cutoff snapshot, **not** an accepted packet
+or causal checkpoint. Completed nodes still retain their declared outputs and
+checked checkpoints through the normal content-addressed store. Scratch is not
+part of the replay inventory and must not be published wholesale.
 
 ### OpenProver compatibility
 
@@ -225,7 +326,12 @@ paper-sized dataset.
 
 Local process groups are killed on deadline and normal children are cleaned up.
 Native systemd scopes now receive manager-owned execution deadlines as described
-below. Remote jobs and remote model requests still require backend containment
+below. On Linux/systemd, the experiment supervisor also terminates scopes in the
+exact stopped native launcher's PID namespace and verifies their cgroups empty
+before copying evidence or starting the next trial. Cleanup failures invalidate
+the trial. This closes ordinary detached-worker cutoff overlap; it is not remote
+job cancellation or a proof against every scope-registration startup race.
+Remote jobs and remote model requests still require backend containment
 and cancellation; the experiment supervisor does not attest those boundaries.
 Output bytes are monitored every 20 ms, not constrained by a filesystem quota.
 In the default `declared` mode, private directories, input hashes and environment

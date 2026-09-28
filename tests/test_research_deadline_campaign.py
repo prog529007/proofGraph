@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+import unittest
+from unittest.mock import PropertyMock, patch
+
+from proofgraph_research.adaptive_local import open_adaptive_local_runtime
+from proofgraph_research.adaptive_packet import AdaptiveResearchPacket
+from proofgraph_research.codex_worker import CodexRetainedArtifact
+from tests import test_research_adaptive_local as local_tests
+
+
+class DeadlineCampaignTests(unittest.TestCase):
+    def setUp(self):
+        local_tests.AdaptiveLocalLauncherTests.setUp(self)
+
+    def config(self, **changes):
+        base = local_tests.AdaptiveLocalLauncherTests.config(self, resume=False)
+        return replace(base, **{"synthesis_reserve_ms": 30_000, **changes})
+
+    def test_checked_accumulators_and_editorial_report_use_existing_workers(self):
+        builder = local_tests._FakeComponentBuilder(self.toolchain)
+        with open_adaptive_local_runtime(self.config(), builder) as runtime:
+            boundary = builder.boundaries[-1]
+            original = boundary.run
+
+            def run(envelope, inputs):
+                raw = original(envelope, inputs)
+                packet = AdaptiveResearchPacket.from_bytes(raw.outputs[0][1])
+                node = runtime.adaptive_journal.load_node(packet.node_digest)
+                if not node.display_label.startswith("Deadline "):
+                    return raw
+                report = f"# Detailed {node.display_label}\nConditional, not unconditional.\n".encode()
+                outputs = (*raw.outputs, ("text/markdown", report),
+                           ("application/octet-stream", b"\x00binary evidence"))
+                return replace(raw, outputs=outputs, retained_artifacts=(
+                    CodexRetainedArtifact.capture("outputs/report.md", "report", "text/markdown", report),
+                ), telemetry=replace(raw.telemetry, output_files=len(outputs),
+                                     output_bytes=sum(len(data) for _, data in outputs)))
+
+            boundary.run = run
+            with patch.object(runtime, "close"):
+                result = runtime.run(install_signal_handlers=False)
+            self.assertEqual(result.status, "finalized")
+            campaign = runtime.deadline_campaign
+            self.assertTrue(campaign.done)
+            self.assertEqual(len(campaign.state["accumulators"]), 2)
+            self.assertEqual(len(campaign.state["synthesis"]), 1)
+            self.assertEqual(result.materialized_nodes, 2)
+            self.assertEqual(len(boundary.executed), 5)
+            for entry in campaign.state["accumulators"] + campaign.state["synthesis"]:
+                state = runtime.adaptive_journal.resume(entry["exploration_digest"])
+                self.assertEqual(len(state.materialized_nodes), 1)
+                self.assertEqual(len(state.node_terminals), 1)
+                self.assertEqual(state.spec.budget.max_nodes, 1)
+                self.assertEqual(state.spec.budget.max_depth, 0)
+            self.assertEqual(len(campaign._fleets), 3)
+            self.assertEqual(len({id(fleet) for fleet in campaign._fleets.values()}), 3)
+            findings = json.loads((self.run_root / "synthesis/findings.json").read_bytes())
+            final = findings["synthesis_result"]
+            self.assertEqual(findings["status"], "editorial_report_available")
+            self.assertFalse(findings["mathematical_correctness_certified"])
+            self.assertEqual(final["late_source_packets"], [])
+            self.assertIn("input_snapshot_digest", final)
+            self.assertEqual({item["media_type"] for item in final["outputs"]},
+                             {"text/markdown", "application/octet-stream"})
+            report = next(item for item in final["outputs"] if item["media_type"] == "text/markdown")
+            self.assertEqual(report["path"], "outputs/report.md")
+            binary = next(item for item in final["outputs"] if item["media_type"] == "application/octet-stream")
+            self.assertTrue(binary["text_omitted"])
+            self.assertIsNone(binary["text"])
+            self.assertIn("# Detailed Deadline synthesis", (self.run_root / "synthesis/report.md").read_text())
+
+    def test_single_stream_stops_continuations_and_uses_one_worker_for_wrapup(self):
+        config = self.config(research_mode="single-stream", worker_count=1,
+                             max_concurrent_nodes=1, max_nodes=None, max_depth=None)
+        builder = local_tests._FakeComponentBuilder(self.toolchain)
+        with open_adaptive_local_runtime(config, builder) as runtime:
+            campaign = runtime.deadline_campaign
+            now = [campaign.plan.created_at_unix_ms]
+            campaign.clock_ms = lambda: now[0]
+            boundary = builder.boundaries[-1]
+            original = boundary.run
+
+            def run(envelope, inputs):
+                raw = original(envelope, inputs)
+                packet = AdaptiveResearchPacket.from_bytes(raw.outputs[0][1])
+                if packet.exploration_digest == runtime.manifest.exploration_digest:
+                    now[0] = campaign.plan.handoff_cutoff_unix_ms
+                return raw
+
+            boundary.run = run
+            with patch.object(runtime, "close"):
+                result = runtime.run(install_signal_handlers=False)
+            self.assertEqual(result.status, "finalized")
+            self.assertEqual(len(campaign.state["accumulators"]), 1)
+            self.assertEqual(len(campaign.state["synthesis"]), 1)
+            self.assertEqual(result.materialized_nodes, 1)
+            self.assertEqual(len(boundary.executed), 3)
+            self.assertEqual(campaign.claim_priorities(), ())
+
+    def test_resume_preserves_frozen_inputs_and_repairs_each_auxiliary_fleet(self):
+        builder = local_tests._FakeComponentBuilder(self.toolchain)
+        config = self.config()
+        with open_adaptive_local_runtime(config, builder) as runtime:
+            campaign = runtime.deadline_campaign
+            campaign.clock_ms = lambda: campaign.plan.handoff_cutoff_unix_ms
+            campaign.tick()
+            self.assertEqual(campaign.state["phase"], "accumulation")
+            snapshot_digest = campaign.state["snapshot_digest"]
+            entries = list(campaign.state["accumulators"])
+            self.assertTrue(entries)
+            self.assertEqual(campaign.claim_priorities(), tuple(sorted(
+                (activation.node_campaign_digest, 1000)
+                for entry in entries for activation in runtime.adaptive_journal.resume(
+                    entry["exploration_digest"]).activations)))
+        resumed_builder = local_tests._FakeComponentBuilder(self.toolchain)
+        with open_adaptive_local_runtime(replace(config, resume=True), resumed_builder) as runtime:
+            campaign = runtime.deadline_campaign
+            campaign.clock_ms = lambda: campaign.plan.handoff_cutoff_unix_ms
+            self.assertEqual(campaign.state["snapshot_digest"], snapshot_digest)
+            self.assertEqual(campaign.state["accumulators"], entries)
+            for entry in entries:
+                self.assertTrue(campaign._fleet(entry["exploration_digest"])._repair_replay_pending)
+            with patch.object(runtime, "close"):
+                result = runtime.run(install_signal_handlers=False)
+            self.assertEqual(result.status, "finalized")
+            self.assertEqual(campaign.state["accumulators"], entries)
+            original_nodes = {node.node_digest for node in runtime.adaptive_journal.resume(
+                runtime.manifest.exploration_digest).materialized_nodes}
+            self.assertTrue(original_nodes.isdisjoint(resumed_builder.boundaries[-1].executed))
+
+    def test_closed_admission_does_not_activate_accumulators(self):
+        with open_adaptive_local_runtime(self.config(), local_tests._FakeComponentBuilder(self.toolchain)) as runtime:
+            campaign = runtime.deadline_campaign
+            campaign.clock_ms = lambda: campaign.plan.handoff_cutoff_unix_ms
+            campaign.admission_open = lambda: False
+            campaign.tick()
+            self.assertEqual(campaign.state["phase"], "research")
+            self.assertEqual(campaign.state["accumulators"], [])
+            self.assertEqual(campaign.claim_priorities(), ())
+
+    def test_crash_after_initialize_reuses_pinned_question_and_exploration(self):
+        config = self.config()
+        initialized = []
+        with open_adaptive_local_runtime(config, local_tests._FakeComponentBuilder(self.toolchain)) as runtime:
+            campaign = runtime.deadline_campaign
+            campaign.clock_ms = lambda: campaign.plan.handoff_cutoff_unix_ms
+            initialize = campaign._initialize
+
+            def crash_after_initialize(question, role):
+                initialized.append(initialize(question, role))
+                raise RuntimeError("simulated crash before saving child identity")
+
+            with patch.object(campaign, "_initialize", side_effect=crash_after_initialize):
+                with self.assertRaisesRegex(RuntimeError, "simulated crash"):
+                    campaign.tick()
+            snapshot_digest = campaign.state["snapshot_digest"]
+            self.assertEqual(campaign.state["accumulators"], [])
+        with open_adaptive_local_runtime(replace(config, resume=True), local_tests._FakeComponentBuilder(self.toolchain)) as runtime:
+            campaign = runtime.deadline_campaign
+            campaign.clock_ms = lambda: campaign.plan.handoff_cutoff_unix_ms + 1
+            campaign.tick()
+            self.assertEqual(campaign.state["snapshot_digest"], snapshot_digest)
+            self.assertEqual(campaign.state["accumulators"], initialized)
+
+    def test_handoff_waits_for_late_leases_only_within_reserved_drain_bound(self):
+        with open_adaptive_local_runtime(self.config(), local_tests._FakeComponentBuilder(self.toolchain)) as runtime:
+            campaign = runtime.deadline_campaign
+            plan = campaign.plan
+            now = [plan.handoff_cutoff_unix_ms]
+            campaign.clock_ms = lambda: now[0]
+            with patch.object(type(runtime.broker), "counts", new_callable=PropertyMock,
+                              return_value=SimpleNamespace(leased=1)):
+                campaign.tick()
+                self.assertEqual(campaign.state["phase"], "handoff")
+                self.assertNotIn("snapshot_digest", campaign.state)
+                self.assertEqual(campaign.claim_priorities(), ())
+                now[0] += min(30_000, (plan.accumulation_cutoff_unix_ms - now[0]) // 4)
+                self.assertFalse(campaign._draining(plan.handoff_cutoff_unix_ms,
+                                                   plan.accumulation_cutoff_unix_ms))
+            campaign.tick()
+            self.assertIn("snapshot_digest", campaign.state)
+
+    def test_missed_windows_export_honest_fallback_without_extra_work(self):
+        with open_adaptive_local_runtime(self.config(), local_tests._FakeComponentBuilder(self.toolchain)) as runtime:
+            campaign = runtime.deadline_campaign
+            campaign.clock_ms = lambda: campaign.plan.deadline_unix_ms
+            campaign.tick()
+            self.assertTrue(campaign.done)
+            self.assertEqual(campaign.state["accumulators"], [])
+            self.assertEqual(campaign.state["synthesis"], [])
+            findings = json.loads((self.run_root / "synthesis/findings.json").read_bytes())
+            self.assertEqual(findings["status"], "partial_evidence_inventory")
+            self.assertGreater(findings["coverage"]["unfinished_nodes"], 0)
+            self.assertFalse(findings["mathematical_correctness_certified"])
+            self.assertEqual(findings["synthesis_result"]["packet"], None)
+
+    def test_failed_synthesis_exports_inventory_without_promoting_terminal_metadata(self):
+        builder = local_tests._FakeComponentBuilder(self.toolchain, worker_failure=True)
+        with open_adaptive_local_runtime(self.config(), builder) as runtime:
+            result = runtime.run(install_signal_handlers=False)
+            self.assertEqual(result.status, "finalized")
+            self.assertTrue(runtime.deadline_campaign.done)
+            findings = json.loads((self.run_root / "synthesis/findings.json").read_bytes())
+            self.assertEqual(findings["status"], "partial_evidence_inventory")
+            self.assertIsNone(findings["synthesis_result"]["packet"])
+            self.assertEqual(findings["synthesis_result"]["disposition"], "failed")
+            self.assertIsNone(findings["accumulator_results"][0]["packet"])
+            self.assertFalse(findings["mathematical_correctness_certified"])
+
+
+if __name__ == "__main__":
+    unittest.main()

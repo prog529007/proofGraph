@@ -32,11 +32,13 @@ from .adaptive_node_campaign import AdaptiveCodexNodeCampaignFactory, AdaptivePa
 from .adaptive_runtime import AdaptiveExpansionPolicy, AdaptiveExplorationCoordinator
 from .adaptive_steering import AdaptiveSteeringJournal, AdaptiveSteeringService
 from .campaign import ResearchCampaignRunner
+from .deadline_campaign import DeadlineCampaign
+from .deadline_synthesis import DeadlineSynthesisPlan
 from .distributed_collaboration import DistributedHostBinding
 from .distributed_activity import ExperimentalDistributedActivityStore, ExperimentalSQLiteDistributedActivityObserver
 from .distributed_control import (
     OPERATOR_SCOPES, DistributedControlOperator, DistributedControlOperatorCredential,
-    DistributedControlRequest, DrainWorkerCommand, ExperimentalDistributedControlPlane,
+    DistributedControlRequest, DrainWorkerCommand, PauseCampaignCommand, ExperimentalDistributedControlPlane,
 )
 from .distributed_enrollment import SQLiteDistributedEnrollmentRegistry
 from .distributed_http import DistributedHTTPError, FencedBrokerService
@@ -149,12 +151,13 @@ class NetworkExecutionProfile:
             raise ValueError("network execution declaration has inexact fields")
         return result
 
-    def factory(self, adaptive, research):
+    def factory(self, adaptive, research, *, deadline_plan=None):
         result = AdaptiveCodexNodeCampaignFactory(
             adaptive_journal=adaptive, research_journal=research, toolchain=self.toolchain,
             **{name: getattr(self, name) for name in (
                 "worker_identity_digest", "checker_implementation_identity_digest", "sandbox_policy_digest",
                 "execution_implementation_identity_digest", "max_peak_memory_bytes")},
+            deadline_plan=deadline_plan,
         )
         if result.checker_identity_digest != self.checker_identity_digest:
             raise ValueError("declared checker does not match this implementation")
@@ -377,14 +380,26 @@ class NetworkComposition:
         self.research = ResearchJournal(self.ledger, state.objects)
         self.adaptive = AdaptiveJournal(self.ledger)
         self.steering_journal = AdaptiveSteeringJournal(self.adaptive)
-        self.factory = self.config.execution.factory(self.adaptive, self.research)
+        retained_manifest = (AdaptiveLocalRunManifest.from_bytes(canonical_json_bytes(meta["manifest"]))
+                             if "manifest" in meta else None)
+        deadline_plan = (retained_manifest.deadline_plan if retained_manifest is not None else
+                         DeadlineSynthesisPlan.create(self.config.created_at_unix_ms,
+                                                      self.config.deadline_unix_ms).to_dict())
+        if deadline_plan is not None and not DeadlineSynthesisPlan.from_dict(deadline_plan).enabled:
+            deadline_plan = None
+        worker_deadline_plan = (None if deadline_plan is None else {
+            key: value for key, value in deadline_plan.items()
+            if key.endswith("cutoff_unix_ms") or key == "deadline_unix_ms"})
+        self.factory = self.config.execution.factory(self.adaptive, self.research,
+                                                     deadline_plan=worker_deadline_plan)
         if self.config.additional_executions:
             if self.config.routing_plan is not None:
                 if "manifest" in meta and "placements" not in meta:
                     raise NetworkStoreError("initialized routing deployment lost its placement receipts")
                 meta.setdefault("placements", [])
             self.factory = NetworkCampaignFactory(
-                (self.factory, *(item.factory(self.adaptive, self.research) for item in self.config.additional_executions)),
+                (self.factory, *(item.factory(self.adaptive, self.research, deadline_plan=worker_deadline_plan)
+                                 for item in self.config.additional_executions)),
                 self.config.node_routes, plan=self.config.routing_plan,
                 receipt_digests=meta.get("placements"), capacity=self.profile_capacity)
             self.projector = NetworkOutcomeProjector(self.factory, self.config.node_budget)
@@ -409,7 +424,8 @@ class NetworkComposition:
                 root_node_digest=root.node_digest, coordinator_policy_digest=self.policy.identity_digest,
                 worker_identity_digest=self.factory.worker_identity_digest, checker_identity_digest=self.factory.checker_identity_digest,
                 node_budget=self.config.node_budget, exploration_budget=self.config.exploration_budget,
-                created_at_unix_ms=self.config.created_at_unix_ms, deadline_unix_ms=self.config.deadline_unix_ms)
+                created_at_unix_ms=self.config.created_at_unix_ms, deadline_unix_ms=self.config.deadline_unix_ms,
+                deadline_plan=deadline_plan)
             meta.update(manifest=manifest.to_dict(), invitations={}, enrollments={}, revoked={}, recovered_epoch=0)
         self.manifest = AdaptiveLocalRunManifest.from_bytes(canonical_json_bytes(meta["manifest"]))
         if (self.manifest.coordinator_policy_digest != self.policy.identity_digest
@@ -442,6 +458,17 @@ class NetworkComposition:
             ResearchCampaignRunner(self.research, _CoordinatorMustNotExecute()), self.broker), self.fence)
         self.fleet = ExperimentalAdaptiveDistributedFleet(self.adaptive_coordinator, self.factory, fenced,
             self.control, self.projector, max_deliveries=self.config.maximum_deliveries, steering_service=self.steering)
+        self.deadline_campaign = None
+        if deadline_plan is not None:
+            self.deadline_campaign = DeadlineCampaign(
+                directory=state.root / "synthesis", plan=DeadlineSynthesisPlan.from_dict(deadline_plan),
+                exploration_digest=self.manifest.exploration_digest, fleet=self.fleet,
+                store=state.objects, node_budget=self.config.node_budget,
+                checker_identity_digest=self.manifest.checker_identity_digest,
+                worker_count=self.config.exploration_budget.max_concurrent_nodes,
+                retained_state=meta.get("deadline_synthesis"),
+                save_state=lambda value: meta.update(deadline_synthesis=value), clock_ms=self.now_ms,
+                admission_open=self.admission_open)
 
     @property
     def deployment(self):
@@ -459,6 +486,75 @@ class NetworkComposition:
 
     def admission_open(self):
         return self.ready() and self.config.created_at_unix_ms <= self.now_ms() < self.config.deadline_unix_ms
+
+    def research_admission_open(self):
+        return self.admission_open() and (self.deadline_campaign is None or self.deadline_campaign.research_open())
+
+    def _enforce_synthesis_claims(self):
+        """Fence off old-phase claims through the durable campaign controls.
+
+        Leased work can still heartbeat and submit.  An operator-paused eligible
+        campaign is never automatically resumed.  This also runs inside each
+        claim admission callback, so a claim cannot slip across a cutoff while
+        waiting for the coordinator's next polling iteration.
+        """
+        if self.deadline_campaign is None:
+            return None
+        priorities = self.deadline_campaign.claim_priorities()
+        if priorities is None:
+            return None
+        allowed = {digest for digest, _priority in priorities}
+        for campaign in self.control.snapshot(audit_limit=0).campaigns:
+            if campaign.campaign_digest in allowed or campaign.state != "active":
+                continue
+            revision = self.control.snapshot(audit_limit=0).revision
+            now = self.now_ms()
+            request = DistributedControlRequest.bind(
+                coordinator_id=self.config.coordinator.coordinator_id,
+                coordinator_epoch=self.fence.epoch.epoch, operator_principal_id=self.config.operator_id,
+                idempotency_key=f"deadline-pause-{revision}-{campaign.campaign_digest}",
+                expected_revision=revision, issued_at_unix_ms=now, expires_at_unix_ms=now + 60_000,
+                command=PauseCampaignCommand(campaign_digest=campaign.campaign_digest))
+            self.control.apply_operator_request(request, bearer_token=self.runtime._operator_token)
+        return allowed
+
+    def worker_claim_admission_open(self):
+        if not self.admission_open():
+            return False
+        self._enforce_synthesis_claims()
+        # Paused campaigns produce an ordinary idle response during handoff.
+        # Workers remain available for the subsequent accumulator phase.
+        return True
+
+    def _retain_synthesis_exports(self):
+        """Only content identities enter shared metadata; files live in CAS."""
+        if self.deadline_campaign is None:
+            return
+        reports = self.state.metadata.setdefault("deadline_synthesis_reports", {})
+        retained = False
+        for name in ("report.md", "findings.json", "source-snapshot.json"):
+            path = self.deadline_campaign.directory / name
+            if path.is_file():
+                payload = path.read_bytes()
+                report = {"payload_digest": sha256_digest(payload), "size_bytes": len(payload)}
+                if len(payload) <= 8 * 1024 * 1024:
+                    self.state.objects.put(payload)
+                else:
+                    report["chunks"] = [
+                        {"payload_digest": self.state.objects.put(payload[offset:offset + 8 * 1024 * 1024]),
+                         "size_bytes": len(payload[offset:offset + 8 * 1024 * 1024])}
+                        for offset in range(0, len(payload), 8 * 1024 * 1024)]
+                reports[name] = report
+                retained = True
+        if retained:
+            self.state.metadata["deadline_synthesis_exported_terminals"] = self._synthesis_terminal_fingerprint()
+
+    def _synthesis_terminal_fingerprint(self):
+        entries = self.deadline_campaign.state["accumulators"] + self.deadline_campaign.state["synthesis"]
+        explorations = [self.manifest.exploration_digest, *(item["exploration_digest"] for item in entries)]
+        return sha256_digest(canonical_json_bytes([
+            [exploration, [terminal.terminal_digest for terminal in self.adaptive.resume(exploration).node_terminals]]
+            for exploration in explorations]))
 
     def recover(self):
         if self.ready():
@@ -480,12 +576,42 @@ class NetworkComposition:
         self.state.metadata["recovered_epoch"] = self.fence.epoch.epoch
 
     def tick(self):
+        if self.deadline_campaign is not None and not self.deadline_campaign.research_open():
+            self._enforce_synthesis_claims()
+            if self.now_ms() >= self.config.deadline_unix_ms:
+                if self.deadline_campaign.done and self.broker.counts.completed:
+                    entries = self.deadline_campaign.state["accumulators"] + self.deadline_campaign.state["synthesis"]
+                    self.fleet.reconcile_completed(self.manifest.exploration_digest)
+                    for entry in entries:
+                        self.deadline_campaign._fleet(entry["exploration_digest"]).reconcile_completed(entry["exploration_digest"])
+                # Recovery may already have imported a late completion before
+                # this tick. Compare against the last *export*, not tick entry.
+                evidence_changed = (self._synthesis_terminal_fingerprint() !=
+                    self.state.metadata.get("deadline_synthesis_exported_terminals"))
+                if not self.deadline_campaign.done or evidence_changed:
+                    # Model admission is closed, but deterministic export and
+                    # import of already completed work must still be possible.
+                    self.deadline_campaign.finalize()
+                    self.deadline_campaign.state["phase"] = "complete"
+                    self.deadline_campaign._save()
+            else:
+                self.deadline_campaign.tick()
+            self._enforce_synthesis_claims()
+            self._retain_synthesis_exports()
+            return None
         self.retire_unavailable_work()
-        return self.fleet.tick(self.manifest.exploration_digest, admission_open=self.admission_open)
+        result = self.fleet.tick(self.manifest.exploration_digest, admission_open=self.research_admission_open)
+        if self.deadline_campaign is not None:
+            adaptive = self.adaptive.resume(self.manifest.exploration_digest)
+            if not adaptive.pending_proposals and len(adaptive.node_terminals) == len(adaptive.materialized_nodes):
+                self.deadline_campaign.tick(early=True)
+                self._enforce_synthesis_claims()
+                self._retain_synthesis_exports()
+        return result
 
     def retire_unavailable_work(self):
         plan = self.config.routing_plan
-        if not self.admission_open() or plan is None or plan.retry is None or plan.retry.retire_after_ms is None:
+        if not self.research_admission_open() or plan is None or plan.retry is None or plan.retry.retire_after_ms is None:
             return
         state = self.adaptive.resume(self.manifest.exploration_digest)
         nodes = {item.node_digest: item for item in state.materialized_nodes}
@@ -591,7 +717,7 @@ class NetworkComposition:
     def worker_service(self):
         return FencedBrokerService(self.broker, self.fence, object_service=self.state.objects,
             activity_recorder=self.activity,
-            control_plane=self.control, claim_admission_open=self.admission_open,
+            control_plane=self.control, claim_admission_open=self.worker_claim_admission_open,
             worker_admission_check=self.require_worker_admission, resume_prior_term_leases=True)
 
     def invite(self, invitation, host: AdaptiveNetworkHost, bootstrap: AdaptiveNetworkWorkerBootstrap, *, label: str, capacity: int):
@@ -672,11 +798,26 @@ class NetworkComposition:
         observation = campaign_observation(adaptive, self.broker.counts, control,
             self.steering_journal.resume(self.manifest.exploration_digest, adaptive_state=adaptive),
             now_ms=self.now_ms(), deadline_ms=self.config.deadline_unix_ms, ready=self.ready())
+        if self.ready() and self.deadline_campaign is not None and self.deadline_campaign.started:
+            phase = self.deadline_campaign.state["phase"]
+            if phase != "complete" and self.now_ms() < self.config.deadline_unix_ms:
+                observation.update(status="running", reason=f"deadline_{phase}", quiescent=False)
+            elif phase == "complete":
+                observation.update(reason="deadline_synthesis_complete")
         return {
             **observation,
             "profile": "proofgraph.research.network-runtime-status/1", "operational_only": True,
             "authority_effect": "none", "ready": self.ready(), "admission_open": self.admission_open(),
             "deployment": self.deployment.to_dict(), "control": control.to_dict(),
+            "deadline_synthesis": (None if self.deadline_campaign is None else {
+                "plan": self.deadline_campaign.plan.to_dict(),
+                "phase": self.deadline_campaign.state["phase"],
+                "research_admission_open": self.research_admission_open(),
+                "accumulators": self.deadline_campaign.state["accumulators"],
+                "synthesis": self.deadline_campaign.state["synthesis"],
+                "reports": meta.get("deadline_synthesis_reports", {}),
+                "authority_effect": "none", "closure_created": False,
+            }),
             "execution_routing": {
                 "default_route": list(self.config.execution.route),
                 "approved_routes": [list(item.route) for item in self.config.execution_profiles],

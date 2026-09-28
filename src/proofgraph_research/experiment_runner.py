@@ -6,19 +6,20 @@ import fcntl
 from contextlib import ExitStack
 import sqlite3
 from pathlib import Path
+import sys
 import time
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 
 from .experiment_adapters import allocation, environment, producer_argv, protocol_argv
 from .experiment_metrics import USAGE_FIELDS, aggregate, process_metrics, retained_usage, summarize, usage
-from .experiment_process import supervise
+from .experiment_process import cleanup_native_scopes, harvest_native_candidates, supervise, tree_usage
 from .experiment_budget import ModelBudget
 from .experiment_isolation import offline_argv
 from .experiment_library import add_library
 from .experiment_spec import (
-    ExperimentError, exact, inventory, load, materialize, read_json, regular_bytes,
-    relative, verify_command, write_new,
+    DEFAULT_SCRATCH_ENTRIES, ExperimentError, MAX_BYTES, MAX_FILES, exact, inventory, load, materialize, read_json, regular_bytes,
+    relative, retained_limit, retained_entry_limit, retained_file_limit, snapshot_file, verify_command, write_new,
 )
 
 
@@ -42,17 +43,22 @@ def unseal(path):
     return record["value"]
 
 
-def copy_inventory(source, expected, destination):
+def evidence_inventory(root, spec):
+    return inventory(root, limit=retained_limit(spec), max_entries=retained_entry_limit(spec),
+                     file_limit=retained_file_limit(spec))
+
+
+def copy_inventory(source, expected, destination, *, limit, max_entries=MAX_FILES, file_limit=MAX_BYTES):
     destination.mkdir(mode=0o700)
-    if inventory(source) != expected:
+    if inventory(source, limit=limit, max_entries=max_entries, file_limit=file_limit) != expected:
         raise ExperimentError("retained artifacts changed")
     for name, entry in expected.items():
-        payload = regular_bytes(source / name)
-        if sha256_digest(payload) != entry["digest"]:
-            raise ExperimentError("artifact changed during copying")
         target = destination / name
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target.write_bytes(payload)
+        with target.open("xb") as stream:
+            copied = snapshot_file(source / name, limit=file_limit, destination=stream)
+        if copied != entry:
+            raise ExperimentError("artifact changed during copying")
         target.chmod(0o500 if entry["executable"] else 0o400)
 
 
@@ -69,7 +75,7 @@ def verdict(value, request, artifacts):
         exact(result, "status artifacts", "obligation result")
         if result["status"] not in {"proved", "unproved"} or type(result["artifacts"]) is not list:
             raise ExperimentError("invalid obligation status/artifacts")
-        if len(result["artifacts"]) > 8192 or len(set(result["artifacts"])) != len(result["artifacts"]):
+        if len(result["artifacts"]) > len(artifacts) or len(set(result["artifacts"])) != len(result["artifacts"]):
             raise ExperimentError("invalid evidence list")
         for name in result["artifacts"]:
             if relative(name) not in artifacts:
@@ -84,7 +90,10 @@ def check(root, record, task, trial, artifacts, label):
     destination.mkdir(mode=0o700)
     inputs, candidates, output = destination / "inputs", destination / "artifacts", destination / "output"
     materialize(root, task, inputs)
-    copy_inventory(trial / "artifacts", artifacts, candidates)
+    evidence_limit = retained_limit(record["spec"])
+    copy_inventory(trial / "artifacts", artifacts, candidates, limit=evidence_limit,
+                   max_entries=retained_entry_limit(record["spec"]),
+                   file_limit=retained_file_limit(record["spec"]))
     output.mkdir(mode=0o700)
     request = {
         "schema_version": 1, "experiment_digest": record["digest"], "task": task["id"],
@@ -101,7 +110,7 @@ def check(root, record, task, trial, artifacts, label):
                         record["spec"]["budget"]["checker_time_ms"],
                         record["spec"]["budget"]["output_bytes"])
     verify_command(command)
-    if inventory(inputs) != task["inputs"] or inventory(candidates) != artifacts:
+    if inventory(inputs) != task["inputs"] or evidence_inventory(candidates, record["spec"]) != artifacts:
         raise ExperimentError("checker changed frozen inputs or evidence")
     result = None
     if process["status"] == "completed":
@@ -120,14 +129,25 @@ def check(root, record, task, trial, artifacts, label):
 
 def run_trial(root, record, row):
     trial_started = time.monotonic_ns()
+    trial_started_unix_ns = time.time_ns()
     spec = record["spec"]
     task = next(task for task in spec["tasks"] if task["id"] == row["task"])
     arm = next(arm for arm in spec["arms"] if arm["id"] == row["arm"])
     trial = root / "trials" / row["id"]
     trial.mkdir(mode=0o700)  # Existing/incomplete trials are never rerun.
     plan = allocation(arm, spec["budget"])
+    native = arm["adapter"].startswith("adaptive")
+    producer_deadline = trial_started + plan["instance_wall_time_ms"] * 1_000_000
+    producer_deadline_unix_ms = (trial_started_unix_ns // 1_000_000
+                                 + plan["instance_wall_time_ms"])
+    # Five seconds is reserved for launcher export/cleanup on long native
+    # runs, capped at one tenth of short allocations. This is never extra time.
+    native_export_headroom_ms = min(5_000, plan["instance_wall_time_ms"] // 10)
     started = {**row, "experiment_digest": record["digest"], "allocation": plan,
-               "started_unix_ns": time.time_ns()}
+               "started_unix_ns": trial_started_unix_ns}
+    if native:
+        started.update(deadline_unix_ms=producer_deadline_unix_ms,
+                       native_export_headroom_ms=native_export_headroom_ms)
     write_new(trial / "started.json", sealed(started))
     artifacts = trial / "artifacts"
     artifacts.mkdir(mode=0o700)
@@ -139,13 +159,20 @@ def run_trial(root, record, row):
     gateway_stack = ExitStack()
     try:
         controls = spec.get("controls", {})
+        evidence_limit = retained_limit(spec)
+        evidence_entries = retained_entry_limit(spec)
+        evidence_file_bytes = retained_file_limit(spec)
+        native_storage = controls.get("native_storage")
         ledger = None
         if controls.get("admission_budget") is not None:
             ledger = ModelBudget.create(trial / "model-budget.sqlite", controls["admission_budget"])
         gateway = None
         if "model_gateway" in controls:
             from .experiment_gateway import ModelGateway
-            gateway = gateway_stack.enter_context(ModelGateway(ledger, controls["model_gateway"], arm["model"], plan["instance_wall_time_ms"]))
+            gateway = ModelGateway(ledger, controls["model_gateway"], arm["model"], plan["instance_wall_time_ms"])
+            if native:
+                gateway.deadline = producer_deadline / 1_000_000_000
+            gateway = gateway_stack.enter_context(gateway)
             gateway_home = trial / "gateway-codex-home"
             gateway_home.mkdir(mode=0o700)
             (gateway_home / "auth.json").write_bytes(b"{}\n")
@@ -166,6 +193,14 @@ def run_trial(root, record, row):
                        "network": spec["knowledge"]["network"], "allocation": plan,
                        "output_bytes": spec["budget"]["output_bytes"],
                        "usage": str(output / "usage.json")}
+            if native:
+                request.update(deadline_unix_ms=producer_deadline_unix_ms,
+                               native_export_headroom_ms=native_export_headroom_ms)
+            scratch = None
+            if native_storage is not None:
+                scratch = work / "scratch"
+                scratch.mkdir(mode=0o700)
+                request["scratch_root"] = str(scratch)
             if gateway is not None:
                 request["model_gateway_url"] = gateway.url
                 request["gateway_codex_home"] = str(gateway_home)
@@ -177,12 +212,26 @@ def run_trial(root, record, row):
             argv = producer_argv(arm, effective_task, path, request)
             if controls.get("isolation") == "offline-seatbelt":
                 argv = offline_argv(argv, arm["command"], work, output, controls["read_paths"])
+            process_env = environment(arm["command"], output)
+            if scratch is not None:
+                # Launcher temporary files must not consume the evidence budget.
+                process_env["TMPDIR"] = str(scratch)
             jobs.append({"argv": argv, "cwd": work,
-                         "env": environment(arm["command"], output), "output": output,
-                         "resume_argv": argv + ["--resume"] if arm["adapter"].startswith("adaptive") else None})
+                         "env": process_env, "output": output,
+                         **({"scratch": scratch} if scratch is not None else {}),
+                         "resume_argv": argv + ["--resume"] if arm["adapter"].startswith("adaptive") else None,
+                         "cleanup": cleanup_native_scopes if (
+                             arm["adapter"].startswith("adaptive") and sys.platform == "linux"
+                             and Path("/run/systemd/system").is_dir()) else None})
         producer_offset = (time.monotonic_ns() - trial_started) // 1_000_000
-        process = supervise(jobs, plan["instance_wall_time_ms"], spec["budget"]["output_bytes"],
-                            faults=controls.get("faults", []), candidate_files=controls.get("candidate_files", []))
+        process = supervise(jobs, plan["instance_wall_time_ms"], evidence_limit,
+                            faults=controls.get("faults", []), candidate_files=controls.get("candidate_files", []),
+                            scratch_bytes=native_storage["scratch_bytes"] if native_storage is not None else None,
+                            scratch_entries=native_storage.get("scratch_entries", DEFAULT_SCRATCH_ENTRIES)
+                            if native_storage is not None else DEFAULT_SCRATCH_ENTRIES,
+                            output_entries=evidence_entries, output_root_entries=len(jobs),
+                            output_file_bytes=evidence_file_bytes,
+                            **({"deadline_monotonic_ns": producer_deadline} if native else {}))
         gateway_stack.close()
         if ledger is not None:
             result["model_budget"] = ledger.snapshot()
@@ -202,6 +251,11 @@ def run_trial(root, record, row):
                 raise ExperimentError("producer modified its frozen request or inputs")
         measurements = [usage(job["output"] / "usage.json") for job in jobs]
         result["usage"] = {key: aggregate([item[key] for item in measurements])["total"] for key in USAGE_FIELDS}
+        if process["status"] in {"timeout", "output_limit"}:
+            # Producer reports may predate a killed invocation's final calls.
+            # A closed runner-owned gateway, however, can still provide complete
+            # authoritative totals below when every reservation has settled.
+            result["usage"] = {key: None for key in USAGE_FIELDS}
         if gateway is not None:
             calls = result["model_budget"]["calls"]
             complete = all(call["state"] == "settled" for call in calls)
@@ -210,16 +264,31 @@ def run_trial(root, record, row):
             result["usage"]["cost_usd"] = result["model_budget"]["charged"]["cost_microusd"] / 1_000_000 if complete else None
             result["model_cost_semantics"] = "upper-bound cost at frozen rates; cached input charged in full; not an invoice"
         result["instance_usage"] = measurements
-        result["artifact_inventory"] = inventory(artifacts)
-        result["native_usage"] = [retained_usage(arm, job["output"]) for job in jobs]
-        if process["status"] in {"timeout", "output_limit"}:
-            result["usage"] = {key: None for key in USAGE_FIELDS}
         # Budget expiry is a normal end to an anytime search. Kill producers,
         # then check exactly the retained cutoff snapshot on a separate budget.
         # An output-cap violation disqualifies the trial's candidate output.
         if process["status"] == "output_limit":
             result["status"] = "output_limit"
         else:
+            # Producers and their detached native scopes are stopped before this
+            # deterministic cutoff harvest. Evidence is independently checked;
+            # scratch contents never become a causal checkpoint by this route.
+            if native_storage is not None:
+                current = evidence_inventory(artifacts, spec)
+                remaining = evidence_limit - sum(entry["size"] for entry in current.values())
+                entries = evidence_entries - tree_usage(artifacts, max_entries=evidence_entries)["entries"]
+                files = evidence_entries - len(current)
+                result["cutoff_harvest"] = []
+                for job in jobs:
+                    harvested = harvest_native_candidates(job["scratch"], job["output"] / "cutoff-candidates",
+                                                          remaining_bytes=remaining, remaining_files=files,
+                                                          remaining_entries=entries, file_limit=evidence_file_bytes)
+                    result["cutoff_harvest"].append(harvested)
+                    remaining -= harvested["bytes"]
+                    files -= harvested["files"]
+                    entries -= harvested["entries"]
+            result["artifact_inventory"] = evidence_inventory(artifacts, spec)
+            result["native_usage"] = [retained_usage(arm, job["output"]) for job in jobs]
             result["events"].append({"kind": "check_started", "elapsed_ms": (time.monotonic_ns() - trial_started) // 1_000_000})
             checked = check(root, record, task, trial, result["artifact_inventory"], "check")
             checked_at = (time.monotonic_ns() - trial_started) // 1_000_000
@@ -255,7 +324,7 @@ def run_trial(root, record, row):
                         library_manifest, library_scopes, library_project)
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
-        result["status"] = "invalid"
+        result["status"] = "output_limit" if result.get("producer", {}).get("status") == "output_limit" else "invalid"
         result["success"] = False
         result["proved_count"] = 0
     finally:
@@ -296,7 +365,7 @@ def report(root):
             result = unseal(trial / "result.json")
             if any(result[key] != value for key, value in row.items()) or result["experiment_digest"] != record["digest"]:
                 raise ExperimentError("trial result identity mismatch")
-            if "artifact_inventory" in result and inventory(trial / "artifacts") != result["artifact_inventory"]:
+            if "artifact_inventory" in result and evidence_inventory(trial / "artifacts", record["spec"]) != result["artifact_inventory"]:
                 raise ExperimentError("trial evidence changed")
             if "check_receipt_digest" in result:
                 checked = unseal(trial / "check" / "receipt.json")

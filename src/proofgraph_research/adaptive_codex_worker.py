@@ -24,6 +24,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from datetime import datetime, timezone
+import math
 import os
 from pathlib import Path
 import shutil
@@ -57,6 +59,7 @@ from .codex_worker import (
     CodexWorkerTelemetry,
     _ProcessCapture,
 )
+from .worker_deadline import parse_deadline_instruction
 
 
 ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE = (
@@ -173,6 +176,52 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         self._capacity_retry_delays_ms = capacity_retry_delays_ms
         self._adaptive_local = threading.local()
 
+    def _deadline_remaining_ms(self, field: str) -> int | None:
+        descriptor = getattr(self._adaptive_local, "campaign_deadline", None)
+        if descriptor is None:
+            return None
+        wall_remaining = descriptor[field] - time.time_ns() // 1_000_000
+        monotonic_remaining = self._adaptive_local.deadline_monotonic_ns[field] - time.monotonic_ns()
+        return max(0, min(wall_remaining, math.ceil(monotonic_remaining / 1_000_000)))
+
+    def _external_wall_time_limit_ms(self) -> int | None:
+        outer = super()._external_wall_time_limit_ms()
+        cutoff = self._deadline_remaining_ms("execution_cutoff_unix_ms")
+        if cutoff is None:
+            return outer
+        return cutoff if outer is None else min(outer, cutoff)
+
+    def _prompt(self, envelope: ResearchNodeEnvelope, request: dict[str, Any]) -> bytes:
+        prompt = super()._prompt(envelope, request)
+        descriptor = getattr(self._adaptive_local, "campaign_deadline", None)
+        if descriptor is None:
+            return prompt
+
+        def utc(value: int) -> str:
+            return datetime.fromtimestamp(value / 1000, tz=timezone.utc).isoformat(timespec="seconds")
+
+        remaining = self._external_wall_time_limit_ms()
+        note = (
+            "\nCAMPAIGN DEADLINE AWARENESS (runner-owned, immutable per action):\n"
+            f"Current UTC: {utc(time.time_ns() // 1_000_000)}\n"
+            f"Role: {descriptor['role']}\n"
+            f"Research stops: {utc(descriptor['research_cutoff_unix_ms'])}\n"
+            f"Handoff closes: {utc(descriptor['handoff_cutoff_unix_ms'])}\n"
+            f"Accumulator cutoff: {utc(descriptor['accumulation_cutoff_unix_ms'])}\n"
+            f"Final synthesis cutoff: {utc(descriptor['synthesis_cutoff_unix_ms'])}\n"
+            f"Campaign hard deadline: {utc(descriptor['deadline_unix_ms'])}\n"
+            f"This action must finish by: {utc(descriptor['execution_cutoff_unix_ms'])}\n"
+            f"Current outer allowance: at most {remaining} ms, further limited by the node budget.\n"
+            "Check the clock before starting expensive work. Do not assume the requested "
+            "node budget extends any campaign deadline. As the research cutoff approaches, "
+            "stop launching new investigations, save concise findings and unfinished work "
+            "to work/progress.md, update the packet draft, and submit durable outputs. "
+            "The handoff interval is for reporting, not new research. Accumulator and "
+            "synthesis actions must consolidate supplied evidence, identify contradictions "
+            "and gaps, and preserve uncertainty; they must not turn drafts into proof claims.\n"
+        )
+        return prompt + note.encode("utf-8")
+
     def _materialize(
         self,
         scratch: Path,
@@ -275,21 +324,29 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             if remaining_ms <= 0:
                 return deadline_capture()
             research_ms = max(1, remaining_ms - finalization_reserve_ms)
-            research_argv = self.build_argv(scratch, max_runtime_ms=research_ms)
-            process = self._execute_codex_attempt(
-                research_argv,
-                scratch=scratch,
-                prompt=prompt,
-                timeout_ms=research_ms,
-                progress=progress,
-            )
+            descriptor = getattr(self._adaptive_local, "campaign_deadline", None)
+            if descriptor is not None and descriptor["role"] == "research":
+                research_ms = min(research_ms, self._deadline_remaining_ms("research_cutoff_unix_ms"))
+            research_argv = self.build_argv(scratch, max_runtime_ms=max(1, research_ms))
+            if research_ms <= 0:
+                # A queued action may arrive during handoff. It gets only the
+                # consolidation pass, never a fresh research invocation.
+                process = _ProcessCapture(None, b"", b"", 0, True, (), "")
+            else:
+                process = self._execute_codex_attempt(
+                    research_argv,
+                    scratch=scratch,
+                    prompt=prompt,
+                    timeout_ms=research_ms,
+                    progress=progress,
+                )
             process = replace(process, invocation_argv=research_argv)
             reported_spent_ms = min(
                 timeout_ms,
                 reported_spent_ms + process.wall_time_ms,
             )
             retry_index = len(prior_attempts)
-            if process.timed_out and finalization_reserve_ms:
+            if process.timed_out and (finalization_reserve_ms or descriptor is not None):
                 finalization_ms = current_remaining_ms()
                 finalization_prompt = self._finalization_prompt(
                     prompt, (*prior_attempts, process), remaining_ms=finalization_ms,
@@ -397,10 +454,15 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             return None
         try:
             self._verify_protected_files(protected)
-            if self._fold_events(attempts[-1].stdout).failed:
+            last = attempts[-1]
+            handoff_only = (
+                not last.stdout and last.exit_code is None and last.wall_time_ms == 0
+                and self._deadline_remaining_ms("research_cutoff_unix_ms") == 0
+            )
+            if not handoff_only and self._fold_events(last.stdout).failed:
                 return None
             facts = self._aggregate_event_facts(tuple(
-                self._parse_observed_events(item.stdout) for item in attempts
+                self._parse_observed_events(item.stdout) for item in attempts if item.stdout
             ))
         except (OSError, ValueError, UnicodeError, RecursionError):
             return None
@@ -414,7 +476,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             return None
         note = (
             "\n\nADAPTIVE HANDOFF FINALIZATION: the research portion of this same node "
-            "has reached its soft time limit. The previous process has stopped. "
+            "has reached its soft time limit or campaign research cutoff. "
             f"You have at most {remaining_ms} ms, {tools_left} tool calls, and "
             f"{searches_left} search events left from the ORIGINAL node allowance. "
             "Use this time to finish and submit, not to begin new research. The "
@@ -489,6 +551,22 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         result: CodexWorkerResult | None = None
         scratch: Path | None = None
         try:
+            try:
+                descriptor = parse_deadline_instruction(envelope.instruction)
+            except (TypeError, ValueError, RecursionError) as exc:
+                return self._early_failure(
+                    envelope, status="policy_rejected",
+                    diagnostic=f"invalid-campaign-deadline:{type(exc).__name__}",
+                    started=time.monotonic(),
+                )
+            if descriptor is not None:
+                self._adaptive_local.campaign_deadline = descriptor
+                wall_now = time.time_ns() // 1_000_000
+                monotonic_now = time.monotonic_ns()
+                self._adaptive_local.deadline_monotonic_ns = {
+                    field: monotonic_now + max(0, descriptor[field] - wall_now) * 1_000_000
+                    for field in ("research_cutoff_unix_ms", "execution_cutoff_unix_ms")
+                }
             result = super().run(envelope, resolved_inputs)
             scratch = self._scratch_from_result_or_state(result)
             if not result.succeeded:
@@ -1006,6 +1084,8 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             "protected",
             "scratch",
             "source_node_digest",
+            "campaign_deadline",
+            "deadline_monotonic_ns",
         ):
             if hasattr(self._adaptive_local, name):
                 delattr(self._adaptive_local, name)

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import json
 from typing import Final
 
 from proofgraph.canonical import (
@@ -104,6 +105,13 @@ from .models import (
     ResearchCheckVerdict,
     ResearchGraphDelta,
     ResearchStateView,
+)
+from .worker_deadline import (
+    CAMPAIGN_DEADLINE_PROFILE,
+    SYNTHESIS_INPUT_PROFILE,
+    deadline_instruction,
+    validate_deadline_plan,
+    validate_worker_deadline,
 )
 
 
@@ -564,7 +572,13 @@ def adaptive_packet_contract_payload() -> bytes:
     return canonical_json_bytes(payload)
 
 
-def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
+def _instruction(
+    node: AdaptiveNodeSpec,
+    research_network: str = "open",
+    *,
+    allow_successors: bool = True,
+    research_mode: str = "adaptive",
+) -> str:
     """Return the graph-native, full-agent output contract for one node.
 
     The envelope digest is deliberately not interpolated here: doing so would
@@ -572,6 +586,45 @@ def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
     ``control/envelope.json`` which the boundary materializes.
     """
 
+    single_stream = research_mode == "single-stream"
+    unfinished_work = (
+        "this is one session of a persistent single research stream. Preserve "
+        "your state for its automatic serial continuation; do not delegate. "
+        if single_stream else
+        "substantial unfinished work belongs in focused successor nodes. "
+        if allow_successors else
+        "this is a direct single-node run and no successor can execute. "
+        "Solve, revise, and verify internally rather than delegating. "
+    )
+    successor_instructions = (
+        "This is the non-branching single-stream baseline. Set successor_intents "
+        "to an empty list. The launcher schedules exactly one serial continuation "
+        "after a checked packet while the original campaign deadline permits, "
+        "including after an honest blocked or exhausted report. The next session "
+        "receives your bounded work/ checkpoint and declared outputs, not an "
+        "unbounded conversation or disposable tmp/ state. Keep cumulative notes "
+        "and sources sufficient to resume the investigation. No other researcher "
+        "or adaptive decomposition is available.\n\n"
+        if single_stream else
+        "Successor intents are requests only; the coordinator decides whether "
+        "to create them. Useful kinds are critic, repair, continuation, "
+        "alternative, counterexample, formalization, join, deepen, verify, "
+        "assumption_analysis, literature, generalize, and synthesize. Each "
+        "intent has local_id, kind, objective, expected_output, rationale, "
+        "priority_hint, budget_hint, existing_dependency_node_digests, and "
+        "local_sibling_dependency_ids. Sibling references must point backward "
+        "to earlier intents in this same packet; joins require at least two "
+        "dependencies and a repair using sibling references must include an "
+        "earlier critic. Only name existing dependency nodes allowed by the "
+        "execution binding.\n\n"
+        if allow_successors else
+        "This run has no available successor nodes. Set successor_intents to "
+        "an empty list, even though the shared packet contract documents "
+        "successor kinds and contains example intents. Persist on the exact "
+        "root task yourself; investigate alternatives and verify candidates "
+        "within this allowance. Report unresolved blockers honestly if no "
+        "solution is found.\n\n"
+    )
     return (
         "proofgraph.adaptive-node-prompt/1\n"
         f"Node kind: {node.kind.value}\n"
@@ -581,12 +634,12 @@ def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
         f"{node.requested_budget.max_tool_calls} tool calls, "
         f"{node.requested_budget.max_search_events} search events. "
         "Record your start time and budget the investigation. Finish the packet "
-        "and final manifest before the allowance expires; substantial unfinished "
-        "work belongs in focused successor nodes. Long actions reserve ten "
+        "and final manifest before the allowance expires; "
+        f"{unfinished_work}Long actions reserve ten "
         "percent, capped at five minutes, for a single handoff finalization "
         "within this same allowance if research runs out of time.\n\n"
-        "You are a full mathematical research agent at one node of an adaptive "
-        f"exploration DAG. Use deep reasoning, {'live internet research, ' if research_network == 'open' else 'only supplied research context (no web or network), '}shell, "
+        f"You are a full mathematical research agent {'in one persistent, non-branching research stream' if single_stream else 'at one node of an adaptive exploration DAG'}. "
+        f"Use deep reasoning, {'live internet research, ' if research_network == 'open' else 'only supplied research context (no web or network), '}shell, "
         "Python, Lean, CaDiCaL, and standard `cc`/`c++` compilation whenever "
         "useful. Compiled programs and their results are authority-inert "
         "research aids, not proof claims. Make substantive progress "
@@ -608,7 +661,8 @@ def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
         "content-only packet draft and update it alongside progress.md; run the "
         "emitter early to catch contract mistakes. Do not postpone all reporting "
         "until a complete proof is found. Record unfinished calculations and "
-        "specific continuation objectives, with their uncertainty explicit. "
+        f"{'specific continuation objectives' if allow_successors else 'remaining obstacles'}, "
+        "with their uncertainty explicit. "
         "Do not attempt to invoke another "
         "Codex/ChatGPT process.\n\n"
         "The target is the exact root problem statement. One context is the "
@@ -632,17 +686,7 @@ def _instruction(node: AdaptiveNodeSpec, research_network: str = "open") -> str:
         "exactly one AdaptiveResearchPacket output with media type "
         f"{ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE!r}. The packet is a research "
         "report, never a proof claim.\n\n"
-        "Successor intents are requests only; the coordinator decides whether "
-        "to create them. Useful kinds are critic, repair, continuation, "
-        "alternative, counterexample, formalization, join, deepen, verify, "
-        "assumption_analysis, literature, generalize, and synthesize. Each "
-        "intent has local_id, kind, objective, expected_output, rationale, "
-        "priority_hint, budget_hint, existing_dependency_node_digests, and "
-        "local_sibling_dependency_ids. Sibling references must point backward "
-        "to earlier intents in this same packet; joins require at least two "
-        "dependencies and a repair using sibling references must include an "
-        "earlier critic. Only name existing dependency nodes allowed by the "
-        "execution binding.\n\n"
+        f"{successor_instructions}"
         "Set workspace_checkpoint_output_digest to null; the runner-owned "
         "checkpoint boundary may attach a bounded checkpoint after execution. "
         "Auxiliary reports, code, formalizations, and computation logs are "
@@ -809,6 +853,8 @@ class AdaptiveCodexNodeCampaignFactory:
         execution_implementation_identity_digest: str,
         max_peak_memory_bytes: int = ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
         research_network: str = "open",
+        research_mode: str = "adaptive",
+        deadline_plan: dict[str, int] | None = None,
     ) -> None:
         if type(adaptive_journal) is not AdaptiveJournal:
             raise AdaptiveNodeCampaignError("factory requires an adaptive journal")
@@ -850,6 +896,12 @@ class AdaptiveCodexNodeCampaignFactory:
             )
         adaptive_codex_network_policy(research_network)
         self.research_network = research_network
+        if research_mode not in {"adaptive", "single-stream"}:
+            raise AdaptiveNodeCampaignError("unsupported research mode")
+        self.research_mode = research_mode
+        self.deadline_plan = (
+            None if deadline_plan is None else validate_deadline_plan(deadline_plan)
+        )
         self.max_peak_memory_bytes = max_peak_memory_bytes
         self.checker = AdaptiveResearchPacketChecker(
             expected_worker_identity_digest=self.worker_identity_digest,
@@ -974,6 +1026,13 @@ class AdaptiveCodexNodeCampaignFactory:
             self.packet_emitter_payload,
             label="adaptive packet emitter",
         )
+        deadline_descriptor = self._deadline_descriptor(state.spec.root_question_digest)
+        deadline_digest = (
+            None if deadline_descriptor is None else _stored(
+                self.store, canonical_json_bytes(deadline_descriptor),
+                label="adaptive campaign deadline",
+            )
+        )
         initial = ResearchInitialGraph(
             root_question_digest=state.spec.root_question_digest,
             artifacts=(),
@@ -987,6 +1046,7 @@ class AdaptiveCodexNodeCampaignFactory:
                         execution_profile_payload_digest,
                         packet_contract_payload_digest,
                         packet_emitter_payload_digest,
+                        *((deadline_digest,) if deadline_digest is not None else ()),
                         *((handoff.digest,) if handoff is not None else ()),
                     )
                 )
@@ -1028,12 +1088,37 @@ class AdaptiveCodexNodeCampaignFactory:
                     "adaptive action input identity changed"
                 )
 
+        wrapup_node = deadline_descriptor is not None and deadline_descriptor["role"] != "research"
+        instruction = _instruction(
+            node,
+            self.research_network,
+            allow_successors=(
+                not wrapup_node
+                and self.research_mode != "single-stream"
+                and state.spec.budget.max_nodes != 1
+                and state.spec.budget.max_depth != 0
+            ),
+            research_mode="adaptive" if wrapup_node else self.research_mode,
+        )
+        if deadline_descriptor is not None:
+            instruction += deadline_instruction(deadline_descriptor)
+        if wrapup_node:
+            instruction += (
+                "\nCAMPAIGN WRAP-UP OVERRIDE: This is a reserved synthesis action, "
+                "not a new investigation or serial research continuation. Consolidate "
+                "the supplied findings into a readable, structured account with precise "
+                "claims, assumptions, evidence references, verification status, conflicts, "
+                "unfinished work, and limitations. Keep conjectures and interrupted drafts "
+                "distinct from established results. Do not claim novelty without evidence. "
+                "Set successor_intents to an empty list. Submit the packet and durable "
+                "report before your execution cutoff; no continuation is promised.\n"
+            )
         envelope = ResearchNodeEnvelope(
             node_id=f"adaptive-{node.kind.value}-{node.node_digest[7:23]}",
             frontier_digest=initial.initial_state_digest,
             target_digest=target_digest,
             context_digests=context_digests,
-            instruction=_instruction(node, self.research_network),
+            instruction=instruction,
             budget=_node_resource_budget(
                 node.requested_budget,
                 max_peak_memory_bytes=self.max_peak_memory_bytes,
@@ -1069,6 +1154,30 @@ class AdaptiveCodexNodeCampaignFactory:
             execution_profile=self.execution_profile,
         )
         return material
+
+    def _deadline_descriptor(self, question_digest: str) -> dict[str, object] | None:
+        if self.deadline_plan is None:
+            return None
+        role = "research"
+        cutoff = self.deadline_plan["handoff_cutoff_unix_ms"]
+        question = self.store.get(question_digest)
+        if sha256_digest(question) != question_digest:
+            raise AdaptiveNodeCampaignError("root question bytes changed")
+        try:
+            value = json.loads(question)
+        except (ValueError, UnicodeError, RecursionError):
+            value = None
+        if type(value) is dict and value.get("profile") == SYNTHESIS_INPUT_PROFILE:
+            role = value.get("role")
+            cutoff = value.get("execution_cutoff_unix_ms")
+            if role not in ("accumulator", "synthesis"):
+                raise AdaptiveNodeCampaignError("synthesis input has invalid deadline role")
+        return validate_worker_deadline({
+            **self.deadline_plan,
+            "profile": CAMPAIGN_DEADLINE_PROFILE,
+            "role": role,
+            "execution_cutoff_unix_ms": cutoff,
+        })
 
     def _context(
         self,

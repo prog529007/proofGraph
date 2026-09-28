@@ -23,8 +23,13 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_d
 
 PROFILE = "proofgraph.research.experiment/1"
 MAX_BYTES = 64 * 1024 * 1024
+MAX_RETAINED_BYTES = 4 * 1024 * 1024 * 1024
+MAX_RETAINED_FILE_BYTES = 512 * 1024 * 1024
 MAX_FILES = 8192
-ADAPTERS = {"command", "adaptive", "adaptive-single", "adaptive-independent", "openprover"}
+MAX_RETAINED_ENTRIES = 100_000
+DEFAULT_SCRATCH_ENTRIES = 100_000
+MAX_SCRATCH_ENTRIES = 10_000_000
+ADAPTERS = {"command", "adaptive", "adaptive-single", "adaptive-independent", "adaptive-stream", "openprover"}
 
 
 class ExperimentError(ValueError):
@@ -96,24 +101,80 @@ def regular_bytes(path, limit=MAX_BYTES):
     return payload
 
 
-def inventory(root):
+def snapshot_file(path, *, limit=MAX_BYTES, destination=None):
+    """Stream a bounded regular file into its digest and optional private copy."""
+    path = Path(path)
+    if path.is_symlink():
+        raise ExperimentError(f"symlink is not a frozen file: {path}")
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ExperimentError(f"not a bounded regular file: {path}")
+        digest, total = hashlib.sha256(), 0
+        while payload := stream.read(min(1024 * 1024, limit - total + 1)):
+            total += len(payload)
+            if total > limit:
+                raise ExperimentError("file exceeded byte limit")
+            digest.update(payload)
+            if destination is not None:
+                destination.write(payload)
+    return {"digest": "sha256:" + digest.hexdigest(), "size": total,
+            "executable": bool(info.st_mode & 0o111)}
+
+
+def inventory(root, *, limit=MAX_BYTES, max_entries=None, file_limit=MAX_BYTES):
+    """Hash a snapshot; evidence may declare a separate files-and-directories cap.
+
+    Inputs and implementation bindings retain their historical MAX_FILES bound.
+    The optional evidence cap also counts empty directories, even though only
+    regular files belong in the content inventory.
+    """
+    if max_entries is not None:
+        integer(max_entries, 1, MAX_RETAINED_ENTRIES, "retained entries")
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
         raise ExperimentError("snapshot root must be a real directory")
-    result, total = {}, 0
-    for path in sorted(root.rglob("*")):
-        if path.is_symlink():
-            raise ExperimentError(f"snapshot contains a symlink: {path}")
-        if path.is_dir():
-            continue
-        name = relative(path.relative_to(root).as_posix())
-        payload = regular_bytes(path)
-        total += len(payload)
-        if len(result) >= MAX_FILES or total > MAX_BYTES:
-            raise ExperimentError("snapshot exceeds file/byte limit")
-        result[name] = {"digest": sha256_digest(payload), "size": len(payload),
-                        "executable": bool(path.stat().st_mode & 0o111)}
+    def failed(error):
+        raise error
+
+    result, total, count = {}, 0, 0
+    for directory, directories, files in os.walk(root, followlinks=False, onerror=failed):
+        directories.sort()
+        for item in sorted([*directories, *files]):
+            path = Path(directory) / item
+            if path.is_symlink():
+                raise ExperimentError(f"snapshot contains a symlink: {path}")
+            count += 1
+            if max_entries is not None and count > max_entries:
+                raise ExperimentError("snapshot exceeds entry limit")
+            if path.is_dir():
+                continue
+            name = relative(path.relative_to(root).as_posix())
+            entry = snapshot_file(path, limit=file_limit)
+            total += entry["size"]
+            if (max_entries is None and len(result) >= MAX_FILES) or total > limit:
+                raise ExperimentError("snapshot exceeds file/byte limit")
+            result[name] = entry
     return result
+
+
+def retained_limit(spec):
+    """Frozen aggregate evidence cap; individual files keep the 64 MiB limit."""
+    return spec.get("controls", {}).get("native_storage", {}).get(
+        "retained_bytes", spec["budget"]["output_bytes"])
+
+
+def retained_entry_limit(spec):
+    """Frozen aggregate evidence entries; legacy experiments keep their cap."""
+    return spec.get("controls", {}).get("native_storage", {}).get(
+        "retained_entries", MAX_FILES)
+
+
+def retained_file_limit(spec):
+    """Opaque evidence files can be larger; JSON/input reads remain bounded."""
+    return spec.get("controls", {}).get("native_storage", {}).get(
+        "retained_file_bytes", MAX_BYTES)
 
 
 def identity(path):
@@ -235,7 +296,11 @@ def validate(spec, frozen=False):
         command(arm["command"], frozen)
         strings([arm["model"]])
         integer(arm["workers"], 1, 32, "workers")
-        integer(arm["node_limit"], 1, 1000, "node limit")
+        if arm["node_limit"] is None:
+            if arm["adapter"] not in {"adaptive", "adaptive-stream"}:
+                raise ExperimentError("unlimited nodes require an adaptive graph or persistent stream")
+        else:
+            integer(arm["node_limit"], 1, 1000, "node limit")
         strings(arm["options"])
         allocation(arm, budget)
         if arm["adapter"] == "command":
@@ -243,14 +308,16 @@ def validate(spec, frozen=False):
         if arm["adapter"].startswith("adaptive"):
             if arm["model"] != "gpt-5.6-sol":
                 raise ExperimentError("adaptive profiles require gpt-5.6-sol")
-            if arm["adapter"] == "adaptive-single" and arm["workers"] != 1:
+            if arm["adapter"] in {"adaptive-single", "adaptive-stream"} and arm["workers"] != 1:
                 raise ExperimentError("single-agent arm requires one worker")
-            if arm["adapter"] == "adaptive" and arm["node_limit"] < arm["workers"]:
+            if arm["adapter"] == "adaptive" and arm["node_limit"] is not None and arm["node_limit"] < arm["workers"]:
                 raise ExperimentError("adaptive node limit is below concurrency")
             if arm["adapter"] == "adaptive" and arm["workers"] > 4:
                 raise ExperimentError("existing adaptive local launcher supports at most four workers")
-            if arm["adapter"] != "adaptive" and arm["node_limit"] != 1:
+            if arm["adapter"] in {"adaptive-single", "adaptive-independent"} and arm["node_limit"] != 1:
                 raise ExperimentError("single/independent controls require exactly one node per instance")
+            if arm["adapter"] == "adaptive-stream" and arm["node_limit"] is not None:
+                raise ExperimentError("persistent stream requires unlimited serial continuations")
         if arm["adapter"] == "openprover" and any(
             task["lean_project"] is None or task["lean_statement"] is None for task in spec["tasks"]
         ):
@@ -267,7 +334,26 @@ def validate(spec, frozen=False):
         controls = exact(spec["controls"], "isolation read_paths admission_budget faults" +
                          (" library" if "library" in spec["controls"] else "") +
                          (" model_gateway" if "model_gateway" in spec["controls"] else "") +
+                         (" native_storage" if "native_storage" in spec["controls"] else "") +
                          (" candidate_files" if "candidate_files" in spec["controls"] else ""), "controls")
+        if "native_storage" in controls:
+            storage = exact(controls["native_storage"], "scratch_bytes retained_bytes" +
+                            (" scratch_entries" if type(controls["native_storage"]) is dict
+                             and "scratch_entries" in controls["native_storage"] else "") +
+                            (" retained_entries" if type(controls["native_storage"]) is dict
+                             and "retained_entries" in controls["native_storage"] else "") +
+                            (" retained_file_bytes" if type(controls["native_storage"]) is dict
+                             and "retained_file_bytes" in controls["native_storage"] else ""), "native storage")
+            integer(storage["scratch_bytes"], 1024, 64 * 1024**3, "scratch bytes")
+            integer(storage["retained_bytes"], budget["output_bytes"], MAX_RETAINED_BYTES, "retained bytes")
+            integer(storage.get("scratch_entries", DEFAULT_SCRATCH_ENTRIES),
+                    1, MAX_SCRATCH_ENTRIES, "scratch entries")
+            integer(storage.get("retained_entries", MAX_FILES),
+                    1, MAX_RETAINED_ENTRIES, "retained entries")
+            integer(storage.get("retained_file_bytes", MAX_BYTES),
+                    1024, MAX_RETAINED_FILE_BYTES, "retained file bytes")
+            if any(not arm["adapter"].startswith("adaptive") for arm in spec["arms"]):
+                raise ExperimentError("separate native scratch requires only native adaptive arms")
         if "library" in controls:
             library = exact(controls["library"], "inputs arms", "library treatment")
             strings(library["arms"])

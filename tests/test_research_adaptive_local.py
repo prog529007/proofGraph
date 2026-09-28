@@ -229,6 +229,7 @@ class _FakeComponentBuilder:
             execution_implementation_identity_digest=digest(
                 "adaptive-local-fake-execution-v1"
             ),
+            research_mode=context.research_mode,
         )
         projector = AdaptivePacketOutcomeProjector(
             adaptive_journal=context.adaptive_journal,
@@ -420,6 +421,85 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                         maximum_parallel_nodes=2,
                         host_memory_reserve_bytes=gib,
                     )
+
+    def test_default_builder_uses_captured_native_gcc_for_lean_on_both_architectures(
+        self,
+    ) -> None:
+        native_root = self.root / "tools"
+        compiler = native_root / "gcc-13"
+        cxx_compiler = native_root / "g++-13"
+        for executable in (compiler, cxx_compiler):
+            executable.write_bytes(b"synthetic-native-gcc-13")
+            executable.chmod(0o755)
+        args = _parser().parse_args(("--run-root", str(self.run_root)))
+        args.worker_platform = "linux"
+        args.systemd_slice = "proofgraph-benchmark-baseline.slice"
+        for name in ("codex", "bubblewrap", "python", "shell", "lean", "cadical"):
+            setattr(args, name, native_root / "python")
+        args.codex_home = self.root
+
+        for linux_profile, architecture in (
+            ("linux-x86_64", "x86_64"),
+            ("linux-arm64", "aarch64"),
+        ):
+            with self.subTest(linux_profile=linux_profile):
+                args.linux_profile = linux_profile
+                compiler_runtime = AdaptiveStandardCCxxRuntime(
+                    c_compiler=compiler,
+                    cxx_compiler=cxx_compiler,
+                    model_read_only_roots=(native_root,),
+                    identity_digest=digest(f"native-gcc-13-{architecture}"),
+                    architecture=architecture,
+                )
+                with (
+                    patch("proofgraph_research.adaptive_local._which", return_value=args.python),
+                    patch("proofgraph_research.adaptive_local._require_scope_host_capacity"),
+                    patch(
+                        "proofgraph_research.adaptive_linux_platform."
+                        "AdaptiveLinuxPlatformProfile.require_current_host"
+                    ),
+                    patch(
+                        "proofgraph_research.adaptive_linux_platform."
+                        "AdaptiveLinuxPlatformProfile.require_executable"
+                    ) as qualify,
+                    patch.object(
+                        AdaptiveStandardCCxxRuntime,
+                        "capture_host_gcc",
+                        return_value=compiler_runtime,
+                    ) as capture,
+                    patch(
+                        "proofgraph_research.adaptive_local._prepare_lean_runtime",
+                        return_value=(native_root / "lean", native_root, native_root, ()),
+                    ) as prepare,
+                    patch(
+                        "proofgraph_research.adaptive_local.AdaptiveLocalLiveComponentBuilder"
+                    ) as construct,
+                    patch(
+                        "proofgraph_research.adaptive_local.verify_nested_standard_c_cxx_runtime"
+                    ) as verify,
+                ):
+                    builder = default_live_component_builder(args)
+
+                self.assertIs(builder, construct.return_value)
+                capture.assert_called_once_with(architecture=architecture)
+                qualify.assert_any_call(compiler)
+                prepare.assert_called_once_with(
+                    args.lean, compiler=compiler, linux_profile=linux_profile,
+                )
+                self.assertEqual(construct.call_args.kwargs["lean_runtime_compiler"], compiler)
+                self.assertEqual(
+                    construct.call_args.kwargs["process_scope"].systemd_slice,
+                    "proofgraph-benchmark-baseline.slice",
+                )
+                self.assertIs(
+                    construct.call_args.kwargs["standard_c_cxx_runtime"], compiler_runtime,
+                )
+                self.assertIn(
+                    (compiler_runtime.profile, compiler_runtime.identity_digest),
+                    construct.call_args.kwargs["runtime_identities"],
+                )
+                verify.assert_called_once()
+                self.assertIs(verify.call_args.kwargs["runtime"], compiler_runtime)
 
     def test_host_default_builder_binds_safe_nested_sandbox_and_lean_launcher(
         self,
@@ -673,6 +753,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(defaults.run_wall_time_ms, 24 * 60 * 60 * 1000)
         self.assertIsNone(defaults.max_nodes)
         self.assertIsNone(defaults.max_depth)
+        self.assertIsNone(defaults.systemd_slice)
 
         selected = parser.parse_args(
             (
@@ -701,6 +782,8 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 "96",
                 "--max-depth",
                 "unlimited",
+                "--systemd-slice",
+                "proofgraph-benchmark-adaptive.slice",
             )
         )
         self.assertEqual(selected.node_wall_time_ms, 5_000_000)
@@ -715,6 +798,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(selected.run_wall_time_ms, 700_000_000)
         self.assertEqual(selected.max_nodes, 96)
         self.assertIsNone(selected.max_depth)
+        self.assertEqual(selected.systemd_slice, "proofgraph-benchmark-adaptive.slice")
 
         for flag in (
             "--node-wall-time-ms",
@@ -737,6 +821,20 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 with redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit):
                         parser.parse_args((*base, "--node-swap-bytes", value))
+
+    def test_systemd_slice_cli_rejects_invalid_names_and_darwin(self) -> None:
+        parser = _parser()
+        base = ("--run-root", str(self.run_root))
+        for value in ("", "../other.slice", "x.service", "a--b.slice", "a.slice\n"):
+            with self.subTest(value=value), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    parser.parse_args((*base, "--systemd-slice", value))
+        args = parser.parse_args((
+            *base, "--worker-platform", "darwin-arm64",
+            "--systemd-slice", "proofgraph-test.slice",
+        ))
+        with self.assertRaisesRegex(AdaptiveLocalLaunchError, "only on Linux"):
+            default_live_component_builder(args)
 
     def test_local_resource_bounds_construct_exact_core_node_budget(self) -> None:
         selected = replace(
@@ -899,6 +997,45 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         ):
             with self.subTest(parameter=name):
                 self.assertIsNone(signature.parameters[name].default)
+
+    def test_single_node_roots_solve_directly_without_successor_prompting(self) -> None:
+        for max_nodes, max_depth in ((1, 3), (4, 0)):
+            with self.subTest(max_nodes=max_nodes, max_depth=max_depth):
+                config = replace(
+                    self.config(resume=False),
+                    run_root=self.root / f"direct-{max_nodes}-{max_depth}",
+                    worker_count=1,
+                    max_concurrent_nodes=1,
+                    max_nodes=max_nodes,
+                    max_depth=max_depth,
+                )
+                with open_adaptive_local_runtime(config, _FakeComponentBuilder(self.toolchain)) as runtime:
+                    state = runtime.adaptive_journal.resume(runtime.manifest.exploration_digest)
+                    node = state.root_node
+                    self.assertEqual(node.display_label, "Direct single-node investigation")
+                    self.assertIn("Solve the exact root problem directly", node.objective)
+                    self.assertIn("revise unsuccessful approaches", node.objective)
+                    self.assertIn("check your candidate results internally", node.objective)
+                    material = runtime.components.campaign_factory.materialize_with_context(node, ())
+                    instruction = material.action.envelope.instruction
+                    self.assertIn("Set successor_intents to an empty list", instruction)
+                    self.assertNotIn("work belongs in focused successor nodes", instruction)
+                    self.assertNotIn("Useful kinds are critic", instruction)
+                    self.assertIn("live internet research", instruction)
+                    self.assertIn("Python, Lean, CaDiCaL", instruction)
+                    self.assertIn("packet_emitter", instruction)
+                    self.assertEqual(node.requested_budget, config.node_budget)
+
+    def test_expandable_root_keeps_adaptive_successor_instructions(self) -> None:
+        with open_adaptive_local_runtime(
+            self.config(resume=False), _FakeComponentBuilder(self.toolchain)
+        ) as runtime:
+            state = runtime.adaptive_journal.resume(runtime.manifest.exploration_digest)
+            node = state.root_node
+            self.assertEqual(node.display_label, "Adaptive root investigation")
+            self.assertIn("adaptively propose", node.objective)
+            material = runtime.components.campaign_factory.materialize_with_context(node, ())
+            self.assertIn("work belongs in focused successor nodes", material.action.envelope.instruction)
 
     def test_direct_runtime_constructor_recovers_without_steering_authority(
         self,

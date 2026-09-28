@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -143,8 +144,7 @@ class GatewayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(config)
 
-    def test_frozen_native_experiment_routes_calls_through_gateway(self):
-        from unittest.mock import patch
+    def native_experiment_fixture(self):
         from tests.test_research_experiment import ExperimentTests
         from proofgraph_research.experiment_spec import validate
         fixture = ExperimentTests()
@@ -154,7 +154,7 @@ class GatewayTests(unittest.TestCase):
             '    import urllib.request\n'
             '    request_body = json.dumps({"model":"gpt-5.6-sol","input":"fixture","stream":True}).encode()\n'
             '    with urllib.request.urlopen(urllib.request.Request(args.model_gateway_url+"/responses", data=request_body)) as response:\n'
-            '        assert b"response.completed" in response.read()\n'
+            '        response.read()\n'
             '    output = args.run_root'))
         fixture.spec['schema_version'] = 2
         fixture.spec['controls'] = {'isolation':'declared','read_paths':[],'faults':[],
@@ -163,6 +163,11 @@ class GatewayTests(unittest.TestCase):
         fixture.spec['arms'][0].update(adapter='adaptive-single',model='gpt-5.6-sol',
                                       command=fixture.command([str(fixture.producer),'native']))
         validate(fixture.spec)
+        return fixture
+
+    def test_frozen_native_experiment_routes_calls_through_gateway(self):
+        from unittest.mock import patch
+        fixture = self.native_experiment_fixture()
         with patch('proofgraph_research.experiment_gateway.ResponsesTransport',return_value=self.provider), \
              patch.dict('os.environ',{CONFIG['api_key_env']:'fixture-not-a-real-key'}):
             result = fixture.execute()
@@ -173,3 +178,101 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(trial['usage']['cost_usd'],0.00016)
         self.assertEqual(trial['recovery_metrics']['observed_checked_artifacts'],1)
         self.assertNotIn('fixture-not-a-real-key',repr(result))
+
+    def test_native_preparation_gateway_supervisor_and_launcher_share_one_window(self):
+        from unittest.mock import patch
+        from proofgraph_research import experiment_runner
+        from proofgraph_research.experiment_spec import read_json
+        fixture = self.native_experiment_fixture()
+        gateways, supervised, prepared = [], [], []
+        materialize = experiment_runner.materialize
+        supervise = experiment_runner.supervise
+
+        def gateway(*args, **kwargs):
+            instance = ModelGateway(*args, **kwargs)
+            gateways.append(instance)
+            return instance
+
+        def prepare(*args, **kwargs):
+            if not prepared:
+                time.sleep(0.05)  # Setup must consume the original allocation.
+                prepared.append(time.monotonic_ns())
+            return materialize(*args, **kwargs)
+
+        def observe(jobs, *args, **kwargs):
+            if 'deadline_monotonic_ns' in kwargs:
+                supervised.append((jobs[0]['argv'], kwargs['deadline_monotonic_ns']))
+                self.assertEqual(gateways[0].deadline, kwargs['deadline_monotonic_ns'] / 1e9)
+                self.assertLess(kwargs['deadline_monotonic_ns'] - prepared[0], 3_950_000_000)
+            return supervise(jobs, *args, **kwargs)
+
+        with patch('proofgraph_research.experiment_gateway.ResponsesTransport', return_value=self.provider), \
+             patch('proofgraph_research.experiment_gateway.ModelGateway', side_effect=gateway), \
+             patch('proofgraph_research.experiment_runner.materialize', side_effect=prepare), \
+             patch('proofgraph_research.experiment_runner.supervise', side_effect=observe), \
+             patch.dict('os.environ', {CONFIG['api_key_env']: 'fixture-not-a-real-key'}):
+            trial = fixture.execute()['trials'][0]
+        self.assertTrue(trial['success'], trial)
+        self.assertEqual(len(supervised), 1)  # The independent checker keeps its own budget.
+        trial_root = fixture.root / 'trials' / trial['id']
+        started = read_json(trial_root / 'started.json')['value']
+        request = read_json(trial_root / 'instance-000' / 'request.json')
+        outer = started['started_unix_ns'] // 1_000_000 + 4000
+        self.assertEqual(started['deadline_unix_ms'], outer)
+        self.assertEqual(request['deadline_unix_ms'], outer)
+        self.assertEqual(request['native_export_headroom_ms'], 400)
+        argv = supervised[0][0]
+        self.assertEqual(int(argv[argv.index('--deadline-unix-ms') + 1]), outer - 400)
+
+    def test_native_preparation_can_exhaust_window_without_starting_producer(self):
+        from unittest.mock import patch
+        from proofgraph_research import experiment_runner
+        fixture = self.native_experiment_fixture()
+        fixture.spec['budget']['wall_time_ms'] = 30
+        materialize = experiment_runner.materialize
+        prepared = []
+
+        def prepare(*args, **kwargs):
+            if not prepared:
+                time.sleep(0.05)
+                prepared.append(True)
+            return materialize(*args, **kwargs)
+
+        with patch('proofgraph_research.experiment_gateway.ResponsesTransport', return_value=self.provider), \
+             patch('proofgraph_research.experiment_runner.materialize', side_effect=prepare), \
+             patch.dict('os.environ', {CONFIG['api_key_env']: 'fixture-not-a-real-key'}):
+            trial = fixture.execute()['trials'][0]
+        self.assertEqual(trial['producer']['status'], 'timeout', trial)
+        self.assertEqual(trial['producer']['processes'], [])
+        self.assertEqual(self.provider.calls, [])
+        self.assertFalse(trial['success'])
+
+    def test_cutoffs_retain_only_complete_runner_owned_usage(self):
+        from unittest.mock import patch
+        for status in ('timeout', 'output_limit'):
+            for complete in (True, False):
+                with self.subTest(status=status, complete=complete):
+                    fixture = self.native_experiment_fixture()
+                    fixture.spec['budget']['wall_time_ms'] = 1000
+                    if status == 'timeout':
+                        tail = '\ntime.sleep(5)\n'
+                    else:
+                        fixture.spec['budget']['output_bytes'] = 8192
+                        tail = '\nprint("x" * 10000, flush=True)\ntime.sleep(5)\n'
+                    fixture.producer.write_text(fixture.producer.read_text() + tail)
+                    provider = FakeProvider()
+                    provider.missing = not complete
+                    with patch('proofgraph_research.experiment_gateway.ResponsesTransport',return_value=provider), \
+                         patch.dict('os.environ',{CONFIG['api_key_env']:'fixture-not-a-real-key'}):
+                        trial = fixture.execute()['trials'][0]
+                    self.assertEqual(trial['producer']['status'],status,trial)
+                    self.assertEqual(trial['model_budget']['calls'][0]['state'],
+                                     'settled' if complete else 'reserved')
+                    expected = {'input_tokens':40,'output_tokens':8,'model_requests':1,'cost_usd':0.00016}
+                    for field, value in expected.items():
+                        self.assertEqual(trial['usage'][field],value if complete else None)
+                    # The producer's last usage file is retained as partial
+                    # evidence, never promoted to complete cutoff accounting.
+                    self.assertEqual(trial['instance_usage'][0]['input_tokens'],100)
+                    self.assertIsNone(trial['usage']['cached_input_tokens'])
+                    self.assertEqual(trial['success'],status == 'timeout')

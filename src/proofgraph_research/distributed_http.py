@@ -366,6 +366,7 @@ class FencedBrokerService:
         activity_recorder: DistributedActivityRecorder | None = None,
         control_plane: ExperimentalDistributedControlPlane | None = None,
         claim_admission_open: Callable[[], bool] | None = None,
+        claim_campaign_priorities: Callable[[], tuple[tuple[str, int], ...] | None] | None = None,
         worker_admission_check: Callable[[str, str], None] | None = None,
         resume_prior_term_leases: bool = False,
     ) -> None:
@@ -424,6 +425,9 @@ class FencedBrokerService:
         self._activity_recorder = activity_recorder
         self.control_plane = control_plane
         self._claim_admission_open = claim_admission_open
+        if claim_campaign_priorities is not None and control_plane is not None:
+            raise ValueError("campaign selection must not bypass durable control")
+        self._claim_campaign_priorities = claim_campaign_priorities
         if worker_admission_check is not None and not callable(worker_admission_check):
             raise TypeError("worker admission check is not callable")
         self._worker_admission_check = worker_admission_check
@@ -542,7 +546,17 @@ class FencedBrokerService:
                     raise DistributedHTTPError(409, "claim_admission_closed")
             control = self.control_plane
             if control is None:
-                lease = self._broker.claim(broker_consumer, worker, checker)
+                priorities = (None if self._claim_campaign_priorities is None
+                              else self._claim_campaign_priorities())
+                if priorities is None:
+                    lease = self._broker.claim(broker_consumer, worker, checker)
+                else:
+                    if not isinstance(self._broker, DistributedControlledClaimBrokerBackend):
+                        raise DistributedHTTPError(503, "controlled_claim_backend_required")
+                    lease = self._broker.claim_controlled(
+                        broker_consumer, worker, checker,
+                        active_campaign_priorities=priorities,
+                    )
             else:
                 if not control.worker_may_claim(principal.principal_id):
                     raise DistributedHTTPError(403, "worker_not_active")

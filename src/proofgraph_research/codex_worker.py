@@ -25,12 +25,16 @@ service.  Model-launched commands receive a named least-privilege permission
 profile: the scratch workspace is writable, command network follows the
 explicit configuration bit, and the Codex state/authentication mount is
 unreadable.  ``/proc`` remains unreadable to every model-launched command.
+An optional credential pool instead leases one independently authenticated,
+persistent state directory per invocation.  Only Codex can access that writable
+directory; refreshed credentials survive without being included in evidence.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import math
@@ -45,6 +49,15 @@ import tempfile
 import threading
 import time
 from typing import Any, ClassVar
+
+from .codex_auth_pool import CodexAuthPoolError, codex_auth_pool_slots, lease_codex_auth
+
+
+# A worker is shared by parallel executor threads.  Invocation-local context
+# prevents one node's credential lease from becoming another node's auth home.
+_AUTH_LEASE: ContextVar[tuple[Path, Path, float] | None] = ContextVar(
+    "proofgraph_codex_auth_lease", default=None
+)
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.research import RawWorkerOutputs, ResearchNodeEnvelope
@@ -115,6 +128,7 @@ _OUTPUT_PART = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\Z")
 _ROLE = re.compile(r"\A[a-z][a-z0-9_]{0,63}\Z")
 _MEDIA_TYPE = re.compile(r"\A[^\x00\r\n]{1,255}\Z")
 _SYSTEMD_UNIT_PREFIX = re.compile(r"\A[a-z][a-z0-9-]{0,47}\Z")
+_SYSTEMD_SLICE_NAME = re.compile(r"\A[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.slice\Z")
 
 CODEX_DISABLED_HOSTED_FEATURES: tuple[str, ...] = (
     "apps",
@@ -343,10 +357,21 @@ class CodexFilesystemIsolation:
     ripgrep_executable: Path | None = None
     bind_codex_runtime_executable: bool = False
     sandbox_executable: Path | None = None
+    # Slots are private persistent Codex homes, each seeded by a separate login.
+    auth_pool: Path | None = None
 
     def __post_init__(self) -> None:
         if type(self.mode) is not str or self.mode not in _ISOLATION_MODES:
             raise CodexWorkerConfigurationError("unsupported filesystem isolation mode")
+        if self.auth_pool is not None:
+            if self.mode not in {"bubblewrap", "darwin-seatbelt"}:
+                raise CodexWorkerConfigurationError("Codex auth pools require native isolation")
+            try:
+                codex_auth_pool_slots(self.auth_pool, validate_credentials=False)
+            except (CodexAuthPoolError, OSError) as exc:
+                raise CodexWorkerConfigurationError(str(exc)) from exc
+            if any(_paths_overlap(self.auth_pool, path) for path in self.read_only_paths):
+                raise CodexWorkerConfigurationError("Codex auth pool overlaps runtime roots")
         if self.mode != "darwin-seatbelt" and self.sandbox_executable is not None:
             raise CodexWorkerConfigurationError("Seatbelt executable requires Darwin isolation")
         if type(self.bind_codex_runtime_executable) is not bool:
@@ -481,6 +506,20 @@ class CodexFilesystemIsolation:
                 )
 
 
+def validate_systemd_slice_name(value: str) -> str:
+    """Accept simple, explicit systemd slice names, never paths or options."""
+
+    if (
+        type(value) is not str
+        or len(value) > 255
+        or _SYSTEMD_SLICE_NAME.fullmatch(value) is None
+    ):
+        raise CodexWorkerConfigurationError(
+            "systemd_slice must be a lowercase hyphen-separated name ending in .slice"
+        )
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class CodexSystemdScopeConfig:
     """Hard aggregate limits for one Codex process tree on cgroup-v2 Linux.
@@ -504,6 +543,7 @@ class CodexSystemdScopeConfig:
     memory_swap_max_bytes: int
     tasks_max: int
     unit_prefix: str = "proofgraph-codex"
+    systemd_slice: str | None = None
 
     def __post_init__(self) -> None:
         _canonical_file(
@@ -554,6 +594,8 @@ class CodexSystemdScopeConfig:
             raise CodexWorkerConfigurationError(
                 "unit_prefix must be a short lowercase systemd token"
             )
+        if self.systemd_slice is not None:
+            validate_systemd_slice_name(self.systemd_slice)
 
     @staticmethod
     def _executable_identity(path: Path) -> dict[str, object]:
@@ -568,7 +610,7 @@ class CodexSystemdScopeConfig:
         """Return the exact host-controller identity bound to a live worker."""
 
         self.__post_init__()
-        return {
+        identity: dict[str, object] = {
             "memory_high_bytes": self.memory_high_bytes,
             "memory_max_bytes": self.memory_max_bytes,
             "memory_swap_max_bytes": self.memory_swap_max_bytes,
@@ -580,15 +622,42 @@ class CodexSystemdScopeConfig:
             "tasks_max": self.tasks_max,
             "unit_prefix": self.unit_prefix,
         }
+        # Preserve existing worker identities when no external slice is used.
+        if self.systemd_slice is not None:
+            identity["systemd_slice"] = self.systemd_slice
+        return identity
 
-    def unit_name(self, scratch_directory: Path) -> str:
-        """Return one collision-resistant transient scope name."""
+    def unit_name(self, scratch_directory: Path, *, invocation_id: str | None = None) -> str:
+        """Name one invocation, including retries in the same workspace."""
 
         _canonical_directory(scratch_directory, "scratch_directory")
+        if invocation_id is not None and (
+            type(invocation_id) is not str
+            or re.fullmatch(r"[0-9a-f]{24}", invocation_id) is None
+        ):
+            raise CodexWorkerConfigurationError("scope invocation id must be 24 lowercase hex digits")
+        identity = f"{os.getpid()}:{scratch_directory.as_posix()}"
+        if invocation_id is not None:
+            identity += f":{invocation_id}"
         suffix = sha256_digest(
-            f"{os.getpid()}:{scratch_directory.as_posix()}".encode("utf-8")
+            identity.encode("utf-8")
         ).removeprefix("sha256:")[:24]
         return f"{self.unit_prefix}-{os.getpid()}-{suffix}.scope"
+
+    def invocation_unit(self, argv: tuple[str, ...]) -> str:
+        """Read the exact owned scope used by this invocation for cleanup."""
+
+        if not argv or argv[0] != self.systemd_run_executable.as_posix():
+            raise CodexWorkerConfigurationError("scope invocation has another executable")
+        try:
+            options = argv[1:argv.index("--")]
+        except ValueError as exc:
+            raise CodexWorkerConfigurationError("scope invocation lacks its command delimiter") from exc
+        units = [item.removeprefix("--unit=") for item in options if item.startswith("--unit=")]
+        owned = re.escape(f"{self.unit_prefix}-{os.getpid()}-") + r"[0-9a-f]{24}\.scope"
+        if "--scope" not in options or len(units) != 1 or re.fullmatch(owned, units[0]) is None:
+            raise CodexWorkerConfigurationError("scope invocation lacks one owned unit")
+        return units[0]
 
     def wrap_argv(
         self,
@@ -596,6 +665,7 @@ class CodexSystemdScopeConfig:
         scratch_directory: Path,
         *,
         max_runtime_ms: int | None = None,
+        invocation_id: str | None = None,
     ) -> tuple[str, ...]:
         """Start ``argv`` inside the configured scope before it can fork."""
 
@@ -617,7 +687,8 @@ class CodexSystemdScopeConfig:
             "--scope",
             "--quiet",
             "--expand-environment=no",
-            f"--unit={self.unit_name(scratch_directory)}",
+            f"--unit={self.unit_name(scratch_directory, invocation_id=invocation_id)}",
+            *((f"--slice={self.systemd_slice}",) if self.systemd_slice is not None else ()),
             # Kill only the allocating descendant at MemoryMax.  This lets the
             # Codex parent observe a Lean/compiler exit and retry sequentially
             # instead of losing the complete mathematical turn.
@@ -716,6 +787,8 @@ class CodexWorkerConfig:
                 "filesystem_isolation has the wrong type"
             )
         self.filesystem_isolation.__post_init__()
+        if self.filesystem_isolation.auth_pool is not None and self.inherited_environment_names:
+            raise CodexWorkerConfigurationError("pooled Codex workers do not inherit credentials or state paths")
         if self.filesystem_isolation.mode == "darwin-seatbelt":
             from .darwin_campaign import DarwinCampaignLimits
             if type(self.darwin_limits) is not DarwinCampaignLimits or self.process_scope is not None:
@@ -732,6 +805,8 @@ class CodexWorkerConfig:
         elif self.darwin_sdk_root is not None:
             raise CodexWorkerConfigurationError("Darwin SDK requires Darwin isolation")
         if self.model_gateway_url is not None:
+            if self.filesystem_isolation.auth_pool is not None:
+                raise CodexWorkerConfigurationError("model gateway cannot use a Codex auth pool")
             from urllib.parse import urlsplit
             endpoint = urlsplit(self.model_gateway_url)
             if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or endpoint.port is None
@@ -947,6 +1022,8 @@ class CodexWorkerConfig:
                 raise CodexWorkerConfigurationError(
                     "scratch root and Codex home must be disjoint"
                 )
+            if isolation.auth_pool is not None and _paths_overlap(self.scratch_root, isolation.auth_pool):
+                raise CodexWorkerConfigurationError("scratch root and Codex auth pool must be disjoint")
             if not any(
                 _path_contains(path, self.codex_executable)
                 for path in isolation.read_only_paths
@@ -1000,6 +1077,14 @@ class CodexWorkerConfig:
             )
             if self.darwin_sdk_root is not None:
                 configured += (("shell_environment_policy.set.SDKROOT", json.dumps(str(self.darwin_sdk_root))),)
+            if self.filesystem_isolation.auth_pool is not None:
+                pool = self.filesystem_isolation.auth_pool
+                key = f"permissions.{PERMISSION_PROFILE}.filesystem"
+                configured = tuple(
+                    (name, value[:-1] + "," + json.dumps(str(pool)) + '=\"deny\"}'
+                     if name == key else value)
+                    for name, value in configured
+                )
         if self.model_gateway_url is not None:
             gateway_config = (
                 ("model_provider", '"proofgraph_budget"'),
@@ -1011,7 +1096,11 @@ class CodexWorkerConfig:
                 ("model_providers.proofgraph_budget.request_max_retries", "0"),
                 ("model_providers.proofgraph_budget.stream_max_retries", "0"),
             )
-        return tuple(sorted((*configured, *self.config_overrides, *gateway_config)))
+        auth_config = (
+            (("cli_auth_credentials_store", '"file"'),)
+            if self.filesystem_isolation.auth_pool is not None else ()
+        )
+        return tuple(sorted((*configured, *self.config_overrides, *gateway_config, *auth_config)))
 
     def _effective_command_search_paths(self) -> tuple[Path, ...]:
         if not self.filesystem_isolation.bind_codex_runtime_executable:
@@ -1515,6 +1604,7 @@ class _EventStreamFold:
     exact_capacity_turn_failed_count: int
     other_failure_seen: bool
     item_error: str | None
+    transport_reconnects_recovered: bool
 
 
 class _JsonlStreamCap:
@@ -1960,15 +2050,23 @@ class CodexCliResearchWorker:
                     CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE,
                 )
             )
+        if isolation.auth_pool is None:
+            argv.extend((
+                "--tmpfs", CODEX_BUBBLEWRAP_STATE_MOUNT,
+                "--dir", f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/home",
+                "--ro-bind", str(isolation.codex_home / "auth.json"), str(auth_mount),
+            ))
+        else:
+            # Mount the directory, not auth.json's inode: Codex can atomically
+            # persist a refreshed grant for this independently logged-in slot.
+            # The whole state mount remains denied to model-launched commands.
+            argv.extend((
+                "--bind", str(self._leased_auth_home()), CODEX_BUBBLEWRAP_STATE_MOUNT,
+                "--dir", f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/home",
+                "--tmpfs", f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/home",
+            ))
         argv.extend(
             (
-                "--tmpfs",
-                CODEX_BUBBLEWRAP_STATE_MOUNT,
-                "--dir",
-                f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/home",
-                "--ro-bind",
-                str(isolation.codex_home / "auth.json"),
-                str(auth_mount),
                 "--bind",
                 str(scratch_directory),
                 str(workspace),
@@ -2005,21 +2103,37 @@ class CodexCliResearchWorker:
         return (
             invocation
             if scope is None
-            else scope.wrap_argv(invocation, scratch_directory, max_runtime_ms=max_runtime_ms)
+            # A timed-out scope may remain loaded briefly after reset-failed.
+            # Finalization and capacity retries reuse scratch, not its scope.
+            # Keep the established PID/24-hex format for supervisor cleanup.
+            else scope.wrap_argv(invocation, scratch_directory, max_runtime_ms=max_runtime_ms,
+                                 invocation_id=os.urandom(12).hex())
         )
 
     def _external_wall_time_limit_ms(self) -> int | None:
         """Return the current outer campaign allowance, if configured."""
 
         resolver = self._wall_time_limit_ms
+        lease = _AUTH_LEASE.get()
+        lease_remaining = (
+            max(0, math.ceil((lease[2] - time.monotonic()) * 1000))
+            if lease is not None and lease[0] == self.config.filesystem_isolation.auth_pool
+            else None
+        )
         if resolver is None:
-            return None
+            return lease_remaining
         value = resolver()
         if type(value) is not int or value < 0:
             raise CodexWorkerConfigurationError(
                 "wall_time_limit_ms returned an invalid allowance"
             )
-        return value
+        return value if lease_remaining is None else min(value, lease_remaining)
+
+    def _leased_auth_home(self) -> Path:
+        lease = _AUTH_LEASE.get()
+        if lease is None or lease[0] != self.config.filesystem_isolation.auth_pool:
+            raise CodexWorkerConfigurationError("pooled Codex invocation requires an active auth lease")
+        return lease[1]
 
     def run(
         self,
@@ -2027,6 +2141,37 @@ class CodexCliResearchWorker:
         resolved_inputs: Mapping[str, bytes],
     ) -> CodexWorkerResult:
         """Execute one node and return a graceful, fully bounded result."""
+
+        pool = self.config.filesystem_isolation.auth_pool
+        if pool is None:
+            return self._run(envelope, resolved_inputs)
+        started = time.monotonic()
+        error = self._validate_request(envelope, resolved_inputs)
+        if error is not None:
+            return self._early_failure(envelope, status="policy_rejected", diagnostic=error, started=started)
+        budget_ms = min(envelope.budget.max_wall_time_ms, self.config.max_wall_time_ms)
+        external_ms = self._external_wall_time_limit_ms()
+        if external_ms is not None:
+            budget_ms = min(budget_ms, external_ms)
+        deadline = started + budget_ms / 1000
+        try:
+            with lease_codex_auth(pool, deadline=deadline) as auth_home:
+                token = _AUTH_LEASE.set((pool, auth_home, deadline))
+                try:
+                    return self._run(envelope, resolved_inputs)
+                finally:
+                    _AUTH_LEASE.reset(token)
+        except (CodexAuthPoolError, OSError) as exc:
+            return self._early_failure(
+                envelope, status="launch_failed",
+                diagnostic=f"codex-auth-pool-unavailable:{type(exc).__name__}", started=started,
+            )
+
+    def _run(
+        self,
+        envelope: ResearchNodeEnvelope,
+        resolved_inputs: Mapping[str, bytes],
+    ) -> CodexWorkerResult:
 
         started = time.monotonic()
         validation_error = self._validate_request(envelope, resolved_inputs)
@@ -2565,7 +2710,8 @@ class CodexCliResearchWorker:
         ):
             directory.mkdir(mode=0o700)
 
-        if self.config.filesystem_isolation.mode == "darwin-seatbelt":
+        if (self.config.filesystem_isolation.mode == "darwin-seatbelt"
+                and self.config.filesystem_isolation.auth_pool is None):
             state = scratch / ".codex-state"
             state.mkdir(mode=0o700)
             auth = self.config.filesystem_isolation.codex_home / "auth.json"
@@ -2709,6 +2855,8 @@ class CodexCliResearchWorker:
             ),
             "tool_call_budget": envelope.budget.max_tool_calls,
         }
+        if isolation.auth_pool is not None:
+            metadata["authentication"] = "independent-persistent-chatgpt-slot-exclusive-lease"
         if isolation.mode == "bubblewrap":
             assert isolation.bubblewrap_executable is not None
             metadata["bubblewrap_executable_digest"] = sha256_digest(
@@ -2832,6 +2980,9 @@ suffix after outputs/ (for example, write constructor.md for the file
 outputs/constructor.md). It must list every regular file below outputs/ exactly
 once, sorted lexicographically by that output-root-relative path, with exact
 byte size, SHA-256 in sha256:<lowercase hex> form, and media type.
+Exception: do not list incidental Python bytecode files directly inside
+__pycache__/ directories. These are not deliverables; the runner ignores them
+in the manifest inventory but still enforces filesystem safety and byte caps.
 Each entry must also carry its semantic role exactly as declared above.
 The runner has bound the full execution metadata in control/request.json.
 Copy only this exact compact binding into the final response as
@@ -2875,7 +3026,9 @@ object required by the schema.
                 else str(isolation.codex_home)
             )
         if isolation.mode == "darwin-seatbelt":
-            environment["CODEX_HOME"] = str(scratch / ".codex-state")
+            environment["CODEX_HOME"] = str(
+                scratch / ".codex-state" if isolation.auth_pool is None else self._leased_auth_home()
+            )
         environment.update(self._inherited_environment)
         return environment
 
@@ -2890,7 +3043,7 @@ object required by the schema.
     ) -> _ProcessCapture:
         started = time.monotonic()
         scope = self.config.process_scope
-        scope_unit = None if scope is None else scope.unit_name(scratch)
+        scope_unit = None if scope is None else scope.invocation_unit(argv)
         if self.config.darwin_limits is not None:
             (scratch / ".darwin-monitor.json").unlink(missing_ok=True)
         try:
@@ -3438,6 +3591,9 @@ object required by the schema.
         exact_capacity_error_count = 0
         exact_capacity_turn_failed_count = 0
         other_failure_seen = False
+        non_reconnect_failure = False
+        turn_open = False
+        balanced_turns = True
         tools: dict[str, str] = {}
         anonymous = 0
         item_error: str | None = None
@@ -3457,8 +3613,14 @@ object required by the schema.
             final_event = event
             if event_count > self.config.max_event_count:
                 raise ValueError("event count exceeds its cap")
+            if event_type == "turn.started":
+                if turn_open:
+                    balanced_turns = False
+                turn_open = True
             if event_type in {"error", "turn.failed"}:
                 failed = True
+                if not (turn_open and self._is_transport_reconnect_notice(event)):
+                    non_reconnect_failure = True
                 if event_type == "error":
                     if event == {
                         "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
@@ -3477,6 +3639,9 @@ object required by the schema.
                 else:
                     other_failure_seen = True
             if event_type == "turn.completed":
+                if not turn_open:
+                    balanced_turns = False
+                turn_open = False
                 completed = event
             if event_type not in {"item.started", "item.completed"}:
                 continue
@@ -3520,7 +3685,33 @@ object required by the schema.
             exact_capacity_turn_failed_count=exact_capacity_turn_failed_count,
             other_failure_seen=other_failure_seen,
             item_error=item_error,
+            transport_reconnects_recovered=(
+                failed and not non_reconnect_failure and balanced_turns
+                and not turn_open and completed is not None
+                and final_event.get("type") == "turn.completed"
+            ),
         )
+
+    @staticmethod
+    def _is_transport_reconnect_notice(event: dict[str, Any]) -> bool:
+        """Recognize the CLI's nonterminal stream-reconnection progress notice.
+
+        Authentication, capacity, filesystem errors, and turn.failed are not
+        transport progress. This exception only matters after a later completed
+        turn; it never starts a retry or validates an unfinished response.
+        """
+
+        if set(event) != {"type", "message"} or event.get("type") != "error":
+            return False
+        message = event["message"]
+        if type(message) is not str:
+            return False
+        match = re.fullmatch(
+            r"Reconnecting\.\.\. ([1-9][0-9]?)/([1-9][0-9]?) "
+            r"\(stream disconnected before completion: [^\r\n]+\)",
+            message,
+        )
+        return match is not None and int(match[1]) <= int(match[2])
 
     @staticmethod
     def _facts_from_fold(fold: _EventStreamFold) -> _EventFacts:
@@ -3558,7 +3749,7 @@ object required by the schema.
 
     def _parse_events(self, payload: bytes) -> _EventFacts:
         fold = self._fold_events(payload)
-        if fold.failed:
+        if fold.failed and not fold.transport_reconnects_recovered:
             raise ValueError("Codex event stream reports failure")
         if fold.completed is None:
             raise ValueError("Codex event stream has no completed turn")
@@ -3846,7 +4037,9 @@ object required by the schema.
         return path
 
     @staticmethod
-    def _safe_output_path(value: object) -> str:
+    def _safe_output_path(
+        value: object, *, allow_python_bytecode_cache: bool = False
+    ) -> str:
         if type(value) is not str or not value or len(value.encode("utf-8")) > 512:
             raise _OutputPathError("output path is unbounded")
         if "\\" in value or "\x00" in value:
@@ -3854,7 +4047,19 @@ object required by the schema.
         pure = PurePosixPath(value)
         if pure.is_absolute() or pure.as_posix() != value or len(pure.parts) > 16:
             raise _OutputPathError("output path is not normalized relative POSIX")
-        if any(part in {"", ".", ".."} or _OUTPUT_PART.fullmatch(part) is None for part in pure.parts):
+        cache_component = (
+            len(pure.parts) - 2
+            if allow_python_bytecode_cache and pure.suffix == ".pyc"
+            else -1
+        )
+        if any(
+            part in {"", ".", ".."}
+            or (
+                _OUTPUT_PART.fullmatch(part) is None
+                and not (index == cache_component and part == "__pycache__")
+            )
+            for index, part in enumerate(pure.parts)
+        ):
             raise _OutputPathError("output path contains a forbidden component")
         return value
 
@@ -3923,7 +4128,12 @@ object required by the schema.
                 if not stat.S_ISREG(metadata.st_mode):
                     raise _OutputPathError("output path contains a special file")
                 relative = path.relative_to(root).as_posix()
-                self._safe_output_path(relative)
+                incidental_bytecode = (
+                    path.parent.name == "__pycache__" and path.suffix == ".pyc"
+                )
+                self._safe_output_path(
+                    relative, allow_python_bytecode_cache=incidental_bytecode
+                )
                 payload = self._read_regular_file(
                     path,
                     maximum=maximum_file_bytes,
@@ -3932,7 +4142,12 @@ object required by the schema.
                 total += len(payload)
                 if total > maximum_total_bytes:
                     raise ValueError("output aggregate byte cap exceeded")
-                result[relative] = payload
+                # Explicit py_compile can create caches even when ordinary
+                # import-time bytecode writing is disabled. They are not model
+                # deliverables, but must still be traversed and charged against
+                # the same entry/file/aggregate caps, never an unchecked subtree.
+                if not incidental_bytecode:
+                    result[relative] = payload
         return result
 
     @staticmethod
@@ -4048,4 +4263,5 @@ __all__ = [
     "CodexWorkerTelemetry",
     "SUPPORTED_CODEX_TOOL_IDS",
     "codex_bubblewrap_filesystem_policy",
+    "validate_systemd_slice_name",
 ]

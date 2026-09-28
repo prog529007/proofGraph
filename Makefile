@@ -107,6 +107,22 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_experiment_lean \
 	tests.test_research_experiment_gateway \
 	tests.test_research_experiment_transfer \
+	tests.test_research_experiment_baselines \
+	tests.test_research_experiment_evidence_limits \
+	tests.test_research_experiment_process \
+	tests.test_research_experiment_storage \
+	tests.test_experiment_total_coloring_checker \
+	tests.test_benchmark_pilot_2026_09_20 \
+	tests.test_total_coloring_sixhour_plan \
+	tests.test_guarded_proof_experiment \
+	tests.test_concurrent_proof_experiment \
+	tests.test_research_codex_auth_pool \
+	tests.test_research_codex_reconnect \
+	tests.test_research_codex_scope_retry \
+	tests.test_research_deadline_synthesis \
+	tests.test_research_deadline_campaign \
+	tests.test_research_deadline_claims \
+	tests.test_research_single_stream \
 	tests.test_research_adaptive_darwin.DarwinSelectionTests \
 	tests.test_spider_hint_symmetry \
 	tests.test_research_executor_router \
@@ -302,6 +318,14 @@ DISTRIBUTED_POC_TEST_MODULES := \
 	tests.test_total_coloring_distributed_archive
 
 ADAPTIVE_TEST_MODULES := \
+	tests.test_research_codex_auth_pool \
+	tests.test_research_codex_reconnect \
+	tests.test_research_codex_scope_retry \
+	tests.test_research_deadline_synthesis \
+	tests.test_research_deadline_campaign \
+	tests.test_research_deadline_claims \
+	tests.test_research_single_stream \
+	tests.test_research_experiment_procedure \
 	tests.test_research_adaptive \
 	tests.test_research_adaptive_archive \
 	tests.test_research_adaptive_attempt_guard \

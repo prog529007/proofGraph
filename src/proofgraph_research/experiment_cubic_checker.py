@@ -13,7 +13,7 @@ from proofgraph_cubic3dc.models import ThreeDecompositionCertificate
 from proofgraph_cubic3dc.predicates import verify_three_decomposition
 from proofgraph_cubic3dc.independent import verify_three_decomposition_independent
 
-from .experiment_spec import ExperimentError, read_json, regular_bytes, write_new
+from .experiment_spec import MAX_BYTES, ExperimentError, read_json, regular_bytes, write_new
 
 
 def evaluate(request):
@@ -23,6 +23,8 @@ def evaluate(request):
     graphs = {key: SimpleGraph.from_dict(value) for key, value in scopes.items()}
     results = {key: {"status": "unproved", "artifacts": []} for key in graphs}
     for name in request["artifact_inventory"]:
+        if request["artifact_inventory"][name]["size"] > MAX_BYTES:
+            continue  # Large opaque runtime evidence is not a finite certificate.
         payload = regular_bytes(Path(request["artifacts"]) / name)
         if not payload.startswith(b"{"):
             continue

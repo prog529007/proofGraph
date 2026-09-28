@@ -44,6 +44,7 @@ class AdaptiveDarwinComponentBuilder:
     research_network: str = "open"
     model_gateway_url: str | None = None
     sdk_root: Path | None = None
+    codex_auth_pool: Path | None = None
 
     @property
     def command_search_paths(self):
@@ -86,17 +87,20 @@ class AdaptiveDarwinComponentBuilder:
 
     def __call__(self, context, node_budget):
         from .adaptive_local import AdaptiveLocalComponents, _source_closure_identity
+        from .worker_deadline import parse_deadline_instruction
         self.require_current_identity()
         if self.research_network == "disabled" and node_budget.max_search_events != 0:
             raise ValueError("restricted Darwin research requires zero search allocation")
         isolation = CodexFilesystemIsolation(mode="darwin-seatbelt",
             sandbox_executable=Path("/usr/bin/sandbox-exec"),
-            read_only_paths=self.read_roots, codex_home=self.codex_home)
+            read_only_paths=self.read_roots, codex_home=self.codex_home,
+            auth_pool=self.codex_auth_pool)
         worker_config = adaptive_darwin_worker_config(codex_executable=self.codex_executable,
             scratch_root=context.scratch_root, filesystem_isolation=isolation,
             toolchain=self.toolchain, darwin_limits=self.limits, research_network=self.research_network)
         worker_config = self.configure_commands(replace(worker_config, model_gateway_url=self.model_gateway_url))
         implementation = _source_closure_identity(AdaptiveDarwinComponentBuilder,
+            parse_deadline_instruction,
             AdaptiveCodexWorkerBoundary, CodexCliResearchWorker, CodexCliResearchExecutor,
             AdaptiveCodexNodeCampaignFactory)
         policy = {"profile": "proofgraph.research.adaptive-darwin-campaign/1",
@@ -104,6 +108,7 @@ class AdaptiveDarwinComponentBuilder:
                   "limits": self.limits.identity_dict(), "containment": source_identity(),
                   "config": [list(item) for item in worker_config.effective_config],
                   "read_roots": [str(path) for path in self.read_roots],
+                  **({"codex_auth_pool": str(self.codex_auth_pool)} if self.codex_auth_pool is not None else {}),
                   "tools": self.toolchain.to_dicts(), "implementation": implementation}
         identity = sha256_digest(canonical_json_bytes(policy))
         factory = AdaptiveCodexNodeCampaignFactory(
@@ -111,7 +116,8 @@ class AdaptiveDarwinComponentBuilder:
             toolchain=self.toolchain, worker_identity_digest=identity,
             checker_implementation_identity_digest=_source_closure_identity(AdaptiveResearchPacketChecker),
             sandbox_policy_digest=identity, execution_implementation_identity_digest=implementation,
-            max_peak_memory_bytes=self.limits.memory_bytes, research_network=self.research_network)
+            max_peak_memory_bytes=self.limits.memory_bytes, research_network=self.research_network,
+            research_mode=context.research_mode, deadline_plan=context.deadline_plan)
         projector = AdaptivePacketOutcomeProjector(adaptive_journal=context.adaptive_journal,
             research_journal=context.research_journal, checker_identity_digest=factory.checker_identity_digest,
             successor_budget=node_budget)
@@ -199,7 +205,8 @@ def default_darwin_builder(args, platform):
         host_memory_reserve_bytes=args.host_memory_reserve_bytes,
         runtime_facts={"host": host, "executables": [_file_identity(p) for p in critical]},
         critical_executables=critical, research_network=args.research_network,
-        model_gateway_url=args.model_gateway_url, sdk_root=sdk)
+        model_gateway_url=args.model_gateway_url, sdk_root=sdk,
+        codex_auth_pool=getattr(args, "codex_auth_pool", None))
     builder.require_current_identity()
     require_host_capacity(builder.limits, builder.maximum_parallel_nodes, builder.host_memory_reserve_bytes)
     # Validate the real client configuration and command sandbox without a model call.

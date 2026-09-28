@@ -350,6 +350,44 @@ Offline results are stale and retain `observed_at_unix_ms`; inspect
 `runtime_status` separately. A killed service's snapshot can precede its final
 activity. PostgreSQL and worker outboxes retain the underlying campaign evidence.
 
+### Deadline consolidation
+
+New campaigns lasting at least ten minutes automatically reserve the final
+10% of their time, capped at one hour, for handoff and consolidation. A 24-hour
+campaign stops admitting research at hour 23, gives active workers ten minutes
+to finish their handoffs, then runs parallel accumulators and a final editorial
+node on the same enrolled worker pool. All model work remains inside the
+original deadline; the last thirty seconds are reserved for export. Early
+completion of the research frontier can start consolidation early. Older
+retained manifests without a deadline plan keep their original behavior.
+
+`status.deadline_synthesis` exposes the retained plan, current phase, linked
+accumulator/synthesis explorations, and report object identities. During this
+work the top-level reason is `deadline_handoff`, `deadline_accumulation`, or
+`deadline_synthesis`, rather than incorrectly declaring the whole run settled.
+Research campaigns are paused at the soft cutoff; idle workers remain available
+for accumulator tasks. A restart or coordinator replacement does not reset the
+clock or change an already frozen synthesis input.
+
+The final outputs are `report.md`, `findings.json`, and `source-snapshot.json`.
+For network campaigns these are retained in the **shared PostgreSQL object
+store**, not in the coordinator's disposable transaction directory. Their
+`payload_digest` and `size_bytes` appear under
+`deadline_synthesis.reports`. Retrieve an unchunked report using that ordinary
+object digest through the authenticated object service, or read its `payload`
+from `proofgraph_network_objects_v1` using the owner's database access and the
+deployment namespace. If a report has a `chunks` array, retrieve and concatenate
+those object payloads in array order; the report-level digest identifies the
+concatenated bytes, not a separate stored object. Credentials must remain private.
+
+Reports remain explicitly partial when synthesis times out, source packets
+arrive after its evidence cutoff, or portable input limits require excerpts.
+Full source identities remain in the inventory; very large inventories have
+their own CAS chunk references. A checked packet or a polished synthesis is
+not a mathematical proof certificate. The original campaign graph is preserved:
+deadline accumulators are separately linked explorations, not fabricated
+successors attributed to research workers.
+
 For an orderly stop, signal each worker first (`Ctrl-C` or `SIGTERM`), allow its
 current finite action and completion submission to finish, then stop the
 coordinator. Do not give a supervisor a short kill timeout that interrupts this

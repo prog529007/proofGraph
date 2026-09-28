@@ -16,7 +16,7 @@ from proofgraph_spiders.graceful import verify_graceful_labeling
 from proofgraph_spiders.independent import verify_graceful_labeling_independent
 from proofgraph_spiders.models import GracefulLabelingCertificate, SixArmSpiderInstance
 
-from .experiment_spec import ExperimentError, read_json, regular_bytes, write_new
+from .experiment_spec import MAX_BYTES, ExperimentError, read_json, regular_bytes, write_new
 
 
 def evaluate(request):
@@ -26,6 +26,8 @@ def evaluate(request):
     instances = {key: SixArmSpiderInstance.from_dict(value) for key, value in scopes.items()}
     results = {key: {"status": "unproved", "artifacts": []} for key in instances}
     for name in request["artifact_inventory"]:
+        if request["artifact_inventory"][name]["size"] > MAX_BYTES:
+            continue  # Large opaque runtime evidence is not a finite certificate.
         payload = regular_bytes(Path(request["artifacts"]) / name)
         if not payload.startswith(b"{"):
             continue

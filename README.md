@@ -46,6 +46,12 @@ Workers also need an authenticated native Codex CLI, internet access, Lean
 dependencies and authentication. A coordinator needs Python and PostgreSQL
 connectivity; it does not need the workers' mathematical tools or model credentials.
 
+For long-running local campaigns, use `--codex-auth-pool /private/pool` with
+one independently logged-in `slot-NN` directory per concurrent researcher.
+The runner leases each login exclusively and lets Codex persist token refreshes.
+Do not copy a single rotating login into several slots or share it across
+concurrent hosts. See the [login-pool setup](docs/AWS_24HOUR_2026_09_26.md#focused-corrections).
+
 | Worker platform | Execution requirements |
 | --- | --- |
 | Linux x86-64 | Root, systemd, cgroup v2, working Bubblewrap and native tools. |
@@ -124,6 +130,10 @@ flowchart LR
 - **Independent checking:** research packet acceptance checks structure,
   provenance, and handoff contracts. The separate certification kernel checks
   exact claims, certificates, Lean results, reproduction, and proof closure.
+- **Deadline consolidation:** long campaigns reserve time for worker handoffs,
+  parallel evidence accumulators, and a final synthesis on the same worker pool.
+  The exported report separates reported claims, evidence, contradictions and
+  unfinished work; synthesis does not grant mathematical authority.
 
 A checked research packet is **not a theorem proof**. A settled campaign may
 have useful partial results, an unresolved conjecture, or a failed branch.
