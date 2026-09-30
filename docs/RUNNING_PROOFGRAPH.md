@@ -41,8 +41,14 @@ or detached worktree for development and upgrades.
 
 Use a native x86-64 or ARM64 VM/host with a working **system systemd manager and
 cgroup v2**. Workers currently run as root. A generic unprivileged container
-does not supply this boundary. Under the root account that will run the worker,
-install the distribution's native tools; for Debian/Ubuntu:
+does not supply this boundary. On x86-64 the Lean role runtime binds
+`/usr/bin/x86_64-linux-gnu-gcc-15` by path, so the host must be a release
+whose default GCC is 15, such as Ubuntu 26.04 LTS; ARM64 binds whatever native
+GCC the host provides. `tools/provision_linux_worker.sh`, run as root on a
+fresh Ubuntu 26.04 host, performs the whole installation below, including
+the Lean layout, the pinned clients, and the AppArmor steps; it installs no
+sign-in. Under the root account that will run the worker, install the
+distribution's native tools; for Debian/Ubuntu:
 
 ```sh
 apt-get update
@@ -179,7 +185,13 @@ lean --version
 ```
 
 Run these from the repository so `lean-toolchain` selects the correct version.
-Pass `--lean /absolute/toolchain/bin/lean` for a nonstandard installation.
+Pass `--lean /absolute/toolchain/bin/lean` for a nonstandard installation. On
+Linux the identity-bound Lean runtime also expects `lean` and `lake` on the
+frozen command PATH as Elan proxies (`/usr/local/bin/lean` and
+`/usr/local/bin/lake` linked to `/root/.elan/bin/elan`, with the pinned
+toolchain set as Elan's default) and `/root/.elan` readable by the commands
+that run inside the outer namespace (`chmod 0711 /root; chmod -R a+rX
+/root/.elan`).
 On Linux, ProofGraph prepares its identity-bound Lean launcher using the native
 compiler; on macOS it uses the native Lean/Lake installation directly.
 
