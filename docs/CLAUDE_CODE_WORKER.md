@@ -206,6 +206,13 @@ On the Ubuntu 24.04 aarch64 Lima VM with the AppArmor profile above and
 `valid_candidate` verdict in 123 s, 22 turns, 20 tool calls (14 Bash, 2 Read,
 1 Grep, 3 Write), 590 k cached input tokens, 10.8 k output tokens, an
 estimated 0.90 USD, and a 260 MB peak, with no nested-sandbox failure in the
-retained events. Worker identities change with this release for both clients
-because the shared boundary source changed; finish running campaigns before
-upgrading.
+retained events. On an Ubuntu 26.04 x86-64 KVM guest provisioned with
+`tools/provision_linux_worker.sh` (16 vCPU, 64 GiB, Claude Code 2.1.280,
+Codex 0.153.4), the `linux-x86_64` preflight passed for both clients and the
+same calibration settled with a `valid_candidate` verdict for each: Codex at
+`gpt-5.6-sol-low` in 358 s with 9 tool calls and a 182 MB peak; Claude at
+`claude-opus-5-low` in 177 s, 24 turns, 22 tool calls (13 Bash, 2 Read, 5
+Write, 2 Edit), 653 k cached input tokens, 13.2 k output tokens, an estimated
+1.09 USD, a 250 MB peak, and no sandbox violation in the retained events.
+Worker identities change with this release for both clients because the
+shared boundary source changed; finish running campaigns before upgrading.

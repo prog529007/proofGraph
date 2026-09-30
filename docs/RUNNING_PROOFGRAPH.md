@@ -168,7 +168,8 @@ apparmor_parser -r /etc/apparmor.d/bwrap
 The Linux preflight starts a nested namespace inside the outer one and fails
 with `nested-sandbox` when either step is missing, so a freshly provisioned
 host is checked before any model call. A single-node calibration campaign has
-been qualified on a macOS host and on an Ubuntu 24.04 VM; see
+been qualified on a macOS host, on an Ubuntu 24.04 ARM64 VM, and on an
+Ubuntu 26.04 x86-64 VM; see
 [Claude Code as a research client](CLAUDE_CODE_WORKER.md) for the credential
 rules, options, and the qualification status on each host.
 
