@@ -14,7 +14,7 @@ from .codex_worker import validate_systemd_slice_name
 # override the task, concurrency, model, resume behavior, or enclosing budget
 # via options. The optional per-node wall cap can only shorten that allocation.
 ADAPTIVE_OPTIONS = {
-    "--codex", "--codex-home", "--codex-auth-pool", "--claude", "--claude-home", "--bubblewrap", "--python", "--shell", "--lean",
+    "--codex", "--codex-home", "--codex-auth-pool", "--claude", "--claude-home", "--claude-auth-pool", "--bubblewrap", "--python", "--shell", "--lean",
     "--cadical", "--linux-profile", "--worker-platform", "--runtime-root", "--node-tool-calls",
     "--node-search-events", "--node-memory-high-bytes", "--node-memory-bytes",
     "--node-swap-bytes", "--node-processes", "--host-memory-reserve-bytes",

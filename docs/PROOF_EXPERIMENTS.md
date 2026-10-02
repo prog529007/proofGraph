@@ -134,13 +134,13 @@ are published atomically without overwriting earlier records.
 For first-party arms use a command prefix such as
 `["/absolute/python", "-B", "-m", "proofgraph_research.adaptive_local"]`.
 Pin the package/runtime closure in `bindings`. The default adaptive profile is
-`gpt-6-astra` with high reasoning. To select the earlier `gpt-5.6-sol` with
+`gpt-6.1-sol` with high reasoning; `gpt-6-astra-high` remains available. To select the earlier `gpt-5.6-sol` with
 maximum reasoning, set the arm's `model` to `"gpt-5.6-sol"` and include
 `["--model-profile", "gpt-5.6-sol-max"]` in its options. The declared model must
 match the selected profile; both settings are frozen, and changing the profile
 changes the worker identity. All comparison arms should use the same profile.
-A `claude-*` profile (for example `"model": "claude-fable-5-1"` with
-`["--model-profile", "claude-fable-5-1-medium"]`) drives Claude Code through the
+A `claude-*` profile (for example `"model": "claude-opus-5-5"` with
+`["--model-profile", "claude-opus-5-5-high"]`) drives Claude Code through the
 same boundary; see [Claude Code as a research client](CLAUDE_CODE_WORKER.md).
 The native model gateway supports Codex profiles only.
 This configures the client; account/provider availability still requires a live

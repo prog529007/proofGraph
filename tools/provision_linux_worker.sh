@@ -10,7 +10,7 @@
 # in to Codex and Claude Code as root afterwards.  Rerunning is harmless.
 set -euo pipefail
 
-CODEX_VERSION="${CODEX_VERSION:-0.153.4}"
+CODEX_VERSION="${CODEX_VERSION:-0.160.0}"
 CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.280}"
 LEAN_TOOLCHAIN="leanprover/lean4:v4.32.2"
 

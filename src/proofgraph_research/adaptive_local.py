@@ -2448,24 +2448,35 @@ def _prepare_lean_runtime(
 
 
 def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalComponentBuilder:
-    auth_pool = getattr(args, "codex_auth_pool", None)
+    # Each client has its own pool flag; the builders hold the selected
+    # client's pool in ``codex_auth_pool``, as ``codex_home`` holds its home.
+    client = adaptive_model_client(args.model_profile)
+    claude = client == CLAUDE_CLIENT
+    label = "Claude" if claude else "Codex"
+    other = getattr(args, "codex_auth_pool" if claude else "claude_auth_pool", None)
+    if other is not None:
+        raise AdaptiveLocalLaunchError(
+            f"{'Codex' if claude else 'Claude'} authentication pools apply to "
+            f"{'Codex' if claude else 'Claude'} model profiles only")
+    auth_pool = getattr(args, "claude_auth_pool" if claude else "codex_auth_pool", None)
     if auth_pool is not None:
-        if adaptive_model_client(args.model_profile) != CODEX_CLIENT:
-            raise AdaptiveLocalLaunchError("Codex authentication pools apply to Codex model profiles only")
         from .codex_worker import codex_auth_pool_slots
         auth_pool = auth_pool.expanduser().resolve(strict=True)
         for root in (args.run_root, getattr(args, "scratch_root", None)):
             if root is not None:
                 root = root.expanduser().resolve()
                 if auth_pool == root or auth_pool in root.parents or root in auth_pool.parents:
-                    raise AdaptiveLocalLaunchError("Codex authentication pool must be outside campaign and scratch trees")
-        slots = codex_auth_pool_slots(auth_pool)
+                    raise AdaptiveLocalLaunchError(f"{label} authentication pool must be outside campaign and scratch trees")
+        slots = codex_auth_pool_slots(auth_pool, client=client)
         if len(slots) < min(args.workers, args.max_concurrent):
-            raise AdaptiveLocalLaunchError("Codex authentication pool needs one independent login per concurrent worker")
+            raise AdaptiveLocalLaunchError(f"{label} authentication pool needs one independent login per concurrent worker")
         if getattr(args, "model_gateway_url", None) is not None:
-            raise AdaptiveLocalLaunchError("Codex authentication pools cannot be combined with a model gateway")
-        args.codex_home = slots[0]
-        args.codex_auth_pool = auth_pool
+            raise AdaptiveLocalLaunchError(f"{label} authentication pools cannot be combined with a model gateway")
+        if claude:
+            args.claude_home = slots[0]
+        else:
+            args.codex_home = slots[0]
+    args.codex_auth_pool = auth_pool
     selected = getattr(args, "worker_platform", "auto")
     if selected == "auto":
         selected = "darwin-" + os.uname().machine if sys.platform == "darwin" else "linux"
@@ -2856,6 +2867,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--codex-auth-pool", type=Path,
                         help="private directory of independently logged-in slot directories; one per concurrent worker")
     parser.add_argument("--claude", type=Path, help="native Claude Code executable for claude-* model profiles")
+    parser.add_argument("--claude-auth-pool", type=Path,
+                        help="private directory of independently signed-in Claude slot directories; one per concurrent worker")
     parser.add_argument("--claude-home", type=Path,
                         help="Claude Code configuration directory holding the sign-in "
                              "(.credentials.json) or a runner-owned credentials.json; "
