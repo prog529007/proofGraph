@@ -8,14 +8,17 @@ import sys
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from .adaptive_codex import (AdaptiveCodexToolchain, adaptive_darwin_worker_config,
-    ADAPTIVE_DEFAULT_MODEL_PROFILE, ADAPTIVE_MODEL_PROFILES, adaptive_model_config)
+    ADAPTIVE_DEFAULT_MODEL_PROFILE, adaptive_model_client, adaptive_model_config,
+    adaptive_model_profile_fields)
 from .adaptive_codex_worker import AdaptiveCodexWorkerBoundary
 from .adaptive_node_campaign import AdaptiveCodexNodeCampaignFactory, AdaptivePacketOutcomeProjector
 from .adaptive_packet import AdaptiveResearchPacketChecker
 from .codex_executor import CodexCliResearchExecutor
 from .codex_worker import CodexCliResearchWorker, CodexFilesystemIsolation
+from .model_client import CLAUDE_CLIENT, claude_settings
 from .darwin_campaign import (DarwinCampaignLimits, compact_roots, native_identity,
-                              require_native, require_host_capacity, source_identity, dylib_dependencies, python_runtime)
+                              require_native, require_host_capacity, source_identity, dylib_dependencies, dylib_link_roots,
+                              python_runtime)
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,9 @@ class AdaptiveDarwinComponentBuilder:
     codex_home: Path
     toolchain: AdaptiveCodexToolchain
     read_roots: tuple[Path, ...]
+    # Unresolved Homebrew links the declared tools load libraries through;
+    # only the Claude Code client needs them re-opened inside the denied home.
+    link_roots: tuple[Path, ...] = ()
     limits: DarwinCampaignLimits
     maximum_parallel_nodes: int
     host_memory_reserve_bytes: int
@@ -47,16 +53,30 @@ class AdaptiveDarwinComponentBuilder:
     sdk_root: Path | None = None
     codex_auth_pool: Path | None = None
     model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
+    # Records whether the Claude command sandbox was qualified by a real,
+    # bounded model call on this host; it is reported, never assumed.
+    claude_sandbox_live_qualified: bool = False
+
+    @property
+    def model_client(self):
+        return adaptive_model_client(self.model_profile)
 
     @property
     def command_search_paths(self):
-        # Preserve declared Python/Lean/tool priority, then use the qualified
-        # compiler and Git installations before macOS's command shims. Do not
-        # expose the user's PATH or an entire Homebrew prefix.
+        # The declared Python comes first, then the qualified compiler and Git
+        # installations, then the remaining declared tool directories, then
+        # macOS's command shims. Elan's Lean toolchain ships its own clang, so
+        # the compiler directory must precede it for `clang` to select the
+        # qualified compiler; the Python directory precedes Xcode's, which also
+        # ships a python3. Do not expose the user's PATH or a Homebrew prefix.
         system_paths = (Path("/usr/bin"), Path("/bin"))
+        python_directory = next(tool.executable_path.parent for tool in self.toolchain.tools
+                                if tool.name == "python")
+        tool_paths = tuple(path for path in self.toolchain.command_search_paths if path not in system_paths)
         candidates = (
-            *(path for path in self.toolchain.command_search_paths if path not in system_paths),
+            *(path for path in tool_paths if path == python_directory),
             *(path.parent for path in self.critical_executables if path.name in {"clang", "git"}),
+            *(path for path in tool_paths if path != python_directory),
             *system_paths,
         )
         return tuple(dict.fromkeys(candidates))
@@ -93,19 +113,11 @@ class AdaptiveDarwinComponentBuilder:
         self.require_current_identity()
         if self.research_network == "disabled" and node_budget.max_search_events != 0:
             raise ValueError("restricted Darwin research requires zero search allocation")
-        isolation = CodexFilesystemIsolation(mode="darwin-seatbelt",
-            sandbox_executable=Path("/usr/bin/sandbox-exec"),
-            read_only_paths=self.read_roots, codex_home=self.codex_home,
-            auth_pool=self.codex_auth_pool)
-        worker_config = adaptive_darwin_worker_config(codex_executable=self.codex_executable,
-            scratch_root=context.scratch_root, filesystem_isolation=isolation,
-            toolchain=self.toolchain, darwin_limits=self.limits, research_network=self.research_network)
-        worker_config = self.configure_commands(replace(worker_config, model_gateway_url=self.model_gateway_url))
-        worker_config = adaptive_model_config(worker_config, self.model_profile)
+        worker_config = self.worker_config(context.scratch_root)
         implementation = _source_closure_identity(AdaptiveDarwinComponentBuilder,
             parse_deadline_instruction,
             AdaptiveCodexWorkerBoundary, CodexCliResearchWorker, CodexCliResearchExecutor,
-            AdaptiveCodexNodeCampaignFactory)
+            AdaptiveCodexNodeCampaignFactory, claude_settings)
         policy = {"profile": "proofgraph.research.adaptive-darwin-campaign/1",
                   "platform": self.platform, "runtime": self.runtime_facts,
                   "model": worker_config.model,
@@ -113,7 +125,10 @@ class AdaptiveDarwinComponentBuilder:
                   "config": [list(item) for item in worker_config.effective_config],
                   "read_roots": [str(path) for path in self.read_roots],
                   **({"codex_auth_pool": str(self.codex_auth_pool)} if self.codex_auth_pool is not None else {}),
+                  "link_roots": [str(path) for path in self.link_roots],
                   "tools": self.toolchain.to_dicts(), "implementation": implementation}
+        if self.model_client == CLAUDE_CLIENT:
+            policy.update(model_client=CLAUDE_CLIENT, model_effort=worker_config.model_effort)
         identity = sha256_digest(canonical_json_bytes(policy))
         factory = AdaptiveCodexNodeCampaignFactory(
             adaptive_journal=context.adaptive_journal, research_journal=context.research_journal,
@@ -121,7 +136,8 @@ class AdaptiveDarwinComponentBuilder:
             checker_implementation_identity_digest=_source_closure_identity(AdaptiveResearchPacketChecker),
             sandbox_policy_digest=identity, execution_implementation_identity_digest=implementation,
             max_peak_memory_bytes=self.limits.memory_bytes, research_network=self.research_network,
-            research_mode=context.research_mode, deadline_plan=context.deadline_plan)
+            research_mode=context.research_mode, deadline_plan=context.deadline_plan,
+            model_client=self.model_client, model=worker_config.model, model_effort=worker_config.model_effort)
         projector = AdaptivePacketOutcomeProjector(adaptive_journal=context.adaptive_journal,
             research_journal=context.research_journal, checker_identity_digest=factory.checker_identity_digest,
             successor_budget=node_budget)
@@ -134,16 +150,41 @@ class AdaptiveDarwinComponentBuilder:
             attempt_executor=DarwinAttemptGuard(executor, self), worker_identity_digest=identity,
             checker_identity_digest=factory.checker_identity_digest)
 
+    def worker_config(self, scratch_root, *, research_network=None):
+        """Compose the exact worker configuration shared by preflight and nodes."""
+        network = self.research_network if research_network is None else research_network
+        isolation = CodexFilesystemIsolation(mode="darwin-seatbelt",
+            sandbox_executable=Path("/usr/bin/sandbox-exec"),
+            read_only_paths=self.read_roots, codex_home=self.codex_home,
+            auth_pool=self.codex_auth_pool, model_client=self.model_client)
+        config = adaptive_darwin_worker_config(codex_executable=self.codex_executable,
+            scratch_root=scratch_root, filesystem_isolation=isolation,
+            toolchain=self.toolchain, darwin_limits=self.limits, research_network=network,
+            model_client=self.model_client,
+            # The client sandbox leaves the operator home readable by default;
+            # close it and let the workspace and declared roots re-open themselves.
+            claude_denied_read_roots=(Path.home().resolve(strict=True),)
+            if self.model_client == CLAUDE_CLIENT else (),
+            claude_link_read_paths=self.link_roots if self.model_client == CLAUDE_CLIENT else ())
+        config = self.configure_commands(replace(config, model_gateway_url=self.model_gateway_url))
+        return adaptive_model_config(config, self.model_profile)
+
     def preflight_report(self):
-        return {"type": "proofgraph.research.adaptive-darwin-preflight/1",
-                "authority_effect": "none", "campaign_started": False,
-                "platform": self.platform, "runtime": self.runtime_facts,
-                "model_profile": self.model_profile,
-                "model": ADAPTIVE_MODEL_PROFILES[self.model_profile][0],
-                "reasoning_effort": ADAPTIVE_MODEL_PROFILES[self.model_profile][1],
-                "limits": self.limits.identity_dict(),
-                "runtime_identities": [{"profile": p, "payload_digest": d}
-                                       for p, d in self.runtime_identities]}
+        model_client, model, effort = adaptive_model_profile_fields(self.model_profile)
+        report = {"type": "proofgraph.research.adaptive-darwin-preflight/1",
+                  "authority_effect": "none", "campaign_started": False,
+                  "platform": self.platform, "runtime": self.runtime_facts,
+                  "model_profile": self.model_profile,
+                  "model_client": model_client,
+                  "model": model,
+                  "reasoning_effort": effort,
+                  "limits": self.limits.identity_dict(),
+                  "runtime_identities": [{"profile": p, "payload_digest": d}
+                                         for p, d in self.runtime_identities]}
+        if model_client == CLAUDE_CLIENT:
+            report["claude_sandbox_live_qualified"] = self.claude_sandbox_live_qualified
+            report["link_roots"] = [str(path) for path in self.link_roots]
+        return report
 
 
 def _select_codex(explicit, machine):
@@ -165,10 +206,27 @@ def _select_codex(explicit, machine):
     raise ValueError("native Codex client not found; pass --codex /absolute/native/codex")
 
 
+def _select_claude(explicit, machine):
+    from proofgraph.executor_darwin_v2 import _macho_architectures
+    if explicit is not None:
+        path = explicit.expanduser().resolve(strict=True)
+    else:
+        entry = shutil.which("claude")
+        if entry is None:
+            raise ValueError("native Claude Code client not found; pass --claude /absolute/native/claude")
+        path = Path(entry).resolve(strict=True)
+    if machine not in _macho_architectures(path):
+        raise ValueError(f"{path} is not a native {machine} Claude Code executable")
+    return path
+
+
 def default_darwin_builder(args, platform):
-    from .adaptive_local import _file_identity, _which
+    from .adaptive_local import _file_identity, _which, default_claude_home
     host = native_identity(platform)
-    codex = _select_codex(args.codex, host["machine"])
+    model_client = adaptive_model_client(args.model_profile)
+    claude = model_client == CLAUDE_CLIENT
+    codex = (_select_claude(args.claude, host["machine"]) if claude
+             else _select_codex(args.codex, host["machine"]))
     python = (args.python or Path(sys.executable)).expanduser().resolve(strict=True)
     shell = (args.shell or Path("/bin/bash")).expanduser().resolve(strict=True)
     lean = args.lean
@@ -188,11 +246,15 @@ def default_darwin_builder(args, platform):
     git_https = (git_helpers / "git-remote-https").resolve(strict=True)
     sdk = Path(subprocess.check_output(("/usr/bin/xcrun", "--show-sdk-path"),
                                       timeout=10).decode().strip()).resolve(strict=True)
-    auth = (args.codex_home or Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))).expanduser().resolve(strict=True)
+    if claude:
+        auth = (args.claude_home or default_claude_home()).expanduser().resolve(strict=True)
+    else:
+        auth = (args.codex_home or Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))).expanduser().resolve(strict=True)
     python_roots, extensions = python_runtime(python)
     executables = (codex, python, shell, lean, lake, cadical, compiler, git, git_https,
                    Path("/usr/bin/sandbox-exec"), *extensions)
     dependencies = dylib_dependencies(executables)
+    link_roots = dylib_link_roots(executables) if claude else ()
     critical = tuple(sorted({*executables, *dependencies}, key=str))
     for path in critical:
         require_native(path, host["machine"])
@@ -206,7 +268,7 @@ def default_darwin_builder(args, platform):
         read_only_runtime_roots=tool_roots)
     read_roots = compact_roots((*tool_roots, codex.parent))
     builder = AdaptiveDarwinComponentBuilder(platform=platform, codex_executable=codex,
-        codex_home=auth, toolchain=toolchain, read_roots=read_roots,
+        codex_home=auth, toolchain=toolchain, read_roots=read_roots, link_roots=link_roots,
         limits=DarwinCampaignLimits(args.node_memory_bytes, args.node_processes),
         maximum_parallel_nodes=min(args.workers, args.max_concurrent),
         host_memory_reserve_bytes=args.host_memory_reserve_bytes,
@@ -217,6 +279,13 @@ def default_darwin_builder(args, platform):
     builder = replace(builder, model_profile=args.model_profile)
     builder.require_current_identity()
     require_host_capacity(builder.limits, builder.maximum_parallel_nodes, builder.host_memory_reserve_bytes)
+    if claude:
+        # Claude Code has no model-free sandbox probe.  The client and its
+        # flags are qualified here; the command sandbox is qualified only by
+        # an explicit bounded live call, and the report says which happened.
+        from .darwin_campaign_preflight import qualify_claude_client
+        live = qualify_claude_client(builder, live_probe=bool(getattr(args, "claude_live_preflight", False)))
+        return replace(builder, claude_sandbox_live_qualified=live)
     # Validate the real client configuration and command sandbox without a model call.
     from .darwin_campaign_preflight import qualify_commands
     qualify_commands(builder)

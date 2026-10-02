@@ -41,8 +41,13 @@ or detached worktree for development and upgrades.
 
 Use a native x86-64 or ARM64 VM/host with a working **system systemd manager and
 cgroup v2**. Workers currently run as root. A generic unprivileged container
-does not supply this boundary. Under the root account that will run the worker,
-install the distribution's native tools; for Debian/Ubuntu:
+does not supply this boundary. The Lean role runtime binds whatever native
+GCC the host provides, on both architectures. `tools/provision_linux_worker.sh`,
+run as root on a fresh Ubuntu 26.04 host (the release whose packages supply
+Python 3.14 directly), performs the whole installation below, including the
+Lean layout, the pinned clients, and the AppArmor steps; it installs no
+sign-in. Under the root account that will run the worker, install the
+distribution's native tools; for Debian/Ubuntu:
 
 ```sh
 apt-get update
@@ -119,12 +124,53 @@ for the account. Credential storage and device login are documented in the
 test -r "${CODEX_HOME:-$HOME/.codex}/auth.json"
 ```
 
-Each worker needs access to the source-pinned `gpt-5.6-sol` model. Internet
-access is enabled for normal discovery: model transport, hosted search, and
-research commands. `--research-network disabled` is for local restricted
+Each worker needs access to the default `gpt-6-astra` model with high
+reasoning; `--model-profile gpt-5.6-sol-max` selects the earlier source-pinned
+model. Internet access is enabled for normal discovery: model transport,
+hosted search, and research commands. `--research-network disabled` is for local restricted
 comparison experiments; do not use it for ordinary network discovery.
 Preflight uses no model calls, so a short real calibration is still the way to
 check account/model availability before committing a full day.
+
+### Claude Code as an alternative client
+
+A `claude-*` model profile drives Anthropic's Claude Code instead of Codex
+through the same worker boundary, with the same scratch tree, sandbox
+semantics, checks, and journals. Install Claude Code with its native installer
+and sign in once with `claude` (a file-backed sign-in under `~/.claude`); the
+launcher reuses that sign-in the way it reuses Codex's `auth.json`. Pass
+`--model-profile claude-fable-5-1-medium` (the Claude default) or another
+Claude profile. The client's version must be one the live preflight has
+qualified; a newer client is refused until it is qualified the same way.
+Linux workers additionally need `bwrap` and `socat` on the exposed command
+PATH for the client's own sandbox, which nests a second bubblewrap namespace
+inside ProofGraph's. On Ubuntu 24.04 and later that nesting is blocked by the
+AppArmor user-namespace restriction, and the stock `bwrap-userns-restrict`
+profile re-confines `bwrap` at every boot even when a permissive profile is
+installed beside it, so both steps below are needed once per host, as root:
+
+```sh
+mkdir -p /etc/apparmor.d/disable
+ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict 2>/dev/null || true
+cat > /etc/apparmor.d/bwrap <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+The Linux preflight starts a nested namespace inside the outer one and fails
+with `nested-sandbox` when either step is missing, so a freshly provisioned
+host is checked before any model call. A single-node calibration campaign has
+been qualified on a macOS host, on an Ubuntu 24.04 ARM64 VM, and on an
+Ubuntu 26.04 x86-64 VM; see
+[Claude Code as a research client](CLAUDE_CODE_WORKER.md) for the credential
+rules, options, and the qualification status on each host.
 
 ### Lean and Lake
 
@@ -139,7 +185,13 @@ lean --version
 ```
 
 Run these from the repository so `lean-toolchain` selects the correct version.
-Pass `--lean /absolute/toolchain/bin/lean` for a nonstandard installation.
+Pass `--lean /absolute/toolchain/bin/lean` for a nonstandard installation. On
+Linux the identity-bound Lean runtime also expects `lean` and `lake` on the
+frozen command PATH as Elan proxies (`/usr/local/bin/lean` and
+`/usr/local/bin/lake` linked to `/root/.elan/bin/elan`, with the pinned
+toolchain set as Elan's default) and `/root/.elan` readable by the commands
+that run inside the outer namespace (`chmod 0711 /root; chmod -R a+rX
+/root/.elan`).
 On Linux, ProofGraph prepares its identity-bound Lean launcher using the native
 compiler; on macOS it uses the native Lean/Lake installation directly.
 

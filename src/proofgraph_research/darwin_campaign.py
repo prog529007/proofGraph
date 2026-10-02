@@ -38,13 +38,9 @@ def compact_roots(paths):
     return tuple(p for p in roots if not any(q in p.parents for q in roots))
 
 
-def dylib_dependencies(executables):
-    """Capture non-system absolute Mach-O dependencies, including Homebrew links.
-
-    Relative install names stay within the declared tool installation. macOS
-    shared-cache libraries are supplied by the bound OS, not readable files.
-    """
-    pending, visited, dependencies = list(executables), set(), set()
+def _dylib_install_names(executables):
+    """Yield the absolute non-system install names the executables load, transitively."""
+    pending, visited = list(executables), set()
     while pending:
         path = pending.pop().resolve(strict=True)
         if path in visited:
@@ -56,11 +52,37 @@ def dylib_dependencies(executables):
             name = line.strip().split(" (", 1)[0]
             if not name.startswith("/") or name.startswith(("/System/", "/usr/lib/")):
                 continue
+            yield Path(name)
             dependency = Path(name).resolve(strict=True)
-            dependencies.add(dependency)
             if dependency not in visited:
                 pending.append(dependency)
-    return tuple(sorted(dependencies, key=str))
+
+
+def dylib_dependencies(executables):
+    """Capture non-system absolute Mach-O dependencies, including Homebrew links.
+
+    Relative install names stay within the declared tool installation. macOS
+    shared-cache libraries are supplied by the bound OS, not readable files.
+    """
+    return tuple(sorted({name.resolve(strict=True) for name in _dylib_install_names(executables)}, key=str))
+
+
+def dylib_link_roots(executables):
+    """Capture the symbolic links the install names traverse before they resolve.
+
+    Homebrew records install names through its ``opt/<formula>`` links. The
+    resolved files sit inside declared roots, but a sandbox that denies the
+    link's parent region (the operator home under the Claude Code client)
+    cannot follow the link. Each first symbolic-link component of an install
+    name is returned unresolved so that it can be re-opened by itself.
+    """
+    links = set()
+    for name in _dylib_install_names(executables):
+        for prefix in (Path(*name.parts[:count]) for count in range(2, len(name.parts) + 1)):
+            if prefix.is_symlink():
+                links.add(prefix)
+                break
+    return tuple(sorted(links, key=str))
 
 
 def python_runtime(python):

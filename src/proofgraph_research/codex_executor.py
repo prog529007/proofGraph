@@ -338,8 +338,10 @@ class CodexRunObservation:
         ):
             _schema_error("Codex observation invocation argv is invalid")
         invocation_bytes = 0
+        if not self.invocation_argv[0]:
+            _schema_error("Codex observation invocation argv is invalid")
         for argument in self.invocation_argv:
-            if type(argument) is not str or not argument or "\x00" in argument:
+            if type(argument) is not str or "\x00" in argument:
                 _schema_error("Codex observation invocation argument is invalid")
             try:
                 argument_size = len(argument.encode("utf-8"))

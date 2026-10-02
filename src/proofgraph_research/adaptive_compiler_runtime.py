@@ -1227,13 +1227,30 @@ def verify_nested_standard_c_cxx_runtime(
     codex_home: Path,
     toolchain: AdaptiveCodexToolchain,
     isolation_read_only_paths: tuple[Path, ...],
+    model_client: str = "codex",
 ) -> None:
-    """Exercise C/C++ and ARM Python/Lean through outer bwrap and inner policy."""
+    """Exercise C/C++ and ARM Python/Lean through outer bwrap and inner policy.
 
+    The Codex client offers a model-free ``codex sandbox`` probe, so the
+    canary runs through the exact inner permission profile.  Claude Code
+    applies its sandbox only around real tool calls; its canary runs inside
+    the outer namespace alone and additionally starts a nested bubblewrap
+    namespace there, the way the client's sandbox does, so that a host that
+    forbids nested user namespaces or the bound ``/proc`` fails here rather
+    than at the node's wall-time limit.  The client version must be a
+    qualified one, and the runner settings document must be accepted by the
+    client, which is checked without a model call.
+    """
+
+    claude = model_client == "claude-code"
     runtime.require_current_identity()
     runtime.require_worker_program_selection(toolchain.command_search_paths)
-    auth_source = codex_home / "auth.json"
-    if runtime.architecture == "aarch64":
+    if claude:
+        from .model_client import load_claude_credential
+        auth_source = load_claude_credential(codex_home).source
+    else:
+        auth_source = codex_home / "auth.json"
+    if runtime.architecture == "aarch64" and auth_source is not None:
         try:
             auth_metadata = auth_source.stat(follow_symlinks=False)
         except OSError as exc:
@@ -1284,25 +1301,32 @@ int main() {
                 bubblewrap_executable=bubblewrap_executable,
                 read_only_paths=isolation_read_only_paths,
                 codex_home=codex_home,
-                bind_codex_runtime_executable=(runtime.architecture == "aarch64"),
+                bind_codex_runtime_executable=(
+                    not claude and runtime.architecture == "aarch64"
+                ),
+                model_client=model_client,
             )
             config = adaptive_codex_worker_config(
                 codex_executable=codex_executable,
                 scratch_root=scratch,
                 filesystem_isolation=isolation,
                 toolchain=toolchain,
+                model_client=model_client,
             )
             worker = CodexCliResearchWorker(config, environment={})
+            if claude:
+                _qualify_claude_client(codex_executable, codex_home, config, scratch)
             outer_argv = worker.build_argv(scratch)
             codex_index = max(
                 index
                 for index, value in enumerate(outer_argv)
                 if value == codex_executable.as_posix()
             )
-            permission_key = (
-                f"permissions.{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
-            )
-            permission_value = dict(config.effective_config)[permission_key]
+            if not claude:
+                permission_key = (
+                    f"permissions.{CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
+                )
+                permission_value = dict(config.effective_config)[permission_key]
             shell = next(
                 tool.executable_path
                 for tool in toolchain.tools
@@ -1343,8 +1367,12 @@ int main() {
                     if tool.name == "cadical"
                 )
                 for phase, phase_command in (
-                    ("auth-mount-denial", "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT)),
-                    ("auth-source-denial", "test ! -r " + shlex.quote(auth_source.as_posix())),
+                    *(() if claude else (
+                        ("auth-mount-denial", "test ! -r " + shlex.quote(CODEX_BUBBLEWRAP_AUTH_MOUNT)),
+                    )),
+                    *(() if auth_source is None else (
+                        ("auth-source-denial", "test ! -r " + shlex.quote(auth_source.as_posix())),
+                    )),
                     ("python-stdlib", " ".join(shlex.quote(item) for item in (
                             python.as_posix(), "-I", "-S", "-B", "/workspace/canary.py",
                         ))),
@@ -1360,20 +1388,36 @@ int main() {
                 ):
                     commands.extend((f"proofgraph_canary_phase={phase}", phase_command))
             command = "\n".join(commands)
-            sandbox_argv = (
-                codex_executable.as_posix(),
-                "sandbox",
-                "--permission-profile",
-                CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
-                "--cd",
-                "/workspace",
-                "--config",
-                f"{permission_key}={permission_value}",
-                "--",
-                shell.as_posix(),
-                "-c",
-                command,
-            )
+            if claude:
+                # Outer namespace only; /proc is unmounted for the canary by
+                # the outer policy's inner-sandbox equivalent being absent, so
+                # drop the proc-denial phase that only the inner profile enforces.
+                commands = [
+                    item for item in commands
+                    if item not in ("test ! -r /proc/self/status", "proofgraph_canary_phase=proc-denial")
+                ]
+                commands.extend((
+                    "proofgraph_canary_phase=nested-sandbox",
+                    "bwrap --unshare-all --share-net --die-with-parent --ro-bind / / "
+                    "--dev /dev --tmpfs /tmp -- /usr/bin/true",
+                ))
+                command = "\n".join(commands)
+                sandbox_argv = (shell.as_posix(), "-c", command)
+            else:
+                sandbox_argv = (
+                    codex_executable.as_posix(),
+                    "sandbox",
+                    "--permission-profile",
+                    CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
+                    "--cd",
+                    "/workspace",
+                    "--config",
+                    f"{permission_key}={permission_value}",
+                    "--",
+                    shell.as_posix(),
+                    "-c",
+                    command,
+                )
             completed = subprocess.run(
                 (*outer_argv[:codex_index], *sandbox_argv),
                 check=False,
@@ -1399,6 +1443,34 @@ int main() {
             f"nested standard C/C++ compiler canary failed (exit {completed.returncode}): "
             + diagnostic
         )
+
+
+def _qualify_claude_client(executable, home, config, scratch):
+    """Refuse an unqualified client version or a rejected settings document."""
+    from .model_client import (
+        CLAUDE_LOGIN_FILE, CLAUDE_RUNNER_ENVIRONMENT, CLAUDE_STATE_DIRECTORY, ModelClientError, claude_argv,
+        config_to_settings, load_claude_credential, probe_claude_settings_acceptance,
+        require_qualified_claude_version, substitute_workspace,
+    )
+    state = scratch / CLAUDE_STATE_DIRECTORY
+    state.mkdir(mode=0o700)
+    credential = load_claude_credential(home)
+    if credential.login is not None:
+        (state / CLAUDE_LOGIN_FILE).write_bytes(credential.login)
+        (state / CLAUDE_LOGIN_FILE).chmod(0o600)
+    environment = {**_environment(), "HOME": scratch.as_posix(), "CLAUDE_CONFIG_DIR": state.as_posix(),
+                   **CLAUDE_RUNNER_ENVIRONMENT}
+    try:
+        version_text = subprocess.check_output((executable.as_posix(), "--version"), timeout=30,
+                                               env=environment).decode(errors="replace")
+        require_qualified_claude_version(version_text)
+        settings = substitute_workspace(config_to_settings(config.effective_config), scratch)
+        argv = claude_argv(executable=executable, model=config.model, effort="low", schema={"type": "object"},
+                           settings=settings, max_budget_usd=None, internet_access=False)
+        probe_claude_settings_acceptance(argv, cwd=scratch, environment=environment,
+                                         debug_log=scratch / "settings-probe.log")
+    except (ModelClientError, OSError, subprocess.SubprocessError) as exc:
+        raise AdaptiveCompilerRuntimeError(f"Claude Code client qualification failed: {exc}") from exc
 
 
 __all__ = [

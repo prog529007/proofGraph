@@ -397,6 +397,9 @@ def validate(spec, frozen=False):
                 raise ExperimentError("native gateway requires adaptive arms without inherited environment")
             if any("--codex-home" in arm["options"] for arm in spec["arms"]):
                 raise ExperimentError("gateway owns the empty native auth home")
+            from .adaptive_codex import ADAPTIVE_MODEL_PROFILES
+            if any(ADAPTIVE_MODEL_PROFILES[adaptive_model_profile(arm)][0] != "codex" for arm in spec["arms"]):
+                raise ExperimentError("the model gateway supports Codex model profiles only")
             credential = controls["model_gateway"]["api_key_env"]
             if any(credential in arm["command"]["env"] for arm in spec["arms"]):
                 raise ExperimentError("provider credential cannot enter the worker environment")
@@ -507,7 +510,7 @@ def freeze(spec, destination):
                 raise ExperimentError("task uses reserved library treatment paths")
     for arm in result["arms"]:
         for flag, value in zip(arm["options"][::2], arm["options"][1::2]):
-            if flag in {"--codex", "--bubblewrap", "--python", "--shell", "--lean", "--cadical"}:
+            if flag in {"--codex", "--claude", "--bubblewrap", "--python", "--shell", "--lean", "--cadical"}:
                 path = Path(value)
                 if not path.is_absolute():
                     raise ExperimentError("native tool options must be absolute paths")

@@ -294,6 +294,7 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
                     codex_home=codex_home,
                     auth_pool=None,
                     bind_codex_runtime_executable=expected_bind,
+                    model_client="codex",
                 )
 
     def test_legacy_builder_cannot_silently_construct_an_arm64_runtime(self) -> None:

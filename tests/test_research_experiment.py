@@ -320,7 +320,7 @@ Path(r["result"]).write_text(json.dumps({"schema_version":1,"request_digest":"sh
         self.spec["knowledge"]["network"] = "open"
         prototype = self.spec["arms"][0]
         prototype["command"] = self.command([str(self.producer), "native"])
-        prototype["model"] = "gpt-5.6-sol"
+        prototype["model"] = "gpt-6-astra"
         self.spec["arms"] = []
         for adapter, workers, nodes in (("adaptive-single", 1, 1), ("adaptive-independent", 2, 1), ("adaptive", 2, 4)):
             arm = {**copy.deepcopy(prototype), "id": adapter, "adapter": adapter,
@@ -366,7 +366,7 @@ Path(r["result"]).write_text(json.dumps({"schema_version":1,"request_digest":"sh
 
     def test_native_managed_flags_cannot_be_overridden(self):
         arm = self.spec["arms"][0]
-        arm.update(adapter="adaptive", model="gpt-5.6-sol")
+        arm.update(adapter="adaptive", model="gpt-6-astra")
         self.spec["knowledge"]["network"] = "open"
         for options in (["--resume", "yes"], ["--workers=99", "x"], ["--run-wall-time-ms", "9999"],
                         ["--lean", "--resume"]):
@@ -387,7 +387,7 @@ Path(r["result"]).write_text(json.dumps({"schema_version":1,"request_digest":"sh
         from proofgraph_research.adaptive_local import _parser
         args = _parser().parse_args(argv[len(arm["command"]["argv"]):])
         self.assertEqual(args.model_profile, "gpt-6-astra-high")
-        for options in ([], ["--model-profile", "unknown"],
+        for options in (["--model-profile", "gpt-5.6-sol-max"], ["--model-profile", "unknown"],
                         ["--model-profile", "gpt-6-astra-high", "--model-profile", "gpt-5.6-sol-max"]):
             arm["options"] = options
             with self.subTest(options=options), self.assertRaises(ExperimentError):

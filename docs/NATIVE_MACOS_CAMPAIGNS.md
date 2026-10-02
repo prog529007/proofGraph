@@ -13,6 +13,12 @@ on PATH are wrappers or belong to another architecture. `--cadical` can select
 an existing native installation; the launcher does not require a global install.
 The named command permission settings follow the
 [official Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+With a `claude-*` model profile the launcher selects a native Claude Code
+executable instead and drives the client's own Seatbelt command sandbox from
+runner-owned settings. The existing Claude Code sign-in is reused. The
+model-free command preflight is then replaced by a version/flag/credential
+check; `--claude-live-preflight` runs the same command probe through one
+bounded real turn. See [Claude Code as a research client](CLAUDE_CODE_WORKER.md).
 
 From a clean checkout, run the command-only preflight first:
 
@@ -34,8 +40,9 @@ native Mac architecture on macOS and the existing Linux path on Linux.
 `--worker-platform linux` explicitly selects the latter. The Linux architecture
 flag remains `--linux-profile`; it does not select a macOS backend.
 
-For `gpt-6-astra` with high reasoning, add `--model-profile gpt-6-astra-high`.
-The default remains `gpt-5.6-sol-max`. Model/reasoning selections are part of
+The default profile is `gpt-6-astra-high`. `--model-profile gpt-5.6-sol-max`
+selects the earlier source-pinned model; the `claude-*` profiles select the
+Claude Code client described below. Model/reasoning selections are part of
 the worker identity, so changing them requires a fresh campaign. Comparison
 arms must also declare the matching `model` in their frozen specification.
 

@@ -94,10 +94,25 @@ class NetworkExecutionProfile:
     execution_implementation_identity_digest: str
     max_peak_memory_bytes: int
     platform: str | None = None
+    # Codex declarations keep their historical shape; a Claude Code worker
+    # declares its client, model, and effort so routing never mixes clients.
+    model_client: str = "codex"
+    model: str | None = None
+    model_effort: str | None = None
 
     @property
     def route(self):
         return self.worker_identity_digest, self.checker_identity_digest
+
+    def campaign_model_fields(self):
+        """Return the factory keyword arguments that select the declared client."""
+
+        from .adaptive_codex import ADAPTIVE_CODEX_FRONTIER_MODEL
+        return {
+            "model_client": self.model_client,
+            "model": ADAPTIVE_CODEX_FRONTIER_MODEL if self.model is None else self.model,
+            "model_effort": self.model_effort,
+        }
 
     def __post_init__(self):
         if type(self.toolchain) is not AdaptiveDeclaredToolchain:
@@ -111,6 +126,14 @@ class NetworkExecutionProfile:
             raise ValueError("network profile memory bound is invalid")
         if self.platform not in (None, "linux-arm64", "linux-x86_64", "darwin-arm64", "darwin-x86_64"):
             raise ValueError("network execution platform is unsupported")
+        from .model_client import CLAUDE_CLIENT, MODEL_CLIENTS
+        if self.model_client not in MODEL_CLIENTS:
+            raise ValueError("network execution model client is unsupported")
+        if self.model_client == CLAUDE_CLIENT:
+            if type(self.model) is not str or not self.model or type(self.model_effort) is not str:
+                raise ValueError("Claude network execution requires a model and effort")
+        elif self.model is not None or self.model_effort is not None:
+            raise ValueError("Codex network execution declares no separate model fields")
 
     def to_dict(self):
         result = {
@@ -123,15 +146,21 @@ class NetworkExecutionProfile:
         }
         if self.platform is not None:
             result["platform"] = self.platform
+        if self.model_client != "codex":
+            result.update(model_client=self.model_client, model=self.model, model_effort=self.model_effort)
         return result
 
     @classmethod
     def from_factory(cls, factory, *, platform=None):
+        claude = factory.model_client != "codex"
         return cls(
             AdaptiveDeclaredToolchain(factory.toolchain.tools, factory.toolchain.read_only_runtime_roots),
             **{name: getattr(factory, name) for name in (
                 "worker_identity_digest", "checker_identity_digest", "checker_implementation_identity_digest",
                 "sandbox_policy_digest", "execution_implementation_identity_digest", "max_peak_memory_bytes")}, platform=platform,
+            model_client=factory.model_client,
+            model=factory.model if claude else None,
+            model_effort=factory.model_effort if claude else None,
         )
 
     @classmethod
@@ -146,6 +175,9 @@ class NetworkExecutionProfile:
                 "worker_identity_digest", "checker_identity_digest", "checker_implementation_identity_digest",
                 "sandbox_policy_digest", "execution_implementation_identity_digest", "max_peak_memory_bytes")},
             platform=value.get("platform") if value["profile"] == NETWORK_PLATFORM_EXECUTION_PROFILE else None,
+            model_client=value.get("model_client", "codex"),
+            model=value.get("model"),
+            model_effort=value.get("model_effort"),
         )
         if result.to_dict() != value:
             raise ValueError("network execution declaration has inexact fields")
@@ -158,6 +190,7 @@ class NetworkExecutionProfile:
                 "worker_identity_digest", "checker_implementation_identity_digest", "sandbox_policy_digest",
                 "execution_implementation_identity_digest", "max_peak_memory_bytes")},
             deadline_plan=deadline_plan,
+            **self.campaign_model_fields(),
         )
         if result.checker_identity_digest != self.checker_identity_digest:
             raise ValueError("declared checker does not match this implementation")

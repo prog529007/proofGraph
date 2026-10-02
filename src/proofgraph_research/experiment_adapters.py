@@ -14,7 +14,7 @@ from .codex_worker import validate_systemd_slice_name
 # override the task, concurrency, model, resume behavior, or enclosing budget
 # via options. The optional per-node wall cap can only shorten that allocation.
 ADAPTIVE_OPTIONS = {
-    "--codex", "--codex-home", "--codex-auth-pool", "--bubblewrap", "--python", "--shell", "--lean",
+    "--codex", "--codex-home", "--codex-auth-pool", "--claude", "--claude-home", "--bubblewrap", "--python", "--shell", "--lean",
     "--cadical", "--linux-profile", "--worker-platform", "--runtime-root", "--node-tool-calls",
     "--node-search-events", "--node-memory-high-bytes", "--node-memory-bytes",
     "--node-swap-bytes", "--node-processes", "--host-memory-reserve-bytes",
@@ -67,7 +67,7 @@ def adaptive_model_profile(arm):
     profile = options.get("--model-profile", ADAPTIVE_DEFAULT_MODEL_PROFILE)
     if profile not in ADAPTIVE_MODEL_PROFILES:
         raise ExperimentError("unsupported adaptive model profile")
-    if arm["model"] != ADAPTIVE_MODEL_PROFILES[profile][0]:
+    if arm["model"] != ADAPTIVE_MODEL_PROFILES[profile][1]:
         raise ExperimentError("declared model differs from adaptive model profile")
     return profile
 

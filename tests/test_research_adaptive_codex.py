@@ -124,13 +124,13 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
         original = adaptive_codex_worker_config(codex_executable=self.codex,
             scratch_root=self.scratch, filesystem_isolation=self.isolation,
             toolchain=self.toolchain)
-        selected = adaptive_model_config(original, "gpt-6-astra-high")
-        self.assertEqual(selected.model, "gpt-6-astra")
-        self.assertEqual(dict(selected.effective_config)["model_reasoning_effort"], '"high"')
+        selected = adaptive_model_config(original, "gpt-5.6-sol-low")
+        self.assertEqual(selected.model, "gpt-5.6-sol")
+        self.assertEqual(dict(selected.effective_config)["model_reasoning_effort"], '"low"')
         self.assertEqual(selected.filesystem_isolation, original.filesystem_isolation)
         self.assertEqual(selected.inherited_environment_names, ())
         self.assertEqual(selected.internet_access, original.internet_access)
-        self.assertEqual(adaptive_model_config(selected, "gpt-5.6-sol-max"), original)
+        self.assertEqual(adaptive_model_config(selected, "gpt-6-astra-high"), original)
         with self.assertRaises(AdaptiveCodexError):
             adaptive_model_config(original, "unknown")
 
@@ -153,7 +153,7 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
         self.assertEqual(config.max_total_input_bytes, 256 * 1024 * 1024)
         self.assertEqual(config.max_output_entries, 64)
         effective = dict(config.effective_config)
-        self.assertEqual(effective["model_reasoning_effort"], '"max"')
+        self.assertEqual(effective["model_reasoning_effort"], '"high"')
         self.assertEqual(effective["web_search"], '"live"')
         self.assertEqual(
             effective[
