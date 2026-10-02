@@ -17,6 +17,19 @@ Both VMs ran on one physical Mac with one active research node at a time. This
 is not production HA qualification. See the
 [live acceptance record](NETWORK_RUNTIME_LIVE_ACCEPTANCE.md).
 
+A subsequent [concurrent two-VM canary on main](NETWORK_RUNTIME_CONCURRENT_ACCEPTANCE.md)
+passed on September 9 at `6fa3ab0`: both live child workers continued through
+coordinator SIGKILL, standby recovery took 8.359 seconds under an eight-second
+lease, and all three work items completed once. This retains the same
+physical-host and production-scale limitations.
+
+A [Mac Studio / fleet-catalyst test](NETWORK_RUNTIME_FLEET_ACCEPTANCE.md) then
+passed on the same main head: disconnecting fleet's test transport triggered
+Mac standby takeover in 6.167 seconds, both live helpers continued, and the
+reconnected fleet process remained fenced. All three work items completed once.
+Both Linux workers and PostgreSQL remained on the Mac. This qualifies the bounded
+cross-machine coordinator partition, not whole-host shutdown or database HA.
+
 The [merge verification report](NETWORK_RUNTIME_MERGE_VERIFICATION.md) records
 readiness to merge as experimental/research code, the subsequent runtime
 compatibility fixes, passing local checks, and outstanding platform and hosted
@@ -68,6 +81,8 @@ primary identity remains the worker completion-outbox binding.
 - [x] Existing collaboration UI and authenticated, replayable steering over shared state.
 - [x] Owner commands and worker profile/enrollment commands exercised.
 - [x] Live three-node model campaign with independently qualified workers on two Linux VMs, one active node at a time.
+- [x] Two concurrent live child workers on main, coordinator SIGKILL, unchanged worker processes, checked checkpoint handoff, and independent completion/state replay.
+- [x] Coordinator partition across Mac Studio and fleet-catalyst during concurrent execution; Mac takeover and authenticated denial of the reconnected old leader.
 - [ ] Database outage/restore qualification, long-running load tests, hosted GitHub CI.
 
 Database transaction and locking semantics follow the
