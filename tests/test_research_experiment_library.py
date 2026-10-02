@@ -84,7 +84,7 @@ visible = (Path(request['inputs']) / 'proofgraph-library' / 'library.json').exis
         spec.update(name='native-treatment', schema_version=2)
         spec['knowledge']['network'] = 'open'
         off = spec['arms'][0]
-        off.update(id='off', adapter='adaptive-single', model='gpt-6-astra',
+        off.update(id='off', adapter='adaptive-single', model='gpt-6.1-sol',
                    command=self.fixture.command([str(self.fixture.producer), 'native']))
         on = copy.deepcopy(off)
         on['id'] = 'on'

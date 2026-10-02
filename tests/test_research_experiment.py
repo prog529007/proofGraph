@@ -320,7 +320,7 @@ Path(r["result"]).write_text(json.dumps({"schema_version":1,"request_digest":"sh
         self.spec["knowledge"]["network"] = "open"
         prototype = self.spec["arms"][0]
         prototype["command"] = self.command([str(self.producer), "native"])
-        prototype["model"] = "gpt-6-astra"
+        prototype["model"] = "gpt-6.1-sol"
         self.spec["arms"] = []
         for adapter, workers, nodes in (("adaptive-single", 1, 1), ("adaptive-independent", 2, 1), ("adaptive", 2, 4)):
             arm = {**copy.deepcopy(prototype), "id": adapter, "adapter": adapter,
@@ -366,7 +366,7 @@ Path(r["result"]).write_text(json.dumps({"schema_version":1,"request_digest":"sh
 
     def test_native_managed_flags_cannot_be_overridden(self):
         arm = self.spec["arms"][0]
-        arm.update(adapter="adaptive", model="gpt-6-astra")
+        arm.update(adapter="adaptive", model="gpt-6.1-sol")
         self.spec["knowledge"]["network"] = "open"
         for options in (["--resume", "yes"], ["--workers=99", "x"], ["--run-wall-time-ms", "9999"],
                         ["--lean", "--resume"]):
