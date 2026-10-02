@@ -40,8 +40,8 @@ native Mac architecture on macOS and the existing Linux path on Linux.
 `--worker-platform linux` explicitly selects the latter. The Linux architecture
 flag remains `--linux-profile`; it does not select a macOS backend.
 
-The default profile is `gpt-6-astra-high`. `--model-profile gpt-5.6-sol-max`
-selects the earlier source-pinned model; the `claude-*` profiles select the
+The default profile is `gpt-6.1-sol-high`. `--model-profile gpt-6-astra-high`
+or `gpt-5.6-sol-max` selects an earlier model; the `claude-*` profiles select the
 Claude Code client described below. Model/reasoning selections are part of
 the worker identity, so changing them requires a fresh campaign. Comparison
 arms must also declare the matching `model` in their frozen specification.

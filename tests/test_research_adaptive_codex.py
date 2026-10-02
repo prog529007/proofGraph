@@ -120,7 +120,7 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
                 (launcher_bin, system_bin),
             )
 
-    def test_astra_high_is_explicit_and_preserves_worker_permissions(self) -> None:
+    def test_profile_selection_preserves_worker_permissions(self) -> None:
         original = adaptive_codex_worker_config(codex_executable=self.codex,
             scratch_root=self.scratch, filesystem_isolation=self.isolation,
             toolchain=self.toolchain)
@@ -130,7 +130,10 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
         self.assertEqual(selected.filesystem_isolation, original.filesystem_isolation)
         self.assertEqual(selected.inherited_environment_names, ())
         self.assertEqual(selected.internet_access, original.internet_access)
-        self.assertEqual(adaptive_model_config(selected, "gpt-6-astra-high"), original)
+        self.assertEqual(adaptive_model_config(selected, "gpt-6.1-sol-high"), original)
+        astra = adaptive_model_config(original, "gpt-6-astra-high")
+        self.assertEqual((astra.model, dict(astra.effective_config)["model_reasoning_effort"]),
+                         ("gpt-6-astra", '"high"'))
         with self.assertRaises(AdaptiveCodexError):
             adaptive_model_config(original, "unknown")
 

@@ -11,11 +11,11 @@ checker, journals, comparison presets, and the network runtime are shared.
 Selecting a client creates no proof authority and changes no checker.
 
 A model profile selects the client, the model, and the reasoning effort. The
-Codex default is `gpt-6-astra-high`, the model the paper protocol fixes;
-`gpt-6.1-sol-high` selects the newer model and `gpt-5.6-sol-max` the earlier
-source-pinned one. The Claude default is `claude-fable-5-1-medium`;
-`claude-opus-5-5-high`, `claude-fable-5-1-xhigh`, and `claude-opus-5-xhigh` are
-the other live Claude profiles. `gpt-5.6-sol-low` and `claude-opus-5-low`
+Codex default is `gpt-6.1-sol-high`; `gpt-6-astra-high`, the model the paper
+protocol fixes, and `gpt-5.6-sol-max` select the earlier models, so protocol
+arms name their profile explicitly. The Claude default is
+`claude-opus-5-5-high`; `claude-fable-5-1-medium`, `claude-fable-5-1-xhigh`,
+and `claude-opus-5-xhigh` are the other live Claude profiles. `gpt-5.6-sol-low` and `claude-opus-5-low`
 exist for deterministic tests and short calibrations and are never selected by
 default. Every profile
 field is bound into the worker identity, the node execution profile, and the
@@ -41,7 +41,7 @@ claude --version
 test -r "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
 PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
   --run-root "$PWD/runtime/claude-preflight-unused" \
-  --model-profile claude-fable-5-1-medium --preflight-only
+  --model-profile claude-opus-5-5-high --preflight-only
 ```
 
 Drop `--preflight-only` to start a campaign; `--claude` selects an explicit
@@ -49,8 +49,8 @@ native executable. Network workers pass the same options through
 `proofgraph-network worker`; the exported execution declaration then carries
 `model_client`, `model`, and `model_effort`, and coordinators route Claude and
 Codex workers as distinct profiles. Experiment arms declare
-`"model": "claude-fable-5-1"` together with
-`["--model-profile", "claude-fable-5-1-medium"]`. The native model gateway
+`"model": "claude-opus-5-5"` together with
+`["--model-profile", "claude-opus-5-5-high"]`. The native model gateway
 speaks the OpenAI Responses protocol and supports Codex profiles only.
 
 Concurrent Claude workers must not share one sign-in: a refresh by one worker

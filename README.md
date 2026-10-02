@@ -121,7 +121,7 @@ flowchart LR
   formalization, critic, repair, continuation, and synthesis work is admitted
   through a deterministic scheduler. Nodes and attempts are immutable;
   dependencies, duplicate proposals, budgets, and causal handoffs are explicit.
-- **Capable research agents:** the default `gpt-6-astra` profile runs at high
+- **Capable research agents:** the default `gpt-6.1-sol` profile runs at high
   reasoning with web research, command networking, shell, Python, Lean, SAT,
   and compiler access; Claude Code profiles use the same boundary. Ordinary discovery keeps internet access on.
   There is no automatic model downgrade. Account access to that profile is a

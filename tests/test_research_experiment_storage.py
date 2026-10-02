@@ -167,8 +167,8 @@ class NativeStorageExperimentTests(unittest.TestCase):
                                  "native_storage": {"scratch_bytes": 1024 * 1024, "retained_bytes": 2 * 1024 * 1024}}
         arm = self.spec["arms"][0]
         # The declared model must match the arm's model profile; with no
-        # --model-profile option that is the default, gpt-6-astra-high.
-        arm.update(adapter="adaptive", node_limit=None, model="gpt-6-astra")
+        # --model-profile option that is the default, gpt-6.1-sol-high.
+        arm.update(adapter="adaptive", node_limit=None, model="gpt-6.1-sol")
         arm["command"]["argv"] = [experiment_tests.PYTHON, "-B", str(self.producer), "native"]
 
     def test_opt_in_is_native_only_and_defaults_remain_original_budget(self):

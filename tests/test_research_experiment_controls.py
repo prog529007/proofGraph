@@ -142,7 +142,7 @@ ledger.settle('worker-first', dict(input_tokens=30,output_tokens=8,cost_microusd
 
     def test_native_adapters_reject_unimplemented_admission(self):
         from proofgraph_research.experiment_spec import validate
-        self.spec['arms'][0].update(adapter='adaptive-single', model='gpt-6-astra')
+        self.spec['arms'][0].update(adapter='adaptive-single', model='gpt-6.1-sol')
         self.spec['knowledge']['network'] = 'open'
         self.spec['arms'][0]['command']['argv'] = [str(Path(sys.executable).resolve())]
         self.spec['controls']['admission_budget'] = amount(100)
