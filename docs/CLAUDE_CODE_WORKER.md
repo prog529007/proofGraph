@@ -11,11 +11,13 @@ checker, journals, comparison presets, and the network runtime are shared.
 Selecting a client creates no proof authority and changes no checker.
 
 A model profile selects the client, the model, and the reasoning effort. The
-Codex default is `gpt-6-astra-high`; `gpt-5.6-sol-max` selects the earlier
-source-pinned model. The Claude default is `claude-fable-5-1-medium`;
-`claude-fable-5-1-xhigh` and `claude-opus-5-xhigh` are the other live Claude
-profiles. `gpt-5.6-sol-low` and `claude-opus-5-low` exist for deterministic
-tests and short calibrations and are never selected by default. Every profile
+Codex default is `gpt-6-astra-high`, the model the paper protocol fixes;
+`gpt-6.1-sol-high` selects the newer model and `gpt-5.6-sol-max` the earlier
+source-pinned one. The Claude default is `claude-fable-5-1-medium`;
+`claude-opus-5-5-high`, `claude-fable-5-1-xhigh`, and `claude-opus-5-xhigh` are
+the other live Claude profiles. `gpt-5.6-sol-low` and `claude-opus-5-low`
+exist for deterministic tests and short calibrations and are never selected by
+default. Every profile
 field is bound into the worker identity, the node execution profile, and the
 network execution declaration, so a campaign never mixes clients and a resumed
 campaign cannot silently change model or effort.
@@ -51,6 +53,24 @@ Codex workers as distinct profiles. Experiment arms declare
 `["--model-profile", "claude-fable-5-1-medium"]`. The native model gateway
 speaks the OpenAI Responses protocol and supports Codex profiles only.
 
+Concurrent Claude workers must not share one sign-in: a refresh by one worker
+rotates the refresh token and leaves the others' copies unable to
+authenticate. `--claude-auth-pool /private/pool` mirrors `--codex-auth-pool`.
+Each `slot-NN` directory holds its own file-backed `.credentials.json`, made
+by a separate interactive sign-in (`CLAUDE_CONFIG_DIR=/private/pool/slot-00
+claude`, then `/login`); pool and slot directories must be private and owned
+by the runner, and the launcher requires one slot per concurrent worker and
+rejects slots that share a refresh token. Each attempt leases one slot
+exclusively, copies that slot's sign-in into its private configuration
+directory, and writes a refreshed sign-in back to the slot it leased. The pool
+is denied to model commands and file tools by the sandbox settings and is
+never mounted into the Linux namespace. A pooled slot is never resolved
+through the macOS Keychain; check that the file exists after signing in. The
+pool flag of the other client is refused, as is a pool combined with the model
+gateway. Slots signed in to one account share that account's usage limits; a
+pool isolates refresh, it does not add capacity unless the slots belong to
+different accounts.
+
 Billing follows the credential: a subscription sign-in is charged to that
 subscription and reports token counts, while an API key reports an exact
 client-side cost estimate in the retained `result` event. Linux workers also
@@ -72,6 +92,8 @@ client refreshed an expiring OAuth pair in that copy, the runner writes the
 refreshed pair back to the source file only when the source still holds the
 bytes copied at launch, so the operator's own sessions keep working; a source
 that changed meanwhile is left alone. A Keychain sign-in is not written back.
+The preflight probes that start the client on a copied sign-in apply the same
+write-back, so a refresh during qualification cannot strand the source.
 
 The runner-owned `--settings` document mirrors the named Codex permission
 profiles. Claude Code's built-in Bash sandbox is enabled with

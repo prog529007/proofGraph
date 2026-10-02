@@ -30,6 +30,7 @@ from .model_client import (
     probe_claude_settings_acceptance,
     require_qualified_claude_version,
     substitute_workspace,
+    sync_claude_login,
 )
 
 
@@ -230,6 +231,10 @@ def _probe_claude_settings(builder, root):
                                          debug_log=root / "settings-probe.log")
     except ValueError as exc:
         raise ValueError(f"Claude settings acceptance preflight failed: {exc}") from exc
+    finally:
+        # An expiring sign-in can be refreshed even though the probe never
+        # reaches the API; keep the source current, as a campaign attempt does.
+        sync_claude_login(credential, state / CLAUDE_LOGIN_FILE)
 
 
 def _answer_relay(listener):
@@ -301,9 +306,12 @@ def _live_claude_probe(builder, root):
                     "(truncate each to 4000 characters). Do not read, create, or modify any file "
                     "yourself.\n" + shlex.join(command)
                 )
-                result = subprocess.run(argv, input=prompt.encode("utf-8"), cwd=workspace,
-                                        env=worker._process_environment(workspace),
-                                        capture_output=True, timeout=CLAUDE_LIVE_PREFLIGHT_TIMEOUT_S)
+                try:
+                    result = subprocess.run(argv, input=prompt.encode("utf-8"), cwd=workspace,
+                                            env=worker._process_environment(workspace),
+                                            capture_output=True, timeout=CLAUDE_LIVE_PREFLIGHT_TIMEOUT_S)
+                finally:
+                    sync_claude_login(credential, state / CLAUDE_LOGIN_FILE)
                 verdict = None
                 for line in result.stdout.splitlines():
                     try:

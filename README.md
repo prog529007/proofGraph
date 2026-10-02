@@ -54,6 +54,9 @@ one independently logged-in `slot-NN` directory per concurrent researcher.
 The runner leases each login exclusively and lets Codex persist token refreshes.
 Do not copy a single rotating login into several slots or share it across
 concurrent hosts. See the [login-pool setup](docs/AWS_24HOUR_2026_09_26.md#focused-corrections).
+Claude profiles take `--claude-auth-pool` with the same layout, one
+independently signed-in `.credentials.json` per slot; see
+[Claude Code as a research client](docs/CLAUDE_CODE_WORKER.md).
 
 | Worker platform | Execution requirements |
 | --- | --- |

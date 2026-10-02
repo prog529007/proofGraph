@@ -72,10 +72,12 @@ ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE = "claude-fable-5-1-medium"
 # runs; they are never selected by default.
 ADAPTIVE_MODEL_PROFILES: dict[str, tuple[str, str, str]] = {
     ADAPTIVE_DEFAULT_MODEL_PROFILE: (CODEX_CLIENT, ADAPTIVE_CODEX_FRONTIER_MODEL, ADAPTIVE_CODEX_DEFAULT_EFFORT),
+    "gpt-6.1-sol-high": (CODEX_CLIENT, "gpt-6.1-sol", "high"),
     "gpt-5.6-sol-max": (CODEX_CLIENT, "gpt-5.6-sol", "max"),
     "gpt-5.6-sol-low": (CODEX_CLIENT, "gpt-5.6-sol", "low"),
     ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE: (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, ADAPTIVE_CLAUDE_DEFAULT_EFFORT),
     "claude-fable-5-1-xhigh": (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, "xhigh"),
+    "claude-opus-5-5-high": (CLAUDE_CLIENT, "claude-opus-5-5", "high"),
     "claude-opus-5-xhigh": (CLAUDE_CLIENT, "claude-opus-5", "xhigh"),
     "claude-opus-5-low": (CLAUDE_CLIENT, "claude-opus-5", "low"),
 }

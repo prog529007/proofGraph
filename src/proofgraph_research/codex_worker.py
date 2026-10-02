@@ -58,6 +58,11 @@ from .codex_auth_pool import CodexAuthPoolError, codex_auth_pool_slots, lease_co
 _AUTH_LEASE: ContextVar[tuple[Path, Path, float] | None] = ContextVar(
     "proofgraph_codex_auth_lease", default=None
 )
+# A pooled Claude invocation reads its slot's sign-in once, after taking the
+# slot lock; the same bytes are copied in and compared for write-back.
+_LEASED_CLAUDE_CREDENTIAL: ContextVar[Any] = ContextVar(
+    "proofgraph_claude_leased_credential", default=None
+)
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.research import RawWorkerOutputs, ResearchNodeEnvelope
@@ -92,6 +97,7 @@ from .model_client import (
     settings_to_config,
     substitute_workspace,
     sync_claude_login,
+    validate_claude_login,
 )
 
 
@@ -425,15 +431,14 @@ class CodexFilesystemIsolation:
             )
         if self.auth_pool is not None:
             if self.mode not in {"bubblewrap", "darwin-seatbelt"}:
-                raise CodexWorkerConfigurationError("Codex auth pools require native isolation")
+                raise CodexWorkerConfigurationError("auth pools require native isolation")
             try:
-                codex_auth_pool_slots(self.auth_pool, validate_credentials=False)
+                codex_auth_pool_slots(self.auth_pool, validate_credentials=False,
+                                      client=self.model_client)
             except (CodexAuthPoolError, OSError) as exc:
                 raise CodexWorkerConfigurationError(str(exc)) from exc
             if any(_paths_overlap(self.auth_pool, path) for path in self.read_only_paths):
-                raise CodexWorkerConfigurationError("Codex auth pool overlaps runtime roots")
-        if self.auth_pool is not None and self.model_client != CODEX_CLIENT:
-            raise CodexWorkerConfigurationError("Codex auth pools apply to the Codex client only")
+                raise CodexWorkerConfigurationError("auth pool overlaps runtime roots")
         if self.mode != "darwin-seatbelt" and self.sandbox_executable is not None:
             raise CodexWorkerConfigurationError("Seatbelt executable requires Darwin isolation")
         if type(self.bind_codex_runtime_executable) is not bool:
@@ -910,7 +915,7 @@ class CodexWorkerConfig:
             )
         self.filesystem_isolation.__post_init__()
         if self.filesystem_isolation.auth_pool is not None and self.inherited_environment_names:
-            raise CodexWorkerConfigurationError("pooled Codex workers do not inherit credentials or state paths")
+            raise CodexWorkerConfigurationError("pooled workers do not inherit credentials or state paths")
         if self.filesystem_isolation.model_client != self.model_client:
             raise CodexWorkerConfigurationError(
                 "filesystem isolation was declared for another model client"
@@ -932,7 +937,7 @@ class CodexWorkerConfig:
             raise CodexWorkerConfigurationError("Darwin SDK requires Darwin isolation")
         if self.model_gateway_url is not None:
             if self.filesystem_isolation.auth_pool is not None:
-                raise CodexWorkerConfigurationError("model gateway cannot use a Codex auth pool")
+                raise CodexWorkerConfigurationError("model gateway cannot use an auth pool")
             from urllib.parse import urlsplit
             endpoint = urlsplit(self.model_gateway_url)
             if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or endpoint.port is None
@@ -1195,12 +1200,14 @@ class CodexWorkerConfig:
     def claude_settings_document(self) -> dict[str, Any]:
         """Return the identity-bound Claude Code settings with the workspace placeholder."""
 
+        pool = self.filesystem_isolation.auth_pool
         return claude_settings(
             isolation_mode=self.filesystem_isolation.mode,
             internet_access=self.internet_access,
             model_read_only_paths=self._effective_model_read_only_paths(),
             credential_environment=self.claude_credential_environment,
-            denied_read_roots=self.claude_denied_read_roots,
+            denied_read_roots=tuple(sorted({*self.claude_denied_read_roots, *(() if pool is None else (pool,))},
+                                           key=lambda item: item.as_posix())),
             link_read_paths=self.claude_link_read_paths,
         )
 
@@ -2266,14 +2273,14 @@ class CodexCliResearchWorker:
                     CODEX_BUBBLEWRAP_RUNTIME_EXECUTABLE,
                 )
             )
-        if isolation.auth_pool is None:
+        if isolation.auth_pool is None or claude:
             argv.extend((
                 "--tmpfs", CODEX_BUBBLEWRAP_STATE_MOUNT,
                 "--dir", f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/home",
             ))
             if not claude:
-                # Claude Code receives its credential through the client
-                # environment instead of a mounted file; see CodexCliResearchWorker.
+                # Claude Code receives its sign-in as a copy inside scratch, or
+                # its secret through the client environment; it mounts no file.
                 argv.extend(("--ro-bind", str(isolation.codex_home / "auth.json"), str(auth_mount)))
         else:
             # Mount the directory, not auth.json's inode: Codex can atomically
@@ -2351,8 +2358,18 @@ class CodexCliResearchWorker:
     def _leased_auth_home(self) -> Path:
         lease = _AUTH_LEASE.get()
         if lease is None or lease[0] != self.config.filesystem_isolation.auth_pool:
-            raise CodexWorkerConfigurationError("pooled Codex invocation requires an active auth lease")
+            raise CodexWorkerConfigurationError("pooled invocation requires an active auth lease")
         return lease[1]
+
+    def _claude_credential_for_run(self) -> ClaudeCredential | None:
+        """Return this invocation's Claude credential: the leased slot's, if pooled."""
+        if self.config.filesystem_isolation.auth_pool is None:
+            return self._client_credential
+        self._leased_auth_home()
+        credential = _LEASED_CLAUDE_CREDENTIAL.get()
+        if credential is None:
+            raise CodexWorkerConfigurationError("pooled Claude invocation has no leased sign-in")
+        return credential
 
     def run(
         self,
@@ -2373,17 +2390,27 @@ class CodexCliResearchWorker:
         if external_ms is not None:
             budget_ms = min(budget_ms, external_ms)
         deadline = started + budget_ms / 1000
+        client = self.config.model_client
         try:
-            with lease_codex_auth(pool, deadline=deadline) as auth_home:
+            with lease_codex_auth(pool, deadline=deadline, client=client) as auth_home:
+                credential = None
+                if client == CLAUDE_CLIENT:
+                    # Never the Keychain: each slot's own file-backed sign-in.
+                    payload = (auth_home / CLAUDE_LOGIN_FILE).read_bytes()
+                    validate_claude_login(payload)
+                    credential = ClaudeCredential(login=payload, source=auth_home / CLAUDE_LOGIN_FILE)
                 token = _AUTH_LEASE.set((pool, auth_home, deadline))
+                credential_token = _LEASED_CLAUDE_CREDENTIAL.set(credential)
                 try:
                     return self._run(envelope, resolved_inputs)
                 finally:
+                    _LEASED_CLAUDE_CREDENTIAL.reset(credential_token)
                     _AUTH_LEASE.reset(token)
-        except (CodexAuthPoolError, OSError) as exc:
+        except (CodexAuthPoolError, ModelClientError, OSError) as exc:
+            label = "claude" if client == CLAUDE_CLIENT else "codex"
             return self._early_failure(
                 envelope, status="launch_failed",
-                diagnostic=f"codex-auth-pool-unavailable:{type(exc).__name__}", started=started,
+                diagnostic=f"{label}-auth-pool-unavailable:{type(exc).__name__}", started=started,
             )
 
     def _run(
@@ -2479,11 +2506,14 @@ class CodexCliResearchWorker:
         )
         invocation = process.invocation_argv or invocation
         self._run_local.output_schema = None
-        if self._client_credential is not None:
+        credential = (self._claude_credential_for_run()
+                      if self.config.model_client == CLAUDE_CLIENT else None)
+        if credential is not None:
             # A refreshed OAuth pair in the private copy replaces the source
-            # sign-in only when the source still holds the bytes copied here.
+            # sign-in (the leased slot, for a pool) only when the source still
+            # holds the bytes copied here.
             sync_claude_login(
-                self._client_credential, scratch / CLAUDE_STATE_DIRECTORY / CLAUDE_LOGIN_FILE,
+                credential, scratch / CLAUDE_STATE_DIRECTORY / CLAUDE_LOGIN_FILE,
             )
         process_attempts = (*process.prior_attempts, process)
         stdout_bytes = sum(len(item.stdout) for item in process_attempts)
@@ -2998,7 +3028,7 @@ class CodexCliResearchWorker:
             # from model commands and file tools by the sandbox settings.
             state = scratch / CLAUDE_STATE_DIRECTORY
             state.mkdir(mode=0o700)
-            credential = self._client_credential
+            credential = self._claude_credential_for_run()
             if credential is not None and credential.login is not None:
                 login = state / CLAUDE_LOGIN_FILE
                 login.write_bytes(credential.login)
@@ -3155,7 +3185,11 @@ class CodexCliResearchWorker:
             "tool_call_budget": envelope.budget.max_tool_calls,
         }
         if isolation.auth_pool is not None:
-            metadata["authentication"] = "independent-persistent-chatgpt-slot-exclusive-lease"
+            metadata["authentication"] = (
+                "independent-persistent-claude-slot-exclusive-lease"
+                if self.config.model_client == CLAUDE_CLIENT
+                else "independent-persistent-chatgpt-slot-exclusive-lease"
+            )
         if isolation.mode == "bubblewrap":
             assert isolation.bubblewrap_executable is not None
             metadata["bubblewrap_executable_digest"] = sha256_digest(
@@ -3422,7 +3456,7 @@ manifest object required by the schema.
             workspace = "/workspace" if isolation.mode == "bubblewrap" else scratch.as_posix()
             environment["CLAUDE_CONFIG_DIR"] = claude_state_directory(workspace)
             environment.update(CLAUDE_RUNNER_ENVIRONMENT)
-            credential = self._client_credential
+            credential = self._claude_credential_for_run()
             if credential is not None and credential.secret is not None:
                 environment[credential.environment] = credential.secret
             environment.update(self._inherited_environment)

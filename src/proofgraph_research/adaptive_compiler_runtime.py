@@ -1450,7 +1450,7 @@ def _qualify_claude_client(executable, home, config, scratch):
     from .model_client import (
         CLAUDE_LOGIN_FILE, CLAUDE_RUNNER_ENVIRONMENT, CLAUDE_STATE_DIRECTORY, ModelClientError, claude_argv,
         config_to_settings, load_claude_credential, probe_claude_settings_acceptance,
-        require_qualified_claude_version, substitute_workspace,
+        require_qualified_claude_version, substitute_workspace, sync_claude_login,
     )
     state = scratch / CLAUDE_STATE_DIRECTORY
     state.mkdir(mode=0o700)
@@ -1471,6 +1471,10 @@ def _qualify_claude_client(executable, home, config, scratch):
                                          debug_log=scratch / "settings-probe.log")
     except (ModelClientError, OSError, subprocess.SubprocessError) as exc:
         raise AdaptiveCompilerRuntimeError(f"Claude Code client qualification failed: {exc}") from exc
+    finally:
+        # An expiring sign-in can be refreshed during the probe; keep the
+        # source current, as a campaign attempt does.
+        sync_claude_login(credential, state / CLAUDE_LOGIN_FILE)
 
 
 __all__ = [
