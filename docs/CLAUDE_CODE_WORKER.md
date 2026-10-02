@@ -202,7 +202,7 @@ For the same reason two hosts sharing one file-backed sign-in cannot run
 concurrently: a refresh on one host leaves the other host's copy unable to
 authenticate.
 On the Ubuntu 24.04 aarch64 Lima VM with the AppArmor profile above and
-`--claude-nested-sandbox`, the same calibration settled with a
+the weaker nested mode, the same calibration settled with a
 `valid_candidate` verdict in 123 s, 22 turns, 20 tool calls (14 Bash, 2 Read,
 1 Grep, 3 Write), 590 k cached input tokens, 10.8 k output tokens, an
 estimated 0.90 USD, and a 260 MB peak, with no nested-sandbox failure in the
