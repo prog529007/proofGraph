@@ -76,6 +76,9 @@ from .adaptive_linux_platform import (
     resolve_adaptive_linux_profile,
 )
 from .adaptive_codex import (
+    ADAPTIVE_DEFAULT_MODEL_PROFILE,
+    ADAPTIVE_MODEL_PROFILES,
+    adaptive_model_config,
     ADAPTIVE_CODEX_MAX_PEAK_MEMORY_BYTES,
     ADAPTIVE_CODEX_MAX_PROCESSES,
     ADAPTIVE_CODEX_MAX_SWAP_BYTES,
@@ -745,6 +748,7 @@ class AdaptiveLocalLiveComponentBuilder:
     research_network: str = "open"
     model_gateway_url: str | None = None
     codex_auth_pool: Path | None = None
+    model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
 
     def native_executables(self) -> tuple[Path, ...]:
         # The Lean tool binding is a reviewed shell wrapper; qualify the real
@@ -936,6 +940,7 @@ class AdaptiveLocalLiveComponentBuilder:
         )
         if self.model_gateway_url is not None:
             worker_config = replace(worker_config, model_gateway_url=self.model_gateway_url)
+        worker_config = adaptive_model_config(worker_config, self.model_profile)
         worker_identity = sha256_digest(
             canonical_json_bytes(
                 {
@@ -945,6 +950,7 @@ class AdaptiveLocalLiveComponentBuilder:
                     "codex_home": self.codex_home.as_posix(),
                     **({"codex_auth_pool": self.codex_auth_pool.as_posix()}
                        if self.codex_auth_pool is not None else {}),
+                    "model": worker_config.model,
                     "effective_config": [
                         list(item) for item in worker_config.effective_config
                     ],
@@ -2588,6 +2594,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         research_network=args.research_network,
         model_gateway_url=args.model_gateway_url,
         codex_auth_pool=auth_pool,
+        model_profile=args.model_profile,
         lean_runtime_compiler=lean_runtime_compiler,
     )
     try:
@@ -2779,6 +2786,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--codex-auth-pool", type=Path,
                         help="private directory of independently logged-in slot directories; one per concurrent worker")
     parser.add_argument("--model-gateway-url")
+    parser.add_argument("--model-profile", choices=tuple(ADAPTIVE_MODEL_PROFILES),
+                        default=ADAPTIVE_DEFAULT_MODEL_PROFILE,
+                        help="explicit model/reasoning pair; bound into campaign identity")
     parser.add_argument("--bubblewrap", type=Path)
     parser.add_argument("--python", type=Path)
     parser.add_argument("--shell", type=Path)
@@ -2846,6 +2856,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "campaign_started": False,
                 "compiler_runtime_digest": builder.standard_c_cxx_runtime.identity_digest,
                 "linux_profile": args.linux_profile,
+                "model_profile": args.model_profile,
+                "model": ADAPTIVE_MODEL_PROFILES[args.model_profile][0],
+                "reasoning_effort": ADAPTIVE_MODEL_PROFILES[args.model_profile][1],
                 "runtime_identities": [
                     {"profile": profile, "payload_digest": digest}
                     for profile, digest in builder.runtime_identities

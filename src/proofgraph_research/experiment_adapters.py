@@ -18,7 +18,7 @@ ADAPTIVE_OPTIONS = {
     "--cadical", "--linux-profile", "--worker-platform", "--runtime-root", "--node-tool-calls",
     "--node-search-events", "--node-memory-high-bytes", "--node-memory-bytes",
     "--node-swap-bytes", "--node-processes", "--host-memory-reserve-bytes",
-    "--max-children", "--node-wall-time-ms", "--systemd-slice",
+    "--max-children", "--node-wall-time-ms", "--systemd-slice", "--model-profile",
 }
 OPENPROVER_OPTIONS = {"--provider-url", "--effort", "--repl-dir"}
 
@@ -34,6 +34,8 @@ def validate_options(arm):
         raise ExperimentError("adapter option is not an allowed flag/value pair")
     if any(item.startswith("-") for item in options[1::2]):
         raise ExperimentError("adapter option value cannot be another flag")
+    if len(set(options[::2])) != len(options[::2]):
+        raise ExperimentError("duplicate adapter option")
     if "--systemd-slice" in options[::2]:
         if options[::2].count("--systemd-slice") != 1:
             raise ExperimentError("systemd slice option must occur exactly once")
@@ -57,6 +59,17 @@ def validate_options(arm):
         raise ExperimentError("native adapter flags belong in options")
     if arm["adapter"] == "openprover" and "-P" in arm["command"]["argv"]:
         raise ExperimentError("OpenProver worker count is managed by the experiment")
+
+
+def adaptive_model_profile(arm):
+    from .adaptive_codex import ADAPTIVE_DEFAULT_MODEL_PROFILE, ADAPTIVE_MODEL_PROFILES
+    options = dict(zip(arm["options"][::2], arm["options"][1::2]))
+    profile = options.get("--model-profile", ADAPTIVE_DEFAULT_MODEL_PROFILE)
+    if profile not in ADAPTIVE_MODEL_PROFILES:
+        raise ExperimentError("unsupported adaptive model profile")
+    if arm["model"] != ADAPTIVE_MODEL_PROFILES[profile][0]:
+        raise ExperimentError("declared model differs from adaptive model profile")
+    return profile
 
 
 def allocation(arm, budget):

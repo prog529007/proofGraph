@@ -34,6 +34,11 @@ native Mac architecture on macOS and the existing Linux path on Linux.
 `--worker-platform linux` explicitly selects the latter. The Linux architecture
 flag remains `--linux-profile`; it does not select a macOS backend.
 
+For `gpt-6-astra` with high reasoning, add `--model-profile gpt-6-astra-high`.
+The default remains `gpt-5.6-sol-max`. Model/reasoning selections are part of
+the worker identity, so changing them requires a fresh campaign. Comparison
+arms must also declare the matching `model` in their frozen specification.
+
 Preflight does not call a model or start a campaign. It checks native architecture,
 critical executable/dependency identities, RAM capacity, client configuration
 support, and actual command-sandbox behavior. The installed client's sandbox

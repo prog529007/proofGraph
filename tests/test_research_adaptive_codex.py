@@ -27,6 +27,7 @@ from proofgraph_research.adaptive_codex import (
     adaptive_codex_resource_budget,
     adaptive_codex_tool_policy,
     adaptive_codex_worker_config,
+    adaptive_model_config,
 )
 from proofgraph_research.codex_worker import (
     CODEX_BUBBLEWRAP_PERMISSION_PROFILE,
@@ -118,6 +119,20 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
                 toolchain.command_search_paths,
                 (launcher_bin, system_bin),
             )
+
+    def test_astra_high_is_explicit_and_preserves_worker_permissions(self) -> None:
+        original = adaptive_codex_worker_config(codex_executable=self.codex,
+            scratch_root=self.scratch, filesystem_isolation=self.isolation,
+            toolchain=self.toolchain)
+        selected = adaptive_model_config(original, "gpt-6-astra-high")
+        self.assertEqual(selected.model, "gpt-6-astra")
+        self.assertEqual(dict(selected.effective_config)["model_reasoning_effort"], '"high"')
+        self.assertEqual(selected.filesystem_isolation, original.filesystem_isolation)
+        self.assertEqual(selected.inherited_environment_names, ())
+        self.assertEqual(selected.internet_access, original.internet_access)
+        self.assertEqual(adaptive_model_config(selected, "gpt-5.6-sol-max"), original)
+        with self.assertRaises(AdaptiveCodexError):
+            adaptive_model_config(original, "unknown")
 
     def test_full_research_profile_is_strong_bounded_and_still_isolated(self) -> None:
         config = adaptive_codex_worker_config(

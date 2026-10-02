@@ -1,0 +1,42 @@
+{
+  "base_revision": "2bdd963baad1668610e5690a23e2b05f4720cde5",
+  "checks": [
+    "Explicit model/reasoning selection reaches actual worker argv in a fake-agent Mac campaign.",
+    "Default worker permissions, model and maximum reasoning are preserved.",
+    "Resume rejects a changed model profile.",
+    "Experiment model must match the selected profile; duplicate or unknown profile options are rejected."
+  ],
+  "date": "2026-09-14",
+  "default_profile": "gpt-5.6-sol-max",
+  "live_account_access_verified": false,
+  "live_model_calls": 0,
+  "mac_preflight": {
+    "log_digest": "sha256:4127c8dfa65d79c25a0bdc4bb94fdf5fe1257d03e3bdad835baf5ecf470aa6c9",
+    "model": "gpt-6-astra",
+    "passed": true,
+    "platform": "darwin-arm64",
+    "reasoning_effort": "high"
+  },
+  "model": "gpt-6-astra",
+  "official_model_documentation": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+  "prepared_experiment_digest": "sha256:85c331928a39396a0ec0f7b0293e922bc4958c77a4de74e679833c1c4fc6436b",
+  "profile": "proofgraph.research.adaptive-model-profile-qualification/1",
+  "reasoning_effort": "high",
+  "source_inventory": {
+    "src/proofgraph_research/adaptive_codex.py": "sha256:e4ef3c5bae78be46040ff5caeb92b6c6f40c0a8e5e4830cd3d4c0a8070779b87",
+    "src/proofgraph_research/adaptive_darwin.py": "sha256:7bbb8abba6b09e6bcc873b8d34cc4c22f0b0ad9f503e73453e94b53ce6bdf2c5",
+    "src/proofgraph_research/adaptive_local.py": "sha256:30e6b47a0b2a3bf4d48d02177568689a36cb8286873b613687bc16e9e3e597bb",
+    "src/proofgraph_research/darwin_campaign_preflight.py": "sha256:46f6fc7c48b55ecb8ce9255e1202137b223e4e9ae33a4ad05feefbb496aa1956",
+    "src/proofgraph_research/experiment_adapters.py": "sha256:050c145668b10dd6d70e46eb25ee5c8ffe3d8c7ec186c1558e11036dca2bfc9f",
+    "src/proofgraph_research/experiment_spec.py": "sha256:d33bab03e5713a2e031ee7911af558c48b42738216138ffd7e576ce5f27c294d",
+    "tests/test_research_adaptive_codex.py": "sha256:c26344ac347c6aeb4ff53f039a35195c13a1ea49c5c649c1fa7989695a6ba953",
+    "tests/test_research_adaptive_darwin.py": "sha256:cf510bc5f30b063c0c5c91f9f1c81f482a15088f661c88db94dae19ffa01943f",
+    "tests/test_research_experiment.py": "sha256:2524430f6ec7cf6a3a83d28c896e06eab752f0601b470d71b9e4fc44f3886652"
+  },
+  "tests": {
+    "log_digest": "sha256:d33c86cf37ed2a9938d2746f57973dc632a8a7db87c17c98064972e946afa11a",
+    "result": "passed",
+    "run": 102,
+    "skipped": 3
+  }
+}

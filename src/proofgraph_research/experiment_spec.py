@@ -239,7 +239,7 @@ def validate_inventory(entries):
 
 
 def validate(spec, frozen=False):
-    from .experiment_adapters import allocation, protocol_argv
+    from .experiment_adapters import allocation, protocol_argv, adaptive_model_profile
 
     version = spec.get("schema_version") if type(spec) is dict else None
     fields = "schema_version name comparison repetitions order_seed budget knowledge tasks arms"
@@ -306,8 +306,7 @@ def validate(spec, frozen=False):
         if arm["adapter"] == "command":
             protocol_argv(arm["command"], "request.json")
         if arm["adapter"].startswith("adaptive"):
-            if arm["model"] != "gpt-5.6-sol":
-                raise ExperimentError("adaptive profiles require gpt-5.6-sol")
+            adaptive_model_profile(arm)
             if arm["adapter"] in {"adaptive-single", "adaptive-stream"} and arm["workers"] != 1:
                 raise ExperimentError("single-agent arm requires one worker")
             if arm["adapter"] == "adaptive" and arm["node_limit"] is not None and arm["node_limit"] < arm["workers"]:

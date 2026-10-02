@@ -374,6 +374,25 @@ Path(r["result"]).write_text(json.dumps({"schema_version":1,"request_digest":"sh
             with self.subTest(options=options), self.assertRaises(ExperimentError):
                 validate(self.spec)
 
+    def test_explicit_astra_profile_matches_reported_model_and_reaches_cli(self):
+        arm = self.spec["arms"][0]
+        arm.update(adapter="adaptive-single", model="gpt-6-astra",
+                   command=self.command([str(self.producer), "native"]),
+                   options=["--model-profile", "gpt-6-astra-high"])
+        validate(self.spec)
+        argv = producer_argv(arm, self.spec["tasks"][0], self.base / "request.json", {
+            "inputs": str(self.inputs), "artifacts": str(self.base / "output"),
+            "allocation": allocation(arm, self.spec["budget"]), "network": "disabled",
+            "output_bytes": 1024})
+        from proofgraph_research.adaptive_local import _parser
+        args = _parser().parse_args(argv[len(arm["command"]["argv"]):])
+        self.assertEqual(args.model_profile, "gpt-6-astra-high")
+        for options in ([], ["--model-profile", "unknown"],
+                        ["--model-profile", "gpt-6-astra-high", "--model-profile", "gpt-5.6-sol-max"]):
+            arm["options"] = options
+            with self.subTest(options=options), self.assertRaises(ExperimentError):
+                validate(self.spec)
+
     def test_openprover_native_usage_is_labeled_partial_and_separate(self):
         output = self.base / "output"
         step = output / "openprover" / "steps" / "step_001"

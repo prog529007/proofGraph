@@ -228,6 +228,8 @@ pathlib.Path('allowed').write_text('ok')
             citations=(), workspace_checkpoint_output_digest=None, successor_intents=()).to_dict()
         self.fake.write_text("#!" + str(self.python) + "\n" + """import hashlib,json,pathlib,sys
 sys.stdin.buffer.read()
+assert sys.argv[sys.argv.index('--model')+1] == 'gpt-6-astra'
+assert 'model_reasoning_effort="high"' in sys.argv
 def encode(v): return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
 def digest(v): return 'sha256:'+hashlib.sha256(v).hexdigest()
 request=json.loads(pathlib.Path('control/request.json').read_bytes())
@@ -256,14 +258,17 @@ print(encode({'type':'turn.completed','usage':{'input_tokens':10,'output_tokens'
             worker_count=1, max_concurrent_nodes=1, max_nodes=1, max_depth=0,
             research_network="disabled", node_search_events=0, ui_port=0,
             run_wall_time_ms=15000, node_wall_time_ms=3000)
-        runtime = open_adaptive_local_runtime(config, self.builder(self.fake))
+        builder = replace(self.builder(self.fake), model_profile="gpt-6-astra-high")
+        runtime = open_adaptive_local_runtime(config, builder)
         result = runtime.run()
         self.assertEqual(result.status, "settled", result)
         self.assertEqual(result.terminal_nodes, 1)
-        resumed = open_adaptive_local_runtime(replace(config, resume=True), self.builder(self.fake))
+        resumed = open_adaptive_local_runtime(replace(config, resume=True), builder)
         self.assertEqual(resumed.manifest.worker_identity_digest, runtime.manifest.worker_identity_digest)
         resumed.close()
         from proofgraph_research.adaptive_local import AdaptiveLocalLaunchError
         with self.assertRaises(AdaptiveLocalLaunchError):
+            open_adaptive_local_runtime(replace(config, resume=True), self.builder(self.fake))
+        with self.assertRaises(AdaptiveLocalLaunchError):
             open_adaptive_local_runtime(replace(config, resume=True),
-                replace(self.builder(self.fake), limits=replace(self.limits, processes=65)))
+                replace(builder, limits=replace(self.limits, processes=65)))
