@@ -127,7 +127,11 @@ test -r "${CODEX_HOME:-$HOME/.codex}/auth.json"
 Each worker needs access to the default `gpt-6-astra` model with high
 reasoning; `--model-profile gpt-6.1-sol-high` selects the newer model and
 `gpt-5.6-sol-max` the earlier source-pinned one. The Codex CLI must be 0.160.0 or later on macOS 13 and 14:
-earlier releases since 0.154 generate a Seatbelt policy those systems reject. Internet access is enabled for normal discovery: model transport,
+earlier releases since 0.154 generate a Seatbelt policy those systems reject.
+Campaigns accept only the Codex versions in `CODEX_QUALIFIED_VERSIONS`
+(currently 0.153.4 and 0.160.0). `--preflight-only` also runs against another
+version and reports `codex_version_qualified: false`; after it passes, add the
+version to that list and run a short calibration before using it. Internet access is enabled for normal discovery: model transport,
 hosted search, and research commands. `--research-network disabled` is for local restricted
 comparison experiments; do not use it for ordinary network discovery.
 Preflight uses no model calls, so a short real calibration is still the way to

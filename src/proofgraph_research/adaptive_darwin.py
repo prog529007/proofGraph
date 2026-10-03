@@ -227,6 +227,12 @@ def default_darwin_builder(args, platform):
     claude = model_client == CLAUDE_CLIENT
     codex = (_select_claude(args.claude, host["machine"]) if claude
              else _select_codex(args.codex, host["machine"]))
+    if not claude:
+        # Raised as ModelClientError (a ValueError): the launcher may run as
+        # __main__, whose AdaptiveLocalLaunchError is a different class.
+        from .model_client import qualify_codex_cli
+        args.codex_version, args.codex_version_qualified = qualify_codex_cli(
+            codex, admit_unqualified=bool(getattr(args, "preflight_only", False)))
     python = (args.python or Path(sys.executable)).expanduser().resolve(strict=True)
     shell = (args.shell or Path("/bin/bash")).expanduser().resolve(strict=True)
     lean = args.lean

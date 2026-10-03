@@ -97,6 +97,10 @@ CLAUDE_MINIMUM_VERSION = (2, 1, 259)
 # preflight on a real host.  A campaign refuses any other version; a new
 # version is admitted by running the live preflight against it and adding it.
 CLAUDE_QUALIFIED_VERSIONS = ((2, 1, 280),)
+# Exact Codex CLI versions whose sandbox passed the preflight and whose event
+# stream passed a calibration on a real host.  0.154 through 0.159 generate a
+# Seatbelt policy that macOS 13 and 14 reject (openai/codex#49028).
+CODEX_QUALIFIED_VERSIONS = ((0, 153, 4), (0, 160, 0))
 # The client records the accepted permission rules at this debug level when it
 # applies the runner's ``--settings`` document; a rejected document leaves no
 # trace at all, so this line is the acceptance signal the preflight looks for.
@@ -498,6 +502,37 @@ def require_qualified_claude_version(text: str, *, admit_unqualified: bool = Fal
     return version
 
 
+def require_qualified_codex_version(text: str, *, admit_unqualified: bool = False) -> tuple[int, int, int]:
+    """Parse ``codex --version`` and refuse versions outside the qualified set.
+
+    ``admit_unqualified`` lets a preflight-only run qualify a newer client;
+    campaigns never pass it.
+    """
+
+    match = re.fullmatch(r"codex-cli ([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,5})\s*", text)
+    if match is None:
+        raise ModelClientError("Codex CLI version is unreadable")
+    version = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    if version not in CODEX_QUALIFIED_VERSIONS and not admit_unqualified:
+        raise ModelClientError(
+            f"Codex CLI {text.strip()} is not a qualified version; qualified: "
+            + ", ".join(".".join(map(str, item)) for item in CODEX_QUALIFIED_VERSIONS)
+            + " (run --preflight-only and a calibration against it, then add it to CODEX_QUALIFIED_VERSIONS)")
+    return version
+
+
+def qualify_codex_cli(executable: Path, *, admit_unqualified: bool = False) -> tuple[str, bool]:
+    """Run ``codex --version``; return the version and whether it is qualified."""
+
+    try:
+        text = subprocess.run((executable.as_posix(), "--version"), capture_output=True, timeout=30, check=True,
+                              env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TZ": "UTC"}).stdout.decode()
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        raise ModelClientError(f"Codex CLI version could not be read: {exc}") from exc
+    version = require_qualified_codex_version(text, admit_unqualified=admit_unqualified)
+    return ".".join(map(str, version)), version in CODEX_QUALIFIED_VERSIONS
+
+
 def probe_claude_settings_acceptance(argv: tuple[str, ...], *, cwd: Path, environment: dict[str, str],
                                      debug_log: Path) -> None:
     """Start the client once with the campaign argv and require the settings to be accepted.
@@ -610,6 +645,7 @@ __all__ = [
     "CLAUDE_MANIFEST_TOOL",
     "CLAUDE_MINIMUM_VERSION",
     "CLAUDE_QUALIFIED_VERSIONS",
+    "CODEX_QUALIFIED_VERSIONS",
     "CLAUDE_SETTINGS_ACCEPTED_MARKER",
     "CLAUDE_RESEARCH_TOOLS",
     "CLAUDE_RUNNER_ENVIRONMENT",
@@ -635,6 +671,8 @@ __all__ = [
     "probe_claude_settings_acceptance",
     "parse_claude_version",
     "require_qualified_claude_version",
+    "require_qualified_codex_version",
+    "qualify_codex_cli",
     "read_claude_credential",
     "require_claude_effort",
     "require_max_budget_usd",
