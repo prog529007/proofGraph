@@ -170,6 +170,7 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
                 patch.object(AdaptiveLinuxPlatformProfile, "require_current_host") as host,
                 patch.object(AdaptiveLinuxPlatformProfile, "require_executable") as native,
                 patch.object(local, "_which", side_effect=lambda name: system_tools[name]),
+                patch("proofgraph_research.model_client.qualify_codex_cli", return_value=("0.160.0", True)),
                 patch.object(local, "_require_scope_host_capacity"),
                 patch.object(
                     local.AdaptiveStandardCCxxRuntime,
