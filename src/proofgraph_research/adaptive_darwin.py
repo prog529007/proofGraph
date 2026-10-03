@@ -142,7 +142,8 @@ class AdaptiveDarwinComponentBuilder:
             research_journal=context.research_journal, checker_identity_digest=factory.checker_identity_digest,
             successor_budget=node_budget)
         worker = CodexCliResearchWorker(worker_config, environment={},
-                                      wall_time_limit_ms=context.run_deadline.remaining_ms)
+                                      wall_time_limit_ms=context.run_deadline.remaining_ms,
+                                      usage_monitor=context.usage_monitor)
         executor = CodexCliResearchExecutor(AdaptiveCodexWorkerBoundary(worker),
             worker_identity_digest=identity, store=context.store,
             checkers={factory.checker_identity_digest: factory.checker})

@@ -322,6 +322,28 @@ start early. Use `--synthesis-reserve-ms 1800000` for a 30-minute reserve, or
 `--synthesis-reserve-ms 0` to disable it. The plan is pinned on creation and
 does not reset on resume; older manifests without a plan keep their behavior.
 
+The same wrap-up also starts when the model accounts run low. Workers record
+each account's remaining usage: Claude Code reports its five-hour and weekly
+utilization in every turn's `rate_limit_event`, and for Codex the worker reads
+the same windows through the client's app-server (`account/rateLimits/read`)
+after attempts, at most every two minutes per account. When every observed
+account has less than 5% left in its most used window, the run stops admitting
+research and begins the handoff, accumulator, and synthesis phases at once;
+running nodes finish under their existing allowances. A run without a
+synthesis plan stops gracefully instead and can be resumed after the window
+resets. `status.json` reports the latest observation per account under
+`usage`, and the final diagnostic is `usage_limit_synthesis_complete`. With an
+auth pool, each slot is its own account, so research continues while any slot
+still has usage.
+
+Provider rate limiting is retried rather than failing the node: an attempt
+that fails only with HTTP 429 or a rate-limit error is relaunched in the same
+workspace with backoff from five seconds up to five minutes, without a count
+limit, until it succeeds or the next wait would exceed the node and campaign
+allowance. An exhausted usage window waits for its reported reset under the
+same bound. The first two rate-limited attempts are retained as evidence and
+the rest are counted (`provider-rate-limit-retries:N`).
+
 Inspect `synthesis/report.md`, `synthesis/findings.json`, and
 `synthesis/source-snapshot.json` under the run root. `status.json` links the
 separate accumulator and synthesis explorations. These use ordinary checked

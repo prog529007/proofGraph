@@ -182,10 +182,12 @@ class _RetryingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
         *,
         capacity_failures: int = 1,
         tamper_target: bool = False,
+        failure_message: str = CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
     ) -> None:
         super().__init__(worker, capacity_retry_delays_ms=(0, 0))
         self.capacity_failures = capacity_failures
         self.tamper_target = tamper_target
+        self.failure_message = failure_message
         self.emitted_outputs: tuple[tuple[str, bytes], ...] = ()
         self.launch_count = 0
         self.observed_scratch: list[Path] = []
@@ -228,7 +230,7 @@ class _RetryingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
                     canonical_json_bytes({"type": "turn.started"}),
                     canonical_json_bytes(
                         {
-                            "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                            "message": self.failure_message,
                             "type": "error",
                         }
                     ),
@@ -244,7 +246,7 @@ class _RetryingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
                     canonical_json_bytes(
                         {
                             "error": {
-                                "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+                                "message": self.failure_message,
                             },
                             "type": "turn.failed",
                         }
@@ -1056,6 +1058,48 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         self.assertIn("raw/attempts/002/events.jsonl", retained_paths)
         self.assertIn("raw/events.jsonl", retained_paths)
         self.assert_scratch_removed()
+
+    def test_rate_limit_retries_past_the_capacity_bound_and_retain_two_attempts(self) -> None:
+        from proofgraph_research import adaptive_codex_worker as module
+        boundary = _RetryingAdaptiveCodexBoundary(
+            self.base_worker, capacity_failures=6,
+            failure_message="stream error: exceeded retry limit, last status: 429 Too Many Requests",
+        )
+        with patch.object(module, "ADAPTIVE_RATE_LIMIT_FIRST_DELAY_MS", 0):
+            result = self.run_boundary(boundary)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(boundary.launch_count, 7)
+        self.assertEqual(len(set(boundary.observed_scratch)), 1)
+        self.assertIn("provider-rate-limit-retries:6", result.telemetry.diagnostic)
+        self.assertNotIn("provider-model-capacity-retries", result.telemetry.diagnostic)
+        retained = {artifact.path: artifact for artifact in result.retained_artifacts}
+        self.assertIn("raw/attempts/002/events.jsonl", retained)
+        self.assertNotIn("raw/attempts/003/events.jsonl", retained)
+        summary = json.loads(retained["raw/retry-summary.json"].payload)
+        self.assertEqual((summary["cause"], summary["rate_limit_retries"]), ("provider_rate_limit", 6))
+
+    def test_usage_limit_and_long_waits_stop_at_the_node_allowance(self) -> None:
+        from proofgraph_research import adaptive_codex_worker as module
+        boundary = _RetryingAdaptiveCodexBoundary(
+            self.base_worker, capacity_failures=6,
+            failure_message="You've hit your usage limit. Try again at 3:05 PM.",
+        )
+        # The next wait exceeds what remains of the node allowance.
+        with patch.object(module, "ADAPTIVE_RATE_LIMIT_FIRST_DELAY_MS", 60 * 60 * 1000), \
+             patch.object(module, "ADAPTIVE_RATE_LIMIT_MAX_DELAY_MS", 60 * 60 * 1000):
+            result = self.run_boundary(boundary)
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(boundary.launch_count, 1)
+        self.assertEqual(result.telemetry.status, "process_failed")
+        self.assertNotIn("provider-rate-limit-retries", result.telemetry.diagnostic)
+        exhausted = self.base_worker._rate_limit_failure(_ProcessCapture(1, b"\n".join((
+            canonical_json_bytes({"type": "turn.started"}),
+            canonical_json_bytes({"message": "You've hit your usage limit.", "type": "error"}),
+            canonical_json_bytes({"error": {"message": "You've hit your usage limit."}, "type": "turn.failed"}),
+        )) + b"\n", b"", 1, False, (), ""))
+        self.assertEqual(exhausted, ("exhausted", None))
 
     def test_capacity_retry_stops_if_protected_input_was_changed(self) -> None:
         boundary = _RetryingAdaptiveCodexBoundary(

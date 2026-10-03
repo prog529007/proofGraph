@@ -66,6 +66,13 @@ ADAPTIVE_CODEX_WORKER_BOUNDARY_PROFILE = (
     "proofgraph.research.adaptive-codex-worker-boundary/3"
 )
 ADAPTIVE_MODEL_CAPACITY_RETRY_DELAYS_MS = (5_000, 20_000)
+# Provider rate limiting is retried without a count limit, backing off from
+# five seconds to at most five minutes; an exhausted usage window waits for its
+# reported reset.  Every wait stays within the node and campaign allowance.
+ADAPTIVE_RATE_LIMIT_FIRST_DELAY_MS = 5_000
+ADAPTIVE_RATE_LIMIT_MAX_DELAY_MS = 5 * 60 * 1000
+# Failed rate-limited attempts kept as retained evidence; later ones are counted.
+ADAPTIVE_RATE_LIMIT_RETAINED_ATTEMPTS = 2
 ADAPTIVE_FINALIZATION_MIN_NODE_MS = 120_000
 ADAPTIVE_FINALIZATION_MAX_RESERVE_MS = 300_000
 
@@ -170,11 +177,20 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             environment=dict(worker._inherited_environment),
             progress_sink=worker._progress_sink,
             wall_time_limit_ms=worker._wall_time_limit_ms,
+            usage_monitor=worker._usage_monitor,
         )
         self._input_checkpoint = input_checkpoint
         self._checkpoint_limits = checkpoint_limits
         self._capacity_retry_delays_ms = capacity_retry_delays_ms
         self._adaptive_local = threading.local()
+
+    @staticmethod
+    def _rate_limit_delay_ms(failure: tuple[str, int | None], retries: int) -> int:
+        kind, resets_at = failure
+        backoff = min(ADAPTIVE_RATE_LIMIT_MAX_DELAY_MS, ADAPTIVE_RATE_LIMIT_FIRST_DELAY_MS * 2 ** min(retries, 16))
+        if kind == "exhausted" and resets_at is not None:
+            return max(backoff, resets_at * 1000 - time.time_ns() // 1_000_000 + ADAPTIVE_RATE_LIMIT_FIRST_DELAY_MS)
+        return backoff
 
     def _deadline_remaining_ms(self, field: str) -> int | None:
         descriptor = getattr(self._adaptive_local, "campaign_deadline", None)
@@ -287,6 +303,12 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         started = time.monotonic()
         reported_spent_ms = 0
         retry_backoff_ms = 0
+        capacity_retries = 0
+        rate_limit_retries = 0
+        rate_limited_retained = 0
+
+        def counts() -> dict[str, int]:
+            return {"rate_limit_retries": rate_limit_retries, "rate_limited_retained": rate_limited_retained}
         finalization_reserve_ms = (
             min(ADAPTIVE_FINALIZATION_MAX_RESERVE_MS, timeout_ms // 10)
             if timeout_ms >= ADAPTIVE_FINALIZATION_MIN_NODE_MS else 0
@@ -315,6 +337,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                 "",
                 prior_attempts=tuple(prior_attempts),
                 retry_backoff_ms=retry_backoff_ms,
+                **counts(),
             )
 
         while True:
@@ -345,7 +368,6 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                 timeout_ms,
                 reported_spent_ms + process.wall_time_ms,
             )
-            retry_index = len(prior_attempts)
             if process.timed_out and (finalization_reserve_ms or descriptor is not None):
                 finalization_ms = current_remaining_ms()
                 finalization_prompt = self._finalization_prompt(
@@ -357,7 +379,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     if finalization_ms <= 0:
                         return replace(process, wall_time_ms=charged_ms(),
                                        prior_attempts=tuple(prior_attempts),
-                                       retry_backoff_ms=retry_backoff_ms)
+                                       retry_backoff_ms=retry_backoff_ms, **counts())
                     prior_attempts.append(process)
                     final_argv = self.build_argv(scratch, max_runtime_ms=finalization_ms)
                     final = self._execute_codex_attempt(
@@ -373,19 +395,23 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                         finalization_prompt=finalization_prompt,
                         finalization_reserve_ms=finalization_reserve_ms,
                         invocation_argv=final_argv,
+                        **counts(),
                     )
-            if (
-                not self._is_transient_model_capacity_failure(process)
-                or retry_index >= len(self._capacity_retry_delays_ms)
-            ):
+            capacity = self._is_transient_model_capacity_failure(process)
+            rate_limit = None if capacity else self._rate_limit_failure(process)
+            if capacity and capacity_retries < len(self._capacity_retry_delays_ms):
+                delay_ms = self._capacity_retry_delays_ms[capacity_retries]
+            elif rate_limit is not None:
+                delay_ms = self._rate_limit_delay_ms(rate_limit, rate_limit_retries)
+            else:
                 return replace(
                     process,
                     wall_time_ms=charged_ms(),
                     prior_attempts=tuple(prior_attempts),
                     retry_backoff_ms=retry_backoff_ms,
+                    **counts(),
             )
 
-            delay_ms = self._capacity_retry_delays_ms[retry_index]
             retry_remaining_ms = current_remaining_ms()
             if retry_remaining_ms <= 0:
                 prior_attempts.append(process)
@@ -396,6 +422,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     wall_time_ms=charged_ms(),
                     prior_attempts=tuple(prior_attempts),
                     retry_backoff_ms=retry_backoff_ms,
+                    **counts(),
                 )
             protected = getattr(self._adaptive_local, "protected", None)
             try:
@@ -408,6 +435,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     wall_time_ms=charged_ms(),
                     prior_attempts=tuple(prior_attempts),
                     retry_backoff_ms=retry_backoff_ms,
+                    **counts(),
                 )
             if not self._clear_retry_last_message(scratch):
                 return replace(
@@ -415,9 +443,17 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     wall_time_ms=charged_ms(),
                     prior_attempts=tuple(prior_attempts),
                     retry_backoff_ms=retry_backoff_ms,
+                    **counts(),
                 )
 
-            prior_attempts.append(process)
+            if rate_limit is None:
+                capacity_retries += 1
+                prior_attempts.append(process)
+            else:
+                rate_limit_retries += 1
+                if rate_limited_retained < ADAPTIVE_RATE_LIMIT_RETAINED_ATTEMPTS:
+                    rate_limited_retained += 1
+                    prior_attempts.append(process)
             progress.emit(
                 "launching",
                 elapsed_ms=charged_ms(),

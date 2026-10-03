@@ -125,6 +125,7 @@ from .adaptive_steering import (
 from .campaign import ResearchAttemptExecutor, ResearchCampaignRunner
 from .codex_executor import CodexCliResearchExecutor
 from .model_client import CLAUDE_CLIENT, CODEX_CLIENT, claude_settings
+from .usage_limits import UsageMonitor
 from .codex_worker import (
     CodexCliResearchWorker,
     CodexFilesystemIsolation,
@@ -586,6 +587,7 @@ class AdaptiveLocalComponentContext:
     run_deadline: AdaptiveRunDeadline | None = None
     research_mode: str = "adaptive"
     deadline_plan: dict[str, int] | None = None
+    usage_monitor: UsageMonitor | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1055,6 +1057,7 @@ class AdaptiveLocalLiveComponentBuilder:
             worker_config,
             environment={},
             wall_time_limit_ms=context.run_deadline.remaining_ms,
+            usage_monitor=context.usage_monitor,
         )
         boundary = AdaptiveCodexWorkerBoundary(base_worker)
         base_executor = CodexCliResearchExecutor(
@@ -1262,9 +1265,14 @@ class AdaptiveLocalRuntime:
         run_deadline: AdaptiveRunDeadline,
         root_campaign_digest: str,
         worker_token: str,
+        usage_monitor: UsageMonitor | None = None,
     ) -> None:
         if type(run_deadline) is not AdaptiveRunDeadline:
             raise AdaptiveLocalLaunchError("runtime deadline has another type")
+        if usage_monitor is not None and type(usage_monitor) is not UsageMonitor:
+            raise AdaptiveLocalLaunchError("usage monitor has another type")
+        self.usage_monitor = usage_monitor
+        self._usage_wrapup = False
         optional_collaborators = (
             steering,
             steering_journal,
@@ -1408,6 +1416,23 @@ class AdaptiveLocalRuntime:
     def ui_url(self) -> str:
         return "" if self._ui_server is None else self._ui_server.local_url
 
+    def _start_usage_wrapup(self) -> str | None:
+        """Begin the wrap-up once every observed account is nearly out of usage.
+
+        Research admission closes and the deadline campaign runs its handoff,
+        accumulators, and synthesis early (``"wrap_up"``).  Without a synthesis
+        plan the run stops gracefully and stays resumable (``"stop"``).
+        """
+
+        if self.usage_monitor is None or self._usage_wrapup or not self.usage_monitor.low():
+            return None
+        self._usage_wrapup = True
+        if self.deadline_campaign is None:
+            return "stop"
+        if not self.deadline_campaign.started:
+            self.deadline_campaign.tick(early=True)
+        return "wrap_up"
+
     def request_stop(self) -> None:
         """Request a journal-safe stop; the same run root can then resume."""
 
@@ -1441,6 +1466,8 @@ class AdaptiveLocalRuntime:
         }
         if self.config.research_mode == "single-stream":
             status_payload["research_mode"] = "single-stream"
+        if self.usage_monitor is not None:
+            status_payload["usage"] = {**self.usage_monitor.snapshot(), "wrap_up_started": self._usage_wrapup}
         if self.deadline_campaign is not None:
             status_payload["deadline_synthesis"] = {
                 "phase": self.deadline_campaign.state["phase"],
@@ -1671,11 +1698,17 @@ class AdaptiveLocalRuntime:
                     diagnostic = "broker_dead_letter"
                     self._stop.set()
                     break
+                if self._start_usage_wrapup() == "stop":
+                    status = "interrupted"
+                    diagnostic = "usage_limit_remaining_below_threshold"
+                    self._stop.set()
+                    break
                 if self.deadline_campaign is not None and not self.deadline_campaign.research_open():
                     self.deadline_campaign.tick()
                     if self.deadline_campaign.done:
                         status = "finalized"
-                        diagnostic = "deadline_synthesis_complete"
+                        diagnostic = ("usage_limit_synthesis_complete" if self._usage_wrapup
+                                      else "deadline_synthesis_complete")
                         self._stop.set()
                         break
                     self._write_status(self.deadline_campaign.state["phase"])
@@ -1994,6 +2027,8 @@ def open_adaptive_local_runtime(
         if deadline_plan is not None and not DeadlineSynthesisPlan.from_dict(deadline_plan).enabled:
             deadline_plan = None
         run_deadline = AdaptiveRunDeadline(deadline_unix_ms)
+        # Shared by every worker of this process and the run loop below.
+        usage_monitor = UsageMonitor()
         components = component_builder(
             AdaptiveLocalComponentContext(
                 adaptive_journal=adaptive_journal,
@@ -2001,6 +2036,7 @@ def open_adaptive_local_runtime(
                 store=store,
                 scratch_root=paths.scratch,
                 run_deadline=run_deadline,
+                usage_monitor=usage_monitor,
                 research_mode=config.research_mode,
                 deadline_plan=(None if deadline_plan is None else {
                     key: value for key, value in deadline_plan.items()
@@ -2288,6 +2324,7 @@ def open_adaptive_local_runtime(
             run_deadline=run_deadline,
             root_campaign_digest=root_activation.node_campaign_digest,
             worker_token=worker_token,
+            usage_monitor=usage_monitor,
         )
     except BaseException:
         if recovery_registry is not None:

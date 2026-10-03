@@ -51,6 +51,14 @@ import time
 from typing import Any, ClassVar
 
 from .codex_auth_pool import CodexAuthPoolError, codex_auth_pool_slots, lease_codex_auth
+from .usage_limits import (
+    CODEX_RATE_LIMIT_READ_INTERVAL_S,
+    ClaudeUsageLineScanner,
+    UsageMonitor,
+    claude_usage_observation,
+    codex_usage_observation,
+    read_codex_rate_limits,
+)
 
 
 # A worker is shared by parallel executor threads.  Invocation-local context
@@ -1764,6 +1772,10 @@ class _ProcessCapture:
     finalization_prompt: bytes | None = None
     finalization_reserve_ms: int = 0
     invocation_argv: tuple[str, ...] = ()
+    # Rate-limit retries are unbounded in count; only the first few failed
+    # attempts are kept in ``prior_attempts`` (``rate_limited_retained``).
+    rate_limit_retries: int = 0
+    rate_limited_retained: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -2134,6 +2146,7 @@ class CodexCliResearchWorker:
         environment: Mapping[str, str] | None = None,
         progress_sink: CodexProgressSink | None = None,
         wall_time_limit_ms: Callable[[], int] | None = None,
+        usage_monitor: UsageMonitor | None = None,
     ) -> None:
         if type(config) is not CodexWorkerConfig:
             raise CodexWorkerConfigurationError("config has the wrong type")
@@ -2163,8 +2176,11 @@ class CodexCliResearchWorker:
             raise CodexWorkerConfigurationError(
                 "wall_time_limit_ms must be callable"
             )
+        if usage_monitor is not None and type(usage_monitor) is not UsageMonitor:
+            raise CodexWorkerConfigurationError("usage_monitor has the wrong type")
         self._progress_sink = progress_sink
         self._wall_time_limit_ms = wall_time_limit_ms
+        self._usage_monitor = usage_monitor
         # Per-run facts that ``build_argv`` needs after materialization live
         # in thread-local state so one worker may serve concurrent actions.
         self._run_local = threading.local()
@@ -2361,6 +2377,92 @@ class CodexCliResearchWorker:
             raise CodexWorkerConfigurationError("pooled invocation requires an active auth lease")
         return lease[1]
 
+    def _usage_account(self) -> str:
+        """Name the account whose usage this invocation consumes, without secrets."""
+        pool = self.config.filesystem_isolation.auth_pool
+        home = self._leased_auth_home() if pool is not None else self.config.filesystem_isolation.codex_home
+        return f"{self.config.model_client}:{home if home is not None else 'inherited'}"
+
+    def _observe_codex_usage(self, *, force: bool = False) -> None:
+        """Record the Codex account's usage windows; advisory, never fails a run.
+
+        Read at most once per interval per account unless ``force`` (a usage-
+        limit failure), while any pool lease for that account is held.
+        """
+        isolation = self.config.filesystem_isolation
+        if (self._usage_monitor is None or self.config.model_client != CODEX_CLIENT
+                or self.config.model_gateway_url is not None):
+            return
+        home = self._leased_auth_home() if isolation.auth_pool is not None else isolation.codex_home
+        if home is None:
+            return
+        account = self._usage_account()
+        if not self._usage_monitor.due(account, 0.0 if force else CODEX_RATE_LIMIT_READ_INTERVAL_S):
+            return
+        self._usage_monitor.observe(codex_usage_observation(
+            read_codex_rate_limits(self.config.codex_executable, home), account))
+
+    def _rate_limit_failure(self, process: _ProcessCapture) -> tuple[str, int | None] | None:
+        """Classify a failed attempt as provider rate limiting.
+
+        Returns ``("rate_limited", None)`` for throttling, ``("exhausted",
+        resets_at)`` when the account's usage window is used up, or ``None``.
+        Only a failed stream whose every failure is a rate-limit failure
+        qualifies; the observation also reaches the usage monitor.
+        """
+        if (process.launch_diagnostic or process.timed_out or process.limits
+                or process.exit_code in (None, 0)):
+            return None
+        try:
+            fold = self._fold_events(process.stdout)
+        except (ValueError, UnicodeError, RecursionError):
+            return None
+        if not fold.failed or fold.completed is not None or fold.final_event is None:
+            return None
+        events = []
+        for line in process.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if type(event) is dict:
+                events.append(event)
+        if self.config.model_client == CLAUDE_CLIENT:
+            account = self._usage_account()
+            rejected = [claude_usage_observation(event, account) for event in events
+                        if event.get("type") == "rate_limit_event"
+                        and type(event.get("rate_limit_info")) is dict
+                        and event["rate_limit_info"].get("status") == "rejected"]
+            if rejected and rejected[-1] is not None:
+                if self._usage_monitor is not None:
+                    self._usage_monitor.observe(rejected[-1])
+                return "exhausted", rejected[-1].resets_at_unix_s
+            final = fold.final_event
+            throttled = final.get("type") == "result" and final.get("api_error_status") == 429
+            assistant_errors = {event.get("error") for event in events
+                                if event.get("type") == "assistant" and event.get("error") is not None}
+            if (throttled or assistant_errors == {"rate_limit"}) and assistant_errors <= {"rate_limit"}:
+                return "rate_limited", None
+            return None
+        messages = []
+        for event in events:
+            if event.get("type") == "error":
+                if self._is_transport_reconnect_notice(event):
+                    continue
+                messages.append(str(event.get("message", "")))
+            elif event.get("type") == "turn.failed":
+                error = event.get("error")
+                messages.append(str(error.get("message", "")) if type(error) is dict else "")
+        if not messages or fold.final_event.get("type") != "turn.failed":
+            return None
+        lowered = [message.lower() for message in messages]
+        if all(re.search(r"usage limit|hit your limit|credits? (are )?depleted", item) for item in lowered):
+            self._observe_codex_usage(force=True)
+            return "exhausted", None
+        if all(re.search(r"\b429\b|rate[ _-]?limit|too many requests", item) for item in lowered):
+            return "rate_limited", None
+        return None
+
     def _claude_credential_for_run(self) -> ClaudeCredential | None:
         """Return this invocation's Claude credential: the leased slot's, if pooled."""
         if self.config.filesystem_isolation.auth_pool is None:
@@ -2506,6 +2608,7 @@ class CodexCliResearchWorker:
         )
         invocation = process.invocation_argv or invocation
         self._run_local.output_schema = None
+        self._observe_codex_usage()
         credential = (self._claude_credential_for_run()
                       if self.config.model_client == CLAUDE_CLIENT else None)
         if credential is not None:
@@ -2565,11 +2668,13 @@ class CodexCliResearchWorker:
             stderr_bytes=stderr_bytes,
         )
         status = "succeeded"
-        capacity_retries = len(process.prior_attempts) - int(process.finalization_prompt is not None)
-        diagnostic = (
-            f"provider-model-capacity-retries:{capacity_retries}"
-            if capacity_retries
-            else ""
+        capacity_retries = (len(process.prior_attempts) - int(process.finalization_prompt is not None)
+                            - process.rate_limited_retained)
+        diagnostic = ";".join(
+            item for item in (
+                f"provider-model-capacity-retries:{capacity_retries}" if capacity_retries else "",
+                f"provider-rate-limit-retries:{process.rate_limit_retries}" if process.rate_limit_retries else "",
+            ) if item
         )
         outputs: RawWorkerOutputs = ()
         output_payloads: dict[str, tuple[str, str, bytes]] = {}
@@ -2598,6 +2703,8 @@ class CodexCliResearchWorker:
                     ";provider-model-capacity-retries-exhausted:"
                     f"{capacity_retries}"
                 )
+            if process.rate_limit_retries:
+                diagnostic += f";provider-rate-limit-retries:{process.rate_limit_retries}"
         else:
             try:
                 final_events = self._parse_events(process.stdout)
@@ -2769,10 +2876,13 @@ class CodexCliResearchWorker:
                     {
                         "attempts": len(process_attempts),
                         "cause": (
-                            "provider_model_capacity" if process.finalization_prompt is None
+                            "provider_rate_limit" if process.rate_limit_retries and not capacity_retries
+                            and process.finalization_prompt is None
+                            else "provider_model_capacity" if process.finalization_prompt is None
                             else "provider_model_capacity_then_research_soft_timeout" if capacity_retries
                             else "research_soft_timeout"
                         ),
+                        "rate_limit_retries": process.rate_limit_retries,
                         "model": self.config.model,
                         "retry_backoff_ms": process.retry_backoff_ms,
                         "schema_version": 1,
@@ -3547,6 +3657,11 @@ manifest object required by the schema.
             if progress.enabled
             else None
         )
+        usage_scanner = (
+            ClaudeUsageLineScanner(self._usage_monitor, self._usage_account())
+            if self._usage_monitor is not None and self.config.model_client == CLAUDE_CLIENT
+            else None
+        )
 
         def kill_for_limit(name: str) -> None:
             with lock:
@@ -3577,6 +3692,8 @@ manifest object required by the schema.
                         jsonl_cap.feed(chunk)
                         if live_events is not None:
                             _LIVE_EVENT_PROGRESS_DISPATCH.publish(live_events, chunk)
+                        if usage_scanner is not None:
+                            usage_scanner.feed(chunk)
                         if jsonl_cap.exceeded is not None:
                             kill_for_limit(jsonl_cap.exceeded)
                     available = max(0, maximum - len(buffer))
