@@ -1,4 +1,5 @@
 .PHONY: \
+	check-local \
 	test check calibration-registry bootstrap-spider-universal-fixtures \
 	doctor check-python-version check-verifier-v2-python-version \
 	check-frozen-rounds check-lean-declarations check-portable \
@@ -357,6 +358,20 @@ check: check-python-version calibration-registry bootstrap-spider-universal-fixt
 
 doctor:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --pretty
+
+# GitHub Actions is disabled for this repository; run the hosted lanes that
+# apply to this machine locally.  Linux adaptive lanes need root and a system
+# systemd manager; the network lane needs PROOFGRAPH_NETWORK_TEST_DSN_FILE.
+check-local: check-package-entry-points check-portable
+	@set -eu; \
+		case "$$(uname -s)-$$(uname -m)" in \
+		Darwin-*) $(MAKE) check-darwin-portable check-adaptive-darwin ;; \
+		Linux-x86_64) if [ "$$(id -u)" = 0 ]; then PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1 $(MAKE) check-adaptive-linux-x86_64; else echo "skipping check-adaptive-linux-x86_64: needs root"; fi ;; \
+		Linux-aarch64) if [ "$$(id -u)" = 0 ]; then PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1 $(MAKE) check-adaptive-linux-arm64; else echo "skipping check-adaptive-linux-arm64: needs root"; fi ;; \
+		*) echo "no native lane for $$(uname -s)-$$(uname -m)" ;; \
+		esac; \
+		if [ -n "$${PROOFGRAPH_NETWORK_TEST_DSN_FILE:-}" ]; then $(MAKE) check-network-runtime; \
+		else echo "skipping check-network-runtime: set PROOFGRAPH_NETWORK_TEST_DSN_FILE"; fi
 
 check-frozen-rounds:
 	PYTHONPATH=src python3 -B tools/check_frozen_research_rounds.py --root .
