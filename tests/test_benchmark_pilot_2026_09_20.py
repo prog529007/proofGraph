@@ -15,6 +15,7 @@ from proofgraph_research.experiment_runner import schedule
 from proofgraph_research.experiment_spec import read_json, validate
 from proofgraph_spiders.graphs import spider_graph
 from proofgraph_spiders.models import SixArmSpiderInstance
+from proofgraph_research.adaptive_codex import ADAPTIVE_DEFAULT_MODEL_PROFILE, ADAPTIVE_MODEL_PROFILES
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -97,7 +98,8 @@ class DevelopmentPilotTests(unittest.TestCase):
             self.assertEqual(spec["budget"]["checker_time_ms"], 120_000)
             self.assertEqual(spec["budget"]["output_bytes"], 64 * 1024**2)
             self.assertTrue(read_json(destination / "task-provenance.json")["development_only"])
-            self.assertEqual({arm["model"] for arm in spec["arms"]}, {"gpt-5.6-sol"})
+            self.assertEqual({arm["model"] for arm in spec["arms"]},
+                             {ADAPTIVE_MODEL_PROFILES[ADAPTIVE_DEFAULT_MODEL_PROFILE][1]})
             for arm in spec["arms"]:
                 allowance = allocation(arm, spec["budget"])
                 self.assertEqual(allowance["reserved_worker_time_ms"], 3_600_000)

@@ -12,6 +12,7 @@ import sys
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_research.codex_worker import validate_systemd_slice_name
 from proofgraph_research.experiment_runner import schedule
+from proofgraph_research.adaptive_codex import ADAPTIVE_DEFAULT_MODEL_PROFILE, ADAPTIVE_MODEL_PROFILES
 from proofgraph_research.experiment_spec import MAX_SCRATCH_ENTRIES, identity, read_json, validate, write_new
 
 
@@ -178,12 +179,14 @@ def prepare(destination: Path, source: Path, runtime: dict[str, Path], codex_hom
             options += ["--" + key, str(runtime[key])]
         for path in runtime_roots:
             options += ["--runtime-root", str(path)]
+        # The repository default at build time, frozen into the spec.
+        options += ["--model-profile", ADAPTIVE_DEFAULT_MODEL_PROFILE]
         if concurrent:
             options += ["--systemd-slice", baseline_systemd_slice if identifier == "single_stream"
                         else adaptive_systemd_slice]
         arms.append({"id": identifier, "adapter": adapter,
                      "command": command("proofgraph_research.adaptive_local"),
-                     "model": "gpt-5.6-sol", "workers": workers,
+                     "model": ADAPTIVE_MODEL_PROFILES[ADAPTIVE_DEFAULT_MODEL_PROFILE][1], "workers": workers,
                      "node_limit": None, "options": options})
     spec = {
         "schema_version": 2, "name": {

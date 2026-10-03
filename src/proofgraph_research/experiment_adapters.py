@@ -21,6 +21,11 @@ ADAPTIVE_OPTIONS = {
     "--max-children", "--node-wall-time-ms", "--systemd-slice", "--model-profile",
 }
 OPENPROVER_OPTIONS = {"--provider-url", "--effort", "--repl-dir"}
+# The launcher accepts these flags more than once.
+REPEATABLE_OPTIONS = {"--runtime-root"}
+# Experiments frozen before model profiles existed declare only the model; the
+# launcher then ran this profile, which such an arm therefore still selects.
+LEGACY_MODEL_PROFILES = {"gpt-5.6-sol": "gpt-5.6-sol-max"}
 
 
 def validate_options(arm):
@@ -34,7 +39,8 @@ def validate_options(arm):
         raise ExperimentError("adapter option is not an allowed flag/value pair")
     if any(item.startswith("-") for item in options[1::2]):
         raise ExperimentError("adapter option value cannot be another flag")
-    if len(set(options[::2])) != len(options[::2]):
+    flags = [flag for flag in options[::2] if flag not in REPEATABLE_OPTIONS]
+    if len(set(flags)) != len(flags):
         raise ExperimentError("duplicate adapter option")
     if "--systemd-slice" in options[::2]:
         if options[::2].count("--systemd-slice") != 1:
@@ -64,7 +70,8 @@ def validate_options(arm):
 def adaptive_model_profile(arm):
     from .adaptive_codex import ADAPTIVE_DEFAULT_MODEL_PROFILE, ADAPTIVE_MODEL_PROFILES
     options = dict(zip(arm["options"][::2], arm["options"][1::2]))
-    profile = options.get("--model-profile", ADAPTIVE_DEFAULT_MODEL_PROFILE)
+    profile = options.get("--model-profile",
+                          LEGACY_MODEL_PROFILES.get(arm["model"], ADAPTIVE_DEFAULT_MODEL_PROFILE))
     if profile not in ADAPTIVE_MODEL_PROFILES:
         raise ExperimentError("unsupported adaptive model profile")
     if arm["model"] != ADAPTIVE_MODEL_PROFILES[profile][1]:
@@ -122,7 +129,10 @@ def producer_argv(arm, task, request_path, request):
         count = 1 if single else arm["workers"]
         node_limit = "unlimited" if arm["node_limit"] is None else str(arm["node_limit"])
         node_duration = min(duration, 90 * 60_000)
-        options = []
+        # The launcher's own default may differ from the profile this arm was
+        # frozen with; always pass the resolved profile explicitly.
+        options = ([] if "--model-profile" in arm["options"][::2] or "model" not in arm
+                   else ["--model-profile", adaptive_model_profile(arm)])
         for flag, value in zip(arm["options"][::2], arm["options"][1::2]):
             if flag == "--node-wall-time-ms":
                 node_duration = min(node_duration, int(value))

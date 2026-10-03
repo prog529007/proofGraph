@@ -15,6 +15,7 @@ import sys
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_graphs.models import SimpleGraph
+from proofgraph_research.adaptive_codex import ADAPTIVE_DEFAULT_MODEL_PROFILE, ADAPTIVE_MODEL_PROFILES
 from proofgraph_research.experiment_spec import identity, validate, write_new
 from proofgraph_spiders.graphs import spider_graph
 from proofgraph_spiders.models import SixArmSpiderInstance
@@ -204,7 +205,9 @@ def build_spec(destination: Path, source: Path, runtime: dict[str, Path],
                       "--linux-profile", "linux-x86_64",
                       "--node-memory-high-bytes", str(6 * GIB),
                       "--node-memory-bytes", str(8 * GIB), "--node-swap-bytes", "0",
-                      "--host-memory-reserve-bytes", str(4 * GIB)]
+                      "--host-memory-reserve-bytes", str(4 * GIB),
+                      # The repository default at build time, frozen into the spec.
+                      "--model-profile", ADAPTIVE_DEFAULT_MODEL_PROFILE]
     for key in ("codex", "bubblewrap", "python", "shell", "lean", "cadical"):
         common_options += ["--" + key, str(runtime[key])]
     for path in runtime_roots:
@@ -220,7 +223,7 @@ def build_spec(destination: Path, source: Path, runtime: dict[str, Path],
         if adapter == "adaptive":
             options += ["--node-wall-time-ms", "900000"]
         arms.append({"id": name, "adapter": adapter, "workers": workers, "node_limit": node_limit,
-                     "model": "gpt-5.6-sol", "options": options,
+                     "model": ADAPTIVE_MODEL_PROFILES[ADAPTIVE_DEFAULT_MODEL_PROFILE][1], "options": options,
                      "command": command("proofgraph_research.adaptive_local")})
     runtime_manifest = {key: {"path": str(path), "digest": identity(path)}
                         for key, path in sorted(runtime.items())}

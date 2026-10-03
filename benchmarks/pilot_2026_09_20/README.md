@@ -40,7 +40,8 @@ instances, these are related development families, not a blind discovery test.
 - `adaptive_serial`: the adaptive graph, one active worker.
 - `adaptive2`: the adaptive graph, two active workers.
 
-All use the same pinned `gpt-5.6-sol` maximum-reasoning profile, standard research
+All use the repository's default model profile at build time (frozen into the
+spec as `--model-profile`), standard research
 tools, and **open internet**. Native direct-control prompts must identify that
 successor execution is unavailable, rather than inviting a deferred plan.
 These are native-runner controls, not an unrelated published single-agent system.
