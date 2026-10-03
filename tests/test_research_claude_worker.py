@@ -714,8 +714,8 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
 
     def test_profiles_name_their_client_and_select_model_and_effort(self) -> None:
         self.assertEqual(ADAPTIVE_DEFAULT_MODEL_PROFILE, "gpt-6-astra-high")
-        self.assertEqual(ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE, "claude-opus-5-5-high")
-        self.assertEqual(ADAPTIVE_MODEL_PROFILES["claude-opus-5-5-high"], (CLAUDE_CLIENT, "claude-opus-5-5", "high"))
+        self.assertEqual(ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE, "claude-opus-5-5-xhigh")
+        self.assertEqual(ADAPTIVE_MODEL_PROFILES["claude-opus-5-5-xhigh"], (CLAUDE_CLIENT, "claude-opus-5-5", "xhigh"))
         self.assertEqual(adaptive_model_client("gpt-6-astra-high"), CODEX_CLIENT)
         self.assertEqual(adaptive_model_client("claude-opus-5-low"), CLAUDE_CLIENT)
         self.assertEqual(ADAPTIVE_MODEL_PROFILES["gpt-5.6-sol-low"], (CODEX_CLIENT, "gpt-5.6-sol", "low"))
@@ -724,7 +724,7 @@ class ClaudeAdaptiveProfileTests(unittest.TestCase):
                                               filesystem_isolation=self.isolation, toolchain=self.toolchain,
                                               model_client=CLAUDE_CLIENT)
         self.assertEqual((config.model_client, config.model, config.model_effort),
-                         (CLAUDE_CLIENT, "claude-opus-5-5", "high"))
+                         (CLAUDE_CLIENT, "claude-opus-5-5", "xhigh"))
         self.assertEqual(config.config_overrides, ())
         self.assertEqual(dict(config.effective_config)["sandbox.enableWeakerNestedSandbox"], "true")
         selected = adaptive_model_config(config, "claude-opus-5-low")

@@ -144,7 +144,7 @@ through the same worker boundary, with the same scratch tree, sandbox
 semantics, checks, and journals. Install Claude Code with its native installer
 and sign in once with `claude` (a file-backed sign-in under `~/.claude`); the
 launcher reuses that sign-in the way it reuses Codex's `auth.json`. Pass
-`--model-profile claude-opus-5-5-high` (the Claude default) or another
+`--model-profile claude-opus-5-5-xhigh` (the Claude default) or another
 Claude profile. The client's version must be one the live preflight has
 qualified; a newer client is refused until it is qualified the same way.
 Linux workers additionally need `bwrap` and `socat` on the exposed command

@@ -63,19 +63,21 @@ ADAPTIVE_CLAUDE_RESTRICTED_PROFILE = "proofgraph.research.adaptive-claude-code-r
 ADAPTIVE_CODEX_FRONTIER_MODEL = "gpt-6-astra"
 ADAPTIVE_CODEX_DEFAULT_EFFORT = "high"
 ADAPTIVE_CLAUDE_FRONTIER_MODEL = "claude-opus-5-5"
-ADAPTIVE_CLAUDE_DEFAULT_EFFORT = "high"
+ADAPTIVE_CLAUDE_DEFAULT_EFFORT = "xhigh"
 ADAPTIVE_DEFAULT_MODEL_PROFILE = "gpt-6-astra-high"
-ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE = "claude-opus-5-5-high"
+ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE = "claude-opus-5-5-xhigh"
 # profile name -> (model client, model, reasoning effort).  Codex applies the
 # effort through its config overrides; Claude Code through ``--effort``.  The
 # two low-effort profiles exist for deterministic tests and short calibration
 # runs; they are never selected by default.
 ADAPTIVE_MODEL_PROFILES: dict[str, tuple[str, str, str]] = {
     ADAPTIVE_DEFAULT_MODEL_PROFILE: (CODEX_CLIENT, ADAPTIVE_CODEX_FRONTIER_MODEL, ADAPTIVE_CODEX_DEFAULT_EFFORT),
+    "gpt-6.1-sol-xhigh": (CODEX_CLIENT, "gpt-6.1-sol", "xhigh"),
     "gpt-6.1-sol-high": (CODEX_CLIENT, "gpt-6.1-sol", "high"),
     "gpt-5.6-sol-max": (CODEX_CLIENT, "gpt-5.6-sol", "max"),
     "gpt-5.6-sol-low": (CODEX_CLIENT, "gpt-5.6-sol", "low"),
     ADAPTIVE_CLAUDE_DEFAULT_MODEL_PROFILE: (CLAUDE_CLIENT, ADAPTIVE_CLAUDE_FRONTIER_MODEL, ADAPTIVE_CLAUDE_DEFAULT_EFFORT),
+    "claude-opus-5-5-high": (CLAUDE_CLIENT, "claude-opus-5-5", "high"),
     "claude-fable-5-1-medium": (CLAUDE_CLIENT, "claude-fable-5-1", "medium"),
     "claude-fable-5-1-xhigh": (CLAUDE_CLIENT, "claude-fable-5-1", "xhigh"),
     "claude-opus-5-xhigh": (CLAUDE_CLIENT, "claude-opus-5", "xhigh"),
