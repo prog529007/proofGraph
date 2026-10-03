@@ -360,15 +360,26 @@ doctor:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --pretty
 
 # GitHub Actions is disabled for this repository; run the hosted lanes that
-# apply to this machine locally.  Linux adaptive lanes need root and a system
-# systemd manager; the network lane needs PROOFGRAPH_NETWORK_TEST_DSN_FILE.
-check-local: check-package-entry-points check-portable
+# apply to this machine locally.  Like the hosted jobs, the portable lanes run
+# as an ordinary user (several tests refuse root) and the native Linux adaptive
+# lane runs as root under a system systemd manager, so on Linux run this target
+# once as an ordinary user and once with sudo.  The network lane needs
+# PROOFGRAPH_NETWORK_TEST_DSN_FILE.
+check-local:
 	@set -eu; \
-		case "$$(uname -s)-$$(uname -m)" in \
-		Darwin-*) $(MAKE) check-darwin-portable check-adaptive-darwin ;; \
-		Linux-x86_64) if [ "$$(id -u)" = 0 ]; then PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1 $(MAKE) check-adaptive-linux-x86_64; else echo "skipping check-adaptive-linux-x86_64: needs root"; fi ;; \
-		Linux-aarch64) if [ "$$(id -u)" = 0 ]; then PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1 $(MAKE) check-adaptive-linux-arm64; else echo "skipping check-adaptive-linux-arm64: needs root"; fi ;; \
-		*) echo "no native lane for $$(uname -s)-$$(uname -m)" ;; \
+		if [ "$$(uname -s)" = Linux ] && [ "$$(id -u)" = 0 ]; then \
+			echo "root: native Linux adaptive lane only; rerun as an ordinary user for the portable lanes"; \
+			case "$$(uname -m)" in \
+			x86_64) PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1 $(MAKE) check-adaptive-linux-x86_64 ;; \
+			aarch64) PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1 $(MAKE) check-adaptive-linux-arm64 ;; \
+			*) echo "no native Linux lane for $$(uname -m)" ;; \
+			esac; \
+			exit 0; \
+		fi; \
+		$(MAKE) check-package-entry-points check-portable; \
+		case "$$(uname -s)" in \
+		Darwin) $(MAKE) check-darwin-portable check-adaptive-darwin ;; \
+		Linux) echo "run sudo make check-local for the native Linux adaptive lane" ;; \
 		esac; \
 		if [ -n "$${PROOFGRAPH_NETWORK_TEST_DSN_FILE:-}" ]; then $(MAKE) check-network-runtime; \
 		else echo "skipping check-network-runtime: set PROOFGRAPH_NETWORK_TEST_DSN_FILE"; fi

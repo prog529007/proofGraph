@@ -241,10 +241,13 @@ python3 -m pip install -e '.[cubic3dc-solver]'
 
 GitHub Actions is disabled for this repository, so these checks run on the
 developers' machines. `make check-local` runs the hosted lanes that apply to the
-current machine: the package entry points and the portable gate everywhere, the
-Darwin portable gate and native adaptive campaign tests on macOS, and the
-native Linux adaptive tests as root on Linux. It runs the PostgreSQL network
-lane when `PROOFGRAPH_NETWORK_TEST_DSN_FILE` names a test database. The
+current machine. As an ordinary user it runs the package entry points and the
+portable gate, plus the Darwin portable gate and native adaptive campaign tests
+on macOS; several portable tests refuse to run as root, as on the hosted
+runners. On Linux, `sudo make check-local` then runs the native Linux adaptive
+tests, which need root and a system systemd manager. The package entry-point
+check needs a git checkout and `pip`. It runs the PostgreSQL network lane when
+`PROOFGRAPH_NETWORK_TEST_DSN_FILE` names a test database. The
 workflow files remain in `.github/workflows` as the reference for each lane and
 can be re-enabled with `gh workflow enable`.
 
