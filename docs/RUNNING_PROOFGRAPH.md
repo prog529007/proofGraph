@@ -124,9 +124,9 @@ for the account. Credential storage and device login are documented in the
 test -r "${CODEX_HOME:-$HOME/.codex}/auth.json"
 ```
 
-Each worker needs access to the default `gpt-6.1-sol` model with high
-reasoning; `--model-profile gpt-6-astra-high` or `gpt-5.6-sol-max` selects an
-earlier model. The Codex CLI must be 0.160.0 or later on macOS 13 and 14:
+Each worker needs access to the default `gpt-6.1-sol` model with extra-high
+reasoning; `--model-profile gpt-6.1-sol-high` lowers the effort, and
+`gpt-6-astra-high` or `gpt-5.6-sol-max` selects an earlier model. The Codex CLI must be 0.160.0 or later on macOS 13 and 14:
 earlier releases since 0.154 generate a Seatbelt policy those systems reject.
 Campaigns accept only the Codex versions in `CODEX_QUALIFIED_VERSIONS`
 (currently 0.153.4 and 0.160.0). `--preflight-only` also runs against another
@@ -144,7 +144,7 @@ through the same worker boundary, with the same scratch tree, sandbox
 semantics, checks, and journals. Install Claude Code with its native installer
 and sign in once with `claude` (a file-backed sign-in under `~/.claude`); the
 launcher reuses that sign-in the way it reuses Codex's `auth.json`. Pass
-`--model-profile claude-opus-5-5-high` (the Claude default) or another
+`--model-profile claude-opus-5-5-xhigh` (the Claude default) or another
 Claude profile. The client's version must be one the live preflight has
 qualified; a newer client is refused until it is qualified the same way.
 Linux workers additionally need `bwrap` and `socat` on the exposed command

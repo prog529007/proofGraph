@@ -10,6 +10,7 @@ from unittest import mock
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_research.adaptive_codex import (
+    ADAPTIVE_CODEX_DEFAULT_EFFORT,
     ADAPTIVE_CODEX_ALLOWED_TOOL_IDS,
     ADAPTIVE_CODEX_CONFIG_OVERRIDES,
     ADAPTIVE_CODEX_FRONTIER_MODEL,
@@ -130,7 +131,7 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
         self.assertEqual(selected.filesystem_isolation, original.filesystem_isolation)
         self.assertEqual(selected.inherited_environment_names, ())
         self.assertEqual(selected.internet_access, original.internet_access)
-        self.assertEqual(adaptive_model_config(selected, "gpt-6.1-sol-high"), original)
+        self.assertEqual(adaptive_model_config(selected, "gpt-6.1-sol-xhigh"), original)
         astra = adaptive_model_config(original, "gpt-6-astra-high")
         self.assertEqual((astra.model, dict(astra.effective_config)["model_reasoning_effort"]),
                          ("gpt-6-astra", '"high"'))
@@ -156,7 +157,7 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
         self.assertEqual(config.max_total_input_bytes, 256 * 1024 * 1024)
         self.assertEqual(config.max_output_entries, 64)
         effective = dict(config.effective_config)
-        self.assertEqual(effective["model_reasoning_effort"], '"high"')
+        self.assertEqual(effective["model_reasoning_effort"], json.dumps(ADAPTIVE_CODEX_DEFAULT_EFFORT))
         self.assertEqual(effective["web_search"], '"live"')
         self.assertEqual(
             effective[
