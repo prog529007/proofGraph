@@ -202,7 +202,9 @@ class GatewayTests(unittest.TestCase):
         def observe(jobs, *args, **kwargs):
             if 'deadline_monotonic_ns' in kwargs:
                 supervised.append((jobs[0]['argv'], kwargs['deadline_monotonic_ns']))
-                self.assertEqual(gateways[0].deadline, kwargs['deadline_monotonic_ns'] / 1e9)
+                # Exact int/int division, as the runner computes it: converting
+                # monotonic nanoseconds above 2**53 to float first can round.
+                self.assertEqual(gateways[0].deadline, kwargs['deadline_monotonic_ns'] / 1_000_000_000)
                 self.assertLess(kwargs['deadline_monotonic_ns'] - prepared[0], 3_950_000_000)
             return supervise(jobs, *args, **kwargs)
 
