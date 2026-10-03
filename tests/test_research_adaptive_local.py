@@ -453,6 +453,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 )
                 with (
                     patch("proofgraph_research.adaptive_local._which", return_value=args.python),
+                    patch("proofgraph_research.model_client.qualify_codex_cli", return_value=("0.160.0", True)),
                     patch("proofgraph_research.adaptive_local._require_scope_host_capacity"),
                     patch(
                         "proofgraph_research.adaptive_linux_platform."

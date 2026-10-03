@@ -245,6 +245,31 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
             )
 
 
+class CodexVersionQualificationTests(unittest.TestCase):
+    def test_campaigns_require_a_qualified_codex_and_preflight_reports_it(self) -> None:
+        import argparse
+        from proofgraph_research import adaptive_local as local
+        from proofgraph_research.model_client import CODEX_QUALIFIED_VERSIONS
+        qualified = ".".join(map(str, CODEX_QUALIFIED_VERSIONS[-1]))
+        with tempfile.TemporaryDirectory() as directory:
+            def fake(version: str) -> Path:
+                path = Path(directory) / f"codex-{version}"
+                path.write_text(f"#!/bin/sh\necho 'codex-cli {version}'\n")
+                path.chmod(path.stat().st_mode | stat.S_IXUSR)
+                return path
+            args = argparse.Namespace(preflight_only=False)
+            local._require_qualified_codex(fake(qualified), args)
+            self.assertEqual((args.codex_version, args.codex_version_qualified), (qualified, True))
+            # The release range that macOS 13 and 14 reject stays unqualified.
+            with self.assertRaisesRegex(local.AdaptiveLocalLaunchError, "not a qualified version"):
+                local._require_qualified_codex(fake("0.159.3"), argparse.Namespace(preflight_only=False))
+            preflight = argparse.Namespace(preflight_only=True)
+            local._require_qualified_codex(fake("0.159.3"), preflight)
+            self.assertEqual((preflight.codex_version, preflight.codex_version_qualified), ("0.159.3", False))
+            with self.assertRaisesRegex(local.AdaptiveLocalLaunchError, "unreadable"):
+                local._require_qualified_codex(fake("unknown"), argparse.Namespace(preflight_only=True))
+
+
 class AdaptiveGraphContextTests(AdaptiveCodexFixture):
     def context_fixture(
         self,

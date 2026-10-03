@@ -2315,6 +2315,21 @@ def _which(name: str) -> Path:
     return Path(selected).resolve(strict=True)
 
 
+def _require_qualified_codex(codex: Path, args: argparse.Namespace) -> None:
+    """Refuse an unqualified Codex CLI for campaigns; record the result for preflight.
+
+    A preflight-only run may inspect an unqualified version so that it can be
+    qualified; its report states ``codex_version_qualified``.
+    """
+
+    from .model_client import ModelClientError, qualify_codex_cli
+    try:
+        args.codex_version, args.codex_version_qualified = qualify_codex_cli(
+            codex, admit_unqualified=bool(getattr(args, "preflight_only", False)))
+    except ModelClientError as exc:
+        raise AdaptiveLocalLaunchError(f"Codex CLI qualification failed: {exc}") from exc
+
+
 def _default_codex() -> Path:
     entry = _which("codex")
     if entry.name != "codex.js":
@@ -2510,6 +2525,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
             if args.codex is None
             else args.codex.expanduser().resolve(strict=True)
         )
+        _require_qualified_codex(codex, args)
         bwrap = (
             _default_outer_bubblewrap(codex)
             if args.bubblewrap is None
@@ -2938,10 +2954,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         builder = default_live_component_builder(args)
         if args.preflight_only:
             from .adaptive_darwin import AdaptiveDarwinComponentBuilder
+            codex_version = (
+                {"codex_version": args.codex_version, "codex_version_qualified": args.codex_version_qualified}
+                if hasattr(args, "codex_version") else {}
+            )
             if type(builder) is AdaptiveDarwinComponentBuilder:
-                print(canonical_json_bytes(builder.preflight_report()).decode("utf-8"))
+                print(canonical_json_bytes({**builder.preflight_report(), **codex_version}).decode("utf-8"))
                 return 0
             print(canonical_json_bytes({
+                **codex_version,
                 "authority_effect": NO_AUTHORITY,
                 "campaign_started": False,
                 "compiler_runtime_digest": builder.standard_c_cxx_runtime.identity_digest,
