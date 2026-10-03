@@ -19,7 +19,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y git curl ca-certificates build-essential gcc g++ bubblewrap socat \
   libseccomp2 cadical nodejs npm tmux ripgrep file apparmor-profiles \
-  python3.14 python3.14-venv python3.14-dev libpython3.14
+  python3.14 python3.14-venv python3.14-dev libpython3.14 python3-pip
 
 # Nested bubblewrap: the permissive profile the client documents, with the
 # distribution's own bwrap-userns-restrict profile disabled, because that one
