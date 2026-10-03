@@ -239,6 +239,15 @@ Install the optional Cubic3DC solver lane with:
 python3 -m pip install -e '.[cubic3dc-solver]'
 ```
 
+GitHub Actions is disabled for this repository, so these checks run on the
+developers' machines. `make check-local` runs the hosted lanes that apply to the
+current machine: the package entry points and the portable gate everywhere, the
+Darwin portable gate and native adaptive campaign tests on macOS, and the
+native Linux adaptive tests as root on Linux. It runs the PostgreSQL network
+lane when `PROOFGRAPH_NETWORK_TEST_DSN_FILE` names a test database. The
+workflow files remain in `.github/workflows` as the reference for each lane and
+can be re-enabled with `gh workflow enable`.
+
 The GitHub workflow runs portable, native Darwin ARM64, native Darwin Intel,
 Chromium, historical Linux-isolation, experimental Linux V2 x86-64 and ARM64,
 pinned-Lean, combined Lean/Linux, and Cubic3DC-solver jobs separately. The Mac
