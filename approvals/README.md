@@ -7,7 +7,7 @@ implicitly: callers must select the exact record with `problem check
 --approval` or the equivalent campaign argument.
 
 The current records bind the synthetic packages reviewed in
-[`docs/SEMANTIC_REVIEW.md`](../docs/SEMANTIC_REVIEW.md):
+[`docs/SEMANTIC_REVIEW.md`](../docs/verification/SEMANTIC_REVIEW.md):
 
 - `proofgraph.synthetic.bounded-square-existence`:
   `sha256:ca8154c19cbc9d3a1ae90fb0dbb38ac92433b723a6de08faffc7b9d39f93dea1`

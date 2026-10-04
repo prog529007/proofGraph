@@ -73,7 +73,7 @@ The command preflight below tests the actual namespace, compiler, Lean, and
 Codex sandbox capabilities. A systemd state of `degraded` requires inspecting
 the failed units; it does not by itself establish that worker execution fails.
 On ARM64 Linux add `--linux-profile linux-arm64` to every local launch and
-network worker-options file; see [the ARM64 profile](ADAPTIVE_LINUX_ARM64.md).
+network worker-options file; see [the ARM64 profile](platforms/ADAPTIVE_LINUX_ARM64.md).
 
 ### macOS
 
@@ -93,16 +93,16 @@ The [Python](https://formulae.brew.sh/formula/python@3.14) and
 packages. Skip `xcode-select --install` if the tools are already installed.
 Do not use `sudo` for the Mac worker. Apple Silicon has retained native
 command/Lean evidence; Intel uses its own backend and native CI lane, with
-hardware qualification still outstanding. See [native macOS campaigns](NATIVE_MACOS_CAMPAIGNS.md).
+hardware qualification still outstanding. See [native macOS campaigns](platforms/NATIVE_MACOS_CAMPAIGNS.md).
 
 ### Codex and authentication on each worker
 
 Install a native Codex CLI with the strict configuration and command-sandbox
-features required by preflight. The previously qualified client is **0.154.0**;
+features required by preflight. The recommended qualified client is **0.160.0**;
 the npm package layout is discovered automatically:
 
 ```sh
-npm install -g @openai/codex@0.154.0
+npm install -g @openai/codex@0.160.0
 codex --version
 codex -c 'cli_auth_credentials_store="file"' login
 ```
@@ -126,16 +126,53 @@ test -r "${CODEX_HOME:-$HOME/.codex}/auth.json"
 
 Each worker needs access to the default `gpt-6.1-sol` model with extra-high
 reasoning; `--model-profile gpt-6.1-sol-high` lowers the effort, and
-`gpt-6-astra-high` or `gpt-5.6-sol-max` selects an earlier model. The Codex CLI must be 0.160.0 or later on macOS 13 and 14:
-earlier releases since 0.154 generate a Seatbelt policy those systems reject.
-Campaigns accept only the Codex versions in `CODEX_QUALIFIED_VERSIONS`
-(currently 0.153.4 and 0.160.0). `--preflight-only` also runs against another
-version and reports `codex_version_qualified: false`; after it passes, add the
-version to that list and run a short calibration before using it. Internet access is enabled for normal discovery: model transport,
-hosted search, and research commands. `--research-network disabled` is for local restricted
-comparison experiments; do not use it for ordinary network discovery.
+`gpt-6-astra-high` or `gpt-5.6-sol-max` explicitly selects another supported profile.
+Campaigns accept only the versions in `CODEX_QUALIFIED_VERSIONS` (currently
+0.153.4 and 0.160.0); use 0.160.0 for a new installation. It also avoids the
+Seatbelt-policy incompatibility of intermediate clients on macOS 13 and 14.
+`--preflight-only` can inspect another version and reports
+`codex_version_qualified: false`, but that is not permission to launch it.
+Qualifying a new client is a development change, not a reason to bypass
+preflight or edit a frozen benchmark.
+Internet access is enabled for normal discovery: model transport, hosted
+search, and research commands. `--research-network disabled` is for local
+restricted comparison experiments; do not use it for ordinary network discovery.
 Preflight uses no model calls, so a short real calibration is still the way to
 check account/model availability before committing a full day.
+
+### Concurrent logins and authentication pools
+
+For concurrent researchers, use a private authentication pool with one
+independently authenticated login per slot. The pool and its `slot-NN`
+directories must be canonical, runner-owned paths with mode 0700; each regular
+`auth.json` must have mode 0600. Keep the pool outside source, problem inputs
+and campaign artifacts. Replace these example absolute paths with your own:
+
+```sh
+install -d -m 0700 /private/proofgraph-codex-pool
+install -d -m 0700 /private/proofgraph-codex-pool/slot-00 \
+  /private/proofgraph-codex-pool/slot-01
+env CODEX_HOME=/private/proofgraph-codex-pool/slot-00 \
+  codex -c 'cli_auth_credentials_store="file"' login
+env CODEX_HOME=/private/proofgraph-codex-pool/slot-01 \
+  codex -c 'cli_auth_credentials_store="file"' login
+chmod 0600 /private/proofgraph-codex-pool/slot-00/auth.json \
+  /private/proofgraph-codex-pool/slot-01/auth.json
+```
+
+Add `--codex-auth-pool /private/proofgraph-codex-pool` and
+`--codex-home /private/proofgraph-codex-pool/slot-00` to the saved launch command.
+Create enough independently signed-in slots for simultaneous researchers.
+The runner leases each slot exclusively through retries and finalization;
+Codex persists its own refreshes. Do not copy one rotating refresh grant into
+several slots, share it across concurrent hosts, or print credentials. A pool
+does not establish model access or guarantee enough account allowance.
+Preflight validates the pool while idle. Network workers need separate private
+login state on each host; coordinator state contains no model credentials.
+
+Claude profiles use `--claude-auth-pool` and independently signed-in
+`.credentials.json` files. See [the Claude client guide](CLAUDE_CODE_WORKER.md)
+for its configuration-directory and file-backed-login rules.
 
 ### Claude Code as an alternative client
 
@@ -338,8 +375,9 @@ across resume. A run without a
 synthesis plan stops gracefully instead and can be resumed after the window
 resets. `status.json` reports the latest observation per account under
 `usage`, and the final diagnostic is `usage_limit_synthesis_complete`. With an
-auth pool, each slot is its own account, so research continues while any slot
-still has usage.
+auth pool, each slot is monitored separately, so research continues while any
+configured slot reports remaining usage. Slots are logins, not a promise of
+independent account quotas.
 
 Account-usage-triggered wrap-up currently applies to the local launcher.
 Network campaigns honor the same fixed deadline handoff and synthesis plan,

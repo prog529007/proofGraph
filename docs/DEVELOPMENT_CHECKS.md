@@ -4,12 +4,10 @@ The complete default `make check` target remains available. Mainline also has
 explicit focused lanes so a missing platform prerequisite cannot be mistaken
 for a passing test:
 
-Python 3.14 is the lowest qualified composed runtime. The networked-collaboration
-branch fixes zero-argument `super()` in selected reachable slotted dataclass
-models. The V2 stack still contains this model-construction incompatibility
-on Python 3.11 and 3.12, so those upstream fixes do not establish a lower floor
-for the composed package. The declared floor matches the qualified research
-and verifier runtime and the version exercised by every CI lane. An exact
+Python 3.14 is the lowest qualified composed runtime. Compatibility fixes in
+individual modules do not establish a lower supported Python version for the
+complete research and verification stack. The declared floor matches the
+qualified runtime and the version exercised by every CI lane. An exact
 verifier deployment still binds one specific reviewed interpreter and runtime
 rather than trusting the open-ended package lower-bound declaration.
 
@@ -130,7 +128,7 @@ rather than trusting the open-ended package lower-bound declaration.
   `PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1` as root to require real scope limit,
   accounting, and descendant checks; the native CI jobs do so on both
   architectures. These gates do not call a model or exercise Codex's inner
-  policy. See [ARM64 worker preflight](ADAPTIVE_LINUX_ARM64.md) for the separate
+  policy. See [ARM64 worker preflight](platforms/ADAPTIVE_LINUX_ARM64.md) for the separate
   actual Codex/Lean nested gate and VM requirements.
 - `make check-linux-v2-experimental` is a strict gate for the additive,
   authority-ineligible Linux executor-successor candidate. It requires a
@@ -282,7 +280,7 @@ exercise a physical
 laptop's lifecycle, or certify any deployment. “Appliance” is not a ProofGraph
 role or authority term; neither an ordinary Docker/Colima container nor these
 runtime checks review or approve a Mac-hosted Linux verifier VM. See
-[`CROSS_PLATFORM_VERIFICATION.md`](CROSS_PLATFORM_VERIFICATION.md).
+[`CROSS_PLATFORM_VERIFICATION.md`](verification/CROSS_PLATFORM_VERIFICATION.md).
 
 No green development lane is a production approval for native Darwin, native
 Linux V2, or Mac-hosted Linux VM. Each exact live deployment still needs its

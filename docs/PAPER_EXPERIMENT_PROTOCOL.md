@@ -1,9 +1,11 @@
 # ProofGraph paper experiment protocol
 
-Draft research design, 2026-09-14. This replaces the proposed three-graph,
-45-worker-minute pilot as the design for a paper. No live evaluation has started.
-The previously prepared cubic batch-2 plan is a development calibration only:
-its three instances already have recorded successful live proofs.
+Proposed broader research design, initially drafted 2026-09-14. This is not a
+qualified executable protocol or the preregistration for the first
+[24-hour Stahl case study](../benchmarks/stahl_k4_2026_10_03/README.md).
+The hard-budget, multi-family controlled study below requires separate
+qualification before scored evaluation. Earlier solved cubic development
+instances are not held-out evidence for its discovery claim.
 
 The primary question is whether structured, checked research memory and adaptive
 coordination increase exact proof completion under a fixed total model budget.

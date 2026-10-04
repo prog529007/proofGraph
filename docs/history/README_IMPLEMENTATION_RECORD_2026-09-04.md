@@ -58,14 +58,14 @@ make check-portable
 make check-adaptive
 ```
 
-See [`docs/RUNNING_PROOFGRAPH.md`](../../docs/RUNNING_PROOFGRAPH.md) for live Linux
+See [`docs/RUNNING_PROOFGRAPH.md`](../RUNNING_PROOFGRAPH.md) for live Linux
 prerequisites, a complete adaptive launch command, the UI/SSH tunnel, safe
 stop/resume semantics, continuation campaigns, and the exact distributed
 boundary. Development and platform-specific test lanes are catalogued in
-[`docs/DEVELOPMENT_CHECKS.md`](../../docs/DEVELOPMENT_CHECKS.md).
+[`docs/DEVELOPMENT_CHECKS.md`](../DEVELOPMENT_CHECKS.md).
 
 The authority-bearing roadmap follows the Phase 0/1 foundation and Phase 2
-work described by [`plan.md`](../../plan.md), which remains the immutable design
+work described by [`plan.md`](design/ORIGINAL_DESIGN.md), which remains the immutable design
 source of truth. The exact Phase 1 roadmap exit has been demonstrated, and the
 first approved Phase
 2 graph-domain calibration has completed. A second `R(3,3)=6` calibration is
@@ -604,7 +604,7 @@ witness bridge. Its theorem for every `3<=d<=n` is explicitly conditional on
 ### Durable rounds ten through twelve
 
 Durable round ten is
-[`runtime/spider_universal_tenth_campaign/`](../../runtime/spider_universal_tenth_campaign/).
+[`runtime/spider_universal_tenth_campaign/`](../../runtime/spider_universal_tenth_campaign).
 Its seven route-index-4 nodes retain output arities `[1,3,1,3,1,1,3]` for the
 long-tail paper and Lean proof, the terminal-J forest paper and Lean proof,
 the inverse/threshold report, and the complete `c=3` paper and Lean
@@ -622,7 +622,7 @@ and 160-object CAS inventory
 `sha256:47b944de973eb888cc8816ecdc16a466be245ced9d29085c3c29eae4fef1204b`.
 
 Durable round eleven is
-[`runtime/spider_universal_eleventh_campaign/`](../../runtime/spider_universal_eleventh_campaign/).
+[`runtime/spider_universal_eleventh_campaign/`](../../runtime/spider_universal_eleventh_campaign).
 Its six route-index-4 nodes have output arities `[1,1,1,1,3,1]`, nine
 inherited-parent groups selecting eleven outputs, four predecessor groups,
 and eleven static-context occurrences. They retain, in order, the corrected
@@ -643,7 +643,7 @@ Its sorted relative-file SHA-256 manifest has digest
 `sha256:5afc93befd68581d2bfcbc68708cd3cd2c7614e93f6e3bc0e3aac4502a268430`.
 
 Durable round twelve is
-[`runtime/spider_universal_twelfth_campaign/`](../../runtime/spider_universal_twelfth_campaign/).
+[`runtime/spider_universal_twelfth_campaign/`](../../runtime/spider_universal_twelfth_campaign).
 Its frozen materializer is the 78,258-byte
 [`run_spider_universal_research_round12.py`](../../tools/run_spider_universal_research_round12.py),
 SHA-256
@@ -1012,7 +1012,7 @@ Active development pivots to known-answer framework calibrations. This lets
 complete proposal, verification, authority, reproduction, and closure flows
 be tested without requiring another open problem to fall. The calibration
 levels and their nonclaims are defined in
-[`docs/CALIBRATION_INTEGRITY.md`](../../docs/CALIBRATION_INTEGRITY.md).
+[`docs/CALIBRATION_INTEGRITY.md`](../reference/CALIBRATION_INTEGRITY.md).
 
 The resulting matrix now includes a golden compound replay, a
 repository-withheld singleton discovery, generated GF(2) positive and negative
@@ -1069,7 +1069,7 @@ canonical relabeling, independent witness checking, minimality evidence, and a
 standalone axiom-free Lean bridge. It derived `disproved` for the elementary
 calibration and passed durable reopen plus both offline reproductions. This is
 framework evidence, not a novelty claim; see
-[`docs/C5_APPROVED_REPLAY.md`](../../docs/C5_APPROVED_REPLAY.md).
+[`docs/C5_APPROVED_REPLAY.md`](calibration/C5_APPROVED_REPLAY.md).
 
 The locked Ramsey calibration exercises a two-child claim graph: a checked K5
 coloring supplies the lower bound, a complete independently replayed K6
@@ -1078,7 +1078,7 @@ axiom-free Lean bridge assemble the conventional theorem `R(3,3)=6`. Its
 test-only rehearsal passed all 16 validator workflows and all six result/build
 reproductions, but no human semantic approval or durable campaign result has
 been issued. See
-[`docs/RAMSEY_R33_CALIBRATION.md`](../../docs/RAMSEY_R33_CALIBRATION.md).
+[`docs/RAMSEY_R33_CALIBRATION.md`](calibration/RAMSEY_R33_CALIBRATION.md).
 
 An isolated `proofgraph_sat` incubator now supplies strict canonical DIMACS,
 complete-model checking, and two local strict Python LRAT replayers for small
@@ -1128,7 +1128,7 @@ audit output is retained. These local candidate registries are not ProofGraph
 core registrations.
 
 A separate successor package,
-[`php54_sat_lrat_campaign_calibration`](../../problems/php54_sat_lrat_campaign_calibration/),
+[`php54_sat_lrat_campaign_calibration`](../../problems/php54_sat_lrat_campaign_calibration),
 now exercises the production boundary without retaining those known proof
 bytes in the package. An exact sealed CaDiCaL executable receives only the
 437-byte public CNF and writes one quarantined raw LRAT candidate. ProofGraph
@@ -1147,7 +1147,7 @@ handling, promotion of the typed negative candidates into a registered
 root-scoped receipt-bound evidence role, concrete per-instance proof
 discharge, and receipt-bound use of the proved counterexample-to-universal
 transport remain prerequisites; see
-[`docs/SAT_LRAT_ADAPTER_DESIGN.md`](../../docs/SAT_LRAT_ADAPTER_DESIGN.md).
+[`docs/SAT_LRAT_ADAPTER_DESIGN.md`](../reference/SAT_LRAT_ADAPTER_DESIGN.md).
 
 A positive `ValidationRecord` is not sufficient evidence by itself.
 [`RuntimeWorkspace`](../../src/proofgraph/runtime.py) executes every frozen validator
@@ -1206,12 +1206,12 @@ supported integer `schema_version`.
 Before an authority-bearing, policy-activated campaign can run, a human must
 review the exact source,
 executable predicate, sanity cases, negation shape, and Lean signature. The
-synthetic review is in [`docs/SEMANTIC_REVIEW.md`](../../docs/SEMANTIC_REVIEW.md),
+synthetic review is in [`docs/SEMANTIC_REVIEW.md`](../verification/SEMANTIC_REVIEW.md),
 and the C5 binding is recorded in
-[`docs/C5_APPROVED_REPLAY.md`](../../docs/C5_APPROVED_REPLAY.md). Reviewer `abhi` has
+[`docs/C5_APPROVED_REPLAY.md`](calibration/C5_APPROVED_REPLAY.md). Reviewer `abhi` has
 approved both current synthetic semantic locks and the exact C5 calibration
 lock. The resulting canonical records are kept outside package inventories in
-[`approvals/v1/sha256/`](../../approvals/v1/sha256/). Because approval selection is
+[`approvals/v1/sha256/`](../../approvals/v1/sha256). Because approval selection is
 always explicit, package inspection without `--approval` still reports that
 search is ineligible:
 
@@ -1300,14 +1300,14 @@ records can close a claim. Durable control state and atomic claim arbitration
 now survive a fenced coordinator restart on the single-VM SQLite boundary. A
 physical multi-host canary, concrete shared network backends, and managed
 elastic enrollment remain next; see
-[`docs/DISTRIBUTED_CONTROL_PLANE.md`](../../docs/DISTRIBUTED_CONTROL_PLANE.md) and
-[`docs/DISTRIBUTED_READINESS.md`](../../docs/DISTRIBUTED_READINESS.md).
+[`docs/DISTRIBUTED_CONTROL_PLANE.md`](design/DISTRIBUTED_CONTROL_PLANE.md) and
+[`docs/DISTRIBUTED_READINESS.md`](design/DISTRIBUTED_READINESS.md).
 
 A replayable evidence tournament ranks 18 candidate open graph problems for a
 bounded ProofGraph pilot. Total coloring at maximum degree six and Tuza at
 maximum degree eight form the top tier; the report recommends measuring both
 in an onboarding bake-off before selecting a full discovery run. See
-[`docs/PROBLEM_TOURNAMENT_2026_08_29.md`](../../docs/PROBLEM_TOURNAMENT_2026_08_29.md).
+[`docs/PROBLEM_TOURNAMENT_2026_08_29.md`](../research/PROBLEM_TOURNAMENT_2026_08_29.md).
 
 ## Trust boundary
 
@@ -1326,10 +1326,10 @@ authentication required by policy also remain open.
 Lifecycle workflows, a central artifact namespace, typed knowledge snapshots,
 and a referee-ready publication layer also remain incomplete.
 
-See [`IMPLEMENTATION_STATUS.md`](../../IMPLEMENTATION_STATUS.md) for the current
+See [`IMPLEMENTATION_STATUS.md`](https://github.com/prog529007/proofGraph/blob/benchmark-freeze-2026-10-03/IMPLEMENTATION_STATUS.md) for the current
 handoff tracker—implemented surfaces, active boundary, and open gates—and
-[`docs/PHASE1_TRACEABILITY.md`](../../docs/PHASE1_TRACEABILITY.md) for the Phase 0/1
+[`docs/PHASE1_TRACEABILITY.md`](calibration/PHASE1_TRACEABILITY.md) for the Phase 0/1
 requirement audit. Campaign status and sequencing are recorded in
-[`docs/NEXT_CAMPAIGNS.md`](../../docs/NEXT_CAMPAIGNS.md); future entries remain
+[`docs/NEXT_CAMPAIGNS.md`](https://github.com/prog529007/proofGraph/blob/benchmark-freeze-2026-10-03/docs/NEXT_CAMPAIGNS.md); future entries remain
 planning material rather than semantic approval. Its C5 entry is the completed
 approved replay, while R33 remains PREAPPROVAL.

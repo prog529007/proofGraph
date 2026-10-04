@@ -16,14 +16,15 @@ evidence, worker assignments, and collaboration as the campaign develops.
 - **Several machines, including Linux and Mac workers:**
   [Run a networked campaign](docs/NETWORK_CAMPAIGNS.md).
 - **Choose a research target:** [Problem guide](docs/CHOOSING_A_PROBLEM.md),
-  [problem template](problems/research_problem_template.txt), and the historical
-  [18-problem tournament](docs/PROBLEM_TOURNAMENT_2026_08_29.md).
+  [problem template](problems/research_problem_template.txt), and the
+  [October candidate report](docs/research/PROBLEM_TOURNAMENT_2026_10_GENERAL.md).
 - **Compare methods or measure reuse:**
   [Comparative proof experiments](docs/PROOF_EXPERIMENTS.md).
 
-All of these paths use `main`. Development branches are not prerequisites.
-See the [mainline integration record](docs/MAINLINE_INTEGRATION_2026_09_19.md)
-for verified paths and outstanding hardware/CI checks.
+Ordinary campaigns use `main`; development branches are not prerequisites.
+Use the [documentation index](docs/README.md) and
+[current architecture and limits](docs/ARCHITECTURE.md) for the live framework.
+Reproducible benchmarks use their recorded immutable source tag instead.
 
 ## Install
 
@@ -53,7 +54,7 @@ For long-running local campaigns, use `--codex-auth-pool /private/pool` with
 one independently logged-in `slot-NN` directory per concurrent researcher.
 The runner leases each login exclusively and lets Codex persist token refreshes.
 Do not copy a single rotating login into several slots or share it across
-concurrent hosts. See the [login-pool setup](docs/AWS_24HOUR_2026_09_26.md#focused-corrections).
+concurrent hosts. See the [login-pool setup](docs/RUNNING_PROOFGRAPH.md#concurrent-logins-and-authentication-pools).
 Claude profiles take `--claude-auth-pool` with the same layout, one
 independently signed-in `.credentials.json` per slot; see
 [Claude Code as a research client](docs/CLAUDE_CODE_WORKER.md).
@@ -68,7 +69,7 @@ independently signed-in `.credentials.json` per slot; see
 Linux enforces node memory and task limits through cgroups. macOS uses the
 Codex command sandbox and a watchdog that samples descendant memory/process
 usage; these resource guarantees differ. Every worker runs a command-only
-preflight before admission. See [native macOS details](docs/NATIVE_MACOS_CAMPAIGNS.md).
+preflight before admission. See [native macOS details](docs/platforms/NATIVE_MACOS_CAMPAIGNS.md).
 
 ## A first campaign
 
@@ -148,7 +149,7 @@ usage, lemma reuse, and transfer.
 
 For the prospective 24-hour Stahl comparison, use the
 [frozen benchmark protocol](benchmarks/stahl_k4_2026_10_03/README.md) and
-[October mainline audit](docs/MAINLINE_BENCHMARK_AUDIT_2026_10_03.md).
+[October mainline audit](docs/history/development/MAINLINE_BENCHMARK_AUDIT_2026_10_03.md).
 The protocol distinguishes checked mathematical results from research packets
 and fixed-deadline outcomes from equal-model-budget claims.
 
@@ -166,10 +167,10 @@ is not yet available; retained continuation examples are target-specific.
 
 This is a research implementation. PostgreSQL is one durable dependency;
 database HA and production-scale operation are not established. Recorded
-[live two-VM evidence](docs/NETWORK_RUNTIME_LIVE_ACCEPTANCE.md),
-[concurrent two-VM failover](docs/NETWORK_RUNTIME_CONCURRENT_ACCEPTANCE.md),
-[Mac Studio / fleet-catalyst coordinator partition](docs/NETWORK_RUNTIME_FLEET_ACCEPTANCE.md), and
-[native Mac evidence](docs/NATIVE_MACOS_CAMPAIGNS.md) have explicit hardware and
+[live two-VM evidence](docs/history/acceptance/NETWORK_RUNTIME_LIVE_ACCEPTANCE.md),
+[concurrent two-VM failover](docs/history/acceptance/NETWORK_RUNTIME_CONCURRENT_ACCEPTANCE.md),
+[Mac Studio / fleet-catalyst coordinator partition](docs/history/acceptance/NETWORK_RUNTIME_FLEET_ACCEPTANCE.md), and
+[native Mac evidence](docs/platforms/NATIVE_MACOS_CAMPAIGNS.md) have explicit hardware and
 test boundaries. Research campaigns do not require production-verifier approval.
 
 ## Development and design
@@ -195,8 +196,9 @@ optional extras, not prerequisites for the ordinary explorer.
 | `*_lean_pack/` | Pinned Lean projects. |
 | `docs/`, `benchmarks/` | Designs, runbooks, and retained evidence. |
 
-The [original design](plan.md), [implementation record](IMPLEMENTATION_STATUS.md),
-[adaptive design](docs/ADAPTIVE_PROOFGRAPH_V1.md), and
-[network infrastructure](docs/network-runtime-infrastructure.md) explain the
-deeper contracts. Historical implementation detail from the earlier README is
-retained in [the documentation archive](docs/history/README_IMPLEMENTATION_RECORD_2026-09-04.md).
+The [current architecture](docs/ARCHITECTURE.md) explains discovery, distributed
+coordination and checking. The [documentation index](docs/README.md) separates
+operator guides, technical references, optional verifier workflows and history.
+The [original project design](docs/history/design/ORIGINAL_DESIGN.md) and
+[earlier implementation README](docs/history/README_IMPLEMENTATION_RECORD_2026-09-04.md)
+remain historical references, not today's roadmap or installation instructions.

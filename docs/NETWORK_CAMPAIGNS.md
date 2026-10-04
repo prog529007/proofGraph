@@ -97,8 +97,8 @@ proofgraph-network profile --state-root "$PROOFGRAPH_RUN_DIR/profile-state" \
 For the larger envelope, change memory-high to `17179869184`, memory to
 `21474836480`, and reserve to `4294967296` before generating the file. Add
 absolute `--codex`, `--lean`, or `--cadical` options if native tools cannot be
-discovered. See the [Linux ARM64](ADAPTIVE_LINUX_ARM64.md) and
-[native macOS](NATIVE_MACOS_CAMPAIGNS.md) details for platform requirements.
+discovered. See the [Linux ARM64](platforms/ADAPTIVE_LINUX_ARM64.md) and
+[native macOS](platforms/NATIVE_MACOS_CAMPAIGNS.md) details for platform requirements.
 
 `profile` performs actual command/containment/tool qualification with **zero
 model calls**. It does not establish provider capacity or remaining account
@@ -264,7 +264,7 @@ direction among these exact profiles for the bounded UTF-8 source/data subset
 (`.json`, `.lean`, `.md`, `.py`, `.txt`, 2 MiB total). Executables, caches,
 unsupported files, and oversized checkpoints cannot cross that boundary.
 This is transport validation; target workers must check mathematical work anew.
-Review [profile routing and checkpoint contracts](NETWORK_RUNTIME_WORKER_PROFILES.md)
+Review [profile routing and checkpoint contracts](platforms/NETWORK_RUNTIME_WORKER_PROFILES.md)
 before enabling it or adding bounded operational retries.
 
 ## 5. Connect, invite, and start each worker
@@ -414,11 +414,11 @@ If creation stopped after writing owner files, `proofgraph-network initialize-st
 "$PROOFGRAPH_RUN_DIR/owner" --allow-loopback-database` retries only database
 initialization. A lost invitation registration response can use `register-invite`;
 repeating `enroll` replays the saved request. See the
-[infrastructure runbook](network-runtime-infrastructure.md) for these operations,
+[infrastructure runbook](reference/network-runtime-infrastructure.md) for these operations,
 revocation, and standby endpoints. Source upgrades and expired campaigns need
 fresh campaign identities; generic cross-campaign continuation import is still
 future work.
 
-See the [live acceptance record](NETWORK_RUNTIME_LIVE_ACCEPTANCE.md) for the
+See the [live acceptance record](history/acceptance/NETWORK_RUNTIME_LIVE_ACCEPTANCE.md) for the
 tested two-Linux-VM topology. A live mixed-Linux/Mac model campaign and native
 Intel qualification remain outstanding.

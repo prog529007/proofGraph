@@ -1,9 +1,16 @@
 # Comparative proof experiments
 
-For the proposed paper study, see [the experiment protocol](PAPER_EXPERIMENT_PROTOCOL.md).
-It distinguishes the controlled evaluation and prospective frontier case study,
-specifies stronger baselines and budget controls, and lists the implementation
-gaps before scored runs. The calibration examples below are not that study.
+For the prepared prospective comparison, start with the
+[frozen Stahl benchmark](../benchmarks/stahl_k4_2026_10_03/README.md): one
+continuing researcher versus four adaptive researchers, 24 hours each, identical
+starting information and equal maximum aggregate local resources. It measures
+checked mathematical advances, not all-obligations success or equal-token
+efficiency. Use its immutable source tag and actual-host preflight before launch.
+
+The [paper experiment protocol](PAPER_EXPERIMENT_PROTOCOL.md) is a separate
+proposed multi-family, four-arm, hard-model-budget study. Its complete controlled
+execution has not been qualified. The calibration examples below are neither
+that study nor scored discovery results.
 
 `proofgraph-experiment` is a separate orchestration/reporting CLI. It freezes an
 experiment before executing its trial matrix and wraps existing campaign
@@ -12,18 +19,10 @@ The framework supports repeatable local comparisons, optional offline process
 isolation, request admission, and library input treatments. Native model campaigns
 still require additional controls for a closed-knowledge or equal-token benchmark.
 
-For the one-problem, two-method live case study (six hours per method, sequential),
-see the [September 20 total-coloring protocol](TOTAL_COLORING_SIXHOUR_2026_09_20.md).
-The [September 22 follow-up](TOTAL_COLORING_TWELVEHOUR_2026_09_22.md) uses the same
-task with twelve hours per method and corrected scratch limits on both arms.
-The [September 24 AWS pilot](AWS_TWELVEHOUR_2026_09_24.md) initially allocated
-the whole 32-CPU host sequentially. Measured underutilization led to the user's
-approved [concurrent replacement](AWS_CONCURRENT_2026_09_24.md): two fresh
-twelve-hour arms, each with 16 research CPUs and 48 GiB, running simultaneously.
-The [September 25 comparison](AWS_24HOUR_2026_09_25.md) runs both methods for
-24 hours with explicitly asymmetric research allocations: baseline 8 CPUs /
-16 GiB, adaptive 24 CPUs / 72 GiB across four researchers. It also fixes the
-previous baseline's incidental Python-bytecode output-packaging failure.
+Earlier total-coloring case studies, their unequal allocations, failures and
+corrections remain in the [experiment history](history/README.md#experiments).
+They do not define today's benchmark settings and should not be silently pooled
+with a new experimental condition.
 
 ## Deadline-aware result consolidation
 
@@ -149,7 +148,7 @@ check. `knowledge.network` selects
 open research or the restricted profile described below. On Linux this uses
 bubblewrap/root-systemd. On macOS it uses the native ARM64 or Intel campaign
 backend, without a VM, fleet host, or root access. See
-[native macOS campaigns](NATIVE_MACOS_CAMPAIGNS.md) for prerequisites, preflight,
+[native macOS campaigns](platforms/NATIVE_MACOS_CAMPAIGNS.md) for prerequisites, preflight,
 and the explicitly different resource-limit semantics. Freeze
 `--worker-platform darwin-arm64` or `darwin-x86_64` in an arm's options when
 pinning a Mac comparison; `auto` follows the current host.
@@ -657,7 +656,8 @@ compaction endpoints, model changes, redirects and WebSocket routes. Automatic
 provider retries are disabled; every subsequent admitted request spends budget.
 This first implementation requires an API credential and a compatible token
 count endpoint; it does not proxy ChatGPT subscription authentication. Actual
-provider compatibility remains untested because live model trials are deferred.
+provider compatibility is not established by subscription-authenticated case
+studies; qualify this gateway separately before a hard-budget evaluation.
 
 The gateway closes admission at the trial deadline. It does not claim provider
 cancellation after a disconnected stream. The bounded outstanding reservation
@@ -743,7 +743,8 @@ state and deadline preservation; physical native recovery remains unqualified.
 The [September 12 verification record](evidence/proof-experiments-enforcement-2026-09-12.json)
 retains the source revision, runtime release identity, kernel verdicts, frozen
 transfer calibration and replay, package checks, test counts and log hashes.
-Verification also fixed two integration defects: Lean implicit-argument insertion
+That verification fixed two integration defects: Lean implicit-argument insertion
 in parenthesized applications, and temporary-directory deletion during the live
-output walk. Live model/baseline comparisons and physical worker failover remain
-explicitly deferred; structural transfer measurements are not a paper result.
+output walk. Those calibration records did not establish a live model/baseline
+advantage or physical distributed failover; structural transfer measurements are
+not a paper result.
