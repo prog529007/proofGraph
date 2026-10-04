@@ -166,6 +166,16 @@ class AuthPoolWorkerTests(unittest.TestCase):
         with self.assertRaises(CodexWorkerConfigurationError):
             self.worker._leased_auth_home()
 
+    def test_worker_registers_all_pool_accounts_before_any_can_trigger_wrapup(self):
+        from proofgraph_research.usage_limits import UsageMonitor, codex_usage_observation
+        monitor = UsageMonitor()
+        CodexCliResearchWorker(self.fixture.config(filesystem_isolation=self.isolation),
+                               environment={}, usage_monitor=monitor)
+        accounts = [f"codex:{slot}" for slot in self.slots]
+        self.assertEqual(monitor.snapshot()["expected_accounts"], accounts)
+        monitor.observe(codex_usage_observation({"rateLimits": {"primary": {"usedPercent": 99}}}, accounts[0]))
+        self.assertFalse(monitor.low())
+
     def test_shared_worker_parallel_calls_have_private_lease_context(self):
         barrier = threading.Barrier(2)
         observed = []

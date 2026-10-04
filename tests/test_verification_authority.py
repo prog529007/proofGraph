@@ -52,7 +52,15 @@ def _timestamp(value: datetime) -> str:
 
 class VerificationAuthorityV2Tests(unittest.TestCase):
     def setUp(self) -> None:
-        self.now = datetime.now(timezone.utc)
+        # Approval, state-transition, and expiry fixtures share a controlled
+        # clock.  Real calendar time must not silently expire this test's
+        # historical approval or obscure the revocation assertions.
+        self.now = datetime(2026, 8, 28, 11, 0, 0, tzinfo=timezone.utc)
+        clock_patch = mock.patch.object(
+            authority_state, "_utc_now", return_value=self.now
+        )
+        clock_patch.start()
+        self.addCleanup(clock_patch.stop)
         candidate = make_fixture_native_candidate_v2(
             operational_case_namespace=f"authority:{self.id()}",
         )

@@ -28,7 +28,7 @@ class DeadlineCampaign:
                  exploration_digest: str, fleet, store, node_budget,
                  checker_identity_digest: str, worker_count: int,
                  retained_state=None, save_state=None, clock_ms=None,
-                 admission_open=None):
+                 admission_open=None, early_handoff_remaining_ms=None):
         self.directory = directory
         self.plan = plan
         self.original = exploration_digest
@@ -40,6 +40,7 @@ class DeadlineCampaign:
         self.save_state = save_state
         self.clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.admission_open = admission_open or (lambda: True)
+        self.early_handoff_remaining_ms = early_handoff_remaining_ms
         coordinator = fleet.adaptive_coordinator
         self.journal = coordinator.adaptive_journal
         self.research_journal = coordinator.research_journal
@@ -218,13 +219,23 @@ class DeadlineCampaign:
         if not self.started:
             self.state["phase"] = "handoff"
             self.state["early"] = early
+            if early and self.early_handoff_remaining_ms is not None:
+                remaining = self.early_handoff_remaining_ms()
+                if remaining is not None:
+                    self.state["early_handoff_cutoff_unix_ms"] = min(
+                        self.plan.handoff_cutoff_unix_ms, now + remaining)
             self._save()
         self.research_fleet.reconcile_completed(self.original)
         if self.state["phase"] == "handoff":
             if not self.state.get("early") and now < self.plan.handoff_cutoff_unix_ms:
                 return
-            if self._draining(self.plan.handoff_cutoff_unix_ms,
-                              self.plan.accumulation_cutoff_unix_ms):
+            early_remaining = (max(0, self.state["early_handoff_cutoff_unix_ms"] - now)
+                               if "early_handoff_cutoff_unix_ms" in self.state else None)
+            if (early_remaining is not None and early_remaining > 0
+                    and self.research_fleet.distributed_coordinator.coordinator.broker.counts.leased):
+                return
+            if early_remaining is None and self._draining(self.plan.handoff_cutoff_unix_ms,
+                                                         self.plan.accumulation_cutoff_unix_ms):
                 return
             now = self._now()
             if "snapshot_digest" not in self.state:

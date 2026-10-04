@@ -326,23 +326,34 @@ The same wrap-up also starts when the model accounts run low. Workers record
 each account's remaining usage: Claude Code reports its five-hour and weekly
 utilization in every turn's `rate_limit_event`, and for Codex the worker reads
 the same windows through the client's app-server (`account/rateLimits/read`)
-after attempts, at most every two minutes per account. When every observed
-account has less than 5% left in its most used window, the run stops admitting
-research and begins the handoff, accumulator, and synthesis phases at once;
-running nodes finish under their existing allowances. A run without a
+after attempts, at most every two minutes per account. Every configured auth
+pool slot must be observed before the account-usage signal can stop the pool.
+When every configured account has less than 5% left in its most used window,
+the local run stops admitting research and begins handoff. Running research
+processes enter the existing same-workspace finalization pass, bounded by two
+minutes and their remaining node/campaign allowances; retry waits wake on the
+same signal. Accumulator and synthesis jobs retain their original campaign
+cutoffs and can use the remaining quota. The early handoff cutoff persists
+across resume. A run without a
 synthesis plan stops gracefully instead and can be resumed after the window
 resets. `status.json` reports the latest observation per account under
 `usage`, and the final diagnostic is `usage_limit_synthesis_complete`. With an
 auth pool, each slot is its own account, so research continues while any slot
 still has usage.
 
+Account-usage-triggered wrap-up currently applies to the local launcher.
+Network campaigns honor the same fixed deadline handoff and synthesis plan,
+but do not aggregate remote model-account usage into an early-stop signal.
+
 Provider rate limiting is retried rather than failing the node: an attempt
 that fails only with HTTP 429 or a rate-limit error is relaunched in the same
 workspace with backoff from five seconds up to five minutes, without a count
 limit, until it succeeds or the next wait would exceed the node and campaign
 allowance. An exhausted usage window waits for its reported reset under the
-same bound. The first two rate-limited attempts are retained as evidence and
-the rest are counted (`provider-rate-limit-retries:N`).
+same bound. The first two rate-limited streams are retained as evidence;
+subsequent streams retain compact tool, event, byte and resource counters so
+discarding repeated logs does not underreport benchmark usage. The total retry
+count is reported as `provider-rate-limit-retries:N`.
 
 Inspect `synthesis/report.md`, `synthesis/findings.json`, and
 `synthesis/source-snapshot.json` under the run root. `status.json` links the
@@ -361,6 +372,34 @@ campaigns have a separate service lifecycle and a retained offline status
 command, described in [their runbook](NETWORK_CAMPAIGNS.md).
 
 ## Continue or upgrade
+
+### Optional large computational certificates (local campaigns)
+
+Ordinary research packets and continuation checkpoints remain deliberately
+small. For a problem requiring a large computational certificate, local Linux
+and macOS campaigns can explicitly enable a separate authority-inert channel:
+
+```sh
+--large-evidence-file-bytes 536870912 --large-evidence-total-bytes 2147483648
+```
+
+Both defaults are 0 (disabled); set both together. Limits are at most 512 MiB per
+file, 2 GiB per attempt, and 128 files. Workers place single-link regular files
+under `work/evidence/`, then name the relative file, whole-file SHA-256 and
+mathematical scope in a small report. These files are not declared outputs or
+continuation checkpoints. After the child stops, the trusted runner streams
+at most 1 MiB chunks into local quarantine and retains a canonical index with
+exact identities and explicit rejection/partial-capture receipts. A changed,
+linked, unsafe or oversized file cannot become a retained candidate.
+
+The native experiment runner reconstructs complete files before freezing the
+checker inventory, verifying every chunk and the independent whole-file hash.
+Only an independent problem checker can validate their mathematical content;
+retention grants no proof authority. Both chunks and reconstructed copies count
+against the experiment's retained storage: a 512 MiB certificate needs roughly
+1 GiB plus logs. The transport limits are execution-identity-bound, so changing
+them requires a fresh campaign. Multi-host upload is not supported by this
+channel; network workers reject these options rather than implying transfer.
 
 After expiration or a source/runtime upgrade, start a new campaign. The
 [Hajós V8-to-V9 example](../problems/adaptive_hajos_delta6_v9_2026_09_03/README.md)

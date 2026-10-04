@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import asdict, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -144,6 +145,10 @@ from tests.verification_authority_state_v2_fixtures import (
 
 def _digest(label: str) -> str:
     return sha256_digest(label.encode("utf-8"))
+
+
+def _timestamp(value: datetime) -> str:
+    return value.isoformat().removesuffix("+00:00") + "Z"
 
 
 class MacVerifierRuntimeImplementationIdentityTests(unittest.TestCase):
@@ -500,6 +505,10 @@ class MacHostedLinuxVerifierRuntimeV2Tests(unittest.TestCase):
         verification_policy: AcceptancePolicy | None = None,
         additional_critical_components: tuple[str, ...] = (),
     ) -> ActiveVerifierV2:
+        # This fixture is also composed by archive/bootstrap tests.  Use a
+        # relative approval interval, without leaking a mocked global clock
+        # into those callers or relying on a calendar expiry date.
+        now = datetime.now(timezone.utc)
         selected_registry = (
             self.validator_registry if validator_registry is None else validator_registry
         )
@@ -594,7 +603,7 @@ class MacHostedLinuxVerifierRuntimeV2Tests(unittest.TestCase):
             evidence_digests=(_digest("qualification-evidence"),),
             label="mac-runtime",
             reviewed_by="independent-deployment-reviewer",
-            reviewed_at="2026-08-27T09:00:00Z",
+            reviewed_at=_timestamp(now - timedelta(hours=3)),
         )
         self.reviewed_build_chain = reviewed_build_chain
         with mock.patch(
@@ -606,9 +615,9 @@ class MacHostedLinuxVerifierRuntimeV2Tests(unittest.TestCase):
                 self.run_configuration,
                 certification_scope_digest=_digest("verification-scope"),
                 approved_by="repository-owner",
-                approved_at="2026-08-27T11:00:00Z",
-                valid_from="2026-08-27T11:00:00Z",
-                valid_until="2026-09-27T11:00:00Z",
+                approved_at=_timestamp(now - timedelta(hours=2)),
+                valid_from=_timestamp(now - timedelta(hours=1)),
+                valid_until=_timestamp(now + timedelta(days=1)),
             )
         authority_store = make_authority_state_store_v3(
             enabled=(approval.approval_digest,),

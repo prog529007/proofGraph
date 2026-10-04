@@ -561,6 +561,9 @@ class CodexCliResearchExecutor:
             raise CodexExecutorError("peak_memory_resolver must be callable")
 
         self._worker = worker
+        if isinstance(worker, CodexCliResearchWorker):
+            worker.reserve_submission_observation()
+            worker.configure_large_evidence_store(store)
         self._worker_identity_digest = identity
         self._store = store
         self._checkers = validated_checkers

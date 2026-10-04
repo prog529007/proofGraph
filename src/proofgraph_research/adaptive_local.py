@@ -754,6 +754,8 @@ class AdaptiveLocalLiveComponentBuilder:
     model_gateway_url: str | None = None
     codex_auth_pool: Path | None = None
     model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
+    large_evidence_file_bytes: int = 0
+    large_evidence_total_bytes: int = 0
 
     @property
     def model_client(self) -> str:
@@ -954,6 +956,9 @@ class AdaptiveLocalLiveComponentBuilder:
         if self.model_gateway_url is not None:
             worker_config = replace(worker_config, model_gateway_url=self.model_gateway_url)
         worker_config = adaptive_model_config(worker_config, self.model_profile)
+        worker_config = replace(worker_config, large_evidence_file_bytes=self.large_evidence_file_bytes,
+                               large_evidence_total_bytes=self.large_evidence_total_bytes)
+        from .large_evidence import capture_large_evidence
         client_identity = (
             {"claude": _file_identity(self.codex_executable),
              "claude_home": self.codex_home.as_posix(),
@@ -972,6 +977,8 @@ class AdaptiveLocalLiveComponentBuilder:
                     **({"codex_auth_pool": self.codex_auth_pool.as_posix()}
                        if self.codex_auth_pool is not None else {}),
                     "model": worker_config.model,
+                    "large_evidence_retention": {"max_file_bytes": self.large_evidence_file_bytes,
+                                                 "max_total_bytes": self.large_evidence_total_bytes},
                     "effective_config": [
                         list(item) for item in worker_config.effective_config
                     ],
@@ -989,6 +996,7 @@ class AdaptiveLocalLiveComponentBuilder:
                         claude_settings,
                         verify_nested_standard_c_cxx_runtime,
                         resolve_adaptive_linux_profile,
+                        capture_large_evidence,
                     ),
                     "profile": ADAPTIVE_LOCAL_LIVE_COMPONENT_PROFILE,
                     "process_scope": self.process_scope.identity_dict(),
@@ -1016,6 +1024,7 @@ class AdaptiveLocalLiveComponentBuilder:
             AdaptiveCodexWorkerBoundary,
             CodexCliResearchExecutor,
             claude_settings,
+            capture_large_evidence,
         )
         sandbox_policy = sha256_digest(
             canonical_json_bytes(
@@ -1025,6 +1034,8 @@ class AdaptiveLocalLiveComponentBuilder:
                     ],
                     "isolation": "bubblewrap",
                     "linux_profile": self.linux_profile,
+                    "large_evidence_retention": {"max_file_bytes": self.large_evidence_file_bytes,
+                                                 "max_total_bytes": self.large_evidence_total_bytes},
                     "process_scope": self.process_scope.identity_dict(),
                     "profile": "proofgraph.research.adaptive-local-sandbox/1",
                     "schema_version": SCHEMA_VERSION,
@@ -1406,11 +1417,14 @@ class AdaptiveLocalRuntime:
                     store=store, node_budget=manifest.node_budget,
                     checker_identity_digest=manifest.checker_identity_digest,
                     worker_count=min(config.worker_count, config.max_concurrent_nodes),
+                    early_handoff_remaining_ms=(None if usage_monitor is None else
+                                                usage_monitor.research_handoff_remaining_ms),
                     clock_ms=lambda: self.manifest.deadline_unix_ms - self.run_deadline.remaining_ms(),
                     admission_open=lambda: (self.recovery.gate()
                                             and not self._stop.is_set()
                                             and not self.run_deadline.expired),
                 )
+                self._usage_wrapup = self.deadline_campaign.state.get("early_reason") == "usage_limit"
 
     @property
     def ui_url(self) -> str:
@@ -1427,9 +1441,11 @@ class AdaptiveLocalRuntime:
         if self.usage_monitor is None or self._usage_wrapup or not self.usage_monitor.low():
             return None
         self._usage_wrapup = True
+        self.usage_monitor.request_research_handoff()
         if self.deadline_campaign is None:
             return "stop"
         if not self.deadline_campaign.started:
+            self.deadline_campaign.state["early_reason"] = "usage_limit"
             self.deadline_campaign.tick(early=True)
         return "wrap_up"
 
@@ -2500,6 +2516,9 @@ def _prepare_lean_runtime(
 
 
 def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalComponentBuilder:
+    from .large_evidence import validate_limits
+    validate_limits(getattr(args, "large_evidence_file_bytes", 0),
+                    getattr(args, "large_evidence_total_bytes", 0))
     # Each client has its own pool flag; the builders hold the selected
     # client's pool in ``codex_auth_pool``, as ``codex_home`` holds its home.
     client = adaptive_model_client(args.model_profile)
@@ -2729,6 +2748,8 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         codex_auth_pool=auth_pool,
         model_profile=args.model_profile,
         lean_runtime_compiler=lean_runtime_compiler,
+        large_evidence_file_bytes=getattr(args, "large_evidence_file_bytes", 0),
+        large_evidence_total_bytes=getattr(args, "large_evidence_total_bytes", 0),
     )
     try:
         verify_nested_standard_c_cxx_runtime(
@@ -2866,6 +2887,10 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_NODE_OUTPUT_BYTES,
         help="per-node output allocation in bytes",
     )
+    parser.add_argument("--large-evidence-file-bytes", type=_nonnegative_int, default=0,
+                        help="opt-in local work/evidence retention, max512MiB/file; requires total limit")
+    parser.add_argument("--large-evidence-total-bytes", type=_nonnegative_int, default=0,
+                        help="opt-in local evidence bytes/attempt, max2GiB; 0 disables, not network uploads")
     parser.add_argument(
         "--node-memory-high-bytes",
         type=_positive_int,

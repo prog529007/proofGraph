@@ -71,6 +71,13 @@ class _OneShotIterable:
 class VerificationProductionBootstrapV2Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # Every live approval and authenticated state assembled below must
+        # have an overlapping interval independent of the calendar date.
+        now = datetime.now(timezone.utc)
+        reviewed_at = cls._timestamp(now - timedelta(hours=3))
+        approved_at = cls._timestamp(now - timedelta(hours=2))
+        valid_from = cls._timestamp(now - timedelta(hours=1))
+        valid_until = cls._timestamp(now + timedelta(days=1))
         candidate = make_fixture_native_candidate_v2(
             operational_case_namespace="production-bootstrap-native",
         )
@@ -81,7 +88,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             evidence_digests=(_digest("bootstrap-native-evidence"),),
             label="production-bootstrap-native",
             reviewed_by="bootstrap-deployment-reviewer",
-            reviewed_at="2026-08-27T09:00:00Z",
+            reviewed_at=reviewed_at,
         )
         configuration = candidate.deployment_configuration.configuration
         executor = object.__new__(LocalExecutorV2)
@@ -98,9 +105,9 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             run,
             certification_scope_digest=_digest("bootstrap-native-scope"),
             approved_by="bootstrap-approval-certifier",
-            approved_at="2026-08-27T11:00:00Z",
-            valid_from="2026-08-27T11:00:00Z",
-            valid_until="2026-09-27T11:00:00Z",
+            approved_at=approved_at,
+            valid_from=valid_from,
+            valid_until=valid_until,
         )
         cls.native_review = review
         cls.native_executor = executor
@@ -115,7 +122,7 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
         darwin_review = replace(
             NativeDarwinDeploymentV2Tests.review,
             deployment_review_digest="",
-            reviewed_at="2026-08-27T09:00:00Z",
+            reviewed_at=reviewed_at,
         ).with_digest()
         darwin_configuration = (
             darwin_review.candidate.deployment_configuration.executor_configuration
@@ -136,9 +143,9 @@ class VerificationProductionBootstrapV2Tests(unittest.TestCase):
             darwin_run,
             certification_scope_digest=_digest("bootstrap-darwin-scope"),
             approved_by="bootstrap-approval-certifier",
-            approved_at="2026-08-27T11:00:00Z",
-            valid_from="2026-08-27T11:00:00Z",
-            valid_until="2026-09-27T11:00:00Z",
+            approved_at=approved_at,
+            valid_from=valid_from,
+            valid_until=valid_until,
         )
         cls.darwin_review = darwin_review
         cls.darwin_executor = darwin_executor

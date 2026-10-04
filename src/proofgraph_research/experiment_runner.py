@@ -13,7 +13,8 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest
 
 from .experiment_adapters import allocation, environment, producer_argv, protocol_argv
 from .experiment_metrics import USAGE_FIELDS, aggregate, process_metrics, retained_usage, summarize, usage
-from .experiment_process import cleanup_native_scopes, harvest_native_candidates, supervise, tree_usage
+from .experiment_process import (cleanup_native_scopes, harvest_large_evidence,
+                                 harvest_native_candidates, supervise, tree_usage)
 from .experiment_budget import ModelBudget
 from .experiment_isolation import offline_argv
 from .experiment_library import add_library
@@ -279,7 +280,15 @@ def run_trial(root, record, row):
                 entries = evidence_entries - tree_usage(artifacts, max_entries=evidence_entries)["entries"]
                 files = evidence_entries - len(current)
                 result["cutoff_harvest"] = []
+                result["large_evidence_harvest"] = []
                 for job in jobs:
+                    large = harvest_large_evidence(job["output"], job["output"] / "large-evidence",
+                                                   remaining_bytes=remaining, remaining_files=files,
+                                                   remaining_entries=entries, file_limit=evidence_file_bytes)
+                    result["large_evidence_harvest"].append(large)
+                    remaining -= large["bytes"]
+                    files -= large["files"]
+                    entries -= large["entries"]
                     harvested = harvest_native_candidates(job["scratch"], job["output"] / "cutoff-candidates",
                                                           remaining_bytes=remaining, remaining_files=files,
                                                           remaining_entries=entries, file_limit=evidence_file_bytes)

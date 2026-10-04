@@ -146,6 +146,12 @@ have useful partial results, an unresolved conjecture, or a failed branch.
 The comparison harness separately measures independently checked success,
 usage, lemma reuse, and transfer.
 
+For the prospective 24-hour Stahl comparison, use the
+[frozen benchmark protocol](benchmarks/stahl_k4_2026_10_03/README.md) and
+[October mainline audit](docs/MAINLINE_BENCHMARK_AUDIT_2026_10_03.md).
+The protocol distinguishes checked mathematical results from research packets
+and fixed-deadline outcomes from equal-model-budget claims.
+
 ## Present limits
 
 The network runtime supports at most **100 nodes, four active nodes, eight

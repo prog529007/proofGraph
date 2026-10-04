@@ -36,6 +36,7 @@ CODEX_RATE_LIMIT_READ_TIMEOUT_S = 20.0
 CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_S = 5.0
 # Codex usage is read at most this often per account (failed reads included).
 CODEX_RATE_LIMIT_READ_INTERVAL_S = 120.0
+EARLY_RESEARCH_HANDOFF_MS = 120_000
 
 
 @dataclass(frozen=True)
@@ -209,6 +210,33 @@ class UsageMonitor:
         self._lock = threading.Lock()
         self._latest: dict[str, UsageObservation] = {}
         self._reads: dict[str, float] = {}
+        self._expected: set[str] = set()
+        self._handoff_requested = threading.Event()
+        self._handoff_deadline_ns: int | None = None
+
+    def require_accounts(self, accounts: tuple[str, ...]) -> None:
+        """Register configured accounts before any observations can stop a pool."""
+        if type(accounts) is not tuple or any(type(item) is not str or not item for item in accounts):
+            raise ValueError("expected usage accounts must be nonempty names")
+        with self._lock:
+            self._expected.update(accounts)
+
+    def request_research_handoff(self, duration_ms: int = EARLY_RESEARCH_HANDOFF_MS) -> None:
+        """Wake research into its existing finalization pass, bounded monotonically."""
+        if type(duration_ms) is not int or duration_ms <= 0:
+            raise ValueError("early research handoff must have a positive duration")
+        with self._lock:
+            if self._handoff_deadline_ns is None:
+                self._handoff_deadline_ns = time.monotonic_ns() + duration_ms * 1_000_000
+                self._handoff_requested.set()
+
+    def research_handoff_remaining_ms(self) -> int | None:
+        with self._lock:
+            cutoff = self._handoff_deadline_ns
+        return None if cutoff is None else max(0, (cutoff - time.monotonic_ns() + 999_999) // 1_000_000)
+
+    def wait_for_research_handoff(self, timeout_s: float) -> bool:
+        return self._handoff_requested.wait(timeout_s)
 
     def observe(self, observation: UsageObservation | None) -> None:
         if observation is None:
@@ -237,14 +265,17 @@ class UsageMonitor:
         """
 
         with self._lock:
-            return bool(self._latest) and all(
-                item.exhausted or item.remaining_fraction < self.threshold for item in self._latest.values()
+            accounts = self._expected or set(self._latest)
+            return bool(accounts) and accounts <= self._latest.keys() and all(
+                self._latest[name].exhausted or self._latest[name].remaining_fraction < self.threshold
+                for name in accounts
             )
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "threshold_remaining_fraction": self.threshold,
+                "expected_accounts": sorted(self._expected),
                 "accounts": [self._latest[key].to_dict() for key in sorted(self._latest)],
             }
 

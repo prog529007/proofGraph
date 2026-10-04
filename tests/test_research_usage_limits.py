@@ -65,6 +65,27 @@ class UsageObservationTests(unittest.TestCase):
         self.assertEqual(snapshot["threshold_remaining_fraction"], 0.05)
         self.assertEqual([item["account"] for item in snapshot["accounts"]], ["codex:slot-00", "codex:slot-01"])
 
+    def test_unobserved_configured_pool_slot_prevents_premature_wrapup(self) -> None:
+        monitor = UsageMonitor()
+        monitor.require_accounts(("codex:slot-00", "codex:slot-01"))
+        monitor.observe(codex_usage_observation(CODEX_RATE_LIMITS, "codex:slot-00"))
+        self.assertFalse(monitor.low())
+        monitor.observe(codex_usage_observation(CODEX_RATE_LIMITS, "codex:slot-01"))
+        self.assertTrue(monitor.low())
+        self.assertEqual(monitor.snapshot()["expected_accounts"], ["codex:slot-00", "codex:slot-01"])
+
+    def test_early_handoff_is_monotonic_idempotent_and_wakes_retry_waits(self) -> None:
+        from unittest.mock import patch
+        monitor = UsageMonitor()
+        self.assertIsNone(monitor.research_handoff_remaining_ms())
+        with patch("proofgraph_research.usage_limits.time.monotonic_ns", return_value=1_000_000):
+            monitor.request_research_handoff(1000)
+            monitor.request_research_handoff(10000)
+            self.assertEqual(monitor.research_handoff_remaining_ms(), 1000)
+        self.assertTrue(monitor.wait_for_research_handoff(0))
+        with patch("proofgraph_research.usage_limits.time.monotonic_ns", return_value=1_001_000_000):
+            self.assertEqual(monitor.research_handoff_remaining_ms(), 0)
+
     def test_live_scanner_reads_split_stream_json_lines(self) -> None:
         monitor = UsageMonitor()
         scanner = ClaudeUsageLineScanner(monitor, "claude:a")

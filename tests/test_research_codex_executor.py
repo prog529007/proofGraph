@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -375,6 +377,54 @@ class CodexExecutorTests(unittest.TestCase):
             ResearchCheckVerdict.INCONCLUSIVE,
         )
 
+    def test_worker_contract_reserves_observation_at_the_64_output_boundary(self) -> None:
+        from proofgraph_research.codex_worker import (
+            CODEX_MANIFEST_SCHEMA_VERSION, CodexCliResearchWorker, CodexOutputRoleSpec, _ProcessCapture,
+        )
+        from tests.test_research_codex_worker import CodexWorkerTests
+        fixture = CodexWorkerTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+
+        class ManyOutputs(CodexCliResearchWorker):
+            def _execute_process(inner, argv, *, scratch, prompt, timeout_ms, progress):
+                schema = json.loads((scratch / "control/output-schema.json").read_bytes())
+                count = schema["properties"]["outputs"]["maxItems"]
+                self.assertEqual(count, 63)
+                self.assertIn(b"Maximum declared output files: 63", prompt)
+                self.assertIn(b"Maximum declared output bytes: 65536", prompt)
+                payloads = [f"finding {index}".encode() for index in range(count)]
+                payloads[0] = b"a" * (65536 - sum(map(len, payloads[1:])))
+                entries = []
+                for index, payload in enumerate(payloads):
+                    name = f"finding-{index:03d}.txt"
+                    (scratch / "outputs" / name).write_bytes(payload)
+                    entries.append({"path": name, "role": "proof_memo", "media_type": "text/plain",
+                                    "sha256": sha256_digest(payload), "size_bytes": len(payload)})
+                request = json.loads((scratch / "control/request.json").read_bytes())
+                (scratch / "raw/last-message.json").write_bytes(canonical_json_bytes({
+                    "execution_metadata_digest": request["execution_metadata_digest"],
+                    "outputs": entries, "schema_version": CODEX_MANIFEST_SCHEMA_VERSION,
+                    "status": "completed", "summary": "findings",
+                }))
+                return _ProcessCapture(0, b'{"type":"turn.started"}\n{"type":"turn.completed"}\n',
+                                       b"", 1, False, (), "")
+
+        selected = action(max_output_blobs=64)
+        worker = ManyOutputs(fixture.config(max_output_entries=64, max_output_file_bytes=64 * 1024,
+            max_total_output_bytes=128 * 1024,
+            output_role_specs=(CodexOutputRoleSpec("proof_memo", min_count=1, max_count=64,
+                                                  media_types=("text/plain",)),)), environment={})
+        executor, checker, _store = self.executor(worker)
+        attempt = executor.execute(selected, {selected.envelope.target_digest: b"target"})
+        self.assertIsNotNone(attempt.submission, attempt.telemetry.diagnostic)
+        self.assertEqual(len(attempt.submission.outputs), 64)
+        self.assertEqual(checker.observations[-1].submission_mode, "declared_outputs_and_observation")
+        self.assertEqual(len(checker.observations[-1].declared_output_digests), 63)
+        self.assertEqual(checker.observations[-1].telemetry.output_bytes, 65536)
+        self.assertLessEqual(sum(output.size_bytes for output in attempt.submission.outputs), 128 * 1024)
+
+    def test_observation_resource_budgets_still_preserve_measurements(self) -> None:
         wall_limited = action(max_wall_time_ms=10)
         second_executor, second_checker, _store = self.executor(
             FakeBoundary(worker_result(wall_time_ms=11)),

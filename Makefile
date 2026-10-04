@@ -113,11 +113,20 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_experiment_process \
 	tests.test_research_experiment_storage \
 	tests.test_experiment_total_coloring_checker \
+	tests.test_stahl_problem \
+	tests.test_experiment_stahl_checker \
+	tests.test_stahl_benchmark_plan \
+	tests.test_stahl_benchmark_summary \
+	tests.test_stahl_lrat_profile \
+	tests.test_stahl_lrat_normalize \
+	tests.test_research_large_evidence \
 	tests.test_benchmark_pilot_2026_09_20 \
 	tests.test_total_coloring_sixhour_plan \
 	tests.test_guarded_proof_experiment \
 	tests.test_concurrent_proof_experiment \
 	tests.test_research_codex_auth_pool \
+	tests.test_research_usage_limits \
+	tests.test_research_network_worker_loop \
 	tests.test_research_codex_reconnect \
 	tests.test_research_codex_scope_retry \
 	tests.test_research_deadline_synthesis \
@@ -501,6 +510,16 @@ check-browser:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require browser
 	PROOFGRAPH_REQUIRE_BROWSER=1 PYTHONPATH=src python3 -m unittest -v \
 		tests.test_research_web_ui_browser
+
+# Prospective finite benchmark grading/transport qualification; no model calls.
+.PHONY: check-stahl-benchmark
+check-stahl-benchmark: check-python-version
+	python3 -c 'import pathlib, sys; assert sys.platform == "linux" and sys.maxsize >= 2**63 - 1 and pathlib.Path("/usr/bin/gcc").is_file(), "Stahl LRAT qualification requires 64-bit Linux with GCC"'
+	PYTHONPATH=src python3 -B -m unittest -v \
+		tests.test_stahl_problem tests.test_experiment_stahl_checker \
+		tests.test_stahl_benchmark_plan tests.test_stahl_benchmark_summary \
+		tests.test_stahl_lrat_profile \
+		tests.test_stahl_lrat_normalize tests.test_research_large_evidence
 
 check-darwin-portable:
 	PYTHONPATH=src python3 -B tools/proofgraph_doctor.py --require darwin-portable

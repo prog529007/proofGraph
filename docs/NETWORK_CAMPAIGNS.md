@@ -306,7 +306,7 @@ proofgraph-network enroll --bundle "$PROOFGRAPH_RUN_DIR/join-worker-a" \
   --state-root "$PROOFGRAPH_RUN_DIR/worker-state-a"
 proofgraph-network worker --bundle "$PROOFGRAPH_RUN_DIR/join-worker-a" \
   --state-root "$PROOFGRAPH_RUN_DIR/worker-state-a" \
-  --live-options "$PROOFGRAPH_RUN_DIR/live-options.json" --max-completed 100
+  --live-options "$PROOFGRAPH_RUN_DIR/live-options.json"
 ```
 
 Repeat with B's names on worker B. Keep each worker in `tmux` or an equivalent
@@ -314,6 +314,12 @@ supervisor; on a Mac, prefix `worker`'s full command with `caffeinate -is`.
 **Starting `worker` authorizes real model calls against its configured account.**
 Workers requalify before claiming work. The second host can idle until the root
 produces independent successors; spare machines do not force research to branch.
+
+Workers run until the campaign deadline or an operator stop by default; there
+is no per-worker action-count cutoff. Use `--max-completed N` for an explicit
+positive cap, or `--max-completed 0` for the default deadline-only behavior.
+Each exit drains already-produced completion outbox records and reports its
+reason (`campaign_deadline`, `operator_stop`, or `completion_cap`).
 
 Workers may enroll later using an already approved profile. A new toolchain or
 execution profile requires a new campaign. Retain worker state for credential
@@ -351,6 +357,14 @@ Offline results are stale and retain `observed_at_unix_ms`; inspect
 activity. PostgreSQL and worker outboxes retain the underlying campaign evidence.
 
 ### Deadline consolidation
+
+The normal research packet/checkpoint transport is supported across hosts.
+The optional local `work/evidence/` large-certificate channel is not: workers
+cannot upload its quarantined chunks to the coordinator. Network worker live
+options therefore reject nonzero `--large-evidence-file-bytes` or
+`--large-evidence-total-bytes` before qualification or model work. Campaigns
+requiring this channel should use the local multi-worker launcher and native
+experiment harvest until a bounded remote certificate uploader is implemented.
 
 New campaigns lasting at least ten minutes automatically reserve the final
 10% of their time, capped at one hour, for handoff and consolidation. A 24-hour

@@ -212,6 +212,128 @@ def harvest_native_candidates(scratch_root, destination, *, remaining_bytes, rem
     return receipt()
 
 
+def harvest_large_evidence(output_root, destination, *, remaining_bytes, remaining_files,
+                           remaining_entries=None, file_limit=MAX_RETAINED_FILE_BYTES):
+    """Reconstruct opt-in completed-node certificates from local CAS receipts.
+
+    The worker's scratch has already been deleted. This bounded host-only route
+    verifies canonical receipts, CAS index identity, each ordered chunk, and the
+    whole file. It grants no proof or checkpoint authority, and counts the new
+    copy against the same retained-storage budget as all other artifacts.
+    """
+    from .large_evidence import (CHUNK_BYTES, MAX_INDEX_BYTES, LargeEvidenceError,
+                                 decode_index, reconstruct_file)
+    quarantine = Path(output_root) / "campaign/objects/v1/quarantine/sha256"
+    receipt = {"profile": "proofgraph.large-evidence-harvest/1", "authority_effect": "none",
+               "files": 0, "entries": 0, "bytes": 0, "indices": 0,
+               "skipped": {"rejected": 0, "file_limit": 0, "byte_limit": 0, "entry_limit": 0, "path_limit": 0,
+                           "invalid": 0, "duplicate": 0}, "traversal_truncated": False}
+    if not quarantine.exists():
+        return receipt
+    if quarantine.is_symlink() or not quarantine.is_dir():
+        raise ExperimentError("large evidence quarantine is not a real directory")
+    if destination.exists() or destination.is_symlink():
+        raise ExperimentError("large evidence destination already exists")
+    # Fail closed on namespace ancestors too; never resolve a model-supplied link.
+    for ancestor in quarantine.parents:
+        if ancestor == Path(output_root).parent:
+            break
+        if ancestor.is_symlink():
+            raise ExperimentError("large evidence quarantine ancestor is a symlink")
+    created_directories, seen = set(), set()
+    count = 0
+
+    def get_chunk(digest):
+        suffix = digest.removeprefix("sha256:")
+        path = quarantine / suffix[:2] / suffix[2:]
+        if path.parent.is_symlink():
+            raise LargeEvidenceError("chunk namespace is a symlink")
+        payload = regular_bytes(path, limit=CHUNK_BYTES)
+        if sha256_digest(payload) != digest:
+            raise LargeEvidenceError("chunk CAS identity mismatch")
+        return payload
+
+    for directory, directories, files in os.walk(quarantine, followlinks=False):
+        directories.sort()
+        for name in [*directories, *files]:
+            count += 1
+            if count > HARVEST_MAX_ENTRIES:
+                receipt["traversal_truncated"] = True
+                return receipt
+            if (Path(directory) / name).is_symlink():
+                raise ExperimentError("large evidence quarantine contains a symlink")
+        for name in sorted(files):
+            path = Path(directory) / name
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ExperimentError("large evidence quarantine contains a special file")
+            if info.st_size > MAX_INDEX_BYTES:
+                continue
+            # Avoid reading megabytes from every opaque proof chunk during index discovery.
+            with path.open("rb") as stream:
+                prefix = stream.read(48)
+            if not prefix.startswith(b'{"authority_effect":"none","errors":'):
+                continue
+            try:
+                payload = regular_bytes(path, limit=MAX_INDEX_BYTES)
+                source_digest = sha256_digest(payload)
+                suffix = source_digest.removeprefix("sha256:")
+                if path != quarantine / suffix[:2] / suffix[2:]:
+                    raise LargeEvidenceError("index CAS identity mismatch")
+                index = decode_index(payload)
+            except (OSError, ValueError):
+                receipt["skipped"]["invalid"] += 1
+                continue
+            receipt["indices"] += 1
+            for item in index["files"]:
+                if item["status"] != "retained":
+                    receipt["skipped"]["rejected"] += 1
+                    continue
+                identity = (index["node_envelope_digest"], item["path"], item["payload_digest"])
+                if identity in seen:
+                    receipt["skipped"]["duplicate"] += 1
+                    continue
+                if receipt["files"] >= remaining_files:
+                    receipt["skipped"]["file_limit"] += 1
+                    continue
+                if item["size_bytes"] > file_limit or item["size_bytes"] > remaining_bytes - receipt["bytes"]:
+                    receipt["skipped"]["byte_limit"] += 1
+                    continue
+                # Receipt identity disambiguates multiple attempts of one envelope.
+                target = (destination / index["node_envelope_digest"].removeprefix("sha256:") /
+                          suffix / item["path"])
+                try:
+                    # Native experiment inventory is rooted one level above
+                    # each instance's output. Include all retained prefixes,
+                    # not only the shorter worker-local path, in its path cap.
+                    relative(target.relative_to(Path(output_root).parent).as_posix())
+                except ValueError:
+                    receipt["skipped"]["path_limit"] += 1
+                    continue
+                new_directories = set()
+                parent = target.parent
+                while parent != destination.parent:
+                    if parent not in created_directories:
+                        new_directories.add(parent)
+                    parent = parent.parent
+                if (remaining_entries is not None and receipt["entries"] + len(new_directories) + 1 > remaining_entries):
+                    receipt["skipped"]["entry_limit"] += 1
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                created_directories.update(new_directories)
+                receipt["entries"] += len(new_directories)
+                try:
+                    reconstruct_file(item, get_chunk, target)
+                except (OSError, ValueError):
+                    receipt["skipped"]["invalid"] += 1
+                    continue
+                receipt["files"] += 1
+                receipt["entries"] += 1
+                receipt["bytes"] += item["size_bytes"]
+                seen.add(identity)
+    return receipt
+
+
 def kill_group(process):
     # Also clean ordinary children when the launcher exits first. A qualified
     # backend must contain children that detach / launch remote jobs itself.

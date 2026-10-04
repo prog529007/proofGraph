@@ -198,6 +198,46 @@ class DeadlineCampaignTests(unittest.TestCase):
             self.assertFalse(findings["mathematical_correctness_certified"])
             self.assertEqual(findings["synthesis_result"]["packet"], None)
 
+    def test_early_usage_handoff_does_not_wait_until_the_original_deadline(self):
+        with open_adaptive_local_runtime(self.config(), local_tests._FakeComponentBuilder(self.toolchain)) as runtime:
+            campaign = runtime.deadline_campaign
+            now = [campaign.plan.created_at_unix_ms]
+            campaign.clock_ms = lambda: now[0]
+            campaign.early_handoff_remaining_ms = lambda: 1000
+            with patch.object(type(runtime.broker), "counts", new_callable=PropertyMock,
+                              return_value=SimpleNamespace(leased=1)):
+                campaign.tick(early=True)
+                self.assertEqual(campaign.state["phase"], "handoff")
+                self.assertEqual(campaign.state["early_handoff_cutoff_unix_ms"], now[0] + 1000)
+                now[0] += 1000
+                campaign.tick()
+                self.assertEqual(campaign.state["phase"], "accumulation")
+                self.assertIn("snapshot_digest", campaign.state)
+                self.assertLess(now[0], campaign.plan.handoff_cutoff_unix_ms)
+
+    def test_early_usage_handoff_resume_retains_its_short_cutoff(self):
+        config = self.config()
+        builder = local_tests._FakeComponentBuilder(self.toolchain)
+        with open_adaptive_local_runtime(config, builder) as runtime:
+            campaign = runtime.deadline_campaign
+            created = campaign.plan.created_at_unix_ms
+            campaign.clock_ms = lambda: created
+            campaign.early_handoff_remaining_ms = lambda: 1000
+            campaign.state["early_reason"] = "usage_limit"
+            with patch.object(type(runtime.broker), "counts", new_callable=PropertyMock,
+                              return_value=SimpleNamespace(leased=1)):
+                campaign.tick(early=True)
+            cutoff = campaign.state["early_handoff_cutoff_unix_ms"]
+        with open_adaptive_local_runtime(replace(config, resume=True), builder) as runtime:
+            campaign = runtime.deadline_campaign
+            self.assertEqual(campaign.state["early_handoff_cutoff_unix_ms"], cutoff)
+            self.assertTrue(runtime._usage_wrapup)
+            campaign.clock_ms = lambda: cutoff
+            with patch.object(type(runtime.broker), "counts", new_callable=PropertyMock,
+                              return_value=SimpleNamespace(leased=1)):
+                campaign.tick()
+            self.assertEqual(campaign.state["phase"], "accumulation")
+
     def test_failed_synthesis_exports_inventory_without_promoting_terminal_metadata(self):
         builder = local_tests._FakeComponentBuilder(self.toolchain, worker_failure=True)
         with open_adaptive_local_runtime(self.config(), builder) as runtime:

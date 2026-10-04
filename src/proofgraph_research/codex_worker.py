@@ -51,6 +51,9 @@ import time
 from typing import Any, ClassVar
 
 from .codex_auth_pool import CodexAuthPoolError, codex_auth_pool_slots, lease_codex_auth
+from .large_evidence import (INDEX_MEDIA_TYPE as LARGE_EVIDENCE_MEDIA_TYPE,
+                             INDEX_PATH as LARGE_EVIDENCE_INDEX_PATH,
+                             capture_large_evidence, validate_limits as validate_large_evidence_limits)
 from .usage_limits import (
     CODEX_RATE_LIMIT_READ_INTERVAL_S,
     ClaudeUsageLineScanner,
@@ -863,9 +866,15 @@ class CodexWorkerConfig:
     max_output_file_bytes: int = 1024 * 1024
     max_total_output_bytes: int = 4 * 1024 * 1024
     max_output_entries: int = 128
+    large_evidence_file_bytes: int = 0
+    large_evidence_total_bytes: int = 0
     retain_scratch: bool = False
 
     def __post_init__(self) -> None:
+        try:
+            validate_large_evidence_limits(self.large_evidence_file_bytes, self.large_evidence_total_bytes)
+        except ValueError as exc:
+            raise CodexWorkerConfigurationError(str(exc)) from exc
         _canonical_file(self.codex_executable, "codex_executable", executable=True)
         _canonical_directory(self.scratch_root, "scratch_root")
         if type(self.model) is not str or _TOKEN.fullmatch(self.model) is None:
@@ -1776,6 +1785,14 @@ class _ProcessCapture:
     # attempts are kept in ``prior_attempts`` (``rate_limited_retained``).
     rate_limit_retries: int = 0
     rate_limited_retained: int = 0
+    omitted_event_facts: _EventFacts | None = None
+    omitted_stdout_bytes: int = 0
+    omitted_stderr_bytes: int = 0
+    omitted_peak_memory_bytes: int | None = None
+    omitted_peak_swap_bytes: int | None = None
+    omitted_memory_complete: bool = True
+    omitted_cgroup_oom_kills: int = 0
+    omitted_cgroup_process_limit_hits: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -2181,6 +2198,15 @@ class CodexCliResearchWorker:
         self._progress_sink = progress_sink
         self._wall_time_limit_ms = wall_time_limit_ms
         self._usage_monitor = usage_monitor
+        self._submission_observation_reserved = False
+        self._large_evidence_store = None
+        if usage_monitor is not None:
+            isolation = config.filesystem_isolation
+            homes = (codex_auth_pool_slots(isolation.auth_pool, validate_credentials=False,
+                                          client=config.model_client)
+                     if isolation.auth_pool is not None else (isolation.codex_home,))
+            usage_monitor.require_accounts(tuple(
+                f"{config.model_client}:{home if home is not None else 'inherited'}" for home in homes))
         # Per-run facts that ``build_argv`` needs after materialization live
         # in thread-local state so one worker may serve concurrent actions.
         self._run_local = threading.local()
@@ -2370,6 +2396,26 @@ class CodexCliResearchWorker:
                 "wall_time_limit_ms returned an invalid allowance"
             )
         return value if lease_remaining is None else min(value, lease_remaining)
+
+    def _process_wall_time_limit_ms(self) -> int | None:
+        """Optional live shortening of the current process's allowance."""
+        return None
+
+    def reserve_submission_observation(self) -> None:
+        """Leave one output slot and its byte allowance for the executor's record."""
+        self._submission_observation_reserved = True
+
+    def configure_large_evidence_store(self, store) -> None:
+        """Trusted executor supplies the local quarantine sink, never the model."""
+        self._large_evidence_store = store
+
+    def _declared_output_limits(self, envelope: ResearchNodeEnvelope) -> tuple[int, int]:
+        count = min(envelope.budget.max_output_blobs, self.config.max_output_entries)
+        total = min(envelope.budget.max_total_output_bytes, self.config.max_total_output_bytes)
+        if self._submission_observation_reserved:
+            count -= 1
+            total -= min(envelope.budget.max_output_blob_bytes, total)
+        return count, total
 
     def _leased_auth_home(self) -> Path:
         lease = _AUTH_LEASE.get()
@@ -2619,41 +2665,42 @@ class CodexCliResearchWorker:
                 credential, scratch / CLAUDE_STATE_DIRECTORY / CLAUDE_LOGIN_FILE,
             )
         process_attempts = (*process.prior_attempts, process)
-        stdout_bytes = sum(len(item.stdout) for item in process_attempts)
-        stderr_bytes = sum(len(item.stderr) for item in process_attempts)
+        stdout_bytes = sum(len(item.stdout) for item in process_attempts) + process.omitted_stdout_bytes
+        stderr_bytes = sum(len(item.stderr) for item in process_attempts) + process.omitted_stderr_bytes
         attempt_facts: list[_EventFacts] = []
         for attempt in process_attempts:
             try:
                 attempt_facts.append(self._parse_observed_events(attempt.stdout))
             except (ValueError, UnicodeError, RecursionError):
                 attempt_facts.append(_EventFacts())
-        events = self._aggregate_event_facts(tuple(attempt_facts))
+        omitted_facts = (() if process.omitted_event_facts is None else (process.omitted_event_facts,))
+        events = self._aggregate_event_facts(tuple(attempt_facts) + omitted_facts)
         observed_limits = {
             limit
             for attempt in process_attempts
             for limit in attempt.limits
         }
-        cgroup_oom_kills = sum(
+        cgroup_oom_kills = process.omitted_cgroup_oom_kills + sum(
             attempt.cgroup_oom_kills for attempt in process_attempts
         )
-        cgroup_process_limit_hits = sum(
+        cgroup_process_limit_hits = process.omitted_cgroup_process_limit_hits + sum(
             attempt.cgroup_process_limit_hits for attempt in process_attempts
         )
         known_memory_peaks = tuple(item.peak_memory_bytes for item in process_attempts
                                    if item.peak_memory_bytes is not None)
-        complete_memory_measurement = len(known_memory_peaks) == len(process_attempts)
+        complete_memory_measurement = (len(known_memory_peaks) == len(process_attempts)
+                                       and process.omitted_memory_complete)
+        if process.omitted_peak_memory_bytes is not None:
+            known_memory_peaks += (process.omitted_peak_memory_bytes,)
         if (not complete_memory_measurement and known_memory_peaks
             and max(known_memory_peaks) > envelope.budget.max_peak_memory_bytes):
             # Missing measurements must not erase a known resource violation.
             observed_limits.add("peak_memory_bytes")
-        peak_swap_bytes = max(
-            (
-                attempt.peak_swap_bytes
-                for attempt in process_attempts
-                if attempt.peak_swap_bytes is not None
-            ),
-            default=None,
-        )
+        swap_peaks = tuple(attempt.peak_swap_bytes for attempt in process_attempts
+                           if attempt.peak_swap_bytes is not None)
+        if process.omitted_peak_swap_bytes is not None:
+            swap_peaks += (process.omitted_peak_swap_bytes,)
+        peak_swap_bytes = max(swap_peaks, default=None)
         if len(process_attempts) > 1:
             if stdout_bytes > self.config.max_stdout_bytes:
                 observed_limits.add("stdout")
@@ -2709,7 +2756,7 @@ class CodexCliResearchWorker:
             try:
                 final_events = self._parse_events(process.stdout)
                 attempt_facts[-1] = final_events
-                events = self._aggregate_event_facts(tuple(attempt_facts))
+                events = self._aggregate_event_facts(tuple(attempt_facts) + omitted_facts)
                 if self.config.model_client == CLAUDE_CLIENT:
                     self._persist_claude_manifest(layout, process.stdout)
             except (OSError, ValueError, UnicodeError, RecursionError) as exc:
@@ -2924,6 +2971,16 @@ class CodexCliResearchWorker:
             "application/vnd.proofgraph.codex-telemetry+json",
             telemetry.to_bytes(),
         )
+        if self.config.large_evidence_file_bytes:
+            evidence_index = capture_large_evidence(scratch, node_envelope_digest=envelope.payload_digest,
+                    file_bytes=self.config.large_evidence_file_bytes,
+                    total_bytes=self.config.large_evidence_total_bytes,
+                    store=self._large_evidence_store)
+            # Unused opt-in slots need no per-attempt artifact. Configuration is
+            # already bound in execution metadata; preserve all actual/rejected captures.
+            if json.loads(evidence_index)["status"] != "empty":
+                retained_seed[LARGE_EVIDENCE_INDEX_PATH] = (
+                    "large_evidence_index", LARGE_EVIDENCE_MEDIA_TYPE, evidence_index)
         retained = tuple(
             CodexRetainedArtifact.capture(path, role, media_type, payload)
             for path, (role, media_type, payload) in sorted(retained_seed.items())
@@ -3096,7 +3153,10 @@ class CodexCliResearchWorker:
         )
         if set(envelope.tool_policy.allowed_tool_ids) - supported:
             return f"{self._client_label} node declares unsupported tool identifiers"
-        if sum(spec.min_count for spec in self.config.output_role_specs) > envelope.budget.max_output_blobs:
+        declared_count, declared_bytes = self._declared_output_limits(envelope)
+        if declared_count < 1 or declared_bytes < 1:
+            return "node-output-budget-has-no-room-after-observation-reserve"
+        if sum(spec.min_count for spec in self.config.output_role_specs) > declared_count:
             return "required semantic output roles exceed node blob count"
         if envelope.budget.max_output_blob_bytes > self.config.max_output_file_bytes:
             # The stricter local ceiling is fine; it is declared in invocation
@@ -3260,6 +3320,10 @@ class CodexCliResearchWorker:
         )
         metadata: dict[str, Any] = {
             "allowed_tool_ids": list(envelope.tool_policy.allowed_tool_ids),
+            "submission_observation_reserved": self._submission_observation_reserved,
+            "large_evidence_retention": {"max_file_bytes": self.config.large_evidence_file_bytes,
+                                         "max_total_bytes": self.config.large_evidence_total_bytes,
+                                         "authority_effect": "none", "local_only": True},
             executable_key: sha256_digest(executable_bytes),
             "config": [
                 {"key": key, "value": value}
@@ -3336,7 +3400,7 @@ class CodexCliResearchWorker:
         return metadata
 
     def _output_schema(self, envelope: ResearchNodeEnvelope) -> dict[str, Any]:
-        return self._output_schema_for(envelope.budget.max_output_blobs)
+        return self._output_schema_for(self._declared_output_limits(envelope)[0])
 
     def _output_schema_for(self, max_output_blobs: int) -> dict[str, Any]:
         output = {
@@ -3426,8 +3490,11 @@ Exact contexts:
 
 Allowed Codex tool identifiers: {tools}
 Maximum tool calls: {envelope.budget.max_tool_calls}
+Maximum declared output files: {self._declared_output_limits(envelope)[0]}
+Maximum declared output bytes: {self._declared_output_limits(envelope)[1]}
 Network for model-launched commands: {network_instruction}
 Allowed semantic output roles and count/media constraints: {roles}
+{self._large_evidence_instruction()}
 
 Create every deliverable as a regular file below outputs/. Do not create
 symbolic links, hard-link tricks, device files, FIFOs, sockets, absolute paths,
@@ -3458,6 +3525,19 @@ object required by the schema.
 """
         return text.encode("utf-8")
 
+    def _large_evidence_instruction(self) -> str:
+        if not self.config.large_evidence_file_bytes:
+            return ""
+        return ("Large evidence transport is enabled, without proof authority. Place large certificates "
+                "as single-link regular files under work/evidence/ (safe ASCII paths), not outputs/. "
+                "The runner retains them in local quarantine and verifies their exact identities; "
+                "an independent checker still determines mathematical validity. Include the relative "
+                "proof_file path, whole-file sha256 digest and useful scope in a small output report. "
+                "Do not declare these large files in the output manifest. Files under work/evidence/ "
+                "are NOT ordinary continuation checkpoints. Limits: "
+                f"{self.config.large_evidence_file_bytes} bytes/file, "
+                f"{self.config.large_evidence_total_bytes} bytes total, 128 files.")
+
     def _claude_prompt(
         self,
         envelope: ResearchNodeEnvelope,
@@ -3483,8 +3563,11 @@ Exact contexts:
 
 Allowed tool identifiers: {tools}
 Maximum tool calls: {envelope.budget.max_tool_calls}
+Maximum declared output files: {self._declared_output_limits(envelope)[0]}
+Maximum declared output bytes: {self._declared_output_limits(envelope)[1]}
 Network for model-launched commands: {network_instruction}
 Allowed semantic output roles and count/media constraints: {roles}
+{self._large_evidence_instruction()}
 
 Create every deliverable as a regular file below outputs/. Do not create
 symbolic links, hard-link tricks, device files, FIFOs, sockets, absolute paths,
@@ -3758,6 +3841,9 @@ manifest object required by the schema.
         next_scope_sample = started
         while process.poll() is None:
             remaining = deadline - time.monotonic()
+            live_allowance = self._process_wall_time_limit_ms()
+            if live_allowance is not None:
+                remaining = min(remaining, live_allowance / 1000)
             if remaining <= 0:
                 with lock:
                     already_limited = bool(limits)
@@ -4652,7 +4738,7 @@ manifest object required by the schema.
         if (
             type(outputs) is not list
             or not outputs
-            or len(outputs) > envelope.budget.max_output_blobs
+            or len(outputs) > self._declared_output_limits(envelope)[0]
             or len(outputs) > self.config.max_output_entries
         ):
             raise ValueError("manifest output inventory is outside its cap")
@@ -4694,10 +4780,7 @@ manifest object required by the schema.
             if type(size) is not int or not 0 <= size <= file_cap:
                 raise ValueError("manifest output size exceeds its cap")
             declared_total += size
-            if declared_total > min(
-                envelope.budget.max_total_output_bytes,
-                self.config.max_total_output_bytes,
-            ):
+            if declared_total > self._declared_output_limits(envelope)[1]:
                 raise ValueError("manifest aggregate output exceeds its cap")
             paths.append(path)
         if paths != sorted(set(paths)):
@@ -4771,7 +4854,7 @@ manifest object required by the schema.
     ) -> dict[str, tuple[str, str, bytes]]:
         tree = self._capture_output_tree(
             output_root,
-            maximum_entries=self.config.max_output_entries,
+            maximum_entries=self._declared_output_limits(envelope)[0],
             maximum_file_bytes=min(
                 envelope.budget.max_output_blob_bytes,
                 self.config.max_output_file_bytes,

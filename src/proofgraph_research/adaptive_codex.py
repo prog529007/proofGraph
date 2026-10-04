@@ -1303,6 +1303,7 @@ class AdaptiveWorkspaceCheckpoint:
         source_result_digest: str | None = None,
         parent_checkpoint_digest: str | None = None,
         limits: AdaptiveCheckpointLimits = AdaptiveCheckpointLimits(),
+        excluded_directories: tuple[str, ...] = (),
     ) -> "AdaptiveWorkspaceCheckpoint":
         _canonical_existing_directory(workspace, "checkpoint workspace")
         _digest(source_node_digest, "checkpoint source_node_digest")
@@ -1311,6 +1312,12 @@ class AdaptiveWorkspaceCheckpoint:
         if type(limits) is not AdaptiveCheckpointLimits:
             _fail("checkpoint limits have wrong type")
         limits.__post_init__()
+        if (type(excluded_directories) is not tuple or excluded_directories != tuple(sorted(set(excluded_directories)))):
+            _fail("checkpoint excluded directories must be sorted unique names")
+        for name in excluded_directories:
+            _checkpoint_relative_path(name)
+            if "/" in name:
+                _fail("checkpoint exclusions must be direct child directories")
 
         captured: list[tuple[AdaptiveCheckpointFile, bytes]] = []
         directory_count = 0
@@ -1335,6 +1342,8 @@ class AdaptiveWorkspaceCheckpoint:
                 if stat.S_ISLNK(metadata.st_mode):
                     _fail("checkpoint workspace contains a symbolic link")
                 if stat.S_ISDIR(metadata.st_mode):
+                    if not relative_parts and entry.name in excluded_directories:
+                        continue
                     directory_count += 1
                     if directory_count > limits.max_directories:
                         raise AdaptiveCheckpointCapacityError(

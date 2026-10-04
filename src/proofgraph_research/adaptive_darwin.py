@@ -53,6 +53,8 @@ class AdaptiveDarwinComponentBuilder:
     sdk_root: Path | None = None
     codex_auth_pool: Path | None = None
     model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
+    large_evidence_file_bytes: int = 0
+    large_evidence_total_bytes: int = 0
     # Records whether the Claude command sandbox was qualified by a real,
     # bounded model call on this host; it is reported, never assumed.
     claude_sandbox_live_qualified: bool = False
@@ -84,7 +86,9 @@ class AdaptiveDarwinComponentBuilder:
     def configure_commands(self, config):
         """Share the exact command environment between qualification and nodes."""
         return replace(config, command_search_paths=self.command_search_paths,
-                       darwin_sdk_root=self.sdk_root)
+                       darwin_sdk_root=self.sdk_root,
+                       large_evidence_file_bytes=self.large_evidence_file_bytes,
+                       large_evidence_total_bytes=self.large_evidence_total_bytes)
 
     @property
     def runtime_identities(self):
@@ -114,13 +118,16 @@ class AdaptiveDarwinComponentBuilder:
         if self.research_network == "disabled" and node_budget.max_search_events != 0:
             raise ValueError("restricted Darwin research requires zero search allocation")
         worker_config = self.worker_config(context.scratch_root)
+        from .large_evidence import capture_large_evidence
         implementation = _source_closure_identity(AdaptiveDarwinComponentBuilder,
             parse_deadline_instruction,
             AdaptiveCodexWorkerBoundary, CodexCliResearchWorker, CodexCliResearchExecutor,
-            AdaptiveCodexNodeCampaignFactory, claude_settings)
+            AdaptiveCodexNodeCampaignFactory, claude_settings, capture_large_evidence)
         policy = {"profile": "proofgraph.research.adaptive-darwin-campaign/1",
                   "platform": self.platform, "runtime": self.runtime_facts,
                   "model": worker_config.model,
+                  "large_evidence_retention": {"max_file_bytes": self.large_evidence_file_bytes,
+                                               "max_total_bytes": self.large_evidence_total_bytes},
                   "limits": self.limits.identity_dict(), "containment": source_identity(),
                   "config": [list(item) for item in worker_config.effective_config],
                   "read_roots": [str(path) for path in self.read_roots],
@@ -282,7 +289,9 @@ def default_darwin_builder(args, platform):
         runtime_facts={"host": host, "executables": [_file_identity(p) for p in critical]},
         critical_executables=critical, research_network=args.research_network,
         model_gateway_url=args.model_gateway_url, sdk_root=sdk,
-        codex_auth_pool=getattr(args, "codex_auth_pool", None))
+        codex_auth_pool=getattr(args, "codex_auth_pool", None),
+        large_evidence_file_bytes=getattr(args, "large_evidence_file_bytes", 0),
+        large_evidence_total_bytes=getattr(args, "large_evidence_total_bytes", 0))
     builder = replace(builder, model_profile=args.model_profile)
     builder.require_current_identity()
     require_host_capacity(builder.limits, builder.maximum_parallel_nodes, builder.host_memory_reserve_bytes)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import itertools
 import json
 import os
@@ -53,8 +54,15 @@ def _digest(label: str) -> str:
     return sha256_digest(label.encode("utf-8"))
 
 
+def _timestamp(value: datetime) -> str:
+    return value.isoformat().removesuffix("+00:00") + "Z"
+
+
 class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
     def setUp(self) -> None:
+        # Keep the live assembly checks inside their approval interval while
+        # retaining an already-effective revocation for the negative cases.
+        now = datetime.now(timezone.utc)
         self.candidate = make_fixture_native_candidate_v2()
         self.profile = self.candidate.profile
         self.review = make_reviewed_native_deployment_v2(
@@ -70,7 +78,7 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
                 )
             ),
             label="authority-ingestion",
-            reviewed_at="2026-08-27T09:00:00Z",
+            reviewed_at=_timestamp(now - timedelta(hours=3)),
         )
         self.run = VerifierRunConfigurationV2(
             command=("checker", "candidate.json"),
@@ -92,17 +100,17 @@ class VerifierAuthorityIngestionV2Tests(unittest.TestCase):
             self.run,
             certification_scope_digest=_digest("ingestion-scope"),
             approved_by="proofgraph-owner",
-            approved_at="2026-08-27T11:00:00Z",
-            valid_from="2026-08-27T11:00:00Z",
-            valid_until="2026-09-27T11:00:00Z",
+            approved_at=_timestamp(now - timedelta(hours=2)),
+            valid_from=_timestamp(now - timedelta(hours=1)),
+            valid_until=_timestamp(now + timedelta(days=1)),
         )
         self.revocation = issue_verifier_revocation_v3(
             self.review,
             self.approval,
             reason="Test revocation retained as an authority-inert record.",
             revoked_by="security-owner",
-            revoked_at="2026-08-27T13:00:00Z",
-            effective_at="2026-08-27T13:00:00Z",
+            revoked_at=_timestamp(now - timedelta(minutes=30)),
+            effective_at=_timestamp(now - timedelta(minutes=30)),
         )
         self.records = (
             self.profile,

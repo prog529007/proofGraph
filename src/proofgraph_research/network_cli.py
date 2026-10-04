@@ -114,6 +114,8 @@ def _live_components(state_root, options_file, *, deadline_unix_ms, node_budget=
     if any(item.split("=", 1)[0] in forbidden for item in options):
         raise ValueError("live options cannot change network state or run mode")
     args = live_parser().parse_args(["--run-root", str(state_root), *options])
+    if args.large_evidence_file_bytes or args.large_evidence_total_bytes:
+        raise ValueError("large evidence retention is local-only; network workers cannot upload its CAS chunks")
     if args.workers != 1:
         raise ValueError("one worker process owns each private state directory")
     if args.research_network != "open":
@@ -386,9 +388,38 @@ def enroll(args):
     return {"enrolled": receipt.worker_principal_id, "replayed": result["replayed"]}
 
 
+def _run_worker_loop(network_worker, stop, max_completed, on_completed):
+    """Keep the finite campaign window authoritative, then drain exact outbox data."""
+    if type(max_completed) is not int or not 0 <= max_completed <= 100_000:
+        raise ValueError("worker completion bound must be 0 (deadline only) or 1..100000")
+    completed = 0
+    while (not stop.is_set() and not network_worker.deadline_expired
+           and (max_completed == 0 or completed < max_completed)):
+        try:
+            result = network_worker.run_once()
+        except DistributedWorkerRetryableError:
+            stop.wait(1)
+            continue
+        if result.status == "completed":
+            completed += 1
+            on_completed(completed)
+        else:
+            stop.wait(1)
+    # A closed window may still acknowledge already durable outbox data.
+    for _ in range(3):
+        try:
+            network_worker.run_once(admission_open=lambda: False)
+            break
+        except DistributedWorkerRetryableError:
+            stop.wait(1)
+    reason = ("operator_stop" if stop.is_set() else "campaign_deadline"
+              if network_worker.deadline_expired else "completion_cap")
+    return {"status": "stopped", "reason": reason, "completed": completed, "outbox_retained": True}
+
+
 def worker(args):
-    if not 1 <= args.max_completed <= 100:
-        raise ValueError("prototype worker completion bound must be 1..100")
+    if type(args.max_completed) is not int or not 0 <= args.max_completed <= 100_000:
+        raise ValueError("worker completion bound must be 0 (deadline only) or 1..100000")
     from .adaptive import AdaptiveNodeBudget
     bundle, state = Path(args.bundle), _private_directory(args.state_root)
     deployment = AdaptiveNetworkDeployment.from_bytes(_read(bundle / "deployment.json"))
@@ -413,26 +444,9 @@ def worker(args):
             stop = threading.Event()
             for signum in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(signum, lambda _signum, _frame: stop.set())
-            completed = 0
-            while not stop.is_set() and not network_worker.deadline_expired and completed < args.max_completed:
-                try:
-                    result = network_worker.run_once()
-                except DistributedWorkerRetryableError:
-                    stop.wait(1)
-                    continue
-                if result.status == "completed":
-                    completed += 1
-                    print(json.dumps({"worker": bootstrap.worker_principal_id, "completed": completed}), flush=True)
-                else:
-                    stop.wait(1)
-            # A closed window may still acknowledge already durable outbox data.
-            for _ in range(3):
-                try:
-                    network_worker.run_once(admission_open=lambda: False)
-                    break
-                except DistributedWorkerRetryableError:
-                    stop.wait(1)
-            return {"status": "stopped", "completed": completed, "outbox_retained": True}
+            return _run_worker_loop(network_worker, stop, args.max_completed,
+                lambda completed: print(json.dumps({"worker": bootstrap.worker_principal_id,
+                                                    "completed": completed}), flush=True))
     finally:
         os.close(lock)
 
@@ -511,7 +525,8 @@ def parser():
         operation.add_argument("--state-root", type=Path, required=True)
         if command == "worker":
             operation.add_argument("--live-options", type=Path, required=True)
-            operation.add_argument("--max-completed", type=int, default=100)
+            operation.add_argument("--max-completed", type=int, default=0,
+                help="optional completed-action cap; 0 (default) runs until the campaign deadline or stop")
         operation.set_defaults(run=enroll if command == "enroll" else worker)
     return result
 

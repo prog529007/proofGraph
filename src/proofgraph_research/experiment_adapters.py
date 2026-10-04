@@ -19,6 +19,7 @@ ADAPTIVE_OPTIONS = {
     "--node-search-events", "--node-memory-high-bytes", "--node-memory-bytes",
     "--node-swap-bytes", "--node-processes", "--host-memory-reserve-bytes",
     "--max-children", "--node-wall-time-ms", "--systemd-slice", "--model-profile",
+    "--large-evidence-file-bytes", "--large-evidence-total-bytes",
 }
 OPENPROVER_OPTIONS = {"--provider-url", "--effort", "--repl-dir"}
 # The launcher accepts these flags more than once.
@@ -42,6 +43,17 @@ def validate_options(arm):
     flags = [flag for flag in options[::2] if flag not in REPEATABLE_OPTIONS]
     if len(set(flags)) != len(flags):
         raise ExperimentError("duplicate adapter option")
+    transport = dict(zip(options[::2], options[1::2]))
+    try:
+        from .large_evidence import validate_limits
+        transport_limits = [int(transport.get(flag, "0")) for flag in
+                            ("--large-evidence-file-bytes", "--large-evidence-total-bytes")]
+        for flag, value in zip(("--large-evidence-file-bytes", "--large-evidence-total-bytes"), transport_limits):
+            if flag in transport and str(value) != transport[flag]:
+                raise ValueError("large evidence limits must be canonical integers")
+        validate_limits(*transport_limits)
+    except ValueError as exc:
+        raise ExperimentError(str(exc)) from exc
     if "--systemd-slice" in options[::2]:
         if options[::2].count("--systemd-slice") != 1:
             raise ExperimentError("systemd slice option must occur exactly once")

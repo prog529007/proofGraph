@@ -423,15 +423,25 @@ with open(log, "w") as handle:
         with self.assertRaisesRegex(CodexWorkerConfigurationError, "require the Claude client"):
             self.config(model_client=CODEX_CLIENT,
                         filesystem_isolation=CodexFilesystemIsolation(mode="scratch_cwd"))
-        with self.assertRaisesRegex(CodexWorkerConfigurationError, "auth.json"):
-            CodexFilesystemIsolation(mode="darwin-seatbelt", sandbox_executable=Path("/usr/bin/sandbox-exec"),
-                                     read_only_paths=(self.bin_root,), codex_home=self.claude_home)
-        with self.assertRaisesRegex(CodexWorkerConfigurationError, "usable Claude credential"):
-            empty = self.root / "empty-home"
-            empty.mkdir()
-            with mock.patch("proofgraph_research.model_client._keychain_login", return_value=None):
+        from proofgraph_research import codex_worker as boundary
+        canonical_file = boundary._canonical_file
+
+        def declared_seatbelt(path, label, **options):
+            # This is a portable credential-contract test, not a live macOS
+            # sandbox qualification. Keep every credential-file check real.
+            if label != "sandbox_executable":
+                return canonical_file(path, label, **options)
+
+        with mock.patch.object(boundary, "_canonical_file", side_effect=declared_seatbelt):
+            with self.assertRaisesRegex(CodexWorkerConfigurationError, "auth.json"):
                 CodexFilesystemIsolation(mode="darwin-seatbelt", sandbox_executable=Path("/usr/bin/sandbox-exec"),
-                                         read_only_paths=(self.bin_root,), codex_home=empty, model_client=CLAUDE_CLIENT)
+                                         read_only_paths=(self.bin_root,), codex_home=self.claude_home)
+            with self.assertRaisesRegex(CodexWorkerConfigurationError, "usable Claude credential"):
+                empty = self.root / "empty-home"
+                empty.mkdir()
+                with mock.patch("proofgraph_research.model_client._keychain_login", return_value=None):
+                    CodexFilesystemIsolation(mode="darwin-seatbelt", sandbox_executable=Path("/usr/bin/sandbox-exec"),
+                                             read_only_paths=(self.bin_root,), codex_home=empty, model_client=CLAUDE_CLIENT)
         with self.assertRaisesRegex(CodexWorkerConfigurationError, "Codex client only"):
             self.config(model_client=CLAUDE_CLIENT, model_gateway_url="http://127.0.0.1:1/v1/" + "a" * 32)
 

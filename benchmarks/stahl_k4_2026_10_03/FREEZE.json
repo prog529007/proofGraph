@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "profile": "proofgraph.benchmark.source-freeze/1",
+  "authority_effect": "none",
+  "status": "source-ready-host-preflight-pending",
+  "source_ref": "benchmark-freeze-2026-10-03",
+  "upstream_base": "f44fd64a80791936a001a687c34223184fa627e1",
+  "selection_date_utc": "2026-10-03",
+  "source_qualification_date_utc": "2026-10-04",
+  "original_user_problem_report_digest": "sha256:d9925cfdc63631795df57c1de6b59854fd50e8f7e803c2a7508e3a049936788a",
+  "problem": {
+    "n": 11,
+    "k": 4,
+    "multiplicity": 45,
+    "vertices": 330,
+    "edges": 5775,
+    "reported_starting_interval": [124, 126],
+    "conjectured_value": 126,
+    "prior_external_candidate": "challenged-uncertified; supplied equally to both arms",
+    "novelty_requires_manual_review": true
+  },
+  "protocol": {
+    "study_type": "prospective-paired-fixed-deadline-discovery-case-study",
+    "research_wall_time_ms_per_method": 86400000,
+    "consolidation_reserve_ms_inside_allocation": 3600000,
+    "independent_checker_ms_per_method": 900000,
+    "research_node_wall_time_ms": 5400000,
+    "local_node_limit": null,
+    "local_depth_limit": null,
+    "control_adapter": "adaptive-stream",
+    "control_researchers": 1,
+    "control_is_vanilla_codex": false,
+    "adaptive_researchers": 4,
+    "model_client": "codex",
+    "codex_cli_qualification_version": "0.160.0",
+    "model_profile": "gpt-6.1-sol-xhigh",
+    "research_network": "open",
+    "equal_maximum_local_capacity": true,
+    "equal_or_hard_capped_model_inference": false,
+    "recommended_host": {
+      "platform": "64-bit Linux x86-64",
+      "logical_cpus": 32,
+      "memory_gib": 128,
+      "minimum_ssd_gib": 200,
+      "control_cpus": "0-13",
+      "adaptive_cpus": "14-27",
+      "cpu_ids_are_examples_requiring_actual_smt_numa_topology_binding": true,
+      "research_memory_gib_per_method": 48,
+      "host_reserve_memory_gib": 32,
+      "execution": "concurrent"
+    },
+    "scratch_bytes_per_method": 68719476736,
+    "scratch_entries_per_method": 8000000,
+    "retained_bytes_per_method_including_chunks_copies_and_logs": 4294967296,
+    "retained_entries_per_method": 100000,
+    "large_evidence_file_bytes": 536870912,
+    "large_evidence_total_bytes_per_attempt": 2147483648,
+    "large_evidence_transport": "local-host-only; not successor workspace restoration",
+    "primary_outcome": "strongest independently checked mathematical advance; not all-obligations success"
+  },
+  "public_packet_24hour_digests": {
+    "acceptance.md": "sha256:5804ccce007bf390a7c1e5244a79a757f365c94c8619479de5209b48f965f21f",
+    "graph.json": "sha256:ce8a9d8ecf9342f3d58277919df713d03cd7e1530f1e9aa3e63eb145cb247e89",
+    "normalize-cadical-lrat.py": "sha256:0032d6f7e76bb9bfc3af8d1f3a75d56d17fe789384a7beb0192e17f446966ef4",
+    "problem.txt": "sha256:1909ef0ceed9f27b91e7306b3232c2589eb32a04952c56f896fade73d3ec3d81",
+    "provenance.json": "sha256:e5685a4b86f7325d7195a3dd0804ff35dac5f92ce00c10957e38aa46b9f91d49",
+    "sources.md": "sha256:40367bfc4a5a300975a137367911b2a4917004121427e7e4f36ff7312cd8b8c5",
+    "stahl-obligations.json": "sha256:637a23e7adcb94e18db06b646126d8ae5a8e358c171866c36fdb8e329a3209d0",
+    "stahl_encoder.py": "sha256:8315d7ba72f5957ea2f75eafa0658f6bf29aaa13853a6ce1ee2c0ec1b6c0fbaa",
+    "stahl_lrat_checker.c": "sha256:2e45dc05ea5cdb2f87dc0c402bc5f7af24ab45b1e21dd1aaebc02431cf059e0b"
+  },
+  "complete_formula_identities": {
+    "124": {
+      "encoding_profile": "proofgraph.stahl.membership-binary-count/1",
+      "variables": 533610,
+      "clauses": 2477640,
+      "literals": 6142620,
+      "formula_bytes": 49216131,
+      "formula_digest": "sha256:e357aeab779ea0fd617c5b78af87468312a6e1402405a7887f1c65c5eadd9e0a",
+      "solved_during_preparation": false
+    },
+    "125": {
+      "encoding_profile": "proofgraph.stahl.membership-binary-count/1",
+      "variables": 538560,
+      "clauses": 2499915,
+      "literals": 6198390,
+      "formula_bytes": 49675421,
+      "formula_digest": "sha256:390addc310c56dc7069c1ab2a74599e4fde6499840ed1ad551fe3b4701c98982",
+      "solved_during_preparation": false
+    }
+  },
+  "computational_lrat": {
+    "profile": "stahl-full-lrat-text-v1",
+    "formal_kernel_theorem": false,
+    "original_source_digest": "sha256:e46e1a493a633973867cb6b03a9284d0dcad24b2e259d9ce310dec3f74593c13",
+    "generated_source_digest": "sha256:2e45dc05ea5cdb2f87dc0c402bc5f7af24ab45b1e21dd1aaebc02431cf059e0b",
+    "formula_max_bytes": 134217728,
+    "proof_max_bytes": 536870912,
+    "process_max_address_space_bytes": 8589934592,
+    "audited_local_build": {
+      "compiler_version": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+      "compiler_executable_digest": "sha256:b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+      "binary_digest": "sha256:00b3ed089f21471c3d1bf2b359d2d85ffd7c900f401158b23ec60cc7f20f75e8"
+    },
+    "new_host_build_requires_independent_qualification_and_frozen_metadata": true,
+    "supported_normalizer_producer": "CaDiCaL 3.0.1 c60730422e758ef1cebe7aeddf2dda31c996bf04"
+  },
+  "verification": {
+    "audit_host": "Linux x86-64, Python 3.14.4",
+    "full_portable": {
+      "tests": 1914,
+      "skips": 58,
+      "result": "passed",
+      "seconds": 817.852,
+      "execution": "non-root, history-complete staged source",
+      "scope_note": "Two subsequent narrow path-limit and contradiction-guard fixes were independently requalified by the final focused lanes below"
+    },
+    "final_stahl_benchmark": {"tests": 74, "skips": 0, "result": "passed"},
+    "final_experiment_integration": {"tests": 83, "skips": 1, "result": "passed", "skip_reason": "optional pinned upstream CLI probe"},
+    "native_linux_systemd": {"tests": 179, "skips": 0, "result": "passed"},
+    "postgresql_mtls_network": {"tests": 79, "skips": 0, "result": "passed"},
+    "large_evidence_route": {"tests": 15, "skips": 0, "result": "passed"},
+    "package_and_entry_points": "passed",
+    "real_chromium_explorer": {"tests": 1, "skips": 0, "result": "passed"},
+    "native_macos_or_arm_requalification_on_this_host": false,
+    "paid_research_calls_during_preparation": false
+  },
+  "remaining_launch_steps": [
+    "Provision compute; bind actual disjoint/equal cgroup allocations and clean private run directories",
+    "Qualify runtime tools, native checker build, account/model access and provider/tool canary",
+    "Recheck literature status and freeze the actual host-bound experiment plan",
+    "Start the two fresh methods with outside-window evidence collection and cost/shutdown supervision"
+  ]
+}

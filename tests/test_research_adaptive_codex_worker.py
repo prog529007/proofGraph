@@ -1101,6 +1101,81 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         )) + b"\n", b"", 1, False, (), ""))
         self.assertEqual(exhausted, ("exhausted", None))
 
+    def test_omitted_rate_limit_streams_still_count_completed_tools_and_bytes(self) -> None:
+        from proofgraph_research import adaptive_codex_worker as module
+        envelope = replace(self.envelope, budget=replace(self.envelope.budget, max_tool_calls=8),
+                           tool_policy=replace(self.envelope.tool_policy, allowed_tool_ids=(CODEX_COMMAND_TOOL,)))
+        boundary = _RetryingAdaptiveCodexBoundary(self.base_worker, capacity_failures=6,
+                                                failure_message="429 Too Many Requests")
+        original = boundary._execute_codex_attempt
+        failed_stdout = []
+
+        def capture(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if result.exit_code:
+                lines = result.stdout.splitlines()
+                lines.insert(2, canonical_json_bytes({"type": "item.completed", "item": {
+                    "id": "completed-command", "type": "command_execution",
+                }}))
+                result = replace(result, stdout=b"\n".join(lines) + b"\n", peak_memory_bytes=4096)
+                failed_stdout.append(result.stdout)
+            return result
+
+        boundary._execute_codex_attempt = capture
+        with patch.object(module, "ADAPTIVE_RATE_LIMIT_FIRST_DELAY_MS", 0):
+            result = self.run_boundary(boundary, envelope=envelope)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        self.assertEqual(result.telemetry.tool_calls, 6)
+        self.assertEqual(result.telemetry.event_count, 6 * 6 + 3)
+        self.assertGreater(result.telemetry.stdout_bytes, sum(map(len, failed_stdout)))
+        self.assertEqual(len([item for item in result.retained_artifacts
+                              if item.path.endswith("events.jsonl")]), 3)
+
+    def test_early_usage_wrapup_shortens_existing_finalization_and_exempts_accumulators(self) -> None:
+        from proofgraph_research.usage_limits import UsageMonitor
+        boundary, envelope = self.finalization_fixture()
+        envelope = self.deadline_envelope(envelope, research_ms=60_000, handoff_ms=120_000)
+        monitor = UsageMonitor()
+        boundary._usage_monitor = monitor
+        original = boundary._execute_codex_attempt
+
+        def trigger(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if len(boundary.observed_timeouts) == 1:
+                monitor.request_research_handoff(1000)
+            return result
+
+        boundary._execute_codex_attempt = trigger
+        result = self.run_boundary(boundary, envelope=envelope)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        self.assertEqual(len(boundary.observed_timeouts), 2)
+        self.assertLessEqual(boundary.observed_timeouts[1], 1000)
+        self.assertIn(b"Use this time to finish and submit", boundary.observed_prompts[1])
+        boundary._adaptive_local.campaign_deadline = {"role": "accumulator"}
+        self.assertIsNone(boundary._early_handoff_remaining_ms())
+
+    def test_running_research_process_observes_early_handoff_without_waiting_for_node_timeout(self) -> None:
+        import sys
+        import threading
+        from types import SimpleNamespace
+        from proofgraph_research.usage_limits import UsageMonitor
+        monitor = UsageMonitor()
+        boundary = AdaptiveCodexWorkerBoundary(CodexCliResearchWorker(
+            self.base_worker.config, environment={}, usage_monitor=monitor))
+        scratch = self.scratch_root / "live-handoff"
+        scratch.mkdir()
+        timer = threading.Timer(0.05, monitor.request_research_handoff)
+        timer.start()
+        started = time.monotonic()
+        try:
+            result = boundary._execute_codex_attempt((sys.executable, "-c", "import time; time.sleep(30)"),
+                scratch=scratch, prompt=b"", timeout_ms=30_000,
+                progress=SimpleNamespace(enabled=False, emit=lambda *args, **kwargs: None))
+        finally:
+            timer.join()
+        self.assertTrue(result.timed_out)
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_capacity_retry_stops_if_protected_input_was_changed(self) -> None:
         boundary = _RetryingAdaptiveCodexBoundary(
             self.base_worker,
