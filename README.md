@@ -147,9 +147,10 @@ have useful partial results, an unresolved conjecture, or a failed branch.
 The comparison harness separately measures independently checked success,
 usage, lemma reuse, and transfer.
 
-For the prospective 24-hour Stahl comparison, use the
-[frozen benchmark protocol](benchmarks/stahl_k4_2026_10_03/README.md) and
-[October mainline audit](docs/history/development/MAINLINE_BENCHMARK_AUDIT_2026_10_03.md).
+For the next 24-hour comparisons, use the
+[general-discovery suite](benchmarks/general_discovery_2026_10_06/README.md)
+(Fan–Raspaud, linear arboricity, Tuza; Astra/xhigh on both arms) and
+[reliability and qualification guide](docs/PROOF_EXPERIMENTS.md#2026-10-06-long-run-reliability-changes).
 The protocol distinguishes checked mathematical results from research packets
 and fixed-deadline outcomes from equal-model-budget claims.
 

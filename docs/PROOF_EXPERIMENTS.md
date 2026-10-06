@@ -1,11 +1,13 @@
 # Comparative proof experiments
 
-For the prepared prospective comparison, start with the
-[frozen Stahl benchmark](../benchmarks/stahl_k4_2026_10_03/README.md): one
-continuing researcher versus four adaptive researchers, 24 hours each, identical
-starting information and equal maximum aggregate local resources. It measures
-checked mathematical advances, not all-obligations success or equal-token
-efficiency. Use its immutable source tag and actual-host preflight before launch.
+For the next prospective comparisons, use the
+[October 6 general-problem selection](research/PROBLEM_TOURNAMENT_2026_10_GENERAL.md#2026-10-06-follow-up-the-next-discovery-benchmarks):
+Fan–Raspaud, linear arboricity, then general Tuza. Their
+[paired-plan builder and witness checkers](../benchmarks/general_discovery_2026_10_06/README.md)
+pin Astra/xhigh for both methods; actual-host qualification is still required. The
+[frozen Stahl benchmark](../benchmarks/stahl_k4_2026_10_03/README.md) remains an
+immutable historical protocol, not today's launch recommendation. Its truncated
+trials must not be treated as clean 24-hour comparisons or rewritten after fixes.
 
 The [paper experiment protocol](PAPER_EXPERIMENT_PROTOCOL.md) is a separate
 proposed multi-family, four-arm, hard-model-budget study. Its complete controlled
@@ -32,7 +34,11 @@ single-stream arms use this policy; the latter keeps one serial worker.
 The trial pins one clock before input preparation. The gateway and supervisor
 share that absolute limit, and the native launcher stops slightly earlier to
 leave bounded export headroom. Preparation, restart and synthesis do not reset
-or extend the budget.
+or extend the budget. Long native trials now leave 120 seconds of launcher drain
+headroom (at most one tenth of a short allocation); the campaign also reserves up
+to 120 seconds of its wrap-up window for export. Research nodes of at least two
+minutes reserve 20% of their allowance, capped at 15 minutes, for finalization.
+None of these reserves extends the original deadline.
 
 Campaign artifacts include `campaign/synthesis/report.md`, `findings.json`, and
 `source-snapshot.json`. Use these to review mathematical contributions and
@@ -41,6 +47,79 @@ proof. An unfinished synthesis yields an explicit partial evidence inventory.
 Compare campaign allocations and charged model/worker use, including the
 accumulation and synthesis sessions. Old trials are unchanged; reruns using
 this policy are a new experimental condition.
+
+`editorial_complete` and `evidence_inventory_exported` are separate status facts.
+A completed phase, producer exit or checker completion is not proof success and
+does not imply an accepted editorial report. Trial receipts now include
+`native_campaign_outcomes` as well as the original producer status.
+
+## 2026-10-06 long-run reliability changes
+
+Stahl's control hit the Linux 512-task ceiling; its adaptive arm exceeded the old
+4 GiB retained-evidence ceiling, largely with real proof chunks. This was not
+evidence that the VM ran out of RAM. Wegner exposed a separate failure: an editorial
+agent exited normally, but a 2,159,722-byte auxiliary ledger violated the 1 MiB
+per-file contract, invalidating its final manifest. Its four accumulator results
+survived, but the final export was only a partial evidence inventory. The adaptive
+producer also reached the outer deadline while draining. The precise blocking
+call at cutoff was not established; more headroom does not prove every possible
+shutdown stall is eliminated.
+
+The framework changes apply to native adaptive and single-stream campaigns:
+
+- Linux node task default: 2,048. A rejected fork/thread is still recorded and
+  constrained by `TasksMax`, but no longer makes the supervisor kill a live agent
+  immediately. CPU-aware `--node-tool-threads` defaults reach tool shells even with
+  empty environment inheritance. Prompts request matching Lean/build parallelism.
+  Memory limits, deadlines and tool availability are not weakened.
+- An unbounded local research campaign can renew a timed-out node once, on
+  either arm, within the same original campaign deadline and resource budget.
+  A second consecutive timeout stops that chain; authentication, malformed
+  packets and other failures are not silently retried. Failed records stay
+  failed. Only the last checked direct predecessor checkpoint is restored, not
+  unsubmitted scratch from the failed attempt. Same-profile renewal is separately
+  pinned in the local coordinator policy; existing network cross-profile retry
+  policies do not implicitly acquire this permission. Finite synthesis campaigns
+  do not grow extra nodes through this rule.
+- Benchmark builders default to 32 GiB retained evidence, configurable up to 64 GiB.
+  A runner-owned warning requests existing graceful handoff at 75% retained
+  bytes/entries or 90% scratch bytes/entries. Bursts can still exceed a hard limit;
+  this is not an atomic filesystem quota.
+- Effective per-file, total and entry caps are bound in `control/request.json`
+  under `execution_metadata.output_limits`, including runner reservations. The
+  packet emitter preflights **all** output files. Invoke it after the last edit;
+  split/summarize large reports or use enabled large-evidence transport before
+  submitting. The parser independently rechecks outputs and reports the violated
+  file/size bound. Ordinary packet/JSON limits have not been inflated.
+- The emitter's `--complete-manifest` option generates the complete final JSON,
+  including auxiliary files and exact hashes/bindings, with independent runner
+  validation unchanged. Consolidation prompts ask for useful deliverables first,
+  concise source references and honest gaps, not duplicated inventories or new
+  audit programs. This addresses the bookkeeping overhead observed in the first
+  Astra qualification, whose short editorial windows timed out.
+- After producer/scope cleanup, create a detached evidence export. Checkpoint only
+  launcher-owned SQLite databases in that private copy into standalone DELETE-mode
+  files before sealing; retain the raw producer tree privately. Read-only analysis
+  no longer needs to change sealed WAL/SHM files. This prevents that failure class;
+  it does not establish which process changed Stahl's original seal. Integrity
+  failures remain fatal and now name changed paths.
+
+Qualification before the next 24-hour launch:
+
+1. Pass affected native/deadline/transport tests and the reliability regressions:
+   output preflight, >4 GiB logical evidence, storage-pressure handoff, task-limit
+   telemetry and stable SQLite export, without paid model calls.
+2. Run a short live canary for **both** arms on the actual execution host, with the
+   chosen model/toolchain/sign-ins: research -> handoff -> accumulators -> accepted
+   synthesis -> clean exit. Verify no scopes remain and repeated report/replay
+   reads preserve the evidence inventory. A model ping alone is insufficient.
+3. Check disk capacity for both arms before either starts, model availability and
+   usable account quota. Freeze the new source, instructions, actual allocations,
+   literature and grader together. Do not resume old trials under new conditions.
+
+Offline tests are not actual-host or macOS qualification. Provider failures, new
+model mistakes and unexpected resource growth remain possible; report these
+honestly rather than claiming a failure-proof benchmark.
 
 ## Run the offline calibration
 
@@ -217,7 +296,8 @@ and 512 MiB of retained evidence, aggregated across instances. It leaves
 `budget.output_bytes` as the checker-output allowance and the input to the
 native node-output cap (still at most 4 MiB). Without this member the previous
 layout and output limit are unchanged. The retained aggregate can be explicitly
-configured up to 4 GiB. Optional `retained_entries` and `retained_file_bytes`
+configured up to 64 GiB. Long-run benchmark builders default to 32 GiB.
+Optional `retained_entries` and `retained_file_bytes`
 controls raise their default limits of 8,192 entries and 64 MiB per file, up to
 100,000 entries (including directories) and 512 MiB per evidence file. These
 allowances are frozen with the experiment; they do not enlarge the task-input,
@@ -227,6 +307,14 @@ directories, and symlinks without following the latter. If omitted, it retains
 the earlier 100,000-entry setting; large dependencies such as Mathlib require a
 larger explicit allowance. The example uses two million, not an evidence-file
 limit. An adaptive campaign's workers share one native instance.
+
+Before a native-storage trial starts, preflight free disk for scratch, three
+retained-evidence copies (raw producer, detached export and checker inputs), and
+a host reserve. The concurrent runner checks both arms together first. Default
+64 GiB scratch + 32 GiB retained caps need **336 GiB free** for two arms, including
+a 16 GiB reserve. A 250 GiB volume cannot satisfy that worst-case plan; use more
+disk or explicitly freeze smaller limits. Collection archives, extra replays and
+unrelated workloads need additional space. This check is not a disk reservation.
 
 The runner places native scratch outside `artifacts/`, passes its path as an
 owned `--scratch-root`, and monitors scratch separately. The native manifest

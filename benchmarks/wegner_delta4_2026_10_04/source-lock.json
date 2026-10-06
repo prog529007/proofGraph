@@ -1,0 +1,64 @@
+{
+  "profile": "proofgraph.wegner.source-lock/1",
+  "checked_date_utc": "2026-10-04",
+  "papers": [
+    {
+      "id": "published-twelve-colour-proof",
+      "arxiv_version": "2204.05791v1",
+      "url": "https://arxiv.org/abs/2204.05791v1",
+      "html_url": "https://arxiv.org/html/2204.05791v1",
+      "published_doi": "10.1137/22M1492623",
+      "published_url": "https://epubs.siam.org/doi/10.1137/22M1492623",
+      "local_full_text_vendored": false
+    },
+    {
+      "id": "2026-packing-colouring-status",
+      "arxiv_version": "2604.01126v1",
+      "url": "https://arxiv.org/abs/2604.01126v1",
+      "html_url": "https://arxiv.org/html/2604.01126v1",
+      "local_full_text_vendored": false
+    },
+    {
+      "id": "relaxed-neighbourhood-colouring",
+      "arxiv_version": "2212.10643v1",
+      "url": "https://arxiv.org/abs/2212.10643v1",
+      "published_doi": "10.1016/j.dam.2024.07.011",
+      "local_full_text_vendored": false
+    }
+  ],
+  "author_code": {
+    "url": "https://gitlab.com/lucas.de_meyer/square-coloring-stage",
+    "git_url": "https://gitlab.com/lucas.de_meyer/square-coloring-stage.git",
+    "project_id": 30223158,
+    "commit": "d88e4344f81d01e6ad5c4884b81d2898f21719bc",
+    "commit_date": "2023-02-06T14:43:54+01:00",
+    "revision_url": "https://gitlab.com/lucas.de_meyer/square-coloring-stage/-/tree/d88e4344f81d01e6ad5c4884b81d2898f21719bc",
+    "archive_url": "https://gitlab.com/lucas.de_meyer/square-coloring-stage/-/archive/d88e4344f81d01e6ad5c4884b81d2898f21719bc/square-coloring-stage-d88e4344f81d01e6ad5c4884b81d2898f21719bc.tar.gz",
+    "licence_status": "No LICENSE/SPDX found in inspected tracked tree; GitLab license and license_url were null.",
+    "vendored": false,
+    "mandatory_runtime_dependency": false,
+    "research_input_not_trusted_verifier": true,
+    "file_sha256": {
+      "README.md": "7748035c0e5d7bc7a451e22c8742bdfb2426299119079581342e9157e866c387",
+      "gen_files.py": "09c93578c94002b7ccd1498d2d79030a4878d948cf0232a6e87bf1bfe6eb3021",
+      "solve_sys.py": "6df7ede06e97ae48c51b78a3699f354286ce6ffc3af4147ed3c22655f62cdb3d",
+      "proof_red.py": "e20bb813e90d04979f407dd5aa81cf2c79aac44964392e3ffa85d049d52d7dd3",
+      "rules": "910623bc78104e99f429d7cc56503d79e1072a40cf31ab4e52605b3ac2501277",
+      "List/save_3ver2": "dbc425a2dd2ff12458d830830d35badc97c903907374c2c3e08a8d182303aa0e",
+      "List/save_penta2": "e4efa369caf160a9a5c0ed980c17bb96843d22ca223703dc89df59ac2719efa7",
+      "List/save_tri2": "eb88f2d77011ba827b40de84f51bc7e05555b662e9b37be7d5316fd3065a5695",
+      "Red/reducibles_3ver_12": "e803fc957c4dd94d1d3a21b3351f4fc944a8164aa401d1faafda3ce3bde0808b",
+      "Red/reducibles_penta_12": "abb7e33e5b7b4772183bcda6f6ec7fb4373d216fd22bd68bef938c4d4386ea6a",
+      "Red/reducibles_tri_12": "c9183da3d2e326a9b5f92ebe3cc79ab290129ed2e636b2013135175a38767e60",
+      "Red/remaining": "6a864adfc71939b4d8b2df834b4f9c559332ae7a4a3606fb834406667f9eaa5d"
+    }
+  },
+  "status_check": {
+    "starting_universal_bound": 12,
+    "campaign_target_bound": 11,
+    "wegner_conjectured_bound": 9,
+    "unrestricted_eleven_colour_proof_found": false,
+    "exhaustive_literature_search": false,
+    "recheck_before_future_launch": true
+  }
+}

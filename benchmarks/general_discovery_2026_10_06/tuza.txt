@@ -1,0 +1,12 @@
+Tuza's triangle edge packing and covering conjecture
+
+Prove or disprove: every finite simple graph G satisfies tau(G) <= 2 nu(G).
+Here nu(G) is the maximum number of pairwise edge-disjoint triangles, and tau(G)
+is the minimum number of edges meeting every triangle (equivalently, whose deletion
+makes G triangle-free). These are edge covers, not vertex covers. There is no bound
+on graph order or maximum degree.
+
+If the full problem remains unresolved, give the strongest rigorously justified
+partial results. State all hypotheses, proof gaps, dependencies and literature
+provenance. Distinguish new general results from known results and finite tests.
+Choose the research directions yourself; no specific proof decomposition is prescribed.

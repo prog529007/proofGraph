@@ -179,7 +179,7 @@ class EvidenceInventoryExperimentTests(unittest.TestCase):
         self.assertEqual(record["spec"]["controls"]["native_storage"], storage)
         for field, values in (("retained_entries", (0, True, "10000", 100_001)),
                               ("retained_file_bytes", (0, True, "1024", 512 * 1024**2 + 1)),
-                              ("retained_bytes", (4 * 1024**3 + 1,))):
+                              ("retained_bytes", (64 * 1024**3 + 1,))):
             old = storage[field]
             for value in values:
                 storage[field] = value

@@ -274,6 +274,8 @@ class AdaptiveRuntimeTests(unittest.TestCase):
 
     def test_policy_identity_and_exact_semantic_key_are_pinned(self) -> None:
         with self.assertRaises(AdaptiveRuntimeError):
+            replace(self.policy, allow_same_profile_retry=True)
+        with self.assertRaises(AdaptiveRuntimeError):
             replace(self.policy, allow_operational_retry=True)
         self.assertEqual(
             self.policy.identity_digest,

@@ -112,6 +112,8 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_experiment_evidence_limits \
 	tests.test_research_experiment_process \
 	tests.test_research_experiment_storage \
+	tests.test_research_benchmark_reliability \
+	tests.test_general_discovery_benchmark \
 	tests.test_experiment_total_coloring_checker \
 	tests.test_stahl_problem \
 	tests.test_experiment_stahl_checker \
@@ -512,6 +514,10 @@ check-browser:
 		tests.test_research_web_ui_browser
 
 # Prospective finite benchmark grading/transport qualification; no model calls.
+.PHONY: check-wegner-benchmark
+check-wegner-benchmark: check-python-version
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -B -m unittest discover -s tests -p 'test_wegner_*.py' -v
+
 .PHONY: check-stahl-benchmark
 check-stahl-benchmark: check-python-version
 	python3 -c 'import pathlib, sys; assert sys.platform == "linux" and sys.maxsize >= 2**63 - 1 and pathlib.Path("/usr/bin/gcc").is_file(), "Stahl LRAT qualification requires 64-bit Linux with GCC"'

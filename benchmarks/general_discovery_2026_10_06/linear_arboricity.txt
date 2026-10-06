@@ -1,0 +1,11 @@
+Linear arboricity conjecture
+
+Prove or disprove: for every finite simple graph G with maximum degree Delta,
+E(G) can be partitioned into at most ceil((Delta + 1)/2) linear forests.
+A linear forest is an acyclic graph of maximum degree at most two; its components
+are paths or isolated vertices. Neither graph order nor maximum degree is fixed.
+
+If the full problem remains unresolved, give the strongest rigorously justified
+partial results. State all hypotheses, proof gaps, dependencies and literature
+provenance. Distinguish new general results from known results and finite tests.
+Choose the research directions yourself; no specific proof decomposition is prescribed.

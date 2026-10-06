@@ -23,7 +23,10 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_d
 
 PROFILE = "proofgraph.research.experiment/1"
 MAX_BYTES = 64 * 1024 * 1024
-MAX_RETAINED_BYTES = 4 * 1024 * 1024 * 1024
+# Aggregate opaque certificates are not bounded like JSON messages. Keep the
+# separate 64 MiB input/JSON limit unchanged.
+MAX_RETAINED_BYTES = 64 * 1024**3
+DEFAULT_NATIVE_RETAINED_BYTES = 32 * 1024**3
 MAX_RETAINED_FILE_BYTES = 512 * 1024 * 1024
 MAX_FILES = 8192
 MAX_RETAINED_ENTRIES = 100_000
@@ -160,7 +163,7 @@ def inventory(root, *, limit=MAX_BYTES, max_entries=None, file_limit=MAX_BYTES):
 
 
 def retained_limit(spec):
-    """Frozen aggregate evidence cap; individual files keep the 64 MiB limit."""
+    """Frozen aggregate evidence cap, separate from file and JSON limits."""
     return spec.get("controls", {}).get("native_storage", {}).get(
         "retained_bytes", spec["budget"]["output_bytes"])
 

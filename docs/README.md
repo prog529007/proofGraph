@@ -21,9 +21,17 @@ For a benchmark, use its frozen source tag rather than a moving branch.
 
 ## Benchmark and evaluate findings
 
+- [Next general-discovery benchmarks](../benchmarks/general_discovery_2026_10_06/README.md):
+  Fan–Raspaud, linear arboricity and Tuza; Astra/xhigh on both arms, tested
+  finite-witness checkers, actual-host qualification and paired launch instructions.
+- [Stahl/Wegner batch review](research/BATCH_REVIEW_2026_10_06.md): mathematical
+  overlap, provisional findings, failures and why this is not yet a superiority result.
+- [Wegner structural-discovery comparison](../benchmarks/wegner_delta4_2026_10_04/README.md):
+  historical eleven-colour case study, exact local evidence and portable EC2
+  tooling. Separate from the Stahl freeze and the new general-problem suite.
 - [Frozen 24-hour Stahl comparison](../benchmarks/stahl_k4_2026_10_03/README.md)
   and its [source qualification record](history/development/MAINLINE_BENCHMARK_AUDIT_2026_10_03.md).
-  This is the prepared first prospective pair, not an established performance result.
+  Its truncated trials are not clean full-duration performance results.
 - [Experiment harness](PROOF_EXPERIMENTS.md): freezing trials, independent
   graders, usage coverage, replay and knowledge treatments.
 - [Proposed broader paper study](PAPER_EXPERIMENT_PROTOCOL.md): a separate

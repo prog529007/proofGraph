@@ -16,10 +16,12 @@ instead of pasting entire archives. Workers can research online by default.
 The [October general-problem report](research/PROBLEM_TOURNAMENT_2026_10_GENERAL.md)
 is the latest supplied candidate inventory. It is a dated selection aid, not a
 proof of openness or a calibrated probability of success. Its companion JSON
-and earlier report were not supplied with this copy. The selected first
-prospective comparison is [the Stahl instance](../benchmarks/stahl_k4_2026_10_03/README.md).
-That packet independently checks its statement, starting sources and acceptance
-routes. In the original report's finite Stahl threshold, read `4^k (n - 2k)`,
+and earlier report were not supplied with this copy. The next
+prospective suite is [general discovery](../benchmarks/general_discovery_2026_10_06/README.md):
+Fan–Raspaud, linear arboricity and general Tuza. The historical
+[Stahl instance](../benchmarks/stahl_k4_2026_10_03/README.md) retains its original
+statement, starting sources and acceptance routes. In the original report's
+finite Stahl threshold, read `4^k (n - 2k)`,
 not `4 k (n - 2k)`; the frozen benchmark supplies the corrected source context.
 
 The [August 29 tournament](research/PROBLEM_TOURNAMENT_2026_08_29.md) ranked 18 graph-theory

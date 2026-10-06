@@ -18,6 +18,7 @@ from .experiment_process import (cleanup_native_scopes, harvest_large_evidence,
 from .experiment_budget import ModelBudget
 from .experiment_isolation import offline_argv
 from .experiment_library import add_library
+from .experiment_evidence import preflight_disk, seal_native_evidence, inventory_difference
 from .experiment_spec import (
     DEFAULT_SCRATCH_ENTRIES, ExperimentError, MAX_BYTES, MAX_FILES, exact, inventory, load, materialize, read_json, regular_bytes,
     relative, retained_limit, retained_entry_limit, retained_file_limit, snapshot_file, verify_command, write_new,
@@ -129,6 +130,8 @@ def check(root, record, task, trial, artifacts, label):
 
 
 def run_trial(root, record, row):
+    # Reject an impossible capacity plan before consuming a trial or a model call.
+    disk_preflight = preflight_disk(root, record["spec"])
     trial_started = time.monotonic_ns()
     trial_started_unix_ns = time.time_ns()
     spec = record["spec"]
@@ -141,9 +144,9 @@ def run_trial(root, record, row):
     producer_deadline = trial_started + plan["instance_wall_time_ms"] * 1_000_000
     producer_deadline_unix_ms = (trial_started_unix_ns // 1_000_000
                                  + plan["instance_wall_time_ms"])
-    # Five seconds is reserved for launcher export/cleanup on long native
-    # runs, capped at one tenth of short allocations. This is never extra time.
-    native_export_headroom_ms = min(5_000, plan["instance_wall_time_ms"] // 10)
+    # Leave time for real worker drain, SQLite closure and export. This is
+    # deducted from the SAME allocation, never added after a research deadline.
+    native_export_headroom_ms = min(120_000, plan["instance_wall_time_ms"] // 10)
     started = {**row, "experiment_digest": record["digest"], "allocation": plan,
                "started_unix_ns": trial_started_unix_ns}
     if native:
@@ -155,6 +158,8 @@ def run_trial(root, record, row):
     result = {**row, "experiment_digest": record["digest"], "status": "invalid",
               "success": False, "proved_count": 0, "obligation_count": len(task["obligations"]),
               "allocation": plan, "usage": {key: None for key in USAGE_FIELDS}}
+    if disk_preflight is not None:
+        result["disk_preflight"] = disk_preflight
     # Failure is retained and consumes the trial. It never purchases a replacement
     # run. KeyboardInterrupt instead leaves an interrupted trial for the report.
     gateway_stack = ExitStack()
@@ -217,8 +222,10 @@ def run_trial(root, record, row):
             if scratch is not None:
                 # Launcher temporary files must not consume the evidence budget.
                 process_env["TMPDIR"] = str(scratch)
+                process_env["PROOFGRAPH_RESOURCE_PRESSURE_FILE"] = str(work / "resource-pressure.json")
             jobs.append({"argv": argv, "cwd": work,
                          "env": process_env, "output": output,
+                         **({"pressure_file": work / "resource-pressure.json"} if scratch is not None else {}),
                          **({"scratch": scratch} if scratch is not None else {}),
                          "resume_argv": argv + ["--resume"] if arm["adapter"].startswith("adaptive") else None,
                          "cleanup": cleanup_native_scopes if (
@@ -296,7 +303,22 @@ def run_trial(root, record, row):
                     remaining -= harvested["bytes"]
                     files -= harvested["files"]
                     entries -= harvested["entries"]
+            if native:
+                result["evidence_export"] = seal_native_evidence(artifacts, spec)
             result["artifact_inventory"] = evidence_inventory(artifacts, spec)
+            if native:
+                result["native_campaign_outcomes"] = []
+                for job in jobs:
+                    status_path = job["output"] / "campaign/status.json"
+                    findings_path = job["output"] / "campaign/synthesis/findings.json"
+                    campaign_status = read_json(status_path) if status_path.exists() else {}
+                    findings = read_json(findings_path) if findings_path.exists() else {}
+                    result["native_campaign_outcomes"].append({
+                        "research_status": campaign_status.get("status"),
+                        "diagnostic": campaign_status.get("diagnostic"),
+                        "consolidation_status": findings.get("status"),
+                        "editorial_complete": findings.get("status") == "editorial_report_available",
+                    })
             result["native_usage"] = [retained_usage(arm, job["output"]) for job in jobs]
             result["events"].append({"kind": "check_started", "elapsed_ms": (time.monotonic_ns() - trial_started) // 1_000_000})
             checked = check(root, record, task, trial, result["artifact_inventory"], "check")
@@ -374,8 +396,10 @@ def report(root):
             result = unseal(trial / "result.json")
             if any(result[key] != value for key, value in row.items()) or result["experiment_digest"] != record["digest"]:
                 raise ExperimentError("trial result identity mismatch")
-            if "artifact_inventory" in result and evidence_inventory(trial / "artifacts", record["spec"]) != result["artifact_inventory"]:
-                raise ExperimentError("trial evidence changed")
+            if "artifact_inventory" in result:
+                actual = evidence_inventory(trial / "artifacts", record["spec"])
+                if actual != result["artifact_inventory"]:
+                    raise ExperimentError("trial evidence changed: " + inventory_difference(result["artifact_inventory"], actual))
             if "check_receipt_digest" in result:
                 checked = unseal(trial / "check" / "receipt.json")
                 if sha256_digest(canonical_json_bytes(checked)) != result["check_receipt_digest"]:

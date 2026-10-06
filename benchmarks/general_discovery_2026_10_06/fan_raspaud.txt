@@ -1,0 +1,10 @@
+Fan-Raspaud conjecture (finite simple graphs)
+
+Prove or disprove: every finite simple bridgeless cubic graph G has perfect
+matchings M1, M2 and M3 with M1 intersection M2 intersection M3 empty.
+The matchings need not be pairwise disjoint. No bound on the order of G is imposed.
+
+If the full problem remains unresolved, give the strongest rigorously justified
+partial results. State all hypotheses, proof gaps, dependencies and literature
+provenance. Distinguish new general results from known results and finite tests.
+Choose the research directions yourself; no specific proof decomposition is prescribed.

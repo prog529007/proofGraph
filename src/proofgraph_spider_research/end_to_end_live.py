@@ -50,6 +50,7 @@ from proofgraph_research.codex_worker import (
     codex_bubblewrap_filesystem_policy,
 )
 from proofgraph_research.models import ProposedResearchAction
+from proofgraph_research.native_resources import tool_environment
 from proofgraph_research.runtime_activity import ResearchRuntimeActivitySink
 
 from .end_to_end_codex import (
@@ -95,6 +96,7 @@ SPIDER_LIVE_CODEX_LEAN_ROLES: Final[tuple[str, ...]] = (
 SPIDER_LIVE_CODEX_AUTH_ENTRIES: Final[tuple[str, ...]] = ("auth.json",)
 SPIDER_LIVE_CODEX_CONFIG_OVERRIDES: Final[tuple[tuple[str, str], ...]] = ()
 SPIDER_LIVE_CODEX_INHERITED_ENVIRONMENT_NAMES: Final[tuple[str, ...]] = ()
+SPIDER_LIVE_CODEX_TOOL_THREADS: Final[int] = 4
 SPIDER_LIVE_CODEX_EFFECTIVE_CONFIG: Final[tuple[tuple[str, str], ...]] = tuple(
     sorted(
         (
@@ -122,6 +124,8 @@ SPIDER_LIVE_CODEX_EFFECTIVE_CONFIG: Final[tuple[tuple[str, str], ...]] = tuple(
             ("shell_environment_policy.set.HOME", '"/workspace/home"'),
             ("shell_environment_policy.set.PATH", '"/usr/local/bin:/usr/bin:/bin"'),
             ("shell_environment_policy.set.TMPDIR", '"/workspace/tmp"'),
+            *((f"shell_environment_policy.set.{name}", json.dumps(value))
+              for name, value in tool_environment(SPIDER_LIVE_CODEX_TOOL_THREADS).items()),
             ("skills.bundled.enabled", "false"),
             ("skills.include_instructions", "false"),
             ("web_search", '"live"'),
@@ -1526,6 +1530,7 @@ class SpiderLiveCodexBoundaryConfig:
                 else ()
             ),
             config_overrides=SPIDER_LIVE_CODEX_CONFIG_OVERRIDES,
+            native_tool_threads=SPIDER_LIVE_CODEX_TOOL_THREADS,
             inherited_environment_names=(
                 SPIDER_LIVE_CODEX_INHERITED_ENVIRONMENT_NAMES
             ),

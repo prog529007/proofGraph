@@ -1051,9 +1051,13 @@ def adaptive_retry_check_digest(source, terminal, target, coordinator_policy_dig
         or target.dependency_node_digests != tuple(sorted({*source.parent_node_digests, *source.dependency_node_digests}))
         or target.objective != source.objective or target.expected_output != source.expected_output
         or target.requested_budget != source.requested_budget or target.checker_capability != source.checker_capability
-        or target.checker_identity_digest is None or target.checker_identity_digest == source.checker_identity_digest):
+        or target.checker_identity_digest is None):
         raise AdaptiveReplayIntegrityError("operational retry changed the failed task, prerequisites, budget or profile")
-    return sha256_digest(canonical_json_bytes({"profile": "proofgraph.research.adaptive.operational-retry-check/1",
+    # Same-profile renewals have a distinct evidence identity. Their admission
+    # needs the additional pinned policy opt-in; old cross-profile routes keep
+    # their exact check bytes and continue excluding already-tried profiles.
+    version = 2 if target.checker_identity_digest == source.checker_identity_digest else 1
+    return sha256_digest(canonical_json_bytes({"profile": f"proofgraph.research.adaptive.operational-retry-check/{version}",
         "source_node_digest": source.node_digest, "source_terminal_digest": terminal.terminal_digest,
         "proposed_node_digest": target.node_digest, "coordinator_policy_digest": coordinator_policy_digest}))
 

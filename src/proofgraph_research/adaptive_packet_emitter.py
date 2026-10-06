@@ -12,8 +12,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,6 +30,7 @@ CODEX_WORKER_PROFILE = "proofgraph.research.codex-cli-worker/4"
 CODEX_MANIFEST_SCHEMA_VERSION = 2
 SCHEMA_VERSION = 1
 MAX_PACKET_BYTES = 1024 * 1024
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
 
 STATUSES = frozenset(
     {"progress", "candidate", "counterexample", "blocked", "exhausted", "inconclusive"}
@@ -448,6 +451,57 @@ def _validate_draft(
         _fail("progress draft requires a claim or successor intent")
 
 
+def validate_output_tree(root: Path, limits: dict[str, Any]) -> None:
+    """Preflight every deliverable, using the runner's effective reserved caps.
+
+    This is advisory feedback inside the worker, not an authority boundary.
+    The runner still independently captures bytes, hashes and checks the final
+    manifest. Count directories/cache files too, as its capture routine does.
+    """
+    fields = {"max_entries", "max_file_bytes", "max_total_bytes"}
+    if (type(limits) is not dict or set(limits) != fields
+            or any(type(limits[k]) is not int or limits[k] < 0 for k in fields)):
+        _fail("request execution_metadata.output_limits is missing or invalid")
+    if root.is_symlink() or not root.is_dir():
+        _fail("outputs/ must be a real directory")
+    entries = total = 0
+    pending = [root]
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as children:
+                for child in children:
+                    entries += 1
+                    if entries > limits["max_entries"]:
+                        _fail(f"output tree exceeds {limits['max_entries']} entries (including directories); "
+                              "remove disposable files or consolidate deliverables")
+                    metadata = child.stat(follow_symlinks=False)
+                    path = Path(child.path)
+                    relative = path.relative_to(root).as_posix()
+                    if stat.S_ISDIR(metadata.st_mode):
+                        pending.append(path)
+                        continue
+                    if not stat.S_ISREG(metadata.st_mode):
+                        _fail(f"output is not a regular file: {relative[:96]}")
+                    incidental = path.parent.name == "__pycache__" and path.suffix == ".pyc"
+                    if (len(relative) > 512 or len(path.relative_to(root).parts) > 16 or any(
+                        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", part) is None
+                        and not (incidental and index == len(path.relative_to(root).parts) - 2
+                                 and part == "__pycache__")
+                        for index, part in enumerate(path.relative_to(root).parts)
+                    )):
+                        _fail("output path must use canonical ASCII components")
+                    if metadata.st_size > limits["max_file_bytes"]:
+                        _fail(f"output file {relative[:96]} is {metadata.st_size} bytes; "
+                              f"limit {limits['max_file_bytes']}. Split or summarize it, "
+                              "or use enabled large-evidence transport outside outputs/")
+                    total += metadata.st_size
+                    if total > limits["max_total_bytes"]:
+                        _fail(f"outputs total {total} bytes exceeds {limits['max_total_bytes']}; "
+                              "summarize or move bulk evidence to the enabled evidence channel")
+    except OSError as exc:
+        raise PacketEmitterError("output tree cannot be inspected") from exc
+
+
 def build_packet_from_workspace(
     workspace: Path,
     draft_path: Path,
@@ -473,7 +527,7 @@ def build_packet_from_workspace(
     request, _request_payload = _load_object(
         workspace / "control" / "request.json",
         label="control/request.json",
-        maximum_bytes=4 * 1024 * 1024,
+        maximum_bytes=MAX_REQUEST_BYTES,
         require_canonical=True,
     )
     _exact(request, REQUEST_FIELDS, "control/request.json")
@@ -566,6 +620,7 @@ def build_packet_from_workspace(
         output_path.write_bytes(packet_payload)
     except OSError as exc:
         raise PacketEmitterError("adaptive packet output cannot be written") from exc
+    validate_output_tree(output_root, request["execution_metadata"].get("output_limits"))
     return {
         "media_type": PACKET_MEDIA_TYPE,
         "path": relative_output.as_posix(),
@@ -575,11 +630,62 @@ def build_packet_from_workspace(
     }
 
 
+def complete_manifest(workspace: Path, packet_entry: dict[str, Any]) -> dict[str, Any]:
+    """Build the whole compact manifest from already-emitted bounded outputs.
+
+    This saves model time spent reimplementing hashes/bindings. The trusted
+    runner still rechecks every byte and role; this helper grants no authority.
+    """
+    workspace = workspace.resolve(strict=True)
+    request, _ = _load_object(workspace / "control/request.json", label="request",
+                             maximum_bytes=MAX_REQUEST_BYTES, require_canonical=True)
+    metadata = request["execution_metadata"]
+    root = workspace / "outputs"
+    validate_output_tree(root, metadata.get("output_limits"))
+    specs = {item["role"]: item for item in metadata.get("output_role_specs", [])}
+    counts = {role: 0 for role in specs}
+    entries = []
+    for path in sorted(root.rglob("*")):
+        if path.is_dir() or path.parent.name == "__pycache__" and path.suffix == ".pyc":
+            continue
+        relative = path.relative_to(root).as_posix()
+        payload = path.read_bytes()
+        if relative == packet_entry["path"]:
+            entry = packet_entry
+            if entry["sha256"] != _sha256(payload) or entry["size_bytes"] != len(payload):
+                _fail("packet changed before manifest emission")
+        else:
+            role = ("formalization" if path.suffix == ".lean" else "computation"
+                    if path.suffix in {".py", ".c", ".cpp", ".cnf", ".lrat", ".csv", ".bin"}
+                    else "research_report")
+            media = {".json": "application/json", ".md": "text/markdown",
+                     ".bin": "application/octet-stream"}.get(path.suffix, "text/plain")
+            entry = {"path": relative, "role": role, "media_type": media,
+                     "sha256": _sha256(payload), "size_bytes": len(payload)}
+        role = entry["role"]
+        if role not in specs:
+            _fail("automatic manifest role unavailable; use explicit role assignment")
+        counts[role] += 1
+        allowed_media = specs[role].get("media_types", [])
+        if allowed_media and entry["media_type"] not in allowed_media:
+            _fail("automatic manifest media type not allowed by role")
+        entries.append(entry)
+    for role, spec in specs.items():
+        if not spec["min_count"] <= counts[role] <= spec["max_count"]:
+            _fail(f"automatic manifest exceeds role count for {role}; consolidate outputs or supply a manual manifest")
+    return {"schema_version": CODEX_MANIFEST_SCHEMA_VERSION, "status": "completed",
+            "execution_metadata_digest": request["execution_metadata_digest"],
+            "summary": "Research outputs and checked packet; mathematical verification levels are recorded in the reports.",
+            "outputs": entries}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Emit one causally bound canonical AdaptiveResearchPacket",
     )
     parser.add_argument("--workspace", type=Path, default=Path("."))
+    parser.add_argument("--complete-manifest", action="store_true",
+                        help="print the complete final JSON manifest, including all auxiliary outputs")
     parser.add_argument(
         "--draft",
         type=Path,
@@ -597,6 +703,8 @@ def main(argv: list[str] | None = None) -> int:
             arguments.draft,
             arguments.output,
         )
+        if arguments.complete_manifest:
+            manifest_entry = complete_manifest(arguments.workspace, manifest_entry)
     except PacketEmitterError as exc:
         print(f"adaptive packet emitter: {exc}", file=sys.stderr)
         return 2
@@ -611,6 +719,8 @@ if __name__ == "__main__":
 __all__ = [
     "PacketEmitterError",
     "build_packet_from_workspace",
+    "complete_manifest",
     "main",
     "source_bytes",
+    "validate_output_tree",
 ]

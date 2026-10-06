@@ -756,6 +756,7 @@ class AdaptiveLocalLiveComponentBuilder:
     model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
     large_evidence_file_bytes: int = 0
     large_evidence_total_bytes: int = 0
+    native_tool_threads: int | None = None
 
     @property
     def model_client(self) -> str:
@@ -956,6 +957,10 @@ class AdaptiveLocalLiveComponentBuilder:
         if self.model_gateway_url is not None:
             worker_config = replace(worker_config, model_gateway_url=self.model_gateway_url)
         worker_config = adaptive_model_config(worker_config, self.model_profile)
+        from .native_resources import tool_thread_budget
+        worker_config = replace(worker_config, native_tool_threads=(
+            tool_thread_budget(self.maximum_parallel_nodes)
+            if self.native_tool_threads is None else self.native_tool_threads))
         worker_config = replace(worker_config, large_evidence_file_bytes=self.large_evidence_file_bytes,
                                large_evidence_total_bytes=self.large_evidence_total_bytes)
         from .large_evidence import capture_large_evidence
@@ -1284,6 +1289,9 @@ class AdaptiveLocalRuntime:
             raise AdaptiveLocalLaunchError("usage monitor has another type")
         self.usage_monitor = usage_monitor
         self._usage_wrapup = False
+        self._resource_wrapup = False
+        pressure = os.environ.get("PROOFGRAPH_RESOURCE_PRESSURE_FILE")
+        self._resource_pressure_path = None if not pressure else Path(pressure)
         optional_collaborators = (
             steering,
             steering_journal,
@@ -1425,6 +1433,7 @@ class AdaptiveLocalRuntime:
                                             and not self.run_deadline.expired),
                 )
                 self._usage_wrapup = self.deadline_campaign.state.get("early_reason") == "usage_limit"
+                self._resource_wrapup = self.deadline_campaign.state.get("early_reason") == "resource_pressure"
 
     @property
     def ui_url(self) -> str:
@@ -1438,14 +1447,19 @@ class AdaptiveLocalRuntime:
         plan the run stops gracefully and stays resumable (``"stop"``).
         """
 
-        if self.usage_monitor is None or self._usage_wrapup or not self.usage_monitor.low():
+        if self._usage_wrapup or self._resource_wrapup:
             return None
-        self._usage_wrapup = True
-        self.usage_monitor.request_research_handoff()
+        pressure = (self._resource_pressure_path is not None and self._resource_pressure_path.is_file())
+        if not pressure and (self.usage_monitor is None or not self.usage_monitor.low()):
+            return None
+        self._resource_wrapup = pressure
+        self._usage_wrapup = not pressure
+        if self.usage_monitor is not None:
+            self.usage_monitor.request_research_handoff()
         if self.deadline_campaign is None:
             return "stop"
         if not self.deadline_campaign.started:
-            self.deadline_campaign.state["early_reason"] = "usage_limit"
+            self.deadline_campaign.state["early_reason"] = "resource_pressure" if pressure else "usage_limit"
             self.deadline_campaign.tick(early=True)
         return "wrap_up"
 
@@ -1484,6 +1498,8 @@ class AdaptiveLocalRuntime:
             status_payload["research_mode"] = "single-stream"
         if self.usage_monitor is not None:
             status_payload["usage"] = {**self.usage_monitor.snapshot(), "wrap_up_started": self._usage_wrapup}
+        if self._resource_wrapup:
+            status_payload["resource_pressure_wrap_up_started"] = True
         if self.deadline_campaign is not None:
             status_payload["deadline_synthesis"] = {
                 "phase": self.deadline_campaign.state["phase"],
@@ -1491,6 +1507,8 @@ class AdaptiveLocalRuntime:
                 "accumulator_explorations": [e["exploration_digest"] for e in self.deadline_campaign.state["accumulators"]],
                 "synthesis_explorations": [e["exploration_digest"] for e in self.deadline_campaign.state["synthesis"]],
                 "report_path": "synthesis/report.md", "findings_path": "synthesis/findings.json",
+                "editorial_complete": self.deadline_campaign.state.get("editorial_complete", False),
+                "evidence_inventory_exported": self.deadline_campaign.state.get("evidence_inventory_exported", False),
             }
         if reserve:
             status_payload["handoff_reserve"] = {
@@ -1716,15 +1734,18 @@ class AdaptiveLocalRuntime:
                     break
                 if self._start_usage_wrapup() == "stop":
                     status = "interrupted"
-                    diagnostic = "usage_limit_remaining_below_threshold"
+                    diagnostic = ("resource_pressure" if self._resource_wrapup
+                                  else "usage_limit_remaining_below_threshold")
                     self._stop.set()
                     break
                 if self.deadline_campaign is not None and not self.deadline_campaign.research_open():
                     self.deadline_campaign.tick()
                     if self.deadline_campaign.done:
                         status = "finalized"
-                        diagnostic = ("usage_limit_synthesis_complete" if self._usage_wrapup
-                                      else "deadline_synthesis_complete")
+                        reason = ("resource_pressure" if self._resource_wrapup else
+                                  "usage_limit" if self._usage_wrapup else "deadline")
+                        outcome = "complete" if self.deadline_campaign.state.get("editorial_complete") else "incomplete"
+                        diagnostic = f"{reason}_synthesis_{outcome}"
                         self._stop.set()
                         break
                     self._write_status(self.deadline_campaign.state["phase"])
@@ -2076,6 +2097,9 @@ def open_adaptive_local_runtime(
                     successor_budget=config.node_budget,
                 ),
             )
+        from .timeout_renewal import TimeoutRenewalProjector
+        components = replace(components, outcome_projector=TimeoutRenewalProjector(
+            components.outcome_projector, adaptive_journal, research_journal))
         policy = AdaptiveExpansionPolicy(
             allowed_node_kinds=(
                 (AdaptiveNodeKind.CONTINUE_RESEARCH,)
@@ -2083,6 +2107,8 @@ def open_adaptive_local_runtime(
                 else AdaptiveExpansionPolicy().allowed_node_kinds
             ),
             require_checker_identity=True,
+            allow_operational_retry=True,
+            allow_same_profile_retry=True,
             outcome_projection_identity_digest=(
                 components.outcome_projector.identity_digest
             ),
@@ -2750,6 +2776,7 @@ def default_live_component_builder(args: argparse.Namespace) -> AdaptiveLocalCom
         lean_runtime_compiler=lean_runtime_compiler,
         large_evidence_file_bytes=getattr(args, "large_evidence_file_bytes", 0),
         large_evidence_total_bytes=getattr(args, "large_evidence_total_bytes", 0),
+        native_tool_threads=getattr(args, "node_tool_threads", None),
     )
     try:
         verify_nested_standard_c_cxx_runtime(
@@ -2915,6 +2942,8 @@ def _parser() -> argparse.ArgumentParser:
         default=ADAPTIVE_CODEX_MAX_PROCESSES,
         help="Linux cgroup TasksMax or macOS sampled descendant process count",
     )
+    parser.add_argument("--node-tool-threads", type=_positive_int,
+                        help="per-tool thread default (1..256); otherwise CPU affinity / active workers")
     parser.add_argument(
         "--host-memory-reserve-bytes",
         type=_positive_int,

@@ -326,6 +326,9 @@ class DeadlineCampaign:
             editorial["late_accumulator_terminals"] = sorted(
                 result["terminal_digest"] for result in accumulators
                 if result["terminal_digest"] not in summarized)
-        export_findings(self.directory, snapshot,
-                        accumulator_results=accumulators,
-                        synthesis_result=editorial)
+        findings = export_findings(self.directory, snapshot,
+                                   accumulator_results=accumulators,
+                                   synthesis_result=editorial)
+        self.state["editorial_complete"] = findings["status"] == "editorial_report_available"
+        self.state["evidence_inventory_exported"] = True
+        self._save()

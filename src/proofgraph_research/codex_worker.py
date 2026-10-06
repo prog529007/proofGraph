@@ -351,6 +351,10 @@ class _OutputInventoryError(ValueError):
     """The canonical output-root-relative inventory did not match the tree."""
 
 
+class _OutputLimitError(ValueError):
+    """A bounded, actionable diagnostic for declared output capacity."""
+
+
 def _canonical_file(path: Path, label: str, *, executable: bool = False) -> None:
     if type(path) is not type(Path()) or not path.is_absolute():
         raise CodexWorkerConfigurationError(f"{label} must be an absolute Path")
@@ -838,6 +842,7 @@ class CodexWorkerConfig:
     model_read_only_paths: tuple[Path, ...] = ()
     config_overrides: tuple[tuple[str, str], ...] = ()
     inherited_environment_names: tuple[str, ...] = ()
+    native_tool_threads: int = 4
     internet_access: bool = False
     model_gateway_url: str | None = None
     darwin_limits: object | None = None
@@ -871,7 +876,9 @@ class CodexWorkerConfig:
     retain_scratch: bool = False
 
     def __post_init__(self) -> None:
+        from .native_resources import tool_environment
         try:
+            tool_environment(self.native_tool_threads)
             validate_large_evidence_limits(self.large_evidence_file_bytes, self.large_evidence_total_bytes)
         except ValueError as exc:
             raise CodexWorkerConfigurationError(str(exc)) from exc
@@ -1218,7 +1225,7 @@ class CodexWorkerConfig:
         """Return the identity-bound Claude Code settings with the workspace placeholder."""
 
         pool = self.filesystem_isolation.auth_pool
-        return claude_settings(
+        settings = claude_settings(
             isolation_mode=self.filesystem_isolation.mode,
             internet_access=self.internet_access,
             model_read_only_paths=self._effective_model_read_only_paths(),
@@ -1227,6 +1234,9 @@ class CodexWorkerConfig:
                                            key=lambda item: item.as_posix())),
             link_read_paths=self.claude_link_read_paths,
         )
+        from .native_resources import tool_environment
+        settings.setdefault("env", {}).update(tool_environment(self.native_tool_threads))
+        return settings
 
     @property
     def effective_config(self) -> tuple[tuple[str, str], ...]:
@@ -1298,7 +1308,10 @@ class CodexWorkerConfig:
             (("cli_auth_credentials_store", '"file"'),)
             if self.filesystem_isolation.auth_pool is not None else ()
         )
-        return tuple(sorted((*configured, *self.config_overrides, *gateway_config, *auth_config)))
+        from .native_resources import tool_environment
+        tool_config = tuple((f"shell_environment_policy.set.{name}", json.dumps(value))
+                            for name, value in tool_environment(self.native_tool_threads).items())
+        return tuple(sorted((*configured, *self.config_overrides, *gateway_config, *auth_config, *tool_config)))
 
     def _effective_command_search_paths(self) -> tuple[Path, ...]:
         if not self.filesystem_isolation.bind_codex_runtime_executable:
@@ -2800,6 +2813,10 @@ class CodexCliResearchWorker:
                 status = "invalid_output"
                 diagnostic = f"unsafe-output-path:{type(exc).__name__}"
                 manifest = None
+            except _OutputLimitError as exc:
+                status = "invalid_schema"
+                diagnostic = f"invalid-final-message:output-limit:{exc}"
+                manifest = None
             except (OSError, ValueError, UnicodeError, RecursionError) as exc:
                 status = "invalid_schema"
                 diagnostic = f"invalid-final-message:{type(exc).__name__}"
@@ -3319,6 +3336,13 @@ class CodexCliResearchWorker:
             else "codex_executable_digest"
         )
         metadata: dict[str, Any] = {
+            "native_tool_threads": self.config.native_tool_threads,
+            "output_limits": {
+                "max_entries": self._declared_output_limits(envelope)[0],
+                "max_file_bytes": min(envelope.budget.max_output_blob_bytes,
+                                      self.config.max_output_file_bytes),
+                "max_total_bytes": self._declared_output_limits(envelope)[1],
+            },
             "allowed_tool_ids": list(envelope.tool_policy.allowed_tool_ids),
             "submission_observation_reserved": self._submission_observation_reserved,
             "large_evidence_retention": {"max_file_bytes": self.config.large_evidence_file_bytes,
@@ -3400,9 +3424,12 @@ class CodexCliResearchWorker:
         return metadata
 
     def _output_schema(self, envelope: ResearchNodeEnvelope) -> dict[str, Any]:
-        return self._output_schema_for(self._declared_output_limits(envelope)[0])
+        return self._output_schema_for(
+            self._declared_output_limits(envelope)[0],
+            min(envelope.budget.max_output_blob_bytes, self.config.max_output_file_bytes),
+        )
 
-    def _output_schema_for(self, max_output_blobs: int) -> dict[str, Any]:
+    def _output_schema_for(self, max_output_blobs: int, max_file_bytes: int | None = None) -> dict[str, Any]:
         output = {
             "type": "object",
             "additionalProperties": False,
@@ -3424,7 +3451,8 @@ class CodexCliResearchWorker:
                     "enum": [spec.role for spec in self.config.output_role_specs],
                 },
                 "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-                "size_bytes": {"type": "integer", "minimum": 0},
+                "size_bytes": {"type": "integer", "minimum": 0,
+                               "maximum": self.config.max_output_file_bytes if max_file_bytes is None else max_file_bytes},
             },
             "required": ["media_type", "path", "role", "sha256", "size_bytes"],
         }
@@ -3491,7 +3519,11 @@ Exact contexts:
 Allowed Codex tool identifiers: {tools}
 Maximum tool calls: {envelope.budget.max_tool_calls}
 Maximum declared output files: {self._declared_output_limits(envelope)[0]}
+Maximum bytes per declared output file: {min(envelope.budget.max_output_blob_bytes, self.config.max_output_file_bytes)}
 Maximum declared output bytes: {self._declared_output_limits(envelope)[1]}
+These are effective limits after runner reservations; subdirectories and incidental
+bytecode caches also consume entries. Split or summarize oversized reports before
+submitting. Exact limits are in control/request.json execution_metadata.output_limits.
 Network for model-launched commands: {network_instruction}
 Allowed semantic output roles and count/media constraints: {roles}
 {self._large_evidence_instruction()}
@@ -3564,7 +3596,11 @@ Exact contexts:
 Allowed tool identifiers: {tools}
 Maximum tool calls: {envelope.budget.max_tool_calls}
 Maximum declared output files: {self._declared_output_limits(envelope)[0]}
+Maximum bytes per declared output file: {min(envelope.budget.max_output_blob_bytes, self.config.max_output_file_bytes)}
 Maximum declared output bytes: {self._declared_output_limits(envelope)[1]}
+These are effective limits after runner reservations; subdirectories and incidental
+bytecode caches also consume entries. Split or summarize oversized reports before
+submitting. Exact limits are in control/request.json execution_metadata.output_limits.
 Network for model-launched commands: {network_instruction}
 Allowed semantic output roles and count/media constraints: {roles}
 {self._large_evidence_instruction()}
@@ -3627,7 +3663,9 @@ manifest object required by the schema.
             os.close(descriptor)
 
     def _process_environment(self, scratch: Path) -> dict[str, str]:
+        from .native_resources import tool_environment
         environment = {
+            **tool_environment(self.config.native_tool_threads),
             "HOME": (
                 f"{CODEX_BUBBLEWRAP_STATE_MOUNT}/home"
                 if self.config.filesystem_isolation.mode == "bubblewrap"
@@ -3887,12 +3925,10 @@ manifest object required by the schema.
                         cgroup_process_limit_hits,
                         pids.get("max", 0),
                     )
-                    if cgroup_process_limit_hits:
-                        # A node that exhausts its descendant/process budget
-                        # can no longer reliably launch tools.  Unlike a
-                        # child-local memory OOM, this is a hard worker-boundary
-                        # breach, so terminate the complete scope.
-                        kill_for_limit("processes")
+                    # pids.max already denies excess forks/threads. A failed
+                    # compiler/library spawn is recoverable by the agent; do
+                    # not kill its entire mathematical turn on this counter.
+                    # Keep reporting the hits and enforcing the scope/deadline.
                 next_scope_sample = now + 0.05
             if progress.enabled and now >= next_progress:
                 assert live_events is not None
@@ -4777,11 +4813,15 @@ manifest object required by the schema.
                 envelope.budget.max_output_blob_bytes,
                 self.config.max_output_file_bytes,
             )
-            if type(size) is not int or not 0 <= size <= file_cap:
-                raise ValueError("manifest output size exceeds its cap")
+            if type(size) is not int or size < 0:
+                raise ValueError("manifest output size is invalid")
+            if size > file_cap:
+                raise _OutputLimitError(f"file-bytes:{path[:96]}:{size}>{file_cap}")
             declared_total += size
             if declared_total > self._declared_output_limits(envelope)[1]:
-                raise ValueError("manifest aggregate output exceeds its cap")
+                raise _OutputLimitError(
+                    f"total-bytes:{declared_total}>{self._declared_output_limits(envelope)[1]}"
+                )
             paths.append(path)
         if paths != sorted(set(paths)):
             raise ValueError("manifest output paths must be sorted and unique")

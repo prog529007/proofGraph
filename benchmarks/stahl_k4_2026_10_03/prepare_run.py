@@ -13,6 +13,8 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_research.adaptive_codex import ADAPTIVE_DEFAULT_MODEL_PROFILE, ADAPTIVE_MODEL_PROFILES
 from proofgraph_research.codex_worker import validate_systemd_slice_name
 from proofgraph_research.experiment_runner import schedule
+from proofgraph_research.experiment_evidence import native_storage_policy, disk_requirement
+from proofgraph_research.native_resources import DEFAULT_NODE_TASKS
 from proofgraph_research.experiment_spec import identity, read_json, validate, write_new
 
 
@@ -40,7 +42,9 @@ def prepare(destination, source, runtime, codex_home, *, hours=24, adaptive_work
             baseline_systemd_slice="proofgraph-stahl-control.slice",
             adaptive_systemd_slice="proofgraph-stahl-adaptive.slice",
             baseline_auth_pool=None, adaptive_auth_pool=None, runtime_roots=(),
-            model_profile=ADAPTIVE_DEFAULT_MODEL_PROFILE, lrat_check=None, lrat_metadata=None):
+            model_profile=ADAPTIVE_DEFAULT_MODEL_PROFILE, lrat_check=None, lrat_metadata=None,
+            retained_gib=32):
+    storage_policy = native_storage_policy(retained_gib)
     if type(hours) is not int or hours not in (6, 12, 24):
         raise ValueError("campaign hours must be 6, 12, or 24")
     if type(adaptive_workers) is not int or not 1 <= adaptive_workers <= 4:
@@ -144,6 +148,8 @@ def prepare(destination, source, runtime, codex_home, *, hours=24, adaptive_work
             (f"adaptive{adaptive_workers}", "adaptive", adaptive_workers, adaptive_systemd_slice, adaptive_auth_pool)):
         memory = research_memory_gib * GIB // workers
         options = ["--codex-home", str(codex_home), "--worker-platform", "linux",
+                   "--node-processes", str(DEFAULT_NODE_TASKS),
+                   "--node-tool-threads", str(max(1, sum(b - a + 1 for a, b in baseline_intervals) // workers)),
                    "--linux-profile", "linux-x86_64", "--model-profile", model_profile,
                    "--node-wall-time-ms", "5400000", "--node-memory-high-bytes", str(memory * 4 // 5),
                    "--node-memory-bytes", str(memory), "--node-swap-bytes", "0",
@@ -177,9 +183,7 @@ def prepare(destination, source, runtime, codex_home, *, hours=24, adaptive_work
                       f"in {baseline_systemd_slice}; adaptive CPUs {adaptive_cpus} in {adaptive_systemd_slice}; "
                       f"host reserve {host_reserve_gib} GiB. Actual cgroup enforcement requires host preflight."},
         "controls": {"isolation": "declared", "read_paths": [], "admission_budget": None, "faults": [],
-                     "native_storage": {"scratch_bytes": 64 * GIB, "scratch_entries": 8_000_000,
-                                        "retained_bytes": 4 * GIB, "retained_entries": 100_000,
-                                        "retained_file_bytes": 512 * 1024**2}},
+                     "native_storage": storage_policy},
         "tasks": [{"id": "stahl_11_4_45", "inputs": str(inputs), "problem": "problem.txt",
                    "obligations": builder.obligation_ids(), "checker": command(checker=True),
                    "lean_project": None, "lean_statement": None}],
@@ -203,9 +207,10 @@ def prepare(destination, source, runtime, codex_home, *, hours=24, adaptive_work
         "same_inference_budget": False, "same_maximum_local_resource_capacity": True,
         "raw_codex_control": False, "fresh_start_no_previous_findings": True,
         "deadline_synthesis_inside_allocation": True, "independent_checking_outside_research_allocation": True,
+        "disk_capacity_plan": disk_requirement(spec, 2 if execution_mode == "concurrent" else 1),
         "lrat_build_metadata_supplied": lrat_build is not None,
         "large_evidence": {"file_bytes": 512 * 1024**2, "per_attempt_total_bytes": 2 * GIB,
-                           "per_arm_retained_bytes": 4 * GIB,
+                           "per_arm_retained_bytes": storage_policy["retained_bytes"],
                            "retained_budget_includes_chunks_reassembled_files_and_logs": True},
         "alternative_outcomes": {"lower125": "progress to chi45 >= 125", "lower126": "chi45 >= 126",
                                  "counterexample125": "chi45 <= 125; refutes the conjectured value"},
@@ -225,6 +230,7 @@ def main():
     parser.add_argument("--adaptive-workers", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--research-memory-gib", type=int, default=48)
     parser.add_argument("--host-reserve-gib", type=int, default=32)
+    parser.add_argument("--retained-gib", type=int, default=32)
     parser.add_argument("--execution-mode", choices=("concurrent", "sequential"), default="concurrent")
     parser.add_argument("--baseline-cpus", default="0-13")
     parser.add_argument("--adaptive-cpus", default="14-27")
@@ -249,7 +255,7 @@ def main():
             baseline_systemd_slice=args.baseline_systemd_slice, adaptive_systemd_slice=args.adaptive_systemd_slice,
             baseline_auth_pool=args.baseline_auth_pool, adaptive_auth_pool=args.adaptive_auth_pool,
             runtime_roots=args.runtime_root, model_profile=args.model_profile, lrat_check=args.lrat_check,
-            lrat_metadata=args.lrat_metadata)
+            lrat_metadata=args.lrat_metadata, retained_gib=args.retained_gib)
     print(f"Prepared exactly two {args.execution_mode} trials, {args.hours} hours each; nothing launched.")
     print(args.destination.absolute() / "spec.json")
 

@@ -1293,7 +1293,7 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         result = boundary.run(envelope, self.inputs)
         self.assertTrue(result.succeeded, result.telemetry.diagnostic)
         self.assertEqual(len(boundary.observed_timeouts), 2)
-        self.assertLessEqual(boundary.observed_timeouts[0], 108_000)
+        self.assertLessEqual(boundary.observed_timeouts[0], 96_000)
         self.assertLessEqual(sum(boundary.observed_timeouts), 120_000)
         self.assertGreaterEqual(result.telemetry.wall_time_ms, boundary.observed_timeouts[0] + 9)
         self.assertLessEqual(result.telemetry.wall_time_ms, 120_000)
@@ -1305,7 +1305,7 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         retained = {item.path: item for item in result.retained_artifacts}
         report = json.loads(retained["raw/finalization-summary.json"].payload)
         self.assertTrue(report["preceding_attempts"][0]["timed_out"])
-        self.assertEqual(report["reserve_ms"], 12_000)
+        self.assertEqual(report["reserve_ms"], 24_000)
         self.assertEqual(retained["raw/finalization-prompt.txt"].payload, boundary.observed_prompts[-1])
         self.assert_scratch_removed()
 

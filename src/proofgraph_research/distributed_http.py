@@ -1193,6 +1193,11 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
         except (DistributedActivityError, ResearchRuntimeActivityError) as exc:
             del exc
             self._error(DistributedHTTPError(400, "activity_request_rejected"))
+        except (BrokenPipeError, ConnectionResetError):
+            # The request may already be committed. Do not attempt a second
+            # response on a dead socket; the client's durable outbox retries
+            # the same completion identity through the normal idempotent path.
+            self.close_connection = True
         except Exception as exc:  # fail closed without reflecting internals
             del exc
             self._error(DistributedHTTPError(500, "internal_error"))

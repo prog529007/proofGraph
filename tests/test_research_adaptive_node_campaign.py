@@ -22,6 +22,7 @@ from proofgraph_research.adaptive import (
     AdaptivePrerequisiteTerminal,
 )
 from proofgraph_research.adaptive_codex import (
+    ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS,
     AdaptiveCheckpointFile,
     AdaptiveCheckpointLimits,
     AdaptiveCodexToolchain,
@@ -284,6 +285,7 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
             first.action.envelope.instruction,
         )
         self.assertIn("workspace_checkpoint_output_digest", first.action.envelope.instruction)
+        self.assertIn("reserve twenty percent, capped at fifteen minutes", first.action.envelope.instruction)
         self.assertEqual(first.action.envelope.network_policy.mode, "unrestricted")
         self.assertGreater(first.action.envelope.budget.max_tool_calls, 0)
         self.assertGreater(first.action.envelope.budget.max_network_requests, 0)
@@ -413,7 +415,10 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
             )
         self.assertIsNotNone(emitter_path)
 
-        execution_metadata = {"test_boundary": "exact-emitter-fixture"}
+        execution_metadata = {"test_boundary": "exact-emitter-fixture",
+                              "output_role_specs": [s.to_dict() for s in ADAPTIVE_CODEX_OUTPUT_ROLE_SPECS],
+                              "output_limits": {"max_entries": 64, "max_file_bytes": 1024 * 1024,
+                                                "max_total_bytes": 3 * 1024 * 1024}}
         request = {
             "contexts": context_records,
             "execution_metadata": execution_metadata,
@@ -482,6 +487,34 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
             outcome.checked_output_digests,
             (sha256_digest(packet_payload),),
         )
+        (output_root / "report.md").write_text("A bounded report, with no proof authority.")
+        (output_root / "findings.json").write_text('{"claims": []}')
+        (output_root / "verify.py").write_text("assert 1+1 == 2\n")
+        (output_root / "__pycache__").mkdir()
+        (output_root / "__pycache__/verify.cpython-314.pyc").write_bytes(b"incidental")
+        complete = subprocess.run((*completed.args, "--complete-manifest"),
+                                  cwd=workspace, capture_output=True, text=True, check=False)
+        self.assertEqual(complete.returncode, 0, complete.stderr)
+        manifest = json.loads(complete.stdout)
+        self.assertEqual(set(manifest), {"schema_version", "status", "summary", "outputs", "execution_metadata_digest"})
+        self.assertEqual(manifest["execution_metadata_digest"], request["execution_metadata_digest"])
+        self.assertEqual(manifest["schema_version"], CODEX_MANIFEST_SCHEMA_VERSION)
+        self.assertEqual([r["path"] for r in manifest["outputs"]],
+                         ["adaptive-packet.json", "findings.json", "report.md", "verify.py"])
+        self.assertEqual(manifest["outputs"][-1]["role"], "computation")
+        for entry in manifest["outputs"]:
+            data = (output_root / entry["path"]).read_bytes()
+            self.assertEqual(entry["sha256"], sha256_digest(data))
+            self.assertEqual(entry["size_bytes"], len(data))
+        # Regression: a real editorial run's emitter passed while its 2.16 MB
+        # auxiliary ledger caused the entire final manifest to be rejected.
+        with (output_root / "evidence-ledger.json").open("wb") as stream:
+            stream.truncate(2_159_722)
+        rejected = subprocess.run(completed.args, cwd=workspace, capture_output=True,
+                                  text=True, check=False)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("2159722 bytes; limit 1048576", rejected.stderr)
+        self.assertEqual(rejected.stdout, "")
 
     def test_one_full_checked_child_campaign_projects_its_packet(self) -> None:
         self.coordinator.activate_ready(

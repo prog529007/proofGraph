@@ -248,8 +248,28 @@ class DeadlineCampaignTests(unittest.TestCase):
             self.assertEqual(findings["status"], "partial_evidence_inventory")
             self.assertIsNone(findings["synthesis_result"]["packet"])
             self.assertEqual(findings["synthesis_result"]["disposition"], "failed")
+            status = json.loads((self.run_root / "status.json").read_bytes())
+            self.assertFalse(status["deadline_synthesis"]["editorial_complete"])
+            self.assertTrue(status["deadline_synthesis"]["evidence_inventory_exported"])
+            self.assertIn("synthesis_incomplete", status["diagnostic"])
             self.assertIsNone(findings["accumulator_results"][0]["packet"])
             self.assertFalse(findings["mathematical_correctness_certified"])
+
+    def test_storage_pressure_uses_existing_handoff_and_does_not_reset_deadline(self):
+        pressure = self.root / "resource-pressure.json"
+        pressure.write_text('{}')
+        builder = local_tests._FakeComponentBuilder(self.toolchain)
+        with patch.dict("os.environ", {"PROOFGRAPH_RESOURCE_PRESSURE_FILE": str(pressure)}):
+            with open_adaptive_local_runtime(self.config(), builder) as runtime:
+                original_deadline = runtime.deadline_campaign.plan.deadline_unix_ms
+                self.assertEqual(runtime._start_usage_wrapup(), "wrap_up")
+                self.assertTrue(runtime._resource_wrapup)
+                self.assertFalse(runtime._usage_wrapup)
+                self.assertEqual(runtime.deadline_campaign.state["early_reason"], "resource_pressure")
+                self.assertFalse(runtime.deadline_campaign.research_open())
+                self.assertIsNotNone(runtime.usage_monitor.research_handoff_remaining_ms())
+                self.assertEqual(runtime.deadline_campaign.plan.deadline_unix_ms, original_deadline)
+                self.assertIsNone(runtime._start_usage_wrapup())
 
 
 if __name__ == "__main__":

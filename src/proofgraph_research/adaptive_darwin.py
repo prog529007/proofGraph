@@ -55,6 +55,7 @@ class AdaptiveDarwinComponentBuilder:
     model_profile: str = ADAPTIVE_DEFAULT_MODEL_PROFILE
     large_evidence_file_bytes: int = 0
     large_evidence_total_bytes: int = 0
+    native_tool_threads: int | None = None
     # Records whether the Claude command sandbox was qualified by a real,
     # bounded model call on this host; it is reported, never assumed.
     claude_sandbox_live_qualified: bool = False
@@ -85,7 +86,10 @@ class AdaptiveDarwinComponentBuilder:
 
     def configure_commands(self, config):
         """Share the exact command environment between qualification and nodes."""
+        from .native_resources import tool_thread_budget
         return replace(config, command_search_paths=self.command_search_paths,
+                       native_tool_threads=(tool_thread_budget(self.maximum_parallel_nodes)
+                                            if self.native_tool_threads is None else self.native_tool_threads),
                        darwin_sdk_root=self.sdk_root,
                        large_evidence_file_bytes=self.large_evidence_file_bytes,
                        large_evidence_total_bytes=self.large_evidence_total_bytes)
@@ -291,7 +295,8 @@ def default_darwin_builder(args, platform):
         model_gateway_url=args.model_gateway_url, sdk_root=sdk,
         codex_auth_pool=getattr(args, "codex_auth_pool", None),
         large_evidence_file_bytes=getattr(args, "large_evidence_file_bytes", 0),
-        large_evidence_total_bytes=getattr(args, "large_evidence_total_bytes", 0))
+        large_evidence_total_bytes=getattr(args, "large_evidence_total_bytes", 0),
+        native_tool_threads=getattr(args, "node_tool_threads", None))
     builder = replace(builder, model_profile=args.model_profile)
     builder.require_current_identity()
     require_host_capacity(builder.limits, builder.maximum_parallel_nodes, builder.host_memory_reserve_bytes)

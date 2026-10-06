@@ -111,7 +111,7 @@ class StahlBenchmarkPlanTests(unittest.TestCase):
         self.assertEqual(spec["arms"][0]["adapter"], "adaptive-stream")
         self.assertEqual(spec["controls"]["native_storage"], {
             "scratch_bytes": 64 * 1024**3, "scratch_entries": 8_000_000,
-            "retained_bytes": 4 * 1024**3, "retained_entries": 100_000,
+            "retained_bytes": 32 * 1024**3, "retained_entries": 100_000,
             "retained_file_bytes": 512 * 1024**2})
 
     def test_sequential_smaller_host_retains_matched_capacity_and_same_mathematics(self):

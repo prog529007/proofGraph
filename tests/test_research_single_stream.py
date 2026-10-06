@@ -150,6 +150,77 @@ class SingleStreamTests(unittest.TestCase):
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.materialized_nodes, 1)
 
+    def test_timeout_renews_once_without_laundering_failure(self):
+        for mode in ("single-stream", "adaptive"):
+            with self.subTest(mode=mode):
+                builder = local_tests._FakeComponentBuilder(self.toolchain, worker_failure=True)
+                runtime = open_adaptive_local_runtime(self.config(
+                    run_root=self.root / ("timeout-" + mode), research_mode=mode), builder)
+                boundary = builder.boundaries[-1]
+                original = boundary.run
+
+                def run(envelope, inputs):
+                    raw = original(envelope, inputs)
+                    return replace(raw, telemetry=replace(raw.telemetry,
+                        status="timed_out", timed_out=True, diagnostic="hard-wall-timeout"))
+
+                boundary.run = run
+                result = runtime.run(install_signal_handlers=False)
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.materialized_nodes, 2)
+                self.assertEqual(result.terminal_nodes, 2)
+                self.assertEqual(len(boundary.executed), 2)
+
+    def test_renewal_restores_checked_predecessor_not_failed_scratch(self):
+        builder = local_tests._FakeComponentBuilder(self.toolchain)
+        runtime = open_adaptive_local_runtime(self.config(), builder)
+        boundary = builder.boundaries[-1]
+        original = boundary.run
+        blob = b"Checked predecessor's cumulative research notes"
+        calls = []
+
+        def run(envelope, inputs):
+            boundary.worker_failure = len(calls) == 1
+            raw = original(envelope, inputs)
+            calls.append(raw)
+            if len(calls) == 2:
+                return replace(raw, telemetry=replace(raw.telemetry,
+                    status="timed_out", timed_out=True, diagnostic="hard-wall-timeout"))
+            if len(calls) == 3:
+                self.assertIn(blob, inputs.values())
+                runtime.request_stop()
+                return raw
+            packet = AdaptiveResearchPacket.from_bytes(raw.outputs[0][1])
+            checkpoint = AdaptiveWorkspaceCheckpointManifest(
+                source_node_digest=packet.node_digest,
+                files=(AdaptiveCheckpointFile(path="progress.md", payload_digest=sha256_digest(blob),
+                    size_bytes=len(blob), executable=False),),
+                limits=AdaptiveCheckpointLimits(max_files=4, max_directories=4,
+                    max_file_bytes=1024, max_total_bytes=4096),
+                directory_count=0, total_size_bytes=len(blob))
+            packet = replace(packet, workspace_checkpoint_output_digest=sha256_digest(checkpoint.to_bytes()))
+            outputs = ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, packet.to_bytes()),
+                       (ADAPTIVE_WORKSPACE_CHECKPOINT_OUTPUT_MEDIA_TYPE, checkpoint.to_bytes()),
+                       (ADAPTIVE_WORKSPACE_CHECKPOINT_BLOB_OUTPUT_MEDIA_TYPE, blob))
+            return replace(raw, outputs=outputs, telemetry=replace(raw.telemetry,
+                output_files=len(outputs), output_bytes=sum(len(payload) for _, payload in outputs)))
+
+        boundary.run = run
+        result = runtime.run(install_signal_handlers=False)
+        # The successful renewal does not erase the preceding operational
+        # failure from the campaign's non-synthesis exit status.
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(runtime._worker_errors, [])
+        self.assertEqual(len(calls), 3)
+        reopened = open_adaptive_local_runtime(self.config(resume=True), builder)
+        try:
+            state = reopened.adaptive_journal.resume(reopened.manifest.exploration_digest)
+            self.assertEqual([t.disposition.value for t in state.node_terminals], ["progress", "failed", "progress"])
+            self.assertIsNone(state.node_terminals[1].checked_packet_digest)
+            self.assertEqual(reopened.manifest.deadline_unix_ms, runtime.manifest.deadline_unix_ms)
+        finally:
+            reopened.close()
+
 
 if __name__ == "__main__":
     unittest.main()

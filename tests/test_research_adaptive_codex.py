@@ -132,6 +132,12 @@ class AdaptiveCodexProfileTests(AdaptiveCodexFixture):
         self.assertEqual(selected.inherited_environment_names, ())
         self.assertEqual(selected.internet_access, original.internet_access)
         self.assertEqual(adaptive_model_config(selected, "gpt-6.1-sol-xhigh"), original)
+        astra_xhigh = adaptive_model_config(original, "gpt-6-astra-xhigh")
+        self.assertEqual(astra_xhigh.model, "gpt-6-astra")
+        self.assertEqual(dict(astra_xhigh.effective_config)["model_reasoning_effort"], json.dumps("xhigh"))
+        self.assertEqual(astra_xhigh.filesystem_isolation, original.filesystem_isolation)
+        self.assertEqual(astra_xhigh.internet_access, original.internet_access)
+        self.assertEqual(astra_xhigh.max_wall_time_ms, original.max_wall_time_ms)
         astra = adaptive_model_config(original, "gpt-6-astra-high")
         self.assertEqual((astra.model, dict(astra.effective_config)["model_reasoning_effort"]),
                          ("gpt-6-astra", '"high"'))

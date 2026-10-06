@@ -21,6 +21,7 @@ from proofgraph.canonical import canonical_json_bytes
 from proofgraph_research.experiment_adapters import allocation
 from proofgraph_research.experiment_runner import report, run_trial, schedule, unseal
 from proofgraph_research.experiment_spec import ExperimentError, load, verify_command
+from proofgraph_research.experiment_evidence import preflight_disk
 
 
 def emit(value):
@@ -54,6 +55,7 @@ def validate_pair(root, record):
         verify_command(arm["command"])
     for task in record["spec"]["tasks"]:
         verify_command(task["checker"])
+    preflight_disk(root, record["spec"], trial_count=len(rows))
     return rows
 
 

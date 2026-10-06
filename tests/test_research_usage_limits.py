@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock
@@ -128,7 +130,9 @@ class UsageWrapUpTests(unittest.TestCase):
         monitor = UsageMonitor()
         if low:
             monitor.observe(codex_usage_observation(CODEX_RATE_LIMITS, "codex:a"))
-        return SimpleNamespace(usage_monitor=monitor, _usage_wrapup=False, deadline_campaign=campaign)
+        return SimpleNamespace(usage_monitor=monitor, _usage_wrapup=False,
+                               _resource_wrapup=False, _resource_pressure_path=None,
+                               deadline_campaign=campaign)
 
     def test_low_usage_starts_the_deadline_wrap_up_once(self) -> None:
         campaign = MagicMock(started=False)
@@ -143,6 +147,31 @@ class UsageWrapUpTests(unittest.TestCase):
         campaign = MagicMock(started=False)
         self.assertIsNone(AdaptiveLocalRuntime._start_usage_wrapup(self.runtime(campaign=campaign, low=False)))
         campaign.tick.assert_not_called()
+
+    def test_storage_pressure_requests_handoff_even_with_healthy_usage(self) -> None:
+        campaign = MagicMock(started=False)
+        campaign.state = {}
+        runtime = self.runtime(campaign=campaign, low=False)
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime._resource_pressure_path = Path(temporary) / "pressure.json"
+            self.assertIsNone(AdaptiveLocalRuntime._start_usage_wrapup(runtime))
+            runtime._resource_pressure_path.write_text('{"reason":"storage_pressure"}')
+            self.assertEqual(AdaptiveLocalRuntime._start_usage_wrapup(runtime), "wrap_up")
+            self.assertTrue(runtime._resource_wrapup)
+            self.assertFalse(runtime._usage_wrapup)
+            self.assertEqual(campaign.state["early_reason"], "resource_pressure")
+            self.assertIsNotNone(runtime.usage_monitor.research_handoff_remaining_ms())
+            self.assertIsNone(AdaptiveLocalRuntime._start_usage_wrapup(runtime))
+            campaign.tick.assert_called_once_with(early=True)
+
+    def test_storage_pressure_without_usage_monitor_or_synthesis_stops(self) -> None:
+        runtime = self.runtime(campaign=None, low=False)
+        runtime.usage_monitor = None
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime._resource_pressure_path = Path(temporary) / "pressure.json"
+            runtime._resource_pressure_path.write_text('{"reason":"storage_pressure"}')
+            self.assertEqual(AdaptiveLocalRuntime._start_usage_wrapup(runtime), "stop")
+            self.assertTrue(runtime._resource_wrapup)
 
 
 if __name__ == "__main__":

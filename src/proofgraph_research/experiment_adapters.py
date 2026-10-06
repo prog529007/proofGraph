@@ -20,6 +20,7 @@ ADAPTIVE_OPTIONS = {
     "--node-swap-bytes", "--node-processes", "--host-memory-reserve-bytes",
     "--max-children", "--node-wall-time-ms", "--systemd-slice", "--model-profile",
     "--large-evidence-file-bytes", "--large-evidence-total-bytes",
+    "--node-tool-threads",
 }
 OPENPROVER_OPTIONS = {"--provider-url", "--effort", "--repl-dir"}
 # The launcher accepts these flags more than once.
@@ -44,6 +45,15 @@ def validate_options(arm):
     if len(set(flags)) != len(flags):
         raise ExperimentError("duplicate adapter option")
     transport = dict(zip(options[::2], options[1::2]))
+    if "--node-tool-threads" in transport:
+        from .native_resources import tool_environment
+        try:
+            count = int(transport["--node-tool-threads"])
+            if str(count) != transport["--node-tool-threads"]:
+                raise ValueError("noncanonical tool thread count")
+            tool_environment(count)
+        except ValueError as exc:
+            raise ExperimentError(str(exc)) from exc
     try:
         from .large_evidence import validate_limits
         transport_limits = [int(transport.get(flag, "0")) for flag in

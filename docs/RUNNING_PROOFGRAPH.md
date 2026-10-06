@@ -126,7 +126,10 @@ test -r "${CODEX_HOME:-$HOME/.codex}/auth.json"
 
 Each worker needs access to the default `gpt-6.1-sol` model with extra-high
 reasoning; `--model-profile gpt-6.1-sol-high` lowers the effort, and
-`gpt-6-astra-high` or `gpt-5.6-sol-max` explicitly selects another supported profile.
+`gpt-6-astra-xhigh`, `gpt-6-astra-high` or `gpt-5.6-sol-max` explicitly selects
+another supported profile. The October 6 prospective benchmark suite pins
+`gpt-6-astra-xhigh` for both arms, including accumulators and the final editor;
+this does not rewrite historical campaigns or change ordinary-launch defaults.
 Campaigns accept only the versions in `CODEX_QUALIFIED_VERSIONS` (currently
 0.153.4 and 0.160.0); use 0.160.0 for a new installation. It also avoids the
 Seatbelt-policy incompatibility of intermediate clients on macOS 13 and 14.
@@ -257,6 +260,13 @@ limits are sampled, not kernel-atomic cgroup guarantees. If you omit resource
 flags, the older large Linux defaults are **24 GiB per node + 4 GiB reserve
 and 8 GiB swap**; use explicit values on smaller machines.
 
+The node task default is now 2,048 (`--node-processes`; Linux counts threads too).
+`--node-tool-threads` sets per-tool parallelism defaults; if omitted it is derived
+from available CPU affinity divided by simultaneous nodes. Match Lean `-j` and
+build-tool job counts to this allowance instead of running several all-core builds.
+A rejected thread/fork is recorded, but does not itself kill the research agent;
+the OS task ceiling, memory limits and deadline remain enforced.
+
 The following preflight uses the first row and creates no campaign:
 
 ```sh
@@ -288,7 +298,7 @@ proofgraph-adaptive \
   --node-search-events 128 --node-output-bytes 4194304 \
   --node-memory-high-bytes 6442450944 \
   --node-memory-bytes 8589934592 --node-swap-bytes 0 \
-  --node-processes 512 --host-memory-reserve-bytes 2147483648 \
+  --node-processes 2048 --host-memory-reserve-bytes 2147483648 \
   --run-wall-time-ms 86400000 --ui-port 8785
 ```
 
@@ -297,10 +307,12 @@ This allows adaptive growth until the fixed 24-hour deadline, with a
 smaller explicit campaign/node duration and node ceiling. Such a calibration
 tests execution and handoff, not the chance of solving an open problem.
 Start with ten minutes per node (`--node-wall-time-ms 600000`) for a short live
-handoff calibration. A five-minute node leaves only 30 seconds for the optional
-same-model finalizer, which proved insufficient in the retained C5 calibration
-even after the mathematical computation was complete. Finalization is best
-effort within the original allowance, not a guarantee of accepted output.
+handoff calibration. Nodes now reserve 20% of their allowance, capped at 15 minutes,
+for the optional same-model finalizer: one minute for a five-minute node. The old
+30-second reserve was insufficient in the retained C5 calibration even after the
+computation was complete. Finalization is best effort inside the original clock,
+not a guarantee of accepted output. Run the supplied packet emitter after the
+last output edit; it checks auxiliary output sizes as well as packet bindings.
 
 Save the exact command and `git rev-parse HEAD` with the run. An SSH disconnect
 should not own the campaign lifetime: start a persistent `tmux` session first

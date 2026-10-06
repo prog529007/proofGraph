@@ -246,7 +246,9 @@ class AdaptiveModelTests(unittest.TestCase):
             rationale="Retry the exact failed task on another approved profile.").with_digest()
         state = reduce_adaptive_records(spec, (root, retry), (proposed,), (), (active,), (failed,))
         self.assertEqual(state.pending_proposals, (proposed,))
-        for changes in ({"checker_identity_digest": root.checker_identity_digest},
+        same_profile = replace(retry, node_digest="", checker_identity_digest=root.checker_identity_digest).with_digest()
+        self.assertNotEqual(check, adaptive_retry_check_digest(root, failed, same_profile, spec.coordinator_policy_digest))
+        for changes in ({"checker_identity_digest": None},
                         {"objective": "A different task"}, {"requested_budget": node_budget(wall=500)},
                         {"kind": AdaptiveNodeKind.FORMALIZE}):
             with self.subTest(changes=changes), self.assertRaises(AdaptiveReplayIntegrityError):

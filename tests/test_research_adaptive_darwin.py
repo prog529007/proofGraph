@@ -36,6 +36,7 @@ class DarwinSelectionTests(unittest.TestCase):
         object.__setattr__(builder, "toolchain", fixture.toolchain)
         object.__setattr__(builder, "critical_executables", (compiler_bin / "clang", git_bin / "git"))
         object.__setattr__(builder, "sdk_root", None)
+        object.__setattr__(builder, "maximum_parallel_nodes", 1)
         expected = (*fixture.toolchain.command_search_paths, compiler_bin, git_bin,
                     Path("/usr/bin"), Path("/bin"))
         config = CodexWorkerConfig(codex_executable=fixture.codex,

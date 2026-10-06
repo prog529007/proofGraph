@@ -525,6 +525,9 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         args = _parser().parse_args(
             (
                 "--run-root", (self.root / "unused-live-run").as_posix(),
+                # Inspect host bindings without claiming a newly installed CLI
+                # version is qualified to start a paid campaign.
+                "--preflight-only",
                 "--node-memory-high-bytes", str(1024**3),
                 "--node-memory-bytes", str(2 * 1024**3),
                 "--node-swap-bytes", "0",
@@ -747,7 +750,8 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(defaults.node_memory_high_bytes, 20 * 1024**3)
         self.assertEqual(defaults.node_memory_bytes, 24 * 1024**3)
         self.assertEqual(defaults.node_swap_bytes, 8 * 1024**3)
-        self.assertEqual(defaults.node_processes, 512)
+        self.assertEqual(defaults.node_processes, 2048)
+        self.assertIsNone(defaults.node_tool_threads)
         self.assertEqual(defaults.host_memory_reserve_bytes, 4 * 1024**3)
         self.assertEqual(defaults.workers, 1)
         self.assertEqual(defaults.max_concurrent, 1)

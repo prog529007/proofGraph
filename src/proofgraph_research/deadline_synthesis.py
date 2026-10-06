@@ -65,7 +65,7 @@ class DeadlineSynthesisPlan:
         if not reserve_ms:
             return cls(created_at_unix_ms, *(deadline_unix_ms,) * 5)
         start = deadline_unix_ms - reserve_ms
-        export_reserve = max(1, min(30_000, reserve_ms // 20))
+        export_reserve = max(1, min(120_000, reserve_ms // 20))
         return cls(
             created_at_unix_ms, start, start + max(1, reserve_ms // 6),
             start + reserve_ms * 2 // 3, deadline_unix_ms - export_reserve,
@@ -335,6 +335,16 @@ _INSTRUCTIONS = (
     "Do not turn a conditional theorem into an unconditional claim. Artifact excerpts "
     "may be truncated; digest-only artifacts are retained references, not bytes you inspected. "
     "Produce the usual AdaptiveResearchPacket and declare your report and findings as auxiliary outputs."
+    " DELIVERABLE-FIRST: write a small useful report.md, findings.json and packet draft "
+    "immediately after the initial read, then refine only while time remains. A short "
+    "honest partial account is preferable to an unfinished exhaustive ledger. The "
+    "runner already preserves the source inventory and checks manifest hashes; reference "
+    "source digests instead of duplicating whole packets, inventories or execution metadata. "
+    "Do not write new provenance-audit software or rerun every source calculation merely "
+    "to summarize it. Inspect contested mathematics as needed and label everything else "
+    "with its actual verification level. Keep reports proportional to the findings. "
+    "Use the supplied emitter with --complete-manifest and return its JSON as soon as "
+    "the deliverable is useful; the deadline is a ceiling, not a duration to fill."
 )
 
 

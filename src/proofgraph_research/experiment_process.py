@@ -15,6 +15,7 @@ import time
 from .experiment_spec import (DEFAULT_SCRATCH_ENTRIES, MAX_SCRATCH_ENTRIES, MAX_RETAINED_ENTRIES,
                               MAX_RETAINED_FILE_BYTES, ExperimentError, MAX_BYTES, MAX_FILES,
                               regular_bytes, relative, snapshot_file)
+from .experiment_spec import write_new
 from proofgraph.canonical import sha256_digest
 
 
@@ -444,6 +445,7 @@ def supervise(jobs, duration_ms, output_bytes, *, faults=(), candidate_files=(),
     last_scratch_complete = True
     next_scratch_sample = started
     limit_kind = None
+    pressure_notified = False
     if scratch_bytes is not None and (type(scratch_bytes) is not int or scratch_bytes < 1):
         raise ExperimentError("invalid scratch allocation")
     if type(scratch_entries) is not int or not 1 <= scratch_entries <= MAX_SCRATCH_ENTRIES:
@@ -472,6 +474,25 @@ def supervise(jobs, duration_ms, output_bytes, *, faults=(), candidate_files=(),
     def event(kind, index):
         events.append({"kind": kind, "instance": index,
                        "elapsed_ms": (time.monotonic_ns() - started) // 1_000_000})
+
+    def notify_pressure():
+        nonlocal pressure_notified
+        # Reserve room for in-flight evidence, final packets and synthesis. A
+        # burst can still cross a hard bound: this is an early handoff, not a
+        # claim of an atomic disk quota. Hard limits remain unchanged.
+        pressured = (peak_output * 4 >= output_bytes * 3
+                     or peak_output_entries * 4 >= output_entries * 3
+                     or scratch_bytes is not None and peak_scratch * 10 >= scratch_bytes * 9
+                     or peak_scratch_entries * 10 >= scratch_entries * 9)
+        if pressure_notified or not pressured:
+            return
+        pressure_notified = True
+        for index, job in enumerate(jobs):
+            if "pressure_file" in job:
+                write_new(job["pressure_file"], {"profile": "proofgraph.resource-pressure/1",
+                          "reason": "storage_pressure", "retained_bytes": peak_output,
+                          "scratch_bytes": peak_scratch})
+                event("resource_pressure_handoff", index)
 
     def scan_should_stop():
         now = time.monotonic_ns()
@@ -600,6 +621,7 @@ def supervise(jobs, duration_ms, output_bytes, *, faults=(), candidate_files=(),
                     limit_kind = scratch_limit
                     break
             now = time.monotonic_ns()  # A filesystem scan may have used part of the deadline.
+            notify_pressure()
             if len(finished) == len(processes):
                 break
             if now >= deadline:

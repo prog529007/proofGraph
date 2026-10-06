@@ -74,7 +74,12 @@ ADAPTIVE_RATE_LIMIT_MAX_DELAY_MS = 5 * 60 * 1000
 # Failed rate-limited attempts kept as retained evidence; later ones are counted.
 ADAPTIVE_RATE_LIMIT_RETAINED_ATTEMPTS = 2
 ADAPTIVE_FINALIZATION_MIN_NODE_MS = 120_000
-ADAPTIVE_FINALIZATION_MAX_RESERVE_MS = 300_000
+ADAPTIVE_FINALIZATION_MAX_RESERVE_MS = 900_000
+
+
+def node_finalization_reserve_ms(timeout_ms: int) -> int:
+    """Keep reporting inside the original allowance, including short wrap-ups."""
+    return min(ADAPTIVE_FINALIZATION_MAX_RESERVE_MS, timeout_ms // 5) if timeout_ms >= ADAPTIVE_FINALIZATION_MIN_NODE_MS else 0
 
 # These bounds fit inside the hard ResearchSubmission byte channels while
 # leaving room for the packet and useful auxiliary reports.  The exact node
@@ -222,6 +227,14 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
 
     def _prompt(self, envelope: ResearchNodeEnvelope, request: dict[str, Any]) -> bytes:
         prompt = super()._prompt(envelope, request)
+        prompt += (
+            f"\nLOCAL TOOL CAPACITY: use about {self.config.native_tool_threads} threads per "
+            "compute job (also in PROOFGRAPH_TOOL_THREADS). Set Lean -j and build-tool "
+            "parallelism explicitly; do not start many independently all-core compilers. "
+            "A rejected fork/thread or child OOM is a tool failure: reduce parallelism "
+            "and continue when possible. Tool and internet access are unchanged. "
+            "Save work/progress.md and a packet draft incrementally, before long calculations.\n"
+        ).encode()
         descriptor = getattr(self._adaptive_local, "campaign_deadline", None)
         if descriptor is None:
             return prompt
@@ -305,7 +318,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
     ) -> _ProcessCapture:
         """Keep retries and one optional handoff pass within the node allowance.
 
-        A long research action reserves ten percent (at most five minutes) for
+        A long research action reserves twenty percent (at most fifteen minutes) for
         writing its packet. If research consumes its share, a fresh invocation
         of the same agent consolidates the same workspace. Only its normally
         validated final manifest can produce outputs; interrupted files alone
@@ -332,10 +345,12 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     "omitted_memory_complete": omitted_memory_complete,
                     "omitted_cgroup_oom_kills": omitted_oom,
                     "omitted_cgroup_process_limit_hits": omitted_process_hits}
-        finalization_reserve_ms = (
-            min(ADAPTIVE_FINALIZATION_MAX_RESERVE_MS, timeout_ms // 10)
-            if timeout_ms >= ADAPTIVE_FINALIZATION_MIN_NODE_MS else 0
-        )
+        finalization_reserve_ms = node_finalization_reserve_ms(timeout_ms)
+        prompt += (
+            f"\nTHIS NODE: original allowance {timeout_ms} ms, including "
+            f"{finalization_reserve_ms} ms reserved for reporting. Retries use this "
+            "same allowance; no retry or reporting pass extends it.\n"
+        ).encode()
 
         def charged_ms() -> int:
             measured_ms = max(
@@ -570,8 +585,10 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             "work/progress.md and any existing packet draft first. Review and "
             "consolidate the actual findings, uncertainties, and remaining tasks; "
             "do not invent results or treat partial computations as proofs. "
-            "Use the supplied packet emitter and return the required final output "
-            "manifest before this remaining allowance expires. If concrete useful "
+            "Finish with the supplied packet emitter's --complete-manifest option "
+            "and return the resulting final JSON immediately. Do not reread all "
+            "contracts, build audit scripts, expand the report or rederive metadata. "
+            "Existing valid partial results are enough. If concrete useful "
             "work remains, include a focused continuation intent and the notes/code "
             "it needs; a progress packet may contain that intent without claiming "
             "a theorem. If no useful next step is supported, report the blocker or "

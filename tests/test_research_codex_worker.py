@@ -124,6 +124,7 @@ def write_manifest(
     media_type: str = "application/json",
     duplicate_path: bool = False,
     metadata_digest_override: str | None = None,
+    size_override: int | None = None,
 ) -> None:
     specification = request()
     target = specification["target"]
@@ -154,7 +155,7 @@ def write_manifest(
         "path": declared_path,
         "role": role,
         "sha256": digest_override or digest,
-        "size_bytes": len(payload),
+        "size_bytes": len(payload) if size_override is None else size_override,
     }
     document = {
         "execution_metadata_digest": (
@@ -184,6 +185,28 @@ elif scenario == "cgroup_detached_timeout":
     )
     Path("outputs/child.pid").write_text(str(child.pid), encoding="ascii")
     time.sleep(60)
+elif scenario == "cgroup_thread_recovery":
+    import threading
+    release = threading.Event()
+    threads = []
+    rejected = False
+    try:
+        for _ in range(96):  # Test scope has a hard 64-task cap, not 96 workers.
+            thread = threading.Thread(target=release.wait)
+            thread.start()
+            threads.append(thread)
+    except RuntimeError:
+        rejected = True
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join()
+    if not rejected:
+        sys.exit(8)
+    # Give the supervisor time to observe the rejection, then continue normally.
+    time.sleep(.2)
+    emit_success_events()
+    write_manifest()
 elif scenario == "cgroup_descendant_oom":
     children = [
         subprocess.Popen(
@@ -251,6 +274,9 @@ elif scenario == "malformed_schema":
 elif scenario == "metadata_digest_mismatch":
     emit_success_events()
     write_manifest(metadata_digest_override="sha256:" + "0" * 64)
+elif scenario == "oversized_output":
+    write_manifest(size_override=2_159_722)
+    emit_success_events()
 elif scenario == "path_escape":
     emit_success_events()
     write_manifest(declared_path="../escape", actual_path="candidate.json")
@@ -512,6 +538,39 @@ class CodexWorkerTests(unittest.TestCase):
     def run_scenario(self, scenario: str, **config: object):
         worker = CodexCliResearchWorker(self.config(**config), environment={})
         return worker.run(self.envelope(scenario), self.inputs)
+
+    def test_tool_thread_defaults_reach_the_actual_model_shell(self):
+        worker = CodexCliResearchWorker(self.config(native_tool_threads=3, internet_access=True), environment={})
+        argv = worker.build_argv(self.scratch_root)
+        for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "PROOFGRAPH_TOOL_THREADS"):
+            self.assertIn(f'shell_environment_policy.set.{variable}="3"', argv)
+            self.assertEqual(worker._process_environment(self.scratch_root)[variable], "3")
+        self.assertIn('shell_environment_policy.inherit="none"', argv)
+        self.assertIn('web_search="live"', argv)
+
+    def test_rejected_thread_creation_is_observed_without_killing_the_agent(self):
+        from types import SimpleNamespace
+        import sys
+        executable = Path(sys.executable).resolve()
+        scope = CodexSystemdScopeConfig(systemd_run_executable=executable,
+            systemctl_executable=executable, memory_high_bytes=128 * 1024**2,
+            memory_max_bytes=256 * 1024**2, memory_swap_max_bytes=0, tasks_max=2048)
+        worker = CodexCliResearchWorker(self.config(process_scope=scope), environment={})
+        files = tuple(self.root / name for name in ("memory.events", "memory.peak", "memory.swap.peak", "pids.events"))
+        for path, value in zip(files, ("oom_kill 0\n", "4096\n", "0\n", "max 1\n")):
+            path.write_text(value)
+        with mock.patch.object(CodexSystemdScopeConfig, "invocation_unit", return_value="test.scope"), \
+             mock.patch.object(worker, "_scope_files", return_value=files), \
+             mock.patch.object(worker, "_scope_terminal_facts", return_value=("success", 4096, 0)), \
+             mock.patch.object(worker, "_reset_scope"):
+            captured = worker._execute_process(
+                (str(executable), "-c", "import time; time.sleep(.15); print('agent recovered')"),
+                scratch=self.scratch_root, prompt=b"", timeout_ms=2000,
+                progress=SimpleNamespace(enabled=False, emit=lambda *a, **k: None))
+        self.assertEqual(captured.exit_code, 0)
+        self.assertEqual(captured.cgroup_process_limit_hits, 1)
+        self.assertNotIn("processes", captured.limits)
+        self.assertIn(b"agent recovered", captured.stdout)
 
     def test_streamed_event_parser_preserves_line_and_error_precedence(self) -> None:
         worker = CodexCliResearchWorker(self.config(), environment={})
@@ -799,6 +858,27 @@ class CodexWorkerTests(unittest.TestCase):
             "proofgraph.research.codex-cli-worker/4",
         )
         self.assertEqual(CODEX_MANIFEST_SCHEMA_VERSION, 2)
+
+    def test_output_limits_are_effective_visible_and_actionable(self) -> None:
+        worker = CodexCliResearchWorker(self.config(), environment={})
+        worker.reserve_submission_observation()
+        envelope = self.envelope("success")
+        result = worker.run(envelope, self.inputs)
+        self.assertTrue(result.succeeded, result.telemetry)
+        retained = {item.path: item.payload for item in result.retained_artifacts}
+        request = json.loads(retained["request/request.json"])
+        limits = request["execution_metadata"]["output_limits"]
+        self.assertEqual(limits, {"max_entries": 3, "max_file_bytes": 4096,
+                                  "max_total_bytes": 4096})
+        schema = json.loads(retained["request/output-schema.json"])
+        self.assertEqual(schema["properties"]["outputs"]["items"]["properties"]
+                         ["size_bytes"]["maximum"], limits["max_file_bytes"])
+        self.assertIn(b"Maximum bytes per declared output file: 4096", retained["request/prompt.txt"])
+        rejected = self.run_scenario("oversized_output")
+        self.assertEqual(rejected.telemetry.status, "invalid_schema")
+        self.assertEqual(rejected.telemetry.diagnostic,
+                         "invalid-final-message:output-limit:file-bytes:candidate.json:2159722>4096")
+        self.assertFalse(rejected.outputs)
 
     def test_final_manifest_uses_compact_exact_execution_metadata_binding(self) -> None:
         result = self.run_scenario("success")
@@ -1490,6 +1570,14 @@ class CodexWorkerTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(completed.stdout.strip(), "not-found")
+
+    def test_systemd_thread_rejection_does_not_discard_a_recovered_result(self) -> None:
+        scope = self.live_scope(memory_max_bytes=512 * 1024 * 1024)
+        result = self.run_scenario("cgroup_thread_recovery", process_scope=scope)
+        self.assertTrue(result.succeeded, result.telemetry)
+        self.assertIn("cgroup-process-limit-hits:", result.telemetry.diagnostic)
+        self.assertIn("--property=TasksMax=64", result.invocation_argv)
+        self.assertTrue(result.outputs)
 
     def test_systemd_scope_limits_are_bound_into_execution_identity(self) -> None:
         base = CodexSystemdScopeConfig(

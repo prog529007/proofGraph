@@ -1,0 +1,2 @@
+# Optional presentation tooling only; not a ProofGraph runtime dependency.
+markdown-it-py==3.0.0

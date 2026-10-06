@@ -147,6 +147,7 @@ class AdaptiveExpansionPolicy:
     allocation_profile: str | None = None
     scheduling_profile: str | None = None
     allow_operational_retry: bool = False
+    allow_same_profile_retry: bool = False
     profile: str = ADAPTIVE_COORDINATOR_POLICY_PROFILE
 
     def __post_init__(self) -> None:
@@ -170,6 +171,8 @@ class AdaptiveExpansionPolicy:
             not self.require_checker_identity or self.outcome_projection_identity_digest is None
         ):
             raise AdaptiveRuntimeError("operational retries require a pinned projector and exact checker identities")
+        if type(self.allow_same_profile_retry) is not bool or self.allow_same_profile_retry and not self.allow_operational_retry:
+            raise AdaptiveRuntimeError("same-profile renewal requires explicit operational retry permission")
         if self.outcome_projection_identity_digest is not None:
             try:
                 validate_digest(self.outcome_projection_identity_digest)
@@ -217,6 +220,8 @@ class AdaptiveExpansionPolicy:
             material["scheduling_profile"] = self.scheduling_profile
         if self.allow_operational_retry:
             material["allow_operational_retry"] = True
+        if self.allow_same_profile_retry:
+            material["allow_same_profile_retry"] = True
         return sha256_digest(
             canonical_json_bytes(material)
         )
@@ -398,6 +403,9 @@ class AdaptiveExpansionPolicy:
             rejection_reasons: list[str] = []
             if proposal.profile == ADAPTIVE_RETRY_PROPOSAL_PROFILE and not self.allow_operational_retry:
                 rejection_reasons.append("operational_retry_not_allowed")
+            if (proposal.profile == ADAPTIVE_RETRY_PROPOSAL_PROFILE and not self.allow_same_profile_retry
+                    and proposed.checker_identity_digest == nodes[proposal.proposer_node_digest].checker_identity_digest):
+                rejection_reasons.append("same_profile_retry_not_allowed")
             if proposed.kind not in self.allowed_node_kinds:
                 rejection_reasons.append("node_kind_not_allowed")
             if self.require_checker_identity and proposed.checker_identity_digest is None:
@@ -624,6 +632,8 @@ class AdaptiveExplorationCoordinator:
 
         if operational_retry:
             source = next(item for item in state.materialized_nodes if item.node_digest == terminal.node_digest)
+            if node.checker_identity_digest == source.checker_identity_digest and not self.policy.allow_same_profile_retry:
+                raise AdaptiveRuntimeError("same-profile retry is not enabled by the pinned policy")
             check_digest = adaptive_retry_check_digest(source, terminal, node, state.spec.coordinator_policy_digest)
             if proposal_check_digest is not None and proposal_check_digest != check_digest:
                 raise AdaptiveRuntimeError("operational retry check changed")

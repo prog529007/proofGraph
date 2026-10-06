@@ -31,7 +31,7 @@ class DeadlinePlanTests(unittest.TestCase):
         self.assertTrue(plan.enabled)
         self.assertEqual(plan.research_cutoff_unix_ms, plan.deadline_unix_ms - 3_600_000)
         self.assertEqual(plan.handoff_cutoff_unix_ms, plan.research_cutoff_unix_ms + 600_000)
-        self.assertEqual(plan.synthesis_cutoff_unix_ms, plan.deadline_unix_ms - 30_000)
+        self.assertEqual(plan.synthesis_cutoff_unix_ms, plan.deadline_unix_ms - 120_000)
         for phase, start in (
             ("research", plan.created_at_unix_ms), ("handoff", plan.research_cutoff_unix_ms),
             ("accumulation", plan.handoff_cutoff_unix_ms),

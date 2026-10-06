@@ -845,6 +845,10 @@ class ExactSpiderCodexTests(unittest.TestCase):
                 codex_home=codex_home,
                 scratch_root=scratch,
             )
+            worker_config = config.worker_config_for_role("constructor")
+            self.assertEqual(worker_config.native_tool_threads, 4)
+            self.assertEqual(dict(worker_config.effective_config)[
+                "shell_environment_policy.set.OMP_NUM_THREADS"], '"4"')
             manifest = config.manifest()
             action = self._action(
                 self.exploration_request,

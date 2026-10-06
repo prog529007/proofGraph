@@ -39,6 +39,7 @@ from proofgraph.research import (
 from proofgraph.storage import ContentAddressedStore
 
 from .adaptive import (
+    ADAPTIVE_RETRY_PROPOSAL_PROFILE,
     AdaptiveJournal,
     AdaptiveNodeBudget,
     AdaptiveNodeKind,
@@ -534,7 +535,13 @@ def adaptive_packet_contract_payload() -> bytes:
                 (
                     "The emitter validates immutable request/envelope/context bindings, "
                     "writes canonical packet bytes, and prints the exact generic output "
-                    "manifest entry. Include that entry in the final response manifest."
+                    "manifest entry. It also preflights ALL files under outputs/ against "
+                    "execution_metadata.output_limits (per-file, aggregate and entry caps). "
+                    "Run it again AFTER every output edit, immediately before submitting; "
+                    "fix errors by splitting/summarizing deliverables or using enabled "
+                    "large-evidence transport. Add --complete-manifest to print the ENTIRE "
+                    "final response JSON with exact hashes/bindings and auxiliary outputs. "
+                    "Return that JSON unchanged; do not reimplement the manifest machinery."
                 ),
             ],
             "output_default": "outputs/adaptive-packet.json",
@@ -668,8 +675,8 @@ def _instruction(
         f"{node.requested_budget.max_search_events} search events. "
         "Record your start time and budget the investigation. Finish the packet "
         "and final manifest before the allowance expires; "
-        f"{unfinished_work}Long actions reserve ten "
-        "percent, capped at five minutes, for a single handoff finalization "
+        f"{unfinished_work}Long actions reserve twenty "
+        "percent, capped at fifteen minutes, for a single handoff finalization "
         "within this same allowance if research runs out of time.\n\n"
         f"You are a full mathematical research agent {'in one persistent, non-branching research stream' if single_stream else 'at one node of an adaptive exploration DAG'}. "
         f"Use deep reasoning, {network_text}shell, "
@@ -715,7 +722,13 @@ def _instruction(
         "immutable request/envelope/inputs, and auto-binds all exploration, "
         "node, child-campaign, envelope, target, context, schema, profile, and "
         "authority-inert fields. It prints the exact generic output-manifest "
-        "entry for the packet. Do not override or guess those fields. Declare "
+        "entry for the packet and preflights ALL auxiliary output sizes/counts "
+        "using execution_metadata.output_limits. Run it again AFTER your last "
+        "output edit, immediately before submitting. Fix every reported error: "
+        "split/summarize oversized reports, or use enabled large-evidence "
+        "transport outside outputs/. Add --complete-manifest to print the ENTIRE "
+        "final JSON (including auxiliary outputs); return it directly and do not "
+        "reimplement metadata hashing or packet plumbing. Do not override or guess those fields. Declare "
         "exactly one AdaptiveResearchPacket output with media type "
         f"{ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE!r}. The packet is a research "
         "report, never a proof claim.\n\n"
@@ -1397,6 +1410,7 @@ class AdaptiveCodexNodeCampaignFactory:
                 proposal=proposal,
                 terminal_by_node=terminal_by_node,
                 add=add,
+                state=state,
             )
 
         result_digests: list[str] = []
@@ -1514,11 +1528,25 @@ class AdaptiveCodexNodeCampaignFactory:
         proposal,
         terminal_by_node: Mapping[str, AdaptiveNodeTerminal],
         add,
+        state,
     ) -> str | None:
         if proposal is None:
             return None
         source_terminal = terminal_by_node[proposal.proposer_node_digest]
         packet_digest = source_terminal.checked_packet_digest
+        checkpoint_source = proposal.proposer_node_digest
+        if packet_digest is None and proposal.profile == ADAPTIVE_RETRY_PROPOSAL_PROFILE:
+            # An explicit renewal may restore the failed session's *checked*
+            # direct source, never the failed session's unsubmitted workspace.
+            previous = next((p for p in state.proposals
+                             if p.proposed_node_digest == checkpoint_source), None)
+            if previous is not None and previous.proposer_node_digest in terminal_by_node:
+                nodes = {n.node_digest: n for n in state.materialized_nodes}
+                candidate = previous.proposer_node_digest
+                if nodes[candidate].checker_identity_digest == nodes[checkpoint_source].checker_identity_digest:
+                    checkpoint_source = candidate
+                    source_terminal = terminal_by_node[candidate]
+                    packet_digest = source_terminal.checked_packet_digest
         if packet_digest is None:
             return None
         packet = AdaptiveResearchPacket.from_bytes(self.store.get(packet_digest))
@@ -1527,7 +1555,7 @@ class AdaptiveCodexNodeCampaignFactory:
             return None
         manifest_payload = self.store.get(manifest_digest)
         manifest = AdaptiveWorkspaceCheckpointManifest.from_bytes(manifest_payload)
-        if manifest.source_node_digest != proposal.proposer_node_digest:
+        if manifest.source_node_digest != checkpoint_source:
             raise AdaptiveNodeCampaignError(
                 "continuation checkpoint belongs to another source node"
             )
@@ -1536,7 +1564,7 @@ class AdaptiveCodexNodeCampaignFactory:
             relation="checkpoint",
             media_type=ADAPTIVE_CHECKPOINT_MANIFEST_MEDIA_TYPE,
             payload=manifest_payload,
-            source_node_digest=proposal.proposer_node_digest,
+            source_node_digest=checkpoint_source,
         )
         for item in manifest.files:
             blob_payload = self.store.get(item.payload_digest)
@@ -1549,7 +1577,7 @@ class AdaptiveCodexNodeCampaignFactory:
                 relation="checkpoint",
                 media_type=ADAPTIVE_CHECKPOINT_BLOB_MEDIA_TYPE,
                 payload=blob_payload,
-                source_node_digest=proposal.proposer_node_digest,
+                source_node_digest=checkpoint_source,
             )
         return manifest_digest
 

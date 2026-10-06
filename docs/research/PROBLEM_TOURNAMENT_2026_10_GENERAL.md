@@ -1,5 +1,118 @@
 # proofGraph problem tournament 2: general problems, October 2026
 
+## 2026-10-06 follow-up: the next discovery benchmarks
+
+This recommendation supersedes the old shortlist **for the new objective**:
+evaluate adaptive exploration of a broad mathematical statement, not completion of
+an operator-chosen finite construction. The original tournament and scores remain
+below. This is a literature-informed selection, not a newly executed tournament or
+a probability of solving a conjecture in a day. No new campaign has been launched.
+
+Run these in order: **Fan–Raspaud, linear arboricity, then general Tuza**. If resources
+cover only one paired experiment, choose Fan–Raspaud; if two, add linear arboricity.
+A 24-hour campaign seeks a meaningful advance. A full solution is an ambitious
+possible outcome, not the expected deliverable.
+
+### 1. Fan–Raspaud: three perfect matchings
+
+**Root:** Every finite simple bridgeless cubic graph has three perfect matchings
+whose triple intersection is empty. They need not be pairwise disjoint. There is
+no graph-order bound or prescribed list of configurations to eliminate.
+
+This is my strongest fit: a concise root, elementary finite witnesses, and room
+for structural lemmas, matching constructions, counterexample searches and criticism
+to inform one another. A useful outcome could be a new extension theorem with all
+boundary hypotheses stated, or a new infinite graph class. These are evaluation
+examples, **not a decomposition to supply in advance**. Small-graph experiments
+alone do not prove the root or an unbounded family.
+
+[Mazzuoccolo–Zerafa](https://arxiv.org/abs/1811.08363) state this exact conjecture
+and an equivalent formulation. Their oddness-at-most-four result concerns a
+*weaker* two-matching assertion, not Fan–Raspaud itself. A
+[July 2026 paper](https://arxiv.org/abs/2607.29511) still studies Fan–Raspaud as a
+conjecture, relating finite and infinite versions. No general resolution was found
+in the October 6 search; repeat this status check at freeze.
+
+Check finite witnesses by verifying the input class, each perfect matching, and
+empty triple intersection. A claimed counterexample needs exact unsatisfiability
+evidence for a checked encoding, not a search timeout. General lemmas need complete
+proofs and independent mathematical review or formal verification.
+
+### 2. Linear arboricity: partition edges into path forests
+
+**Root:** Every finite simple graph G of maximum degree Delta has an edge partition
+into at most ceil((Delta + 1)/2) linear forests. A linear forest is acyclic with
+maximum degree at most two. Isolated vertices are allowed; neither graph order
+nor Delta is fixed in the root.
+
+This tests reusable decomposition, extension and cycle-breaking arguments rather
+than a single finite construction. Distinguish producing a decomposition for one
+graph from proving a method works on an unbounded family. The major risk is
+rediscovering known degree or degeneracy cases.
+
+An [October 1, 2026 paper](https://arxiv.org/abs/2610.02065) states the conjecture
+and proves finite/infinite equivalence, not a general solution.
+[Low-degeneracy results](https://arxiv.org/abs/2007.06066) already cover 3-degenerate
+graphs; [July 2026 work](https://arxiv.org/abs/2607.14881) addresses random graphs.
+Typical-case conclusions must not become claims about all graphs. Supply this
+status information equally to both arms without prescribing their next lemma.
+Check finite witnesses by edge coverage, disjointness, degree bounds and acyclicity.
+
+### 3. Tuza: triangle edge packing versus covering
+
+**Root:** Every finite simple graph G satisfies tau(G) <= 2 nu(G), where nu is the
+maximum number of pairwise edge-disjoint triangles and tau is the minimum number
+of **edges** meeting every triangle. Do not substitute vertex covers or fix a
+maximum degree in the root.
+
+This adds packing/covering and extremal reasoning, with opportunities for new
+universal bounds, infinite classes or structural reductions. It has the largest
+prior-exposure risk: ProofGraph has already explored this family. Treat it as a
+fresh campaign on a previously encountered family, not an unseen held-out task;
+do not silently give one arm earlier ProofGraph findings.
+
+A [September preprint](https://arxiv.org/abs/2609.13831) reports a universal 165/59
+bound, below 2.8, and a Lean repository. An [August preprint](https://arxiv.org/abs/2608.06538)
+claims the conjecture for maximum degree at most seven using a machine-checked
+certificate catalogue. These are reported results, not independently reverified
+here. Reproducing degree seven or beating only an obsolete bound is not novelty.
+A packing P and triangle-edge cover C with |C| <= 2|P| certify the inequality for
+one graph even without proving P optimal. Refutation needs certified bounds on
+the actual optima, not just a bad cover.
+
+### Comparison and selection discipline
+
+- Give both arms the same root, definitions, initial literature, tools, internet
+  policy, model/reasoning profile and 24-hour clock. Let them choose subproblems;
+  do not hand the adaptive arm a proof DAG.
+- Compare four adaptive researchers with one persistent single-stream researcher.
+  The control is a checkpointed ProofGraph harness, **not raw Codex**. Freeze equal
+  aggregate local CPU/RAM/storage ceilings after measuring the execution host.
+  Accumulation and synthesis consume the same clock and count toward model use.
+- This measures wall-clock systems performance with **measured, not equalized,
+  model inference**. It cannot isolate coordination from extra model parallelism
+  or establish equal-token efficiency. Later four-independent-stream and
+  shared-notebook arms are needed for those claims.
+- Review de-duplicated claims blind to arm where practical. Separate independently
+  verified full solutions, new general lemmas/infinite classes, finite evidence,
+  incomplete arguments and known-result reproduction. Record correctness and
+  novelty separately. Count distinct advances, not nodes or restatements. Packet
+  validity is not mathematical validity. Explain why a negative lemma matters
+  rather than assigning arbitrary points.
+- Preregister this order and retain unsuccessful trials. If a target is resolved
+  externally before launch, document the replacement reason. Do not switch because
+  adaptive lost a pilot on that scored target.
+
+Before paid discovery, complete the
+[reliability qualification](../PROOF_EXPERIMENTS.md#2026-10-06-long-run-reliability-changes),
+freeze the new source and common literature, and arrange independent review of
+general claims. The [general-discovery package](../../benchmarks/general_discovery_2026_10_06/README.md)
+now includes tested finite-witness checkers and executable paired plans pinned
+to Astra/xhigh; each future execution host still needs live qualification.
+Stahl's narrow automatic grader is not an appropriate grader for these conjectures.
+
+## Historical tournament (2026-10-03)
+
 Status cutoff: 2026-10-03. Repository: `/Users/akaashrp/Documents/proofGraph`, read only. The inventory was taken at `6f97ddd`; the three commits after the first report's snapshot `14a3719` touch only `Makefile`, `docs/DEVELOPMENT_CHECKS.md` and `tools/provision_linux_worker.sh`. During this session `main` moved to `f44fd64` (merges of usage-limit, model-profile and local-CI work: runtime code, tests, two benchmark builders and `docs/RUNNING_PROOFGRAPH.md`). It adds no problem directories or campaigns, so the exclusion list is unchanged. Companion files: the first tournament (`proofgraph-problem-tournament-2026-10.md`, `.json`) and this report's machine-readable record (`proofgraph-problem-tournament-2026-10-general.json`).
 
 ## Outcome
