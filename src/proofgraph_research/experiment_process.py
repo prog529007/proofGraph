@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import errno
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
 
 from .experiment_spec import (DEFAULT_SCRATCH_ENTRIES, MAX_SCRATCH_ENTRIES, MAX_RETAINED_ENTRIES,
@@ -21,6 +23,40 @@ from proofgraph.canonical import sha256_digest
 
 SCRATCH_SAMPLE_INTERVAL_NS = 5_000_000_000
 HARVEST_MAX_ENTRIES = 100_000
+
+
+@contextmanager
+def defer_termination_signals():
+    """Finish registering a newly spawned child before handling an interrupt.
+
+    Popen can be interrupted after fork but before returning the child's handle.
+    Temporarily recording Python-handled signals closes that ownership gap. Do
+    not mask signals: children would inherit the blocked mask across exec.
+    Signals are delivered to Python's main thread, so other threads need no
+    handler change. Default/ignored dispositions are left alone.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    pending, previous = [], {}
+
+    def remember(number, frame):
+        if not pending:
+            pending.append((number, frame))
+
+    try:
+        for number in (signal.SIGTERM, signal.SIGINT):
+            handler = signal.getsignal(number)
+            if callable(handler):
+                previous[number] = handler
+                signal.signal(number, remember)
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        if pending:
+            number, frame = pending[0]
+            previous[number](number, frame)
 
 
 def scratch_usage(root, *, entry_limit=DEFAULT_SCRATCH_ENTRIES, should_stop=None):
@@ -549,10 +585,11 @@ def supervise(jobs, duration_ms, output_bytes, *, faults=(), candidate_files=(),
                 break
             stream = (job["output"] / "process.log").open("xb")
             streams.append(stream)
-            process = subprocess.Popen(job["argv"], cwd=job["cwd"], env=job["env"],
-                                       stdout=stream, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, start_new_session=True)
-            processes.append(process)
+            with defer_termination_signals():
+                process = subprocess.Popen(job["argv"], cwd=job["cwd"], env=job["env"],
+                                           stdout=stream, stderr=subprocess.STDOUT,
+                                           stdin=subprocess.DEVNULL, start_new_session=True)
+                processes.append(process)
             event("process_started", len(processes) - 1)
         while status == "completed":
             now = time.monotonic_ns()
@@ -573,9 +610,10 @@ def supervise(jobs, duration_ms, output_bytes, *, faults=(), candidate_files=(),
                             argv = job.get("resume_argv")
                             if argv is None:
                                 raise ExperimentError("restart requires an explicit resume command")
-                            processes[index] = subprocess.Popen(argv, cwd=job["cwd"], env=job["env"],
-                                stdout=streams[index], stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-                            cleaned.discard(index)
+                            with defer_termination_signals():
+                                processes[index] = subprocess.Popen(argv, cwd=job["cwd"], env=job["env"],
+                                    stdout=streams[index], stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+                                cleaned.discard(index)
                             event("process_restarted", index)
                     else:
                         event("fault_missed_already_exited", index)

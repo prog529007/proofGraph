@@ -5,6 +5,7 @@ import fcntl
 import importlib.util
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -162,6 +163,34 @@ if mode == "timeout":''')
         self.assertEqual({row["status"] for row in report(self.root)["trials"]}, {"interrupted"})
         time.sleep(1.1)
         self.assertFalse(list(self.root.rglob("escaped")))
+
+    def test_interrupt_during_supervisor_spawn_does_not_lose_child(self):
+        freeze(self.spec, self.root)
+        real_popen = subprocess.Popen
+        children = []
+
+        def spawn(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            children.append(child)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return child
+
+        def interrupted(signum, frame):
+            raise KeyboardInterrupt
+
+        previous = signal.signal(signal.SIGTERM, interrupted)
+        try:
+            with patch.object(pilot.subprocess, "Popen", side_effect=spawn), patch.object(pilot, "emit"):
+                self.assertEqual(pilot.run_concurrent(self.root), 130)
+            self.assertEqual(len(children), 1)
+            self.assertIsNotNone(children[0].poll())
+            self.assertIs(signal.getsignal(signal.SIGTERM), interrupted)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
 
     def test_mathematical_non_success_is_normal(self):
         for arm in self.spec["arms"]:

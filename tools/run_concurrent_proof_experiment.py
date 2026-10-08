@@ -22,6 +22,7 @@ from proofgraph_research.experiment_adapters import allocation
 from proofgraph_research.experiment_runner import report, run_trial, schedule, unseal
 from proofgraph_research.experiment_spec import ExperimentError, load, verify_command
 from proofgraph_research.experiment_evidence import preflight_disk
+from proofgraph_research.experiment_process import defer_termination_signals
 
 
 def emit(value):
@@ -99,11 +100,12 @@ def run_concurrent(root, *, cleanup_seconds=120):
         exit_code = 0
         try:
             for row in rows:
-                child = subprocess.Popen(
-                    [sys.executable, "-B", str(Path(__file__).resolve()), str(root),
-                     "--trial", row["id"], "--lock-fd", str(lock.fileno())],
-                    stdin=subprocess.DEVNULL, pass_fds=(lock.fileno(),))
-                children[row["id"]] = child
+                with defer_termination_signals():
+                    child = subprocess.Popen(
+                        [sys.executable, "-B", str(Path(__file__).resolve()), str(root),
+                         "--trial", row["id"], "--lock-fd", str(lock.fileno())],
+                        stdin=subprocess.DEVNULL, pass_fds=(lock.fileno(),))
+                    children[row["id"]] = child
                 emit({"event": "trial_started", **row, "pid": child.pid})
             pending = set(children)
             while pending:

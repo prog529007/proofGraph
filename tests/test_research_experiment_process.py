@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -7,7 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from proofgraph_research.experiment_process import cleanup_native_scopes, supervise
+from proofgraph_research.experiment_process import cleanup_native_scopes, kill_group, supervise
 from proofgraph_research.experiment_spec import ExperimentError
 
 
@@ -46,6 +47,46 @@ class EnclosingDeadlineTests(unittest.TestCase):
         for deadline in (-1, True, "100", 1.5):
             with self.subTest(deadline=deadline), self.assertRaisesRegex(ExperimentError, "deadline"):
                 supervise([self.job()], 1000, 100_000, deadline_monotonic_ns=deadline)
+
+    def test_interrupt_during_spawn_registers_and_cleans_child(self):
+        # Inject the signal after the OS child exists but before Popen returns.
+        # Cover both initial launch and the otherwise separate restart path.
+        real_popen = subprocess.Popen
+        for number in (signal.SIGTERM, signal.SIGINT):
+            for interrupt_at in (1, 2):
+                with self.subTest(signal=number, spawn=interrupt_at):
+                    output = self.output / f"{number}-{interrupt_at}"
+                    output.mkdir()
+                    children, cleaned = [], []
+
+                    def interrupted(signum, frame):
+                        raise KeyboardInterrupt
+
+                    def spawn(*args, **kwargs):
+                        child = real_popen(*args, **kwargs)
+                        children.append(child)
+                        if len(children) == interrupt_at:
+                            os.kill(os.getpid(), number)
+                        return child
+
+                    previous = signal.signal(number, interrupted)
+                    job = {**self.job(), "output": output, "cwd": output,
+                           "resume_argv": self.job()["argv"], "cleanup": cleaned.append}
+                    try:
+                        with patch("proofgraph_research.experiment_process.subprocess.Popen", side_effect=spawn):
+                            with self.assertRaises(KeyboardInterrupt):
+                                supervise([job], 3000, 100_000,
+                                          faults=[dict(instance=0, after_ms=20, restart=True)]
+                                          if interrupt_at == 2 else ())
+                        self.assertEqual(len(children), interrupt_at)
+                        self.assertEqual(cleaned, [child.pid for child in children])
+                        self.assertTrue(all(child.poll() is not None for child in children))
+                        self.assertIs(signal.getsignal(number), interrupted)
+                    finally:
+                        signal.signal(number, previous)
+                        for child in children:
+                            if child.poll() is None:
+                                kill_group(child)
 
 
 class NativeScopeCleanupTests(unittest.TestCase):
