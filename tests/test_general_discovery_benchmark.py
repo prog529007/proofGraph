@@ -153,12 +153,41 @@ class GeneralPlanTests(unittest.TestCase):
 
     def test_bad_resources_fail_before_destination_is_created(self):
         for options in ({"adaptive_cpus": "0-6,16-22"}, {"research_memory_gib": 47},
+                        {"baseline_cpus": "0-7", "adaptive_cpus": "8-27"},
+                        {"wall_hours": True}, {"wall_hours": 1}, {"wall_hours": 43},
+                        {"comparison": "unreported"},
                         {"baseline_cpus": "0,0"}, {"adaptive_auth_pool": self.pools[0]},
                         {"baseline_systemd_slice": "bad.service"}, {"host_reserve_gib": True},
                         {"runtime_roots": [Path("/")]}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 self.prepare(**options)
             self.assertFalse((self.root / "fan_raspaud").exists())
+
+    def test_30_hour_asymmetric_systems_pair_preserves_both_full_allocations(self):
+        spec = self.prepare(wall_hours=30, comparison="systems",
+                            baseline_cpus="0-7", adaptive_cpus="8-27")
+        freeze(spec, self.root / "frozen")
+        self.assertEqual(spec["comparison"], "systems")
+        self.assertEqual(spec["budget"]["worker_time_ms"], 4 * 108_000_000)
+        self.assertIn("unequal CPU ceilings (control 8, adaptive 20 vCPUs)",
+                      spec["knowledge"]["description"])
+        text = (self.root / "fan_raspaud/inputs/problem.txt").read_text()
+        self.assertIn("30-hour campaign", text)
+        self.assertNotIn("24-hour campaign", text)
+        protocol = read_json(self.root / "fan_raspaud/protocol.json")
+        self.assertEqual(protocol["allocation_ms"], 108_000_000)
+        self.assertFalse(protocol["cpu_equalized"])
+        self.assertEqual(protocol["cpu_counts"], [8, 20])
+        for arm, threads in zip(spec["arms"], (8, 5)):
+            self.assertEqual(allocation(arm, spec["budget"])["instance_wall_time_ms"], 108_000_000)
+            options = dict(zip(arm["options"][::2], arm["options"][1::2]))
+            self.assertEqual(options["--node-tool-threads"], str(threads))
+            self.assertEqual(int(options["--node-memory-bytes"]) * arm["workers"], 48 * 1024**3)
+
+    def test_systems_comparison_still_rejects_overlapping_cpus(self):
+        with self.assertRaisesRegex(ValueError, "disjoint"):
+            self.prepare(comparison="systems", baseline_cpus="0-7", adaptive_cpus="7-26")
+        self.assertFalse((self.root / "fan_raspaud").exists())
 
     def test_finite_checker_cannot_promote_witness_or_prose_to_theorem(self):
         self.prepare("tuza")

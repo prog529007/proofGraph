@@ -53,15 +53,17 @@ def cpu_ids(text):
     return result
 
 
-def public_files(problem):
+def public_files(problem, *, wall_hours=24):
     if problem not in FAMILIES:
         raise ValueError("unknown problem")
+    if type(wall_hours) is not int or not 2 <= wall_hours <= 42:
+        raise ValueError("wall hours must be an integer from 2 to 42")
     root = Path(__file__).with_name(problem + ".txt").read_text()
     common = f"""
 Equal starting literature (status checked 2026-10-06; verify current status yourself):
 {LITERATURE[problem]}
 
-You have a 24-hour campaign allocation, including the last hour for handoff,
+You have a {wall_hours}-hour campaign allocation, including the last hour for handoff,
 accumulation and editorial synthesis. Choose your own mathematical decomposition.
 Preserve exact hypotheses, proof dependencies, failed approaches and reusable
 artifacts incrementally. At handoff distinguish complete proofs, conditional
@@ -87,8 +89,12 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
             adaptive_auth_pool, baseline_cpus, adaptive_cpus,
             baseline_systemd_slice="proofgraph-general-control.slice",
             adaptive_systemd_slice="proofgraph-general-adaptive.slice",
-            research_memory_gib=48, host_reserve_gib=24, runtime_roots=()):
-    files = public_files(problem)
+            research_memory_gib=48, host_reserve_gib=24, runtime_roots=(),
+            wall_hours=24, comparison="controlled"):
+    files = public_files(problem, wall_hours=wall_hours)
+    wall_time_ms = wall_hours * 3_600_000
+    if comparison not in {"controlled", "systems"}:
+        raise ValueError("comparison must be controlled or systems")
     source = Path(source).resolve(strict=True)
     destination = Path(destination).absolute()
     runtime = {key: Path(value).resolve(strict=True) for key, value in runtime.items()}
@@ -98,8 +104,11 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
             or type(host_reserve_gib) is not int or host_reserve_gib < 1):
         raise ValueError("research GiB must be positive and divisible by four; reserve must be positive")
     masks = [cpu_ids(baseline_cpus), cpu_ids(adaptive_cpus)]
-    if len(masks[0]) != len(masks[1]) or masks[0] & masks[1]:
-        raise ValueError("arms need equal-sized disjoint CPU partitions")
+    if masks[0] & masks[1]:
+        raise ValueError("arms need disjoint CPU partitions")
+    equal_cpus = len(masks[0]) == len(masks[1])
+    if comparison == "controlled" and not equal_cpus:
+        raise ValueError("unequal CPU partitions require an explicit systems comparison")
     slices = (baseline_systemd_slice, adaptive_systemd_slice)
     for name in slices:
         validate_systemd_slice_name(name)
@@ -146,12 +155,14 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
             options += ["--runtime-root", str(path)]
         arms.append({"id": name, "adapter": adapter, "workers": workers, "node_limit": None,
                      "model": ADAPTIVE_MODEL_PROFILES[MODEL_PROFILE][1], "command": command(), "options": options})
-    spec = {"schema_version": 2, "name": f"general-{problem}-2026-10-06", "comparison": "controlled",
+    cpu_description = ("equal aggregate local CPU/RAM/storage ceilings" if equal_cpus else
+                       f"unequal CPU ceilings (control {len(masks[0])}, adaptive {len(masks[1])} vCPUs), equal aggregate RAM/storage ceilings")
+    spec = {"schema_version": 2, "name": f"general-{problem}-2026-10-06", "comparison": comparison,
             "repetitions": 1, "order_seed": 20261006,
-            "budget": {"wall_time_ms": 86_400_000, "worker_time_ms": 4 * 86_400_000,
+            "budget": {"wall_time_ms": wall_time_ms, "worker_time_ms": 4 * wall_time_ms,
                        "checker_time_ms": 900_000, "output_bytes": 64 * 1024**2},
             "knowledge": {"network": "open", "runtime_fingerprint": sha256_digest(canonical_json_bytes(runtime_manifest)),
-                          "description": "Fresh general-discovery pair; equal starting text, model/reasoning, wall deadline, aggregate local CPU/RAM/storage ceilings. One checkpointed researcher, not raw Codex, versus four adaptive researchers. Inference measured, not equalized. Internet/provider state not frozen. General claims require manual proof and novelty review."},
+                          "description": f"Fresh general-discovery pair; equal starting text, model/reasoning and wall deadline; {cpu_description}. One checkpointed researcher, not raw Codex, versus four adaptive researchers. Inference measured, not equalized. Internet/provider state not frozen. General claims require manual proof and novelty review."},
             "controls": {"isolation": "declared", "read_paths": [], "admission_budget": None, "faults": [],
                          "native_storage": native_storage_policy()},
             "tasks": [{"id": problem, "inputs": str(destination / "inputs"), "problem": "problem.txt",
@@ -160,7 +171,9 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
     validate(spec)
     protocol = {"profile": "proofgraph.general-discovery-pair/1", "problem": problem,
                 "model_profile": MODEL_PROFILE, "model": "gpt-6-astra", "reasoning_effort": "xhigh",
-                "allocation_ms": 86_400_000, "synthesis_inside_allocation": True,
+                "allocation_ms": wall_time_ms, "synthesis_inside_allocation": True,
+                "comparison": comparison, "cpu_equalized": equal_cpus,
+                "cpu_counts": [len(mask) for mask in masks],
                 "node_limit": None, "depth_limit": None, "node_wall_time_ms": 5_400_000,
                 "raw_codex_control": False, "inference_equalized": False,
                 "cpu_masks": [baseline_cpus, adaptive_cpus], "systemd_slices": list(slices),
@@ -192,6 +205,10 @@ def main():
     parser.add_argument("--adaptive-systemd-slice", default="proofgraph-general-adaptive.slice")
     parser.add_argument("--research-memory-gib", type=int, default=48)
     parser.add_argument("--host-reserve-gib", type=int, default=24)
+    parser.add_argument("--wall-hours", type=int, default=24,
+                        help="total allocation including final-hour synthesis (2..42)")
+    parser.add_argument("--comparison", choices=("controlled", "systems"), default="controlled",
+                        help="unequal CPU partitions require systems; budgets remain explicitly recorded")
     parser.add_argument("--runtime-root", type=Path, action="append", default=[])
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
     for key in RUNTIME_NAMES[1:]:

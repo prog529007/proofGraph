@@ -30,6 +30,27 @@ and clearing their processes; start each problem with fresh research directories
 Tuza has prior project-family exposure, which the protocol records. Neither arm
 receives previous ProofGraph findings.
 
+### October 8 Vultr systems comparison
+
+The selected deployment uses **30 hours per arm** (including final-hour synthesis),
+four adaptive researchers and one continuing control researcher. On the inspected
+32-vCPU host, control uses CPUs **0–7**, adaptive **8–27**, and **28–31** are reserved
+for the host. The VM exposes adjacent SMT siblings, so these masks keep whole
+cores together. Each arm retains the same **48-GiB aggregate RAM** and storage caps;
+tool-thread defaults are eight for control and five per adaptive worker.
+
+This is explicitly a **systems comparison with unequal CPU ceilings**, not the
+equal-local-resource default above. It cannot isolate the effect of collaboration
+from additional CPU or model inference. Record measured CPU, memory, model usage,
+failures and mathematical findings alongside wall time. Do not change allocations
+or extend either arm after seeing its results.
+
+Pass `--comparison systems --wall-hours 30 --baseline-cpus 0-7
+--adaptive-cpus 8-27` to preparation. Both worker text and wall/aggregate worker
+budgets are updated; changing only the wall cap would otherwise truncate adaptive
+at its old aggregate worker-time budget. The default equal-CPU 24-hour plan remains
+available. Unequal masks without an explicit systems comparison are rejected.
+
 `prepare_run.py` embeds the same root, source links and witness instructions in
 both arms' actual problem input. These are not just side files that workers
 cannot see. The October 6 literature assessment is in the selection report;
