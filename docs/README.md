@@ -21,6 +21,8 @@ For a benchmark, use its frozen source tag rather than a moving branch.
 
 ## Benchmark and evaluate findings
 
+- [Working research document](research/RESEARCH_PLAN.md): system description,
+  provisional thesis, main comparisons, mechanism ideas, outcomes and progress.
 - [Next general-discovery benchmarks](../benchmarks/general_discovery_2026_10_06/README.md):
   Fan–Raspaud, linear arboricity and Tuza; Astra/xhigh on both arms, tested
   finite-witness checkers, actual-host qualification and paired launch instructions.
@@ -34,8 +36,9 @@ For a benchmark, use its frozen source tag rather than a moving branch.
   Its truncated trials are not clean full-duration performance results.
 - [Experiment harness](PROOF_EXPERIMENTS.md): freezing trials, independent
   graders, usage coverage, replay and knowledge treatments.
-- [Proposed broader paper study](PAPER_EXPERIMENT_PROTOCOL.md): a separate
-  controlled design requiring additional execution qualification.
+- [Earlier broader paper proposal](PAPER_EXPERIMENT_PROTOCOL.md): a separate
+  controlled design requiring additional execution qualification. Its proposed
+  study size is not the commitment of the current working plan.
 - [Research reports](research/README.md): candidate selection and dated
   external-system comparison. Refresh mathematical status before launching.
 

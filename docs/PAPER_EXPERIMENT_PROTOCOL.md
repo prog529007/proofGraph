@@ -1,5 +1,10 @@
 # ProofGraph paper experiment protocol
 
+For the current evolving paper direction, use the
+[working research document](research/RESEARCH_PLAN.md), including its mechanism
+ideas and dated progress. This earlier proposal is retained as a reference.
+Its run counts and full scope are not commitments for the current study.
+
 Proposed broader research design, initially drafted 2026-09-14. This is not a
 qualified executable protocol or the preregistration for the first
 [24-hour Stahl case study](../benchmarks/stahl_k4_2026_10_03/README.md).
