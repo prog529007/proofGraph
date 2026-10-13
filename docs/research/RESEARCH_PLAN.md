@@ -1,6 +1,6 @@
 # ProofGraph working research document
 
-Updated October 12, 2026. This is the current working direction for the paper,
+Updated October 13, 2026. This is the current working direction for the paper,
 based on the repository audit and research discussion through this date. The
 thesis, contributions and mechanism experiments remain open to revision. The
 submission planning target is MLSys, with October 30 as the deadline supplied
@@ -291,10 +291,13 @@ There is no proposed scalar research-quality score.
 
 ## Selecting problems and sizing the study
 
-Select problems for meaningful open questions, checkable intermediate results,
-plausible computational or deductive access, and opportunities to build on prior
-work. Do not require a forecast that the root will be solved within a few hours.
-Do require a plan for checking partial results and comparing them across methods.
+Select problems with a credible route to completion by ProofGraph within a
+practical run allocation, while retaining enough difficulty for the component
+ladder to distinguish methods. Root completion makes the comparison clearer.
+The desired range lies between a routine task that every method immediately
+finishes and a speculative open problem on which every method stalls.
+Completion is an empirical expectation to investigate, not a guarantee.
+Also retain checkable intermediate results for comparing unfinished runs.
 
 The full mechanism ladder needs relatively hard problems that require sustained
 mathematical work from a capable researcher with the available tools. A short
@@ -310,6 +313,13 @@ is insufficient if almost all expenditure would go into one opaque solver call.
 The problem should allow reasoning, computation and accumulated findings to
 change how subsequent work proceeds. Selection must not depend on observing a
 ProofGraph win over the baselines.
+
+Separate execution time for a completed solver from the research needed to
+discover its encoding, reductions and correctness argument. Cheap verification
+is desirable. A short solver run alone does not establish that the research
+task is easy. Candidate recommendations should include minimal mathematical or
+computational testing before proposing costly agent comparisons. See the
+[October 13 screening results](#october-13-candidate-screening).
 
 Small archived repairs can still isolate a local behavior. The full ladder needs
 enough unfinished research to exercise the composition of techniques. Every rung
@@ -676,7 +686,7 @@ engineering lessons without being treated as clean main-experiment results.
 | Cost | Measure wall time, all model expenditure and tool resources. No experimental cap on tool-call count |
 | Progress over time | Retain every committed candidate version and its expenditure, rather than only half and full checkpoints |
 | Mechanism direction | Evaluate composition and the contribution of components through a ladder. Components, order and targeted interaction tests remain open |
-| Problem difficulty | Use relatively hard problems requiring sustained research for the full ladder. Small solved examples are calibration candidates |
+| Problem difficulty | Seek likely completion by ProofGraph within a practical allocation, with enough research difficulty for informative ladder comparisons. Measure discovery work separately from solver execution |
 | Thesis status | Provisional. Mechanism selection, paper organization and contributions remain open |
 | Study size | No fixed duration, problem count or mandatory repetition count has been accepted |
 | Supporting features | Reuse, distributed execution, specialization and budget adaptation need a specific causal role before becoming paper claims |
@@ -737,3 +747,180 @@ checking the machinery. Problem selection now explicitly requires evidence of
 a substantive research bottleneck, a meaningful outcome comparison, and scope
 for accumulated work to affect later reasoning. No flagship problem has been
 selected or qualified yet.
+
+### October 13 candidate screening
+
+The user clarified that the target should be likely solvable by ProofGraph,
+while leaving enough work for component additions to affect completion time,
+inference expenditure or completion within the allocation. This investigation
+implemented computational screens for the three proposed candidates. It did
+not launch paid campaigns or compare research agents. CPU times below exclude
+the assistant's research and implementation work.
+
+Evidence, witnesses and hashes are in
+[the screening artifacts](../../benchmarks/research_screen_2026_10_13/manifest.json).
+Scripts are in [tools/research_screen](../../tools/research_screen).
+Runs used Python 3.14.7 on an Apple M2 Ultra, with Z3 4.15.4 for the finite
+linear-arboricity instances. These are executable mathematical checks, not
+proof-assistant formalizations.
+
+| Candidate | Observed result | Decision under the clarified objective |
+| --- | --- | --- |
+| Tuza with an eight-vertex clique and at most three active neighborhood types | A complete finite certificate was generated and independently checked. A truncation argument covers arbitrary multiplicities | Best candidate for a short development comparison because reachability is established. Agent discovery difficulty and the useful time horizon remain unmeasured |
+| Degree-seven linear arboricity at lenient treewidth three | All sampled graphs and a complete dense-leaf boundary screen were easy to solve. No full-class proof was obtained | Retain as a research direction. The full theorem is not qualified as a likely-completing ladder task |
+| A four-regular graph of girth nine with fewer than 270 vertices | Published witnesses were checked. Tiny excisions and nearby cyclic lifts produced no improvement | Deprioritize for the ladder. The screen supplies neither a successful improvement route nor a useful scale of comparable outcomes short of a construction |
+
+#### Tuza: complete certificate for the proposed extension
+
+The [August preprint](https://www.preprints.org/manuscript/202608.1304)
+provides the two-type result and multiplicity reduction. Its certificate archive
+was not located. The screen generated new witnesses rather than claiming to
+reproduce that archive.
+
+The initial screen considered every canonical triple of distinct neighborhoods
+of size at least two on eight clique vertices, using sixteen selected
+multiplicity triples. All 13,952 cases passed on the first randomized greedy
+packing attempt, in 10.39 CPU seconds. Covers came from elementary cut
+constructions, including the option to take all 28 clique edges.
+
+The stronger screen covered every multiplicity from zero through 28. Zero
+multiplicities include fewer than three active types. It produced 26,415
+certified boxes across 872 neighborhood families, covering 21,267,208
+family/multiplicity triples. The count includes symmetry and zero-multiplicity
+redundancies. Generation took 35.64 CPU seconds. A separate verifier accepted
+the certificate in 8.39 wall seconds.
+
+The finite proof has three parts:
+
+1. Each clique vertex has one of eight membership signatures in the three
+   neighborhoods. Enumerating their cell counts and identifying permutations
+   of the three types gives the 872 families. Fewer types can be padded with
+   unused distinct types of multiplicity zero.
+2. Each box contains a packing checked at its lower corner and a cover checked
+   at its upper corner. If `cover(high) <= 2 * packing(low)`, monotonicity under
+   adding independent-side vertices proves the desired inequality throughout
+   the box. The verifier checks triangle coverage, packing disjointness, box
+   bounds, nonoverlap, total volume and completeness of neighborhood families.
+   It independently enumerates membership-signature multisets instead of
+   importing the generator's enumeration.
+3. Multiplicities above 28 can be truncated. Every packed triangle consumes a
+   clique edge, so no packing uses more than 28 copies of any type. Deleting
+   all clique edges gives a cover of size 28. A cheaper cover of the truncated
+   graph must cover every clique edge inside a saturated neighborhood.
+   Otherwise each of its 28 copies would require a distinct spoke in the
+   cover. That cheaper cover therefore extends to further copies. If the
+   minimum is 28, the clique-edge cover applies at every multiplicity.
+   Both optimum quantities are therefore preserved by truncation.
+
+Together these establish the specified extension within the executable trust
+base. Literature novelty has not been established. The unrestricted
+split-graph conjecture is a different target. Empty-cover, overlapping-box and
+missing-family corruptions were tested and rejected by the verifier. See the
+[verification report](../../benchmarks/research_screen_2026_10_13/tuza_verification.json).
+
+The proposed development objective can now be the entire three-type theorem.
+The work includes a complete case description, reusable cover/packing
+constructions, multiplicity-space reduction and a checked final argument.
+Those steps make composition plausible. This screen does not establish that
+they require multiple researchers or that ProofGraph helps. Fast certificate
+execution rules out treating enumeration time as the research bottleneck.
+It does not measure how quickly an agent discovers the approach.
+
+Give methods the same starting paper and tools. Keep this investigation's
+solution outside their research checkouts and available to validation. A
+serial development run followed by a full-system run would measure whether
+there is enough discovery work for a useful ladder. No run duration or
+campaign expenditure has been committed. Do not select or tune the task on
+whether ProofGraph happens to win that comparison.
+
+#### Linear arboricity: reachable subcases, unresolved full target
+
+The [2026 paper](https://doi.org/10.1016/j.dam.2026.02.025) explicitly leaves
+degree seven at lenient treewidth three unresolved. Its accessible
+introduction, proof excerpt and conclusion were inspected. A complete public
+copy of the proof was not obtained. These screens test independently specified
+approaches, not an identified missing lemma from that paper.
+
+The first screen generated 18 graphs on 12, 24 and 48 vertices using paths of
+disjoint three-vertex bags. Random edge deletions varied their structure while
+preserving a K6 and a degree-seven vertex. Their lenient width is at most three
+by construction. The K6 puts them outside ordinary treewidth four. This is a
+restricted family, not a representative sample of the whole conjectured class.
+
+A SAT encoding enforces four colors and degree at most two in each color,
+adding cycle exclusions as needed. A separate union-find check accepted every
+returned coloring. Full coloring took 0.014 to 0.087 seconds per instance.
+For previously colored graphs with one missing edge, eleven extended without
+changing an old edge, six needed one change and one needed two. The lower
+bounds on changes are Z3 UNSAT reports, not external proof certificates.
+These local repairs are too small to stand in for the full research problem.
+
+The second screen tested a universal extension rule: attach a new triangle
+and join each of its vertices to all three boundary vertices while preserving
+the existing four linear forests. Each boundary vertex starts with total color
+degree four. There are 80 degree patterns modulo color and boundary
+permutations, giving 3,114 compatible monochromatic connectivity states.
+Every state had a checked extension, in 0.28 CPU seconds total. None required
+backtracking beyond the twelve edge assignments.
+
+Connectivity is included, so the screen detects cycles formed by joining
+existing paths. Each existing monochromatic component is represented by its
+boundary membership. A component meeting all three boundary vertices must have
+an internal boundary vertex of color degree two. Lower total degrees can be
+padded to four using colored pendant edges, then restricted back after
+extension. This justifies the particular dense-leaf reduction. Other
+attachment patterns and overlapping bags remain outside the result.
+
+This supplies a reachable local result and a checker. It does not establish
+that the full degree-seven theorem will probably finish within our allocation.
+The missing step is a useful structural reduction or harder universal
+extension that links these local results to the whole class.
+
+#### Cages: narrow construction routes screened
+
+The [construction study](https://arxiv.org/pdf/2511.07247) reports roughly five
+CPU-years across its results, without isolating this case's cost. The screen
+downloaded both 270-vertex graphs from
+[House of Graphs](https://houseofgraphs.org/data/cages/k4_g9_n270.g6), checked
+their 540 edges, degree four and girth nine, and inspected the authors' code.
+The source revision and data hashes are retained in the manifest.
+
+Across both graphs, every one-vertex deletion and every adjacent-pair deletion
+was tested with every perfect matching that could restore the deficient
+vertices to degree four. All 17,820 matchings failed the necessary distance
+condition for girth nine. As a positive control, the same checker accepted all
+three reconnections after deleting a vertex from the published 320-vertex
+girth-ten graph.
+
+The cyclic construction in Figure 4(d) was reconstructed and its degree and
+girth reproduced. For cyclic group orders 27 through 44, every one-coordinate
+change to its projected seven voltage parameters was tested. Of 4,365 distinct
+assignments, 3,619 gave simple four-regular graphs. None had girth at least
+nine. Both screens together took 0.86 CPU seconds. They exclude only these
+explicitly enumerated construction neighborhoods. They do not estimate the
+cost of a broader search or prove nonexistence.
+
+The original target's outcome remains a smaller valid graph. Near-miss counts
+would not substitute for that result. With no successful construction route
+from these tests, this is a poorer fit than Tuza for a study intended to obtain
+completed solutions.
+
+#### Reproduction
+
+From the repository root, use Python with the Z3 4.15.4 bindings for the linear
+screens. Tuza and cages require only the standard library. Write fresh results
+outside the retained evidence directory:
+
+```bash
+python3 tools/research_screen/tuza.py --output /tmp/proofgraph-screen-replay
+python3 tools/research_screen/tuza.py --boxes --trials 8 --output /tmp/proofgraph-screen-replay
+python3 tools/research_screen/verify_tuza.py /tmp/proofgraph-screen-replay/tuza_boxes.jsonl.gz
+python3 tools/research_screen/linear_arboricity.py --output /tmp/proofgraph-screen-replay
+python3 tools/research_screen/linear_boundary.py --output /tmp/proofgraph-screen-replay
+python3 tools/research_screen/cages.py --source benchmarks/research_screen_2026_10_13 --output /tmp/proofgraph-screen-replay
+```
+
+Seeds are fixed. Solver versions and hardware can change times and satisfying
+assignments. Certificates can be checked without repeating the search. Gzip
+includes a creation timestamp, so the compressed-file hash is not a canonical
+content digest for regenerated certificates.

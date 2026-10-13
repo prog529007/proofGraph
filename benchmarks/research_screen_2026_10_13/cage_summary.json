@@ -1,0 +1,123 @@
+{
+  "source": "https://houseofgraphs.org/data/cages/k4_g9_n270.g6",
+  "source_sha256": "b2f7ef96469f839a093f42352a419435a0655a068cd345732d42b48899406e8d",
+  "graphs": [
+    {
+      "index": 0,
+      "vertices": 270,
+      "edges": 540,
+      "girth": 9,
+      "remove_one": {
+        "deletions": 270,
+        "pairings": 810,
+        "distance_feasible": 0,
+        "successes": []
+      },
+      "remove_adjacent_two": {
+        "deletions": 540,
+        "pairings": 8100,
+        "distance_feasible": 0,
+        "successes": []
+      }
+    },
+    {
+      "index": 1,
+      "vertices": 270,
+      "edges": 540,
+      "girth": 9,
+      "remove_one": {
+        "deletions": 270,
+        "pairings": 810,
+        "distance_feasible": 0,
+        "successes": []
+      },
+      "remove_adjacent_two": {
+        "deletions": 540,
+        "pairings": 8100,
+        "distance_feasible": 0,
+        "successes": []
+      }
+    }
+  ],
+  "positive_control": {
+    "deletions": 1,
+    "pairings": 3,
+    "distance_feasible": 3,
+    "successes": [
+      {
+        "deleted": [
+          0
+        ],
+        "new_edges": [
+          [
+            1,
+            2
+          ],
+          [
+            3,
+            4
+          ]
+        ]
+      },
+      {
+        "deleted": [
+          0
+        ],
+        "new_edges": [
+          [
+            1,
+            3
+          ],
+          [
+            2,
+            4
+          ]
+        ]
+      },
+      {
+        "deleted": [
+          0
+        ],
+        "new_edges": [
+          [
+            1,
+            4
+          ],
+          [
+            2,
+            3
+          ]
+        ]
+      }
+    ]
+  },
+  "cyclic_lifts": {
+    "base_reproduced": true,
+    "orders": [
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44
+    ],
+    "tested": 4365,
+    "simple_four_regular": 3619,
+    "successes": []
+  },
+  "wall_seconds": 0.856929458968807,
+  "cpu_seconds": 0.8569209999999999,
+  "scope": "Tiny excisions of two published graphs and one-coordinate changes of one cyclic lift family."
+}
