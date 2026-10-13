@@ -137,7 +137,7 @@ They answer different questions about the complete system.
 
 | Experiment | Methods | Fixed allocation | Main comparison |
 | --- | --- | --- | --- |
-| A | ProofGraph, shared notebook, four independent researchers, continuing serial researcher | Time horizon T and aggregate local resource ceilings | Checked results reached by T, and time and expenditure to common results |
+| A | ProofGraph, shared notebook, eight independent researchers, continuing serial researcher | Time horizon T and aggregate local resource ceilings | Checked results reached by T, and time and expenditure to common results |
 | B | ProofGraph and continuing serial researcher | Aggregate inference allowance B and the same local resource ceilings | Checked results reached by B, and time required to reach them |
 
 ### Common conditions and baseline behavior
@@ -148,13 +148,18 @@ Keep provider service conditions comparable and record throttling and outages.
 The serial researcher can use the full local CPU allowance for its tools. CPU
 allocation is aggregate across a method, not multiplied by its worker count.
 
+Use eight researcher slots per parallel method and one for the serial method.
+Closed-problem runs have no internet access. Supply the same permitted reference
+material locally and keep evaluator solutions and screening certificates out of
+researcher workspaces. The internet policy for open problems remains to be set.
+
 The four methods have the following intended behavior:
 
 | Method | Research behavior | Persistent state |
 | --- | --- | --- |
-| ProofGraph | Up to four active researchers with adaptive successors and follow-up scheduling | Dependency-bound packets, artifacts and eligible checkpoints |
-| Shared notebook | Four continuing researchers can read, search, write and coordinate through common notes | Searchable notes and the same supported artifact types, without ProofGraph's automatic dependency selection and causal-lane scheduler |
-| Four independent researchers | Four continuing researchers explore the same starting problem without sharing discoveries during research | Each retains its own notes, artifacts and continuation state |
+| ProofGraph | Up to eight active researchers with adaptive successors and follow-up scheduling | Dependency-bound packets, artifacts and eligible checkpoints |
+| Shared notebook | Eight continuing researchers can read, search, write and coordinate through common notes | Searchable notes and the same supported artifact types, without ProofGraph's automatic dependency selection and causal-lane scheduler |
+| Eight independent researchers | Eight continuing researchers explore the same starting problem without sharing discoveries during research | Each retains its own notes, artifacts and continuation state |
 | Serial researcher | One continuing researcher can change approach and revisit previous work | Its own persistent notes, artifacts and continuation state |
 
 The notebook baseline should support ordinary explicit planning and task claims
@@ -162,7 +167,7 @@ in notes. Preventing it from coordinating would weaken the comparison. Private
 scratch space can coexist with a shared artifact store so filesystem races do
 not become the treatment.
 
-Four independent researchers are the direct control for parallel exploration
+Eight independent researchers are the direct control for parallel exploration
 without communication. A serial researcher has a different search trajectory
 and cannot substitute for that control. Comparing ProofGraph with the notebook
 then asks whether its organization helps beyond access to shared information.
@@ -608,12 +613,15 @@ for the full ladder. In particular, the exact 22-word length-12 coding problem
 belongs in calibration. The Ramsey and length-17 code examples need evidence
 of suitable research difficulty before being considered for the main study.
 
-Then decide whether to cross context and scheduling, use focused repair and
-composition experiments, or combine these designs. The crossed study is attractive
-when queue competition is central and state reconstruction is practical. Focused
-episodes may be stronger when semantic correctness is the main observed failure.
-A history-size stress test can extend either choice. Cross-problem reuse and
-distributed execution remain possible extensions.
+For the ladder, select its starting baseline, component order and exact behavior
+changed at each rung. Decide whether the ladder starts from the original problem
+or a common archived state. Starting from the problem measures discovery and
+completion together. An archived state isolates how methods use accumulated work
+and needs a common downstream objective. The ladder's allocation remains open:
+fixed time compares outcomes by a deadline, while fixed inference allowance
+compares outcomes at equal model expenditure. Either can use original-problem
+starts or archived continuations. Focused repair, composition or interaction tests remain
+optional additions when a specific result needs explaining.
 
 Open questions for the next discussion:
 
@@ -682,6 +690,8 @@ engineering lessons without being treated as clean main-experiment results.
 | Decision | Current position |
 | --- | --- |
 | Main experiments | Keep both fixed time/resources across four methods and fixed inference allowance for ProofGraph versus serial |
+| Workers | Eight researcher slots per parallel method, one continuing researcher for serial, with equal aggregate local resource ceilings |
+| Closed problems | No internet access. Provide common local starting material and exclude evaluator solutions from researcher workspaces |
 | Mathematical outcome | Exact checked results and common downstream consequences, with statement, scope and evidence |
 | Cost | Measure wall time, all model expenditure and tool resources. No experimental cap on tool-call count |
 | Progress over time | Retain every committed candidate version and its expenditure, rather than only half and full checkpoints |
@@ -691,12 +701,41 @@ engineering lessons without being treated as clean main-experiment results.
 | Study size | No fixed duration, problem count or mandatory repetition count has been accepted |
 | Supporting features | Reuse, distributed execution, specialization and budget adaptation need a specific causal role before becoming paper claims |
 
+### Remaining experiment decisions
+
+The current primary decisions are problem selection and count, time horizon T,
+inference allowance B, mathematical metrics, and the ladder's problem,
+components and allocation. Beyond those, settle:
+
+- **Total study budget and repetitions:** the money and elapsed time available
+  for pilots, main experiments and the ladder, then how to divide runs between
+  distinct problems and repeated starts. Use pilot variability to inform that
+  split. No mandatory repetition count has been chosen.
+- **Ladder construction:** its initial baseline, component order and precise
+  change at each rung, plus original-problem starts versus archived continuations.
+  Every rung starts independently from the same selected input.
+- **Baseline implementation:** how notebook workers coordinate, how independent
+  streams continue, and how each method produces a final answer within its
+  allowance. The four comparison methods themselves are already selected.
+- **Validation:** the executable checker or argument-checking procedure for
+  each problem, and how a first correct retained result is identified. This
+  turns the chosen mathematical metric into a reproducible measurement.
+- **Pilot boundary:** what evidence qualifies a candidate for the scored study,
+  and when its brief, input material and acceptance conditions are frozen.
+  Discovery difficulty must be measured with the intended agents, rather than
+  inferred from the runtime of a solver developed during screening.
+
+Choose the actual model/version, reasoning setting and tool environment when
+preparing the run configuration. Matching these across methods is already part
+of the design. The open-problem internet policy also remains unspecified.
+
 ### Implementation needed before scored experiments
 
 | Work | Why it is needed | Current status |
 | --- | --- | --- |
 | Shared-notebook arm | Strong comparison against collaborative agents sharing searchable notes and artifacts | Baseline behavior specified in the plan, qualified preset still needed |
-| Continuing independent portfolio | Isolate parallel exploration without communication | Four continuing streams and aggregation need qualification beyond the existing one-node adapters |
+| Continuing independent portfolio | Isolate parallel exploration without communication | Eight continuing streams and aggregation need qualification beyond the existing one-node adapters |
+| Eight-worker execution | Run the selected parallel arms at the agreed concurrency | The audited network configuration permits four active nodes. Configure and qualify eight-worker execution before scored runs |
 | Complete usage ledger and admission | Enforce B across calls, retries, workers and synthesis | Retained native observations are partial. Gateway restrictions need resolution for the intended tool/network policy |
 | Mathematical outcome records | Compare exact results and their first valid retained versions | Requires claim inventory, evidence audit and timestamp/usage binding |
 | Episode exporter and fresh runner | Reuse archived states under different experimental treatments | General policy-changing fork is not provided by resume |
