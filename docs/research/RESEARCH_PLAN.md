@@ -296,6 +296,26 @@ plausible computational or deductive access, and opportunities to build on prior
 work. Do not require a forecast that the root will be solved within a few hours.
 Do require a plan for checking partial results and comparing them across methods.
 
+The full mechanism ladder needs relatively hard problems that require sustained
+mathematical work from a capable researcher with the available tools. A short
+standard argument or a routine solver invocation is a calibration task. Merely
+having two proof ingredients does not establish that a problem meaningfully
+exercises collaboration, persistent research state or adaptive follow-up.
+
+Before selecting a problem, document the strongest straightforward approach,
+the actual mathematical or computational bottleneck, the evidence for difficulty,
+and the checkable outcomes available if the root remains unresolved. Use literature,
+tool screening and development pilots to establish these facts. Difficulty alone
+is insufficient if almost all expenditure would go into one opaque solver call.
+The problem should allow reasoning, computation and accumulated findings to
+change how subsequent work proceeds. Selection must not depend on observing a
+ProofGraph win over the baselines.
+
+Small archived repairs can still isolate a local behavior. The full ladder needs
+enough unfinished research to exercise the composition of techniques. Every rung
+starts independently from the same problem and state with the same allocation.
+Output from one rung is not input to the next.
+
 The prepared Fan–Raspaud, linear arboricity and Tuza briefs are candidates, not
 an obligation to run all three. Stahl and Wegner offer historical episodes for
 mechanism development. Check each candidate's current literature status before
@@ -317,11 +337,20 @@ running methods that know they are operating under B.
 
 ## Mechanism experiments and open ideas
 
-These are candidate causal experiments. The current anchor is the interaction
-between dependency-aware context and follow-up scheduling. Further brainstorming
-should identify the strongest explanation of useful accumulated research, then
-select a compact set of experiments that can test it. These ideas do not commit
-the study to evaluating every system feature.
+The central question is how composing ProofGraph's techniques improves research
+and what each addition contributes. A component ladder is the working direction,
+with its components and order still to be selected. Dependency-aware context and
+follow-up scheduling are candidates within that broader question. The crossed
+experiment below is an earlier option for isolating their interaction, rather
+than a settled description of the whole mechanism study.
+
+The six additions discussed so far are dependency-aware context, workspace
+continuation, adaptive task creation, specialized critique and repair, joins,
+and follow-up prioritization. This is an inventory of proposed treatments, not
+a ranking of expected improvement. Some overlap and may need to be grouped.
+A ladder measures each addition given the preceding components. Removing a
+component from the full system answers a different question and is an optional
+targeted test, not an automatic second experiment grid.
 
 ### What the mechanism section should establish
 
@@ -341,7 +370,7 @@ The most useful mechanism tests will show where these explanations interact.
 For example, prioritizing a repair only helps if the researcher receives the
 counterexample and understands which assumption failed.
 
-### Current anchor with two crossed treatments
+### Earlier candidate with two crossed treatments
 
 Start from an archived state with usable findings and competing unfinished
 work. Run four fresh continuations:
@@ -398,9 +427,11 @@ binds deadline mode to the causal-lane profile.
 
 Choose the objective from the archived mathematical situation before running
 the variants. The final global conjecture need not be the episode objective.
-A pilot should establish that the downstream task is neither trivial for every
-variant nor uniformly unreachable at the feasible allowance. Keep pilot episodes
-separate from any held-out mechanism evaluation.
+A pilot should establish that the task requires substantial work, allows
+checkable intermediate results, and exposes the mechanisms being compared.
+Success within the allocation is not assumed. Keep pilot episodes separate from
+any held-out mechanism evaluation. A short local episode does not by itself
+qualify its source problem for evaluating the entire component ladder.
 
 ### Additional ideas worth developing
 
@@ -560,9 +591,12 @@ from the original problem.
 
 ### What to decide next
 
-First recover candidate repair and join episodes and inspect whether their
-downstream outcomes can be checked at modest cost. These offer more concrete
-mechanistic evidence than testing each advertised feature separately.
+First identify hard problems and document their bottlenecks and outcome checks.
+Existing repair and join archives are one source, but selection also includes
+new problems. The small examples discussed so far are not a qualified shortlist
+for the full ladder. In particular, the exact 22-word length-12 coding problem
+belongs in calibration. The Ramsey and length-17 code examples need evidence
+of suitable research difficulty before being considered for the main study.
 
 Then decide whether to cross context and scheduling, use focused repair and
 composition experiments, or combine these designs. The crossed study is attractive
@@ -641,7 +675,8 @@ engineering lessons without being treated as clean main-experiment results.
 | Mathematical outcome | Exact checked results and common downstream consequences, with statement, scope and evidence |
 | Cost | Measure wall time, all model expenditure and tool resources. No experimental cap on tool-call count |
 | Progress over time | Retain every committed candidate version and its expenditure, rather than only half and full checkpoints |
-| Mechanism direction | Investigate usable dependency context and the scheduling of further work together |
+| Mechanism direction | Evaluate composition and the contribution of components through a ladder. Components, order and targeted interaction tests remain open |
+| Problem difficulty | Use relatively hard problems requiring sustained research for the full ladder. Small solved examples are calibration candidates |
 | Thesis status | Provisional. Mechanism selection, paper organization and contributions remain open |
 | Study size | No fixed duration, problem count or mandatory repetition count has been accepted |
 | Supporting features | Reuse, distributed execution, specialization and budget adaptation need a specific causal role before becoming paper claims |
@@ -666,15 +701,17 @@ and [experiment harness](../PROOF_EXPERIMENTS.md).
 
 ### Next work
 
-1. Locate and inventory the recent campaign archives. Record source revisions,
+1. Identify hard candidate problems, including new problems, and assess their
+   actual bottlenecks, checkable outcomes and likely tool-only shortcuts.
+2. Locate and inventory the recent campaign archives. Record source revisions,
    actual allocations, termination causes and retained mathematical outputs.
-2. Audit candidate repair and join episodes. Identify a specific downstream
+3. Audit candidate repair and join episodes. Identify a specific downstream
    objective, its checker, the pre-objective archive state and required files.
-3. Refine the mechanism section around those episodes and decide whether the
-   crossed scheduling experiment or focused semantic tests are the better fit.
-4. Choose problems and allocations for the two main experiments using the
+4. Select the ladder components and order, then decide whether any targeted
+   interaction or removal tests are needed.
+5. Choose problems and allocations for the two main experiments using the
    outcome checks and measured pilot costs.
-5. Implement and qualify only the baseline, instrumentation and branching work
+6. Implement and qualify only the baseline, instrumentation and branching work
    needed for the selected design.
 
 ### October 12 research notes established
@@ -690,3 +727,13 @@ Keep this document in Git so research updates can be shared with collaborators.
 Revise the relevant sections as decisions change and add short dated entries
 here for new evidence or changes of direction. A brainstormed option becomes
 part of the intended study when the discussion selects it.
+
+### October 12 difficulty requirement clarified
+
+The full ladder should use relatively hard mathematical problems. The previously
+suggested small tasks do not yet establish the required difficulty or opportunity
+for useful composition. Calibration and focused local tests remain useful for
+checking the machinery. Problem selection now explicitly requires evidence of
+a substantive research bottleneck, a meaningful outcome comparison, and scope
+for accumulated work to affect later reasoning. No flagship problem has been
+selected or qualified yet.
