@@ -117,6 +117,14 @@ reduction and coverage argument checked separately. General informal claims
 need an explicit argument audit. Model critics can help find errors, but model
 agreement is not a proof checker.
 
+For results submitted as complete Lean proofs, Lean supplies the correctness
+check. Selecting another checker is not a separate research-design question.
+The existing deadline agent consolidates evidence, but its current output
+explicitly does not certify mathematical correctness. Successful Lean replay
+must be attached to a formal result before treating it as verified. See
+[deadline consolidation](../../src/proofgraph_research/deadline_synthesis.py)
+and the [existing Lean checker](../../src/proofgraph_research/experiment_lean_checker.py).
+
 The current system has continuing serial and adaptive research paths. The
 controlled shared-notebook baseline, continuing independent portfolio, complete
 usage accounting for the intended experiment, and arbitrary archive branching
@@ -151,7 +159,7 @@ allocation is aggregate across a method, not multiplied by its worker count.
 Use eight researcher slots per parallel method and one for the serial method.
 Closed-problem runs have no internet access. Supply the same permitted reference
 material locally and keep evaluator solutions and screening certificates out of
-researcher workspaces. The internet policy for open problems remains to be set.
+researcher workspaces. Open-problem runs allow internet access for every method.
 
 The four methods have the following intended behavior:
 
@@ -231,6 +239,17 @@ evidence. Useful outcomes can include an improved bound, a proved subcase,
 a valid counterexample to a proposed lemma, or a reduction whose remaining
 obligations are stated exactly. Their role in the original problem matters.
 Generating many small claims does not automatically constitute more progress.
+
+The unresolved measurement question is how much closer these verified results
+bring a run to its root target. Lean checks a submitted formal statement but
+does not assign a distance to completing another theorem. Remaining proof-goal
+counts are not such a distance, since a single remaining goal can contain the
+whole hard part. Prefer problem-specific graded outcomes, such as the strongest
+proved bound or the largest parameter range covered by a theorem. These compare
+mathematical consequences across approaches. A gap in a bound measures the
+remaining mathematical gap, not the inference or time still needed to close it.
+For targets without a natural graded outcome, identifying meaningful common
+intermediate consequences remains part of problem qualification.
 
 For each problem, define a common outcome sheet before scored runs. Prefer a
 natural measure such as the strongest proved bound for a fixed statement and
@@ -692,6 +711,7 @@ engineering lessons without being treated as clean main-experiment results.
 | Main experiments | Keep both fixed time/resources across four methods and fixed inference allowance for ProofGraph versus serial |
 | Workers | Eight researcher slots per parallel method, one continuing researcher for serial, with equal aggregate local resource ceilings |
 | Closed problems | No internet access. Provide common local starting material and exclude evaluator solutions from researcher workspaces |
+| Open problems | Internet access allowed for every method |
 | Mathematical outcome | Exact checked results and common downstream consequences, with statement, scope and evidence |
 | Cost | Measure wall time, all model expenditure and tool resources. No experimental cap on tool-call count |
 | Progress over time | Retain every committed candidate version and its expenditure, rather than only half and full checkpoints |
@@ -717,9 +737,6 @@ components and allocation. Beyond those, settle:
 - **Baseline implementation:** how notebook workers coordinate, how independent
   streams continue, and how each method produces a final answer within its
   allowance. The four comparison methods themselves are already selected.
-- **Validation:** the executable checker or argument-checking procedure for
-  each problem, and how a first correct retained result is identified. This
-  turns the chosen mathematical metric into a reproducible measurement.
 - **Pilot boundary:** what evidence qualifies a candidate for the scored study,
   and when its brief, input material and acceptance conditions are frozen.
   Discovery difficulty must be measured with the intended agents, rather than
@@ -727,7 +744,9 @@ components and allocation. Beyond those, settle:
 
 Choose the actual model/version, reasoning setting and tool environment when
 preparing the run configuration. Matching these across methods is already part
-of the design. The open-problem internet policy also remains unspecified.
+of the design. For Lean-verified outcomes, correctness checking is already
+specified. The outstanding research decision is the problem-specific metric
+for progress toward the full solution, included in mathematical metrics above.
 
 ### Implementation needed before scored experiments
 
