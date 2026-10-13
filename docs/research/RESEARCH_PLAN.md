@@ -187,6 +187,81 @@ model synthesis within each method's total allowance. A reporting stage cannot
 add free mathematical search after cutoff. Post-run validation is accounted for
 separately and checks the artifacts that existed at cutoff.
 
+### Proposed baseline implementation
+
+Reuse the same continuing researcher implementation for all three baselines.
+These are implementation recommendations, not newly implemented runtime modes.
+
+**Serial:** use the existing `adaptive-stream` adapter with `workers: 1` and
+`node_limit: null`. The launcher runs one non-branching session at a time,
+restoring its bounded workspace checkpoint and retained outputs on continuation.
+It already includes deadline consolidation. This is persistent research across
+sessions, not one uninterrupted model conversation. The research loop does not
+need replacing. Give its tools access to the full arm CPU allowance and verify
+that the selected task's notes and source survive the checkpoint limits.
+
+**Independent researchers:** add a continuing-stream portfolio adapter with a
+configurable worker count, initially eight. Reuse the experiment runner's
+per-instance launches, but launch `single-stream` with unlimited serial
+continuations in each instance. The existing `adaptive-independent` adapter
+already accepts N workers but caps each instance at one node, whose duration
+is at most 90 minutes. Preserve that adapter for old experiments. Give every
+new stream the same starting information and separate session state, workspace,
+artifacts and worker identity. Keep discoveries private throughout research and
+each stream's shutdown. Collect the verified outputs together for scoring,
+without adding a researcher that combines their arguments into a new proof.
+
+**Shared scratch space:** use those same N continuing streams with an additional
+persistent read/write directory visible to all workers. Keep each worker's
+private `work/` and temporary build files. Put shared notes, code, evidence and
+task claims in the common directory. Provide stable worker IDs, ordinary search,
+atomic file publication and a small lock/claim helper for shared updates.
+Workers can divide tasks, request checks and build on each other's findings.
+Their prompt must permit collaboration, replacing the current single-stream
+instruction that no other researcher is available. The runner still schedules
+one continuation per stream, without selecting graph dependencies or scheduling
+adaptive successor nodes.
+
+The common directory needs explicit support in the worker filesystem boundary,
+including the Linux mount and command policies or the macOS access policies.
+Pointing multiple instances at `--scratch-root` is insufficient: that path holds
+separate disposable session directories. Keep the shared directory outside
+session cleanup and private checkpoint restore. Retain its history and final
+snapshot once per arm so restarts cannot overwrite newer contributions with an
+older worker checkpoint.
+
+Common integration work:
+
+- Apply one aggregate CPU/RAM envelope to the whole arm. On Linux, use a parent
+  resource slice for all its worker/tool scopes. Per-worker limits alone can
+  multiply the method's available resources. Set thread defaults using the
+  arm's actual worker count, since eight one-worker launchers otherwise each
+  infer that they have the host's full tool capacity.
+- For Experiment A, give every arm horizon T. The existing allocation helper
+  uses `min(T, worker_time_ms / reserved_slots)`. Make that worker-time ceiling
+  nonbinding, or add an explicit fixed-time allocation mode, so eight workers
+  do not receive T/8. Worker-slot time is not inference expenditure.
+- Reuse the deadline, usage recording and shutdown machinery. All model work
+  counts toward the arm's ledger. Experiment B needs enforced aggregate B. The
+  native gateway currently requires research networking to be disabled and
+  supports Codex profiles only, so open-problem fixed-inference runs need gateway
+  integration changes even for the existing serial baseline.
+- Qualify the full system at eight workers too. Both the local launcher and
+  experiment spec currently reject adaptive worker counts above four. Separate
+  one-worker baseline instances do not remove that full-system restriction.
+
+Source anchors: [serial continuation](../../src/proofgraph_research/single_stream.py),
+[adapter allocation and commands](../../src/proofgraph_research/experiment_adapters.py),
+[instance supervisor](../../src/proofgraph_research/experiment_runner.py),
+[worker filesystem boundary](../../src/proofgraph_research/codex_worker.py), and
+[experiment constraints](../../src/proofgraph_research/experiment_spec.py).
+The October 13 baseline audit ran 13 existing tests across
+`test_research_single_stream` and `test_research_experiment_baselines`, all passing.
+These check current continuation and allocation behavior, not a live eight-worker
+or shared-workspace campaign. Qualification of the proposed additions should
+check independent-worker isolation, shared-write visibility and collision handling,
+persistence across renewal, and aggregate deadline/resource/budget enforcement.
+
 ### Experiment A with fixed time and local resources
 
 Give every method the same horizon T and resource envelope. Inference usage is
@@ -754,7 +829,7 @@ for progress toward the full solution, included in mathematical metrics above.
 | --- | --- | --- |
 | Shared-notebook arm | Strong comparison against collaborative agents sharing searchable notes and artifacts | Baseline behavior specified in the plan, qualified preset still needed |
 | Continuing independent portfolio | Isolate parallel exploration without communication | Eight continuing streams and aggregation need qualification beyond the existing one-node adapters |
-| Eight-worker execution | Run the selected parallel arms at the agreed concurrency | The audited network configuration permits four active nodes. Configure and qualify eight-worker execution before scored runs |
+| Eight-worker execution | Run the selected parallel arms at the agreed concurrency | The local launcher and experiment spec reject adaptive worker counts above four, and the audited network configuration has four active slots. Configure and qualify eight-worker execution before scored runs |
 | Complete usage ledger and admission | Enforce B across calls, retries, workers and synthesis | Retained native observations are partial. Gateway restrictions need resolution for the intended tool/network policy |
 | Mathematical outcome records | Compare exact results and their first valid retained versions | Requires claim inventory, evidence audit and timestamp/usage binding |
 | Episode exporter and fresh runner | Reuse archived states under different experimental treatments | General policy-changing fork is not provided by resume |
