@@ -1,6 +1,6 @@
 # ProofGraph working research document
 
-Updated October 13, 2026. This is the current working direction for the paper,
+Updated October 16, 2026. This is the current working direction for the paper,
 based on the repository audit and research discussion through this date. The
 thesis, contributions and mechanism experiments remain open to revision. The
 submission planning target is MLSys, with October 30 as the deadline supplied
@@ -56,6 +56,54 @@ score for research quality. Cross-problem reuse could extend the central claim
 if the same organization makes a discovered result useful for a different task.
 Distributed execution could establish that this research state survives changes
 of worker and machine. Neither extension is required to define the initial thesis.
+
+### October 16 novelty check
+
+The broad description of persistent graph-based mathematical research is
+already occupied. The mechanisms discussed here are useful hypotheses, but
+listing them does not establish framework novelty. This check used the primary
+papers and public project documentation below, not live comparative runs.
+
+| Related system | Relevant overlap |
+| --- | --- |
+| [OpenProver, July 2026](https://arxiv.org/html/2607.09217v1) | A planner maintains a whiteboard and repository, delegates parallel work, obtains separate verifier feedback, and supports Lean-checked intermediate results |
+| [MATEK public implementation](https://github.com/PhillipKerger/matek-theorem-agent) | Persistent typed mathematical notes and dependencies, adversarial review, resumable research, scheduling in response to findings, and Lean formalization |
+| [Ansatz, October 2, 2026](https://arxiv.org/html/2610.02945v1) | Typed exploration memory, dependency-aware retrieval, evidence-based frontier curation, revocation through declared dependencies, and scoped reuse of prior mathematical research |
+| [LeanMarathon, June 2026](https://arxiv.org/abs/2606.05400) | Long-horizon formalization with a proof DAG discharged in parallel CI-gated rounds |
+
+Ansatz is a particularly close comparison. Its fact acceptance uses a model
+verifier, rather than a proof assistant. Its reported flat-fact-notebook
+ablation retains completion on all seven tested tasks. That is evidence about
+its reported experiment, not a general conclusion about graphs. The public
+[repository evidence notes](https://github.com/uclanlp/continual-graph-memory)
+also flag differences between paper versions and archived outcomes, and
+answer-route exposure in some component runs. Mathematical claims and reported
+component effects have not been independently reproduced in this discussion.
+
+The strongest candidate distinction in the audited ProofGraph implementation
+is the execution model: workers propose successor tasks, a deterministic
+coordinator admits and schedules them, and those tasks receive explicit
+predecessor artifacts and eligible executable checkpoints. Planning therefore
+need not pass through one model-based global planner on every step. Durable
+distributed execution and the protected follow-up lane support this design.
+This is a candidate systems contribution, not an established claim that no
+prior framework implements a similar runtime.
+
+A focused contribution would establish when this execution model improves
+verified mathematical outcomes, time or inference expenditure, and identify
+which interaction between handoffs, joins and scheduling causes the gain.
+General distributed-workflow machinery and checkpointing are established
+systems ideas. Their integration needs an explicit research-workload benefit.
+The current depth-based scheduling rule alone is not yet a strong algorithmic
+novelty argument. The research task graph also must not be described as a
+machine-checked logical dependency graph.
+
+The planned baselines isolate parallelism and sharing. Establishing a strong
+position relative to prior frameworks additionally calls for a direct comparison
+with a close system, or its defining coordination policy under a common backend.
+A small matched subset can address that question without multiplying the entire
+campaign grid. The exact comparison remains to be selected. No mechanism or
+experimental allocation is committed by this novelty check.
 
 ## System description
 
