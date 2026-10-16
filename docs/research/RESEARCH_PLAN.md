@@ -105,6 +105,37 @@ A small matched subset can address that question without multiplying the entire
 campaign grid. The exact comparison remains to be selected. No mechanism or
 experimental allocation is committed by this novelty check.
 
+**External-baseline feasibility:** all three systems above can start from a
+mathematical question, explore partial results and seek a proof. Their workflow
+differences do not exclude them as baselines. The current recommendation is to
+qualify MATEK first: its configurable Codex research loop, graph persistence and
+Lean stage align closely with the intended workload. Disable manuscript
+generation through configuration while retaining any required formalization.
+Its `--research-only` option also disables Lean, so that flag alone does not
+implement the proposed Lean-verified comparison.
+
+Ansatz is especially important if graph memory becomes the central contribution.
+Its [deployment documentation](https://github.com/uclanlp/continual-graph-memory)
+uses Claude Code for the main agent and curator, Codex for workers/verifiers,
+and a separately configured strategy consultation. A common-model experiment
+needs adaptation across those roles. Its internal model acceptance cannot
+substitute for the study's common correctness criterion. Any model work needed
+to turn an output into an accepted Lean proof must fit within the same allocation.
+
+OpenProver is a useful planner-led comparison, especially for a claim about
+distributed task generation. ProofGraph already has a wrapper pinned to an
+earlier OpenProver release, but it is classified as a systems comparison and
+is not yet a qualified controlled baseline with identical models and tools.
+The existing wrapper therefore reduces integration work without establishing
+that every condition already matches.
+
+Keep the four controlled arms for attribution. Add at least one close external
+system on a matched problem subset, choosing further comparisons according to
+the final thesis and integration cost. Start with fresh project memory, match
+starting material and internet policy, include all planning, verification and
+nested-agent usage, and apply the same mathematical progress metric. Setup
+checks above are documentation/code inspection, not completed live qualification.
+
 ## System description
 
 ### Research graph and execution
