@@ -1,6 +1,6 @@
 # ProofGraph working research document
 
-Updated October 16, 2026. This is the current working direction for the paper,
+Updated October 18, 2026. This is the current working direction for the paper,
 based on the repository audit and research discussion through this date. The
 thesis, contributions and mechanism experiments remain open to revision. The
 submission planning target is MLSys, with October 30 as the deadline supplied
@@ -1136,3 +1136,40 @@ Seeds are fixed. Solver versions and hardware can change times and satisfying
 assignments. Certificates can be checked without repeating the search. Gzip
 includes a creation timestamp, so the compressed-file hash is not a canonical
 content digest for regenerated certificates.
+
+### October 18 FrontierMath Tier 4 access search
+
+A deeper public-source search found no additional authenticated, complete Tier 4
+statement beyond the two official samples. The
+[current benchmark description](https://epoch.ai/benchmarks/frontiermath-tier-4-v2)
+specifies 43 problems including two public samples. The sample page still
+describes the older 50-problem version. Search covered author reports and blogs,
+evaluation papers, symposium materials, public GitHub repositories and raw
+Hugging Face files, plus correction and withdrawal announcements.
+
+- [Bartosz Naskręcki's seven-page report](https://bnaskrecki.faculty.wmi.amu.edu.pl/epoch/summary-anonym.pdf)
+  describes eleven attempts at his Tier 4 arithmetic-algebraic-geometry problem.
+  It reports one correct answer and identifies seven conceptual solution stages,
+  ending in a symmetry-based cancellation. The statement and specific techniques
+  are deliberately anonymized, so it cannot supply a runnable research task.
+- [The public benchmark package](https://github.com/AnyEvalOrg/eval-frontiermath-public)
+  contains twelve statements, exactly two in Tier 4. Its raw data and manifest
+  were inspected. The
+  [Opus evaluation archive](https://github.com/tadamcz/opus-4-6-frontiermath-public)
+  has the ten older public core problems, not additional Tier 4 statements.
+- [A third-party FrontierMath-named upload](https://huggingface.co/datasets/allura-forge/mimo-v2.5-pro-distill-frontiermath)
+  contains 89 unique user prompts and model responses. Both raw JSONL files were
+  downloaded and parsed. There is no dataset card or Tier 4 attribution. Prompts
+  include proof/disproof questions and physics questions, with no official
+  problem identifiers or tier metadata. Its name does not establish that it
+  contains any of the private Tier 4 set.
+- The [AI co-mathematician paper, section 6.2](https://arxiv.org/html/2605.06651v1)
+  documents a useful access precedent: Epoch ran private Tier 4 problems through
+  the system's UI without revealing questions or project workspaces to the
+  developers. Asking for an evaluator-operated ProofGraph run is therefore a
+  concrete route to investigate. The published contact is `math_evals@epoch.ai`
+  on the [benchmark about page](https://epoch.ai/frontiermath/tiers-1-4/about).
+
+The linked official Inspect log could not be retrieved in this session, returning
+HTTP 405. No claim about its full contents is made. This search neither acquired
+private access nor qualified FrontierMath as the experiment workload.
