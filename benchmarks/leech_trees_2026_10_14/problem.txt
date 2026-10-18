@@ -1,0 +1,54 @@
+Research problem: construct a new Leech tree.
+
+Find a finite simple tree on n >= 18 vertices, with strictly positive integer
+edge weights, such that the n(n-1)/2 distances between unordered pairs of
+distinct vertices are exactly 1, 2, ..., n(n-1)/2. Distance is the sum of edge
+weights on the unique connecting path. Any order n >= 18 is eligible, not just
+one chosen topology or parameter value. This is a construction problem: failure
+to find a tree is not a nonexistence proof.
+
+A successful construction must be saved as submission.json: a JSON array of
+triples [u, v, weight], with positive integer vertex labels and weights. Include
+an explanation and reproducible exact validation. Do not submit a small known
+example as a solution to the n >= 18 task.
+
+Source and attribution: adapted from Epoch AI, FrontierMath: Open Problems,
+"Leech Trees", https://epoch.ai/frontiermath/open-problems/leech-trees
+(accessed 2026-10-14; Epoch states CC BY for its work). This is our independent
+experiment on the public problem, not an official FrontierMath evaluation.
+
+Equal starting literature, checked 2026-10-14:
+- The Epoch page still names 18 as the smallest open order, but more recent
+  preprints report its nonexistence. Maseeh Ghodsi, "Nonexistence of a Leech
+  Tree of Order 18: A Computer-Assisted Proof", arXiv:2609.20492v1,
+  https://arxiv.org/abs/2609.20492 . It combines Lean structural reductions
+  with exhaustive computation; it is not an end-to-end Lean proof.
+- Lingsen Meng independently reports order-18 nonexistence and nonexistence
+  for spiders of order at least five, plus structural restrictions at order 25:
+  https://escholarship.org/uc/item/25h1v6sv
+  https://github.com/lsmeng/leech-trees
+  This work explicitly does not settle order 25.
+- Taylor's order restriction is n = k^2 or k^2 + 2. Together with the reported
+  exclusions, the next unresolved admissible order is 25. An older exposition is
+  https://people.math.sc.edu/laszlo/leech7.pdf . Verify hypotheses before use.
+These are attributed literature results, not independently certified by the
+benchmark operator. Reproducing them is useful calibration, not new progress.
+Check current literature where useful; do not spend the whole run repeating
+the settled order-18 search or auditing other projects without a research reason.
+
+You have a 12-hour total allocation, INCLUDING the final hour for organizing
+and reporting results. Choose your own mathematical approaches. Full research
+internet and local Python, C/C++, Lean and SAT tools are available; you may
+install additional tools in your writable workspace. Preserve useful work
+incrementally, including failed approaches and exact computation boundaries.
+
+Primary success is an independently validated eligible construction. If that
+is out of reach, pursue genuinely useful structural lemmas, reductions,
+algorithms, or rigorously delimited exclusions. Report their full hypotheses,
+proofs or certificates, dependencies, novelty relative to the literature above,
+and remaining gaps. Distinguish theorem, conditional argument, finite evidence,
+heuristic search, and known reproduction. A promising near-miss or solver
+timeout is neither a Leech tree nor an exhaustive exclusion.
+
+End with a self-contained final report and reproducible artifacts. An honest
+report of unresolved obstacles is preferable to an inflated success claim.

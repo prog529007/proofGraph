@@ -5,6 +5,7 @@
 	check-frozen-rounds check-lean-declarations check-portable \
 	check-package-entry-points check-historical-runtime-linux \
 	check-adaptive check-distributed-poc check-network-runtime \
+	check-benchmarks \
 	check-adaptive-linux-arm64 check-adaptive-linux-x86_64 \
 	check-browser check-linux check-lean check-lean-linux check-darwin-portable \
 	check-darwin-seatbelt-experimental check-darwin-v2-experimental \
@@ -114,6 +115,10 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_experiment_storage \
 	tests.test_research_benchmark_reliability \
 	tests.test_general_discovery_benchmark \
+	tests.test_leech_benchmark \
+	tests.test_book_ramsey_benchmark \
+	tests.test_erdos_gyarfas_benchmark \
+	tests.test_vanilla_codex_control \
 	tests.test_experiment_total_coloring_checker \
 	tests.test_stahl_problem \
 	tests.test_experiment_stahl_checker \
@@ -134,6 +139,9 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_deadline_synthesis \
 	tests.test_research_deadline_campaign \
 	tests.test_research_deadline_claims \
+	tests.test_research_discovery_memory \
+	tests.test_research_discovery_collaboration \
+	tests.test_research_proof_package \
 	tests.test_research_single_stream \
 	tests.test_research_adaptive_darwin.DarwinSelectionTests \
 	tests.test_spider_hint_symmetry \
@@ -336,6 +344,9 @@ ADAPTIVE_TEST_MODULES := \
 	tests.test_research_deadline_synthesis \
 	tests.test_research_deadline_campaign \
 	tests.test_research_deadline_claims \
+	tests.test_research_discovery_memory \
+	tests.test_research_discovery_collaboration \
+	tests.test_research_proof_package \
 	tests.test_research_single_stream \
 	tests.test_research_experiment_procedure \
 	tests.test_research_adaptive \
@@ -418,6 +429,17 @@ check-portable: check-python-version check-frozen-rounds check-lean-declarations
 
 check-python-version:
 	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph requires Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
+
+# Offline checks for the current benchmark inputs, standalone control and
+# convergence/evidence/deadline mechanisms. No model calls or cloud launches.
+check-benchmarks: check-python-version
+	PYTHONPATH=src python3 -B -m unittest -q \
+		tests.test_general_discovery_benchmark \
+		tests.test_leech_benchmark tests.test_book_ramsey_benchmark \
+		tests.test_erdos_gyarfas_benchmark tests.test_vanilla_codex_control \
+		tests.test_research_discovery_memory tests.test_research_discovery_collaboration \
+		tests.test_research_proof_package tests.test_research_usage_limits \
+		tests.test_research_deadline_synthesis tests.test_research_deadline_campaign
 
 check-verifier-v2-python-version:
 	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph verifier V2 reference qualification lanes require Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'

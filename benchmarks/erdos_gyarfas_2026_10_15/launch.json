@@ -1,0 +1,67 @@
+{
+  "profile": "proofgraph.erdos-gyarfas-launch/1",
+  "status_at_recording": "running",
+  "condition": "Latest implementation, with prelaunch live-inbox artifact-ordering correction",
+  "source_base_commit": "59fb13679e1f84cb74ed2918e9d5fa60148ee80d",
+  "includes_uncommitted_source": true,
+  "source_manifest_digest": "sha256:2cb272f4f121ceb82a8613eac527ed55cd6dbf817b396c7a648259512f7ada8e",
+  "source_manifest_digest_encoding": "SHA-256 of source_files JSON sorted by key, separators comma and colon, UTF-8, no trailing newline",
+  "frozen_operator_protocol_digest": "sha256:a52f2b36473a96211bfa09584ca04f7d97184a56ed9633bdfea684a0036764bd",
+  "common_problem_digest": "sha256:fa37df662c4f82a775c56f54a785939fc93216c52d582868825cf8833428a1f1",
+  "host": "Existing Vultr 32-vCPU Linux host",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "wall_time_hours_per_arm": 20,
+  "final_reporting_minutes_inside_budget": 90,
+  "adaptive": {
+    "unit": "proofgraph-erdos-gyarfas-20261015-adaptive.service",
+    "run_root": "/srv/proofgraph/experiments/erdos-gyarfas-20261015/adaptive",
+    "source_root": "/srv/proofgraph/source-erdos-gyarfas-20261015-v2",
+    "created_utc": "2026-10-15T10:31:17.937Z",
+    "research_cutoff_utc": "2026-10-16T05:01:17.937Z",
+    "deadline_utc": "2026-10-16T06:31:17.937Z",
+    "workers": 8,
+    "cpu_ids": "8-27",
+    "memory_gib": 80,
+    "node_and_depth_limits": null,
+    "ui_loopback_port": 8810
+  },
+  "vanilla_control": {
+    "unit": "vanilla-erdos-gyarfas-20261015.service",
+    "run_root": "/srv/vanilla-codex/erdos-gyarfas-20261015",
+    "started_utc": "2026-10-15T10:31:11Z",
+    "writeup_utc": "2026-10-16T05:01:11Z",
+    "deadline_utc": "2026-10-16T06:31:11Z",
+    "researchers": 1,
+    "cpu_ids": "0-7",
+    "memory_gib": 24,
+    "proofgraph_interaction": false
+  },
+  "prelaunch_validation": {
+    "research_suite": {"tests_run": 1003, "skipped": 70, "outcome": "OK"},
+    "targeted_boundary_and_benchmark_suite": {"tests_run": 61, "outcome": "OK"},
+    "control_signin_tools_internet_and_isolation": "passed",
+    "initial_collaboration_trial": "Exposed unsorted live-update attachments. Reproduced for successful and failed worker attempts, fixed, and regression tested. Preserved separately; not scored research.",
+    "corrected_collaboration_trial": {
+      "research_nodes_completed": 27,
+      "research_nodes_failed": 0,
+      "peak_parallel_researchers": 8,
+      "cross_branch_exact_evidence_reuse": true,
+      "cross_branch_join": true,
+      "all_activation_memory_snapshots": true,
+      "accumulators_completed": 8,
+      "editor": "Timed out in its approximately four-minute smoke-test window; original receipt remains failed."
+    },
+    "focused_editor_check": {
+      "same_frozen_source_and_native_synthesis_role": true,
+      "reused_exact_collaboration_evidence_and_accumulators": true,
+      "cap_minutes": 15,
+      "actual_wall_time_ms": 528845,
+      "completed_report_and_known_answer_checks": "passed"
+    },
+    "qualification": "staged checks passed; NOT a clean thirty-minute end-to-end qualification",
+    "full_twenty_hour_soak_qualified": false,
+    "mathematical_discovery_certified": false
+  },
+  "comparison": "Eight-worker adaptive system versus one vanilla researcher; not equal inference or CPU, and not an isolated ablation of the recent changes."
+}

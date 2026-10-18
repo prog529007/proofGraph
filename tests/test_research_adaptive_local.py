@@ -754,6 +754,10 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertIsNone(defaults.node_tool_threads)
         self.assertEqual(defaults.host_memory_reserve_bytes, 4 * 1024**3)
         self.assertEqual(defaults.workers, 1)
+        eight = replace(self.config(resume=False), worker_count=8, max_concurrent_nodes=8, max_nodes=16)
+        self.assertEqual(eight.worker_count, 8)
+        with self.assertRaises(AdaptiveLocalLaunchError):
+            replace(eight, worker_count=9)
         self.assertEqual(defaults.max_concurrent, 1)
         self.assertEqual(defaults.run_wall_time_ms, 24 * 60 * 60 * 1000)
         self.assertIsNone(defaults.max_nodes)
@@ -1191,6 +1195,34 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                 ),
                 builder,
             )
+
+    def test_live_discovery_channel_is_wired_through_real_local_worker_transport(self):
+        from proofgraph_research.discovery_updates import UPDATE_PROVIDER
+        observations = []
+        test = self
+        class MemoryBuilder(_FakeComponentBuilder):
+            def __call__(self, context, budget):
+                components = super().__call__(context, budget)
+                components.campaign_factory.discovery_memory = True
+                return components
+        original = _DynamicPacketBoundary.run
+        def research(boundary, envelope, resolved_inputs):
+            provider = UPDATE_PROVIDER.get()
+            test.assertIsNotNone(provider)
+            try:
+                update = provider(0)
+            except Exception as exc:
+                observations.append(type(exc).__name__ + ":" + str(exc))
+                raise
+            test.assertTrue(update["available"])
+            observations.append(update["cursor"])
+            return original(boundary, envelope, resolved_inputs)
+        builder = MemoryBuilder(self.toolchain)
+        with patch.object(_DynamicPacketBoundary, "run", research):
+            result = open_adaptive_local_runtime(self.config(resume=False), builder).run(install_signal_handlers=False)
+        self.assertEqual(result.status, "settled", (result, observations))
+        self.assertEqual(observations, [0, 1])
+        self.assertIsNone(UPDATE_PROVIDER.get())
 
     def test_deadline_governed_fake_campaign_runs_end_to_end(self) -> None:
         builder = _FakeComponentBuilder(self.toolchain)

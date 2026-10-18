@@ -11,6 +11,7 @@ import io
 from http.server import ThreadingHTTPServer
 import ssl
 import threading
+import time
 
 from proofgraph.canonical import canonical_json_bytes
 from .adaptive_network import AdaptiveNetworkHost, AdaptiveNetworkWorkerBootstrap
@@ -88,6 +89,7 @@ class _NetworkHandler(_DistributedRequestHandler):
         super()._error(error)
 
     def do_POST(self):
+        request_started = time.monotonic()
         destination, source = self.wfile, self.rfile
         try:
             if len(self.headers.get_all("Content-Length", [])) != 1 or len(self.headers.get_all("Authorization", [])) != 1:
@@ -106,7 +108,9 @@ class _NetworkHandler(_DistributedRequestHandler):
                     self._operator_request(composition, canonical_object(payload))
                 else:
                     self.server._local.service = composition.worker_service()
-                    super().do_POST()
+                    # Include time waiting for the shared transaction in the
+                    # claim budget; it is not a fresh request after that wait.
+                    super()._handle_post(request_started=request_started)
             # The context above exits only after synchronous PostgreSQL COMMIT.
             response = self.wfile.getvalue()
             self._buffering = False

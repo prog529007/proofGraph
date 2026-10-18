@@ -5,6 +5,14 @@ Starting from a problem, workers investigate proof ideas, search for
 counterexamples, run computations, and propose the next questions. Successor
 nodes receive the results, dependencies, and workspace checkpoints they need
 to continue the work. The current focus is finite and parameterized graph theory.
+Campaign-local mathematical memory lets new nodes find results from other
+branches and retrieve their exact evidence. The scheduler favors important
+proof gaps, limits redundant review, and periodically assembles theorem packages
+before the final deadline synthesis. Shared findings remain research claims,
+not automatically certified theorems.
+Versioned proof dependencies and disputes remain visible through final synthesis;
+campaigns export a [portable proof dossier](docs/PROOF_PACKAGES.md) with original
+proof files and explicit gaps, not only a generated summary.
 
 You can run a campaign on one Linux or macOS machine, or connect independently
 enrolled workers to a shared coordinator. The browser explorer shows the graph,
@@ -19,7 +27,8 @@ evidence, worker assignments, and collaboration as the campaign develops.
   [problem template](problems/research_problem_template.txt), and the
   [October candidate report](docs/research/PROBLEM_TOURNAMENT_2026_10_GENERAL.md).
 - **Compare methods or measure reuse:**
-  [Comparative proof experiments](docs/PROOF_EXPERIMENTS.md).
+  [Run the current adaptive-versus-vanilla benchmark](docs/BENCHMARKS.md), or
+  use the [comparative experiment harness](docs/PROOF_EXPERIMENTS.md).
 
 Ordinary campaigns use `main`; development branches are not prerequisites.
 Use the [documentation index](docs/README.md) and
@@ -147,16 +156,19 @@ have useful partial results, an unresolved conjecture, or a failed branch.
 The comparison harness separately measures independently checked success,
 usage, lemma reuse, and transfer.
 
-For the next 24-hour comparisons, use the
+For new comparisons, follow the [benchmark runbook](docs/BENCHMARKS.md): eight
+adaptive researchers versus one vanilla Codex conversation, Sol/xhigh, a shared
+problem brief and a fixed deadline including reporting. It includes existing
+problem briefs, explicit resource settings and commands for both arms.
+The `benchmark-ready-2026-10-18` tag pins this mainline checkpoint; no development
+branch or source patch is needed. The older
 [general-discovery suite](benchmarks/general_discovery_2026_10_06/README.md)
-(Fan–Raspaud, linear arboricity, Tuza; Astra/xhigh on both arms) and
-[reliability and qualification guide](docs/PROOF_EXPERIMENTS.md#2026-10-06-long-run-reliability-changes).
-The protocol distinguishes checked mathematical results from research packets
-and fixed-deadline outcomes from equal-model-budget claims.
+retains its historical Astra/single-stream settings. Neither condition is an
+equal-inference comparison or evidence of mathematical superiority by itself.
 
 ## Present limits
 
-The network runtime supports at most **100 nodes, four active nodes, eight
+The network runtime supports at most **100 nodes, eight active nodes, eight
 approved execution profiles, and a fixed 24-hour campaign window**. Local
 adaptive campaigns allow unlimited node count and depth within their time and
 resource budgets. Each ordinary research node has up to 90 minutes.

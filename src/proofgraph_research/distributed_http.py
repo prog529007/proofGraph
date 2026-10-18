@@ -21,6 +21,7 @@ import ipaddress
 import re
 import ssl
 import threading
+import time
 from typing import Callable, ClassVar
 import urllib.error
 import urllib.parse
@@ -106,6 +107,9 @@ MAX_CONTROL_REQUEST_BYTES = 16 * 1024
 MAX_COMPLETION_REQUEST_BYTES = (MAX_COMPLETION_BUNDLE_BYTES * 4 // 3) + 64 * 1024
 MAX_ACTIVITY_REQUEST_BYTES = (MAX_RUNTIME_ACTIVITY_BYTES * 4 // 3) + 32 * 1024
 MAX_CLAIM_RESPONSE_BYTES = (MAX_WORK_BUNDLE_BYTES * 4 // 3) + 64 * 1024
+CLAIM_TIMEOUT_HEADER = "X-ProofGraph-Claim-Timeout-Ms"
+DEFAULT_CLAIM_TIMEOUT_MS = 30_000
+MAX_CLAIM_TIMEOUT_MS = 300_000
 _LABEL = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.:@+-]{0,127}\Z")
 # Principal and worker-chosen labels are joined with one literal colon before
 # entering the broker.  Keeping the components delimiter-free makes that
@@ -369,6 +373,7 @@ class FencedBrokerService:
         claim_campaign_priorities: Callable[[], tuple[tuple[str, int], ...] | None] | None = None,
         worker_admission_check: Callable[[str, str], None] | None = None,
         resume_prior_term_leases: bool = False,
+        discovery_updates: Callable | None = None,
     ) -> None:
         if not isinstance(broker, DistributedLeaseBrokerBackend):
             raise TypeError("distributed service requires a lease broker backend")
@@ -435,6 +440,7 @@ class FencedBrokerService:
             raise TypeError("prior-term lease policy must be boolean")
         self._resume_prior_term_leases = resume_prior_term_leases
         self._fence = fence
+        self._discovery_updates = discovery_updates
 
     def require_worker_admission(self, principal_id: str, certificate_digest: str) -> None:
         if self._worker_admission_check is not None:
@@ -515,7 +521,17 @@ class FencedBrokerService:
         consumer_id: str,
         worker_identity: str,
         checker_identity: str,
+        *,
+        request_deadline: float | None = None,
     ) -> DistributedLeaseGrant | None:
+        # This is a server-local monotonic deadline, not a client wall clock or
+        # the research budget. A caller may time out while waiting for the
+        # coordinator fence. Never consume a delivery for that departed caller.
+        def require_live_request() -> None:
+            if request_deadline is not None and time.monotonic() >= request_deadline:
+                raise DistributedHTTPError(503, "claim_request_expired")
+
+        require_live_request()
         consumer = _routing_label(consumer_id, "consumer_id")
         broker_consumer = _label(
             f"{principal.principal_id}:{consumer}",
@@ -526,6 +542,7 @@ class FencedBrokerService:
         if not principal.permits(worker, checker):
             raise DistributedHTTPError(403, "capability_not_authorized")
         with self._fence.guard() as epoch:
+            require_live_request()
             admission_open = self._claim_admission_open
             if admission_open is not None:
                 try:
@@ -548,6 +565,7 @@ class FencedBrokerService:
             if control is None:
                 priorities = (None if self._claim_campaign_priorities is None
                               else self._claim_campaign_priorities())
+                require_live_request()
                 if priorities is None:
                     lease = self._broker.claim(broker_consumer, worker, checker)
                 else:
@@ -578,6 +596,7 @@ class FencedBrokerService:
                             "durable_control_broker_required",
                         )
                     try:
+                        require_live_request()
                         lease = self._broker.claim_durable_controlled(
                             principal.principal_id,
                             broker_consumer,
@@ -617,6 +636,7 @@ class FencedBrokerService:
                     )
                     lease = None
                     for page in pages:
+                        require_live_request()
                         lease = self._broker.claim_controlled(
                             broker_consumer,
                             worker,
@@ -706,6 +726,19 @@ class FencedBrokerService:
             ):
                 raise DistributedHTTPError(403, "capability_not_authorized")
             return self._broker.heartbeat(lease).lease_expires_ns
+
+    def discovery_updates(self, principal, credential, after):
+        from .discovery_updates import UPDATE_PROFILE
+        if type(after) is not int or not 0 <= after <= 1000000:
+            raise DistributedHTTPError(400, "invalid_discovery_cursor")
+        with self._fence.lease_guard() as epoch:
+            lease = self._resume(credential, epoch.epoch)
+            if not lease.consumer_id.startswith(f"{principal.principal_id}:") or not principal.permits(
+                    lease.work.worker_identity_digest, lease.work.checker_identity_digest):
+                raise DistributedHTTPError(403, "capability_not_authorized")
+            if self._discovery_updates is None:
+                return {"profile": UPDATE_PROFILE, "cursor": after, "available": False}
+            return self._discovery_updates(lease.action.envelope, after)
 
     def complete(
         self,
@@ -989,12 +1022,19 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def _error(self, error: DistributedHTTPError) -> None:
-        self._json(
-            error.status,
-            {"profile": ERROR_RESPONSE_PROFILE, "reason_code": error.reason_code},
-        )
+        try:
+            self._json(
+                error.status,
+                {"profile": ERROR_RESPONSE_PROFILE, "reason_code": error.reason_code},
+            )
+        except (BrokenPipeError, ConnectionResetError):
+            # Expired claims commonly have no caller left to read the error.
+            self.close_connection = True
 
     def do_POST(self) -> None:
+        self._handle_post(request_started=time.monotonic())
+
+    def _handle_post(self, *, request_started: float) -> None:
         try:
             if self.path == "/v1/activate":
                 self._activate_worker()
@@ -1006,7 +1046,25 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
                 self._acknowledge_drained()
                 return
             principal = self._principal()
+            if self.path == "/v1/discovery-updates":
+                raw = _decode_canonical_object(self._body(MAX_CONTROL_REQUEST_BYTES),
+                    label="discovery update request", maximum=MAX_CONTROL_REQUEST_BYTES)
+                body = _exact(raw, frozenset({"credential", "after"}), "discovery_update_request")
+                self._json(HTTPStatus.OK, self.server.service.discovery_updates(principal,
+                    DistributedLeaseCredential.from_dict(body["credential"]), body["after"]))
+                return
             if self.path == "/v1/claim":
+                timeouts = self.headers.get_all(CLAIM_TIMEOUT_HEADER, [])
+                if not timeouts:
+                    timeout_ms = DEFAULT_CLAIM_TIMEOUT_MS
+                elif (len(timeouts) == 1 and re.fullmatch(r"[0-9]{1,6}", timeouts[0])
+                      and 1 <= int(timeouts[0]) <= MAX_CLAIM_TIMEOUT_MS):
+                    timeout_ms = int(timeouts[0])
+                else:
+                    raise DistributedHTTPError(400, "invalid_claim_timeout")
+                # Reserve time for lease serialization and the response. Old
+                # clients keep the existing 30-second transport default.
+                request_deadline = request_started + 0.8 * timeout_ms / 1000
                 raw = _decode_canonical_object(
                     self._body(MAX_CONTROL_REQUEST_BYTES),
                     label="claim request",
@@ -1031,6 +1089,7 @@ class _DistributedRequestHandler(BaseHTTPRequestHandler):
                     body["consumer_id"],  # type: ignore[arg-type]
                     body["worker_identity_digest"],  # type: ignore[arg-type]
                     body["checker_identity_digest"],  # type: ignore[arg-type]
+                    request_deadline=request_deadline,
                 )
                 if grant is None:
                     self.send_response(HTTPStatus.NO_CONTENT)
@@ -1490,14 +1549,19 @@ class DistributedHTTPClient:
             raise DistributedHTTPError(400, "invalid_request_payload")
         with self._origin_lock:
             origin = self._origins[self._origin_index]
+        headers = {
+            "Authorization": f"Bearer {self.bearer_token}",
+            "Content-Type": "application/json",
+        }
+        if path == "/v1/claim":
+            headers[CLAIM_TIMEOUT_HEADER] = str(max(1, min(
+                MAX_CLAIM_TIMEOUT_MS, int(self.timeout_seconds * 1000),
+            )))
         request = urllib.request.Request(
             origin + path,
             data=payload,
             method="POST",
-            headers={
-                "Authorization": f"Bearer {self.bearer_token}",
-                "Content-Type": "application/json",
-            },
+            headers=headers,
         )
         try:
             with self._opener.open(
@@ -1789,6 +1853,14 @@ class DistributedHTTPClient:
             _positive(body["lease_expires_ns"], "lease_expiry"),
             grant.work_bundle,
         )
+
+    def discovery_updates(self, grant: DistributedLeaseGrant, after: int):
+        from .discovery_updates import MAX_UPDATE_BYTES
+        payload = self._request("/v1/discovery-updates",
+            {"credential": grant.credential.to_dict(), "after": after}, maximum_response_bytes=MAX_UPDATE_BYTES)
+        if payload is None:
+            raise DistributedHTTPError(502, "missing_discovery_response")
+        return _decode_canonical_object(payload, label="discovery updates", maximum=MAX_UPDATE_BYTES)
 
     def report_activity(
         self,

@@ -6,7 +6,7 @@ keep private credentials, caches, and outboxes. The coordinator needs no Codex
 or mathematical tools and can share a worker host if resources allow.
 
 The example uses two worker hosts, one worker process per host, and a 24-hour
-campaign. The current network bounds are 100 nodes, four concurrent nodes,
+campaign. The current network bounds are 100 nodes, eight concurrent nodes,
 eight approved execution profiles, and 24 hours. These are research-runtime
 limits; this setup does not provide database HA or production-scale throughput.
 
@@ -183,7 +183,7 @@ The following creates a 24-hour, 100-node campaign. It approves all copied
 using equal-weight pools. Merely approving an extra profile does **not** assign
 work to it. The root uses profile A; enroll that worker promptly.
 
-Set `concurrent_nodes` to supported fleet capacity, at most four. This example
+Set `concurrent_nodes` to supported fleet capacity, at most eight. This example
 uses two hosts with one 8 GiB worker each. On one host, use one unless RAM covers
 all concurrent allowances plus reserve. Each worker process supplies one slot;
 enrollment `--capacity` does not reserve host RAM.
@@ -374,6 +374,9 @@ node on the same enrolled worker pool. All model work remains inside the
 original deadline; the last thirty seconds are reserved for export. Early
 completion of the research frontier can start consolidation early. Older
 retained manifests without a deadline plan keep their original behavior.
+Accumulators and the editor use their full bounded consolidation window without
+an additional research-to-reporting restart; expired or unsuccessful outputs
+remain unaccepted.
 
 `status.deadline_synthesis` exposes the retained plan, current phase, linked
 accumulator/synthesis explorations, and report object identities. During this
@@ -383,7 +386,11 @@ Research campaigns are paused at the soft cutoff; idle workers remain available
 for accumulator tasks. A restart or coordinator replacement does not reset the
 clock or change an already frozen synthesis input.
 
-The final outputs are `report.md`, `findings.json`, and `source-snapshot.json`.
+The final outputs are `report.md`, `findings.json`, `source-snapshot.json`, and
+the portable `proof-package/` dossier (manifest, exact evidence ZIP, helper and
+README). See [proof packages](PROOF_PACKAGES.md) for dependency and dispute
+tracking, reporter access to original proofs, and the limits of structural
+completeness labels. The dossier files use the same report retention below.
 For network campaigns these are retained in the **shared PostgreSQL object
 store**, not in the coordinator's disposable transaction directory. Their
 `payload_digest` and `size_bytes` appear under

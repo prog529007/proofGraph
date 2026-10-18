@@ -1,0 +1,32 @@
+{
+  "profile": "proofgraph.seeded-continuation-completion/1",
+  "launch_record": "continuation_2026_10_17.json",
+  "source_exploration_digest": "sha256:7c7fc82cd1d663e80a341869c923382395a15f3a9a68f8f9c9066ac91cbbe7cd",
+  "started_utc": "2026-10-17T01:35:29.849Z",
+  "finalized_utc": "2026-10-17T11:06:34.022Z",
+  "original_deadline_utc": "2026-10-17T11:35:29.849Z",
+  "status": "finalized",
+  "process_exit_status": 0,
+  "research_packets_completed": 116,
+  "failed_research_nodes": 0,
+  "materialized_nodes": 206,
+  "unexecuted_nodes": 90,
+  "pending_proposals": 13,
+  "broker_dead_letters": 0,
+  "accumulators_completed": 8,
+  "editorial_complete": true,
+  "evidence_inventory_exported": true,
+  "synthesis_started_early": false,
+  "final_usage_remaining_fraction": 0.04,
+  "final_diagnostic": "usage_limit_synthesis_complete",
+  "diagnostic_note": "The recorded synthesis state has early=false and the original deadline plan. The quota flag became low during consolidation; the final diagnostic is not evidence of a premature research cutoff.",
+  "campaign_reported_results": [
+    "P21-free minimum-degree-three graphs contain C4, C8 or C16; E21 has one recorded complete CSR checker execution.",
+    "A separate P22-free minimum-degree-four result, retaining its named finite premises and evidence-transfer limitations.",
+    "P22 at minimum degree three and the unrestricted conjecture remain unresolved."
+  ],
+  "full_independent_mathematical_review_completed": false,
+  "mathematical_correctness_certified": false,
+  "novelty_established": false,
+  "fresh_matched_benchmark": false
+}

@@ -91,7 +91,7 @@ from .adaptive_codex import (
     adaptive_codex_restricted_worker_config,
 )
 from .adaptive_codex_worker import AdaptiveCodexWorkerBoundary
-from .deadline_synthesis import DeadlineSynthesisPlan
+from .deadline_synthesis import DeadlineSynthesisPlan, consolidation_reading_brief
 from .worker_deadline import parse_deadline_instruction
 from .adaptive_distributed import (
     AdaptiveCampaignOutcomeProjector,
@@ -101,6 +101,12 @@ from .adaptive_node_campaign import (
     AdaptiveCodexNodeCampaignFactory,
     AdaptivePacketOutcomeProjector,
 )
+from .discovery_memory import CONVERGENCE_PROFILE, memory_bundle
+from .discovery_prompt import discovery_prompt_identity
+from .discovery_updates import build_update
+from .discovery_plan import proof_plan
+from .proof_package import bundle_records
+from .discovery_memory_tool import main as evidence_helper
 from .adaptive_packet import (
     ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
     AdaptiveResearchPacketChecker,
@@ -448,8 +454,8 @@ class AdaptiveLocalLaunchConfig:
             raise AdaptiveLocalLaunchError("deadline_unix_ms must be positive")
         if self.synthesis_reserve_ms is not None and (type(self.synthesis_reserve_ms) is not int or self.synthesis_reserve_ms < 0):
             raise AdaptiveLocalLaunchError("synthesis_reserve_ms must be nonnegative")
-        if type(self.worker_count) is not int or not 1 <= self.worker_count <= 4:
-            raise AdaptiveLocalLaunchError("worker_count must be in 1..4")
+        if type(self.worker_count) is not int or not 1 <= self.worker_count <= 8:
+            raise AdaptiveLocalLaunchError("worker_count must be in 1..8")
         for value, label, minimum, maximum in (
             (self.max_children_per_node, "max_children_per_node", 1, 64),
             (self.max_concurrent_nodes, "max_concurrent_nodes", 1, 32),
@@ -785,10 +791,10 @@ class AdaptiveLocalLiveComponentBuilder:
         self.process_scope.__post_init__()
         if (
             type(self.maximum_parallel_nodes) is not int
-            or not 1 <= self.maximum_parallel_nodes <= 4
+            or not 1 <= self.maximum_parallel_nodes <= 8
         ):
             raise AdaptiveLocalLaunchError(
-                "maximum_parallel_nodes must be in 1..4"
+                "maximum_parallel_nodes must be in 1..8"
             )
         if (
             type(self.host_memory_reserve_bytes) is not int
@@ -991,6 +997,8 @@ class AdaptiveLocalLiveComponentBuilder:
                         item.as_posix() for item in self.isolation_read_only_paths
                     ],
                     "implementation_identity_digest": _source_closure_identity(
+                        build_update,
+                        proof_plan,
                         AdaptiveRunDeadline,
                         parse_deadline_instruction,
                         AdaptiveStandardCCxxRuntime,
@@ -1022,6 +1030,13 @@ class AdaptiveLocalLiveComponentBuilder:
             AdaptiveResearchPacketChecker,
         )
         execution_implementation = _source_closure_identity(
+            consolidation_reading_brief,
+            memory_bundle,
+            discovery_prompt_identity,
+            build_update,
+            proof_plan,
+            AdaptiveExpansionPolicy,
+            UsageMonitor,
             AdaptiveRunDeadline,
             parse_deadline_instruction,
             AdaptiveCodexNodeCampaignFactory,
@@ -1030,6 +1045,8 @@ class AdaptiveLocalLiveComponentBuilder:
             CodexCliResearchExecutor,
             claude_settings,
             capture_large_evidence,
+            bundle_records,
+            evidence_helper,
         )
         sandbox_policy = sha256_digest(
             canonical_json_bytes(
@@ -1062,12 +1079,14 @@ class AdaptiveLocalLiveComponentBuilder:
             model_client=model_client,
             model=worker_config.model,
             model_effort=worker_config.model_effort,
+            discovery_memory=context.research_mode == "adaptive",
         )
         projector = AdaptivePacketOutcomeProjector(
             adaptive_journal=context.adaptive_journal,
             research_journal=context.research_journal,
             checker_identity_digest=factory.checker_identity_digest,
             successor_budget=node_budget,
+            convergence=context.research_mode == "adaptive",
         )
         base_worker = CodexCliResearchWorker(
             worker_config,
@@ -1560,6 +1579,8 @@ class AdaptiveLocalRuntime:
             self.broker,
             self.fence,
             object_service=self.store,
+            discovery_updates=lambda envelope, after: build_update(
+                self.adaptive_journal, self.fleet.adaptive_coordinator.research_journal, envelope, after),
             claim_campaign_priorities=(None if self.deadline_campaign is None else self.deadline_campaign.claim_priorities),
             claim_admission_open=lambda: (
                 self.recovery.gate()
@@ -1757,7 +1778,7 @@ class AdaptiveLocalRuntime:
                         self.recovery.gate()
                         and not self._stop.is_set()
                         and not self.run_deadline.expired
-                        and (self.deadline_campaign is None or self.deadline_campaign.research_open())
+                        and (self.deadline_campaign is None or self.deadline_campaign.new_research_admission_open())
                     ),
                 )
                 if self.broker.counts.dead_letter:
@@ -2065,7 +2086,9 @@ def open_adaptive_local_runtime(
             deadline_plan = None
         run_deadline = AdaptiveRunDeadline(deadline_unix_ms)
         # Shared by every worker of this process and the run loop below.
-        usage_monitor = UsageMonitor()
+        usage_monitor = UsageMonitor(reserve_horizon_ms=(
+            0 if deadline_plan is None else deadline_plan["deadline_unix_ms"] - deadline_plan["research_cutoff_unix_ms"]
+        ))
         components = component_builder(
             AdaptiveLocalComponentContext(
                 adaptive_journal=adaptive_journal,
@@ -2118,9 +2141,9 @@ def open_adaptive_local_runtime(
                 else ADAPTIVE_CAUSAL_HANDOFF_RESERVE_ALLOCATION_PROFILE
             ),
             scheduling_profile=(
-                ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE
-                if config.max_nodes is None
-                else None
+                CONVERGENCE_PROFILE
+                if config.research_mode == "adaptive" else
+                ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE if config.max_nodes is None else None
             ),
         )
         adaptive_coordinator = AdaptiveExplorationCoordinator(

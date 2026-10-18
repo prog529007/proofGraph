@@ -2,6 +2,9 @@
 
 from dataclasses import replace
 import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +13,28 @@ from tests import test_research_network_http as http_tests
 from tests import test_research_network_profiles as profile_tests
 from tests import test_research_network_runtime as runtime_tests
 from tests.network_runtime_fixture import CheckedPacketFixture
+
+
+class NetworkProofExportTests(unittest.TestCase):
+    def test_portable_package_is_retained_in_bounded_objects_without_postgres(self):
+        from proofgraph.canonical import sha256_digest
+        from proofgraph.storage import FilesystemContentAddressedStore
+        from proofgraph_research.network_runtime import NetworkComposition
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "proof-package").mkdir()
+            payload = b"bounded exact evidence\n" * 800_000
+            (root / "proof-package/evidence.zip").write_bytes(payload)
+            (root / "proof-package/manifest.json").write_bytes(b"{}")
+            state = SimpleNamespace(metadata={}, objects=FilesystemContentAddressedStore(root / "cas"))
+            composition = SimpleNamespace(deadline_campaign=SimpleNamespace(directory=root), state=state,
+                                          _synthesis_terminal_fingerprint=lambda: "fixture")
+            NetworkComposition._retain_synthesis_exports(composition)
+            report = state.metadata["deadline_synthesis_reports"]["proof-package/evidence.zip"]
+            self.assertEqual(report["payload_digest"], sha256_digest(payload))
+            self.assertTrue(all(c["size_bytes"] <= 8 * 1024**2 for c in report["chunks"]))
+            self.assertEqual(b"".join(state.objects.get(c["payload_digest"]) for c in report["chunks"]), payload)
+            self.assertIn("proof-package/manifest.json", state.metadata["deadline_synthesis_reports"])
 
 
 @unittest.skipUnless(runtime_tests.DEPENDENCIES and runtime_tests.DSN_FILE,
@@ -73,7 +98,9 @@ class NetworkDeadlineTests(unittest.TestCase):
             status = composition.status()
             self.assertEqual(status["deadline_synthesis"]["phase"], "complete")
             reports = status["deadline_synthesis"]["reports"]
-            self.assertEqual(set(reports), {"report.md", "findings.json", "source-snapshot.json"})
+            self.assertEqual(set(reports), {"report.md", "findings.json", "source-snapshot.json",
+                "proof-package/manifest.json", "proof-package/evidence.zip",
+                "proof-package/inspect_evidence.py", "proof-package/README.md"})
             report = composition.state.objects.get(reports["report.md"]["payload_digest"]).decode()
             self.assertIn("Tested synthesis", report)
             self.assertIn("Source-indexed findings", report)
@@ -96,6 +123,10 @@ class NetworkDeadlineTests(unittest.TestCase):
         with runtime.session() as composition:
             plan = DeadlineSynthesisPlan.from_dict(composition.manifest.deadline_plan)
             root_campaign = composition.adaptive.resume(composition.manifest.exploration_digest).activations[0].node_campaign_digest
+            self.assertTrue(composition.worker_claim_admission_open())
+            self.advance(composition, plan.research_cutoff_unix_ms - 1)
+            self.assertFalse(composition.research_admission_open())
+            self.assertTrue(composition.deadline_campaign.research_open())
             self.assertTrue(composition.worker_claim_admission_open())
             self.advance(composition, plan.research_cutoff_unix_ms)
             # No tick has observed this boundary. The claim path itself must

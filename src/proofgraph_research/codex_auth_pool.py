@@ -23,6 +23,22 @@ class CodexAuthPoolError(ValueError):
     """A credential pool is unsafe, unavailable, or exhausted at its deadline."""
 
 
+def codex_usage_group(home: Path) -> str | None:
+    """Non-secret quota identity for separately leased logins to one account.
+
+    Does not refresh a login or return any token. Missing account IDs must not
+    cause unrelated accounts to be grouped together.
+    """
+    try:
+        value = json.loads((home / "auth.json").read_bytes())
+        account = value.get("tokens", {}).get("account_id")
+        if type(account) is str and account:
+            return "codex-account:" + hashlib.sha256(account.encode()).hexdigest()
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def _codex_refresh_token(value) -> str:
     tokens = value["tokens"]
     refresh = tokens["refresh_token"]
@@ -129,6 +145,11 @@ its file.  The selected credential is checked after taking its exclusive lock.
         _private_path(slot, directory=True, label=label)
         if not validate_credentials:
             continue
+        lock = pool / f".{slot.name}.lock"
+        if lock.exists() or lock.is_symlink():
+            # Catch an operator-created nonprivate lock before spending a root
+            # model call and discovering it only at the first full fan-out.
+            _private_path(lock, directory=False, label=label)
         fingerprint = _refresh_fingerprint(slot / login_file, client)
         if fingerprint in fingerprints:
             raise CodexAuthPoolError(

@@ -163,6 +163,31 @@ class GeneralPlanTests(unittest.TestCase):
                 self.prepare(**options)
             self.assertFalse((self.root / "fan_raspaud").exists())
 
+    def test_eight_sol_workers_keep_the_full_wall_allocation(self):
+        spec = self.prepare(adaptive_workers=8, model_profile="gpt-6.1-sol-xhigh", research_memory_gib=80,
+                            wall_hours=6, comparison="systems", baseline_cpus="0-7", adaptive_cpus="8-27")
+        arm = spec["arms"][1]
+        self.assertEqual(arm["workers"], 8)
+        self.assertEqual(arm["model"], "gpt-6.1-sol")
+        self.assertEqual(spec["budget"]["worker_time_ms"], 8 * 6 * 3_600_000)
+        self.assertEqual(allocation(arm, spec["budget"])["instance_wall_time_ms"], 6 * 3_600_000)
+        options = dict(zip(arm["options"][::2], arm["options"][1::2]))
+        self.assertEqual(int(options["--node-memory-bytes"]), 10 * 1024**3)
+
+    def test_eight_worker_systems_pair_fits_the_121_gib_host(self):
+        spec = self.prepare(adaptive_workers=8, model_profile="gpt-6.1-sol-xhigh",
+                            baseline_memory_gib=24, adaptive_memory_gib=80, host_reserve_gib=16,
+                            comparison="systems", baseline_cpus="0-7", adaptive_cpus="8-27")
+        totals = []
+        for arm in spec["arms"]:
+            options = dict(zip(arm["options"][::2], arm["options"][1::2]))
+            totals.append(int(options["--node-memory-bytes"]) * arm["workers"])
+        self.assertEqual(totals, [24 * 1024**3, 80 * 1024**3])
+        self.assertLess(sum(totals) + 16 * 1024**3, 121 * 1024**3)
+        protocol = read_json(self.root / "fan_raspaud/protocol.json")
+        self.assertFalse(protocol["ram_equalized"])
+        self.assertEqual(protocol["aggregate_ram_bytes"], totals)
+
     def test_30_hour_asymmetric_systems_pair_preserves_both_full_allocations(self):
         spec = self.prepare(wall_hours=30, comparison="systems",
                             baseline_cpus="0-7", adaptive_cpus="8-27")

@@ -18,6 +18,7 @@ here reads or exports credential material.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import json
 import os
@@ -30,6 +31,13 @@ from typing import Any
 
 
 USAGE_WRAPUP_REMAINING_FRACTION = 0.05
+# Quota readings are rounded and arrive in bursts as workers finish nodes.
+# Forecast only from sustained consumption, never a single percentage-point
+# tick. The base reserve is a floor, not an extra margin added to the forecast.
+USAGE_MAX_PROJECTED_RESERVE_FRACTION = 0.10
+USAGE_BURN_WINDOW_MS = 3_600_000
+USAGE_BURN_MIN_SPAN_MS = 1_800_000
+USAGE_PROJECTION_MAX_AGE_MS = 600_000
 CODEX_RATE_LIMIT_READ_TIMEOUT_S = 20.0
 # A real app-server answers ``initialize`` well within this; anything else is
 # abandoned quickly instead of holding up the attempt that asked.
@@ -203,14 +211,21 @@ def read_codex_rate_limits(executable: Path, codex_home: Path, *,
 class UsageMonitor:
     """Thread-safe latest usage per account, shared by workers and runtime."""
 
-    def __init__(self, threshold: float = USAGE_WRAPUP_REMAINING_FRACTION) -> None:
+    def __init__(self, threshold: float = USAGE_WRAPUP_REMAINING_FRACTION, *, reserve_horizon_ms: int = 0) -> None:
         if type(threshold) is not float or not 0 < threshold < 1:
             raise ValueError("usage wrap-up threshold must be a fraction in (0, 1)")
         self.threshold = threshold
+        if type(reserve_horizon_ms) is not int or reserve_horizon_ms < 0:
+            raise ValueError("usage reserve horizon must be nonnegative")
+        self.reserve_horizon_ms = reserve_horizon_ms
         self._lock = threading.Lock()
         self._latest: dict[str, UsageObservation] = {}
         self._reads: dict[str, float] = {}
         self._expected: set[str] = set()
+        self._groups: dict[str, str] = {}
+        self._burn: dict[str, float] = {}
+        self._usage_history: dict[str, deque[UsageObservation]] = {}
+        self._group_latest: dict[str, UsageObservation] = {}
         self._handoff_requested = threading.Event()
         self._handoff_deadline_ns: int | None = None
 
@@ -230,6 +245,15 @@ class UsageMonitor:
                 self._handoff_deadline_ns = time.monotonic_ns() + duration_ms * 1_000_000
                 self._handoff_requested.set()
 
+    def register_account_groups(self, groups: dict[str, str]) -> None:
+        """Group independently leased grants sharing an actual quota account.
+
+        Values are hashes of account IDs, never credentials. Unknown account
+        identities remain separate; no inference from similar usage levels.
+        """
+        with self._lock:
+            self._groups.update(groups)
+
     def research_handoff_remaining_ms(self) -> int | None:
         with self._lock:
             cutoff = self._handoff_deadline_ns
@@ -245,6 +269,32 @@ class UsageMonitor:
             previous = self._latest.get(observation.account)
             if previous is None or previous.observed_at_unix_ms <= observation.observed_at_unix_ms:
                 self._latest[observation.account] = observation
+            group = self._groups.get(observation.account, observation.account)
+            last = self._group_latest.get(group)
+            if last is None or observation.observed_at_unix_ms >= last.observed_at_unix_ms:
+                reset = last is None or observation.remaining_fraction > last.remaining_fraction or last.resets_at_unix_s != observation.resets_at_unix_s
+                if reset:
+                    self._burn.pop(group, None)
+                    self._usage_history[group] = deque([observation])
+                else:
+                    history = self._usage_history[group]
+                    if history[-1].observed_at_unix_ms == observation.observed_at_unix_ms:
+                        history[-1] = observation
+                    else:
+                        history.append(observation)
+                    # Keep the observation just before the window boundary as
+                    # well: sparse reads must not turn a rounded change into
+                    # an artificially short measurement interval.
+                    cutoff = observation.observed_at_unix_ms - USAGE_BURN_WINDOW_MS
+                    while len(history) > 2 and history[1].observed_at_unix_ms <= cutoff:
+                        history.popleft()
+                    baseline = history[0]
+                    elapsed = observation.observed_at_unix_ms - baseline.observed_at_unix_ms
+                    if elapsed >= USAGE_BURN_MIN_SPAN_MS:
+                        self._burn[group] = max(0.0, baseline.remaining_fraction - observation.remaining_fraction) / elapsed
+                    else:
+                        self._burn.pop(group, None)
+                self._group_latest[group] = observation
 
     def due(self, account: str, interval_s: float) -> bool:
         """Claim the next read slot for ``account``; True at most once per interval."""
@@ -257,6 +307,40 @@ class UsageMonitor:
             self._reads[account] = now
             return True
 
+    def _group_status(self, group: str, now: int) -> dict[str, Any]:
+        """Explain one quota decision; caller holds the monitor lock."""
+
+        observation = self._group_latest[group]
+        age = max(0, now - observation.observed_at_unix_ms)
+        reset_passed = (observation.resets_at_unix_s is not None
+                        and observation.observed_at_unix_ms < observation.resets_at_unix_s * 1000 <= now)
+        projection_active = (not reset_passed and age <= USAGE_PROJECTION_MAX_AGE_MS
+                             and self.reserve_horizon_ms > 0 and group in self._burn)
+        burn = self._burn.get(group, 0.0) if projection_active else 0.0
+        # Never invent consumption merely because a reading is old. Stale
+        # observations lose their forecast; a passed reset needs a new read.
+        reserve = max(self.threshold, min(USAGE_MAX_PROJECTED_RESERVE_FRACTION,
+                                          burn * self.reserve_horizon_ms))
+        low = not reset_passed and (observation.exhausted or observation.remaining_fraction < reserve)
+        if reset_passed:
+            reason = "awaiting_post_reset_observation"
+        elif observation.exhausted:
+            reason = "provider_exhausted"
+        elif observation.remaining_fraction < self.threshold:
+            reason = "below_base_reserve"
+        elif low:
+            reason = "below_projected_reserve"
+        else:
+            reason = "usage_available"
+        return {
+            "remaining_fraction": observation.remaining_fraction,
+            "effective_reserve_fraction": reserve,
+            "observation_age_ms": age,
+            "projection_active": projection_active,
+            "low": low,
+            "reason": reason,
+        }
+
     def low(self) -> bool:
         """True once every observed account is exhausted or below the threshold.
 
@@ -265,16 +349,25 @@ class UsageMonitor:
         """
 
         with self._lock:
-            accounts = self._expected or set(self._latest)
-            return bool(accounts) and accounts <= self._latest.keys() and all(
-                self._latest[name].exhausted or self._latest[name].remaining_fraction < self.threshold
-                for name in accounts
-            )
+            groups = {self._groups.get(name, name) for name in (self._expected or set(self._latest))}
+            if not groups or not groups <= self._group_latest.keys():
+                return False
+            now = time.time_ns() // 1_000_000
+            return all(self._group_status(group, now)["low"] for group in groups)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            now = time.time_ns() // 1_000_000
             return {
                 "threshold_remaining_fraction": self.threshold,
+                "maximum_reserve_fraction": max(self.threshold, USAGE_MAX_PROJECTED_RESERVE_FRACTION),
+                "reserve_horizon_ms": self.reserve_horizon_ms,
+                "burn_window_ms": USAGE_BURN_WINDOW_MS,
+                "burn_min_span_ms": USAGE_BURN_MIN_SPAN_MS,
+                "projection_max_observation_age_ms": USAGE_PROJECTION_MAX_AGE_MS,
+                "account_groups": dict(sorted(self._groups.items())),
+                "estimated_fraction_per_hour": {key: value * 3_600_000 for key, value in sorted(self._burn.items())},
+                "quota_groups": {key: self._group_status(key, now) for key in sorted(self._group_latest)},
                 "expected_accounts": sorted(self._expected),
                 "accounts": [self._latest[key].to_dict() for key in sorted(self._latest)],
             }

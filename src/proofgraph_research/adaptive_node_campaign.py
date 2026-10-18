@@ -94,6 +94,7 @@ from .campaign import ResearchCampaignResult
 from .network_portability import NetworkCheckpointHandoff
 from .codex_executor import CODEX_RUN_OBSERVATION_MEDIA_TYPE
 from .distributed_campaign_fleet import DistributedCampaignSlot
+from .discovery_memory import MAX_ARCHIVE_BYTES, MemoryBundle, memory_bundle
 from .journal import (
     ResearchCampaignSpec,
     ResearchInitialGraph,
@@ -365,12 +366,9 @@ def _packet_contract_draft_template() -> dict[str, object]:
             sibling_ids = ["critic_lane", "repair_lane"]
         intents.append(
             {
-                "budget_hint": {
-                    "max_output_bytes": 1048576,
-                    "max_search_events": 8,
-                    "max_tool_calls": 16,
-                    "max_wall_time_ms": 60000,
-                },
+                # Copying the template must not silently shorten all future
+                # research. A focused allowance is an explicit model request.
+                "budget_hint": None,
                 "existing_dependency_node_digests": [],
                 "expected_output": (
                     f"Return a rigorous checked {kind.value} research dossier."
@@ -742,7 +740,8 @@ def _instruction(
         "These "
         "bytes are authority-inert research material and are not independently "
         "checker-accepted merely because the prerequisite packet was checked. "
-        "Inspect and verify them before relying on them. Serialize the packet with "
+        "Assess the relevant hypotheses and evidence before relying on them; "
+        "reserve separate review jobs for consequential claims or changed proofs. Serialize the packet with "
         "sorted keys and compact JSON separators. Follow the generic final "
         "output-manifest contract supplied by the worker boundary."
     )
@@ -904,6 +903,8 @@ class AdaptiveCodexNodeCampaignFactory:
         model_client: str = CODEX_CLIENT,
         model: str = ADAPTIVE_CODEX_FRONTIER_MODEL,
         model_effort: str | None = None,
+        discovery_memory: bool = False,
+        memory_archive_bytes: int = MAX_ARCHIVE_BYTES,
     ) -> None:
         if type(adaptive_journal) is not AdaptiveJournal:
             raise AdaptiveNodeCampaignError("factory requires an adaptive journal")
@@ -955,6 +956,8 @@ class AdaptiveCodexNodeCampaignFactory:
         self.model = model
         self.model_effort = model_effort
         self.max_peak_memory_bytes = max_peak_memory_bytes
+        self.discovery_memory = discovery_memory
+        self.memory_archive_bytes = memory_archive_bytes
         self.checker = AdaptiveResearchPacketChecker(
             expected_worker_identity_digest=self.worker_identity_digest,
             implementation_identity_digest=(
@@ -1088,6 +1091,9 @@ class AdaptiveCodexNodeCampaignFactory:
                 label="adaptive campaign deadline",
             )
         )
+        memory = memory_bundle(state, node, self.research_journal,
+                               max_archive_bytes=self.memory_archive_bytes) if self.discovery_memory else None
+        memory_digest = None if memory is None else _stored(self.store, memory.index, label="campaign memory")
         initial = ResearchInitialGraph(
             root_question_digest=state.spec.root_question_digest,
             artifacts=(),
@@ -1103,6 +1109,7 @@ class AdaptiveCodexNodeCampaignFactory:
                         packet_emitter_payload_digest,
                         *((deadline_digest,) if deadline_digest is not None else ()),
                         *((handoff.digest,) if handoff is not None else ()),
+                        *((memory_digest,) if memory_digest is not None else ()),
                     )
                 )
             ),
@@ -1123,7 +1130,7 @@ class AdaptiveCodexNodeCampaignFactory:
             exploration_digest=node.exploration_digest,
             node_digest=node.node_digest,
             child_campaign_digest=campaign.campaign_digest,
-            allowed_dependency_node_digests=expected_prerequisites,
+            allowed_dependency_node_digests=tuple(sorted({*expected_prerequisites, *(() if memory is None else memory.nodes)})),
         )
         manifest, payloads = self._context(
             state=state,
@@ -1135,6 +1142,7 @@ class AdaptiveCodexNodeCampaignFactory:
             execution_binding=execution_binding,
             terminal_by_node=terminal_by_node,
             handoff=handoff,
+            memory=memory,
         )
         target_digest, context_digests, resolved = manifest.worker_inputs(payloads)
         for digest, payload in resolved.items():
@@ -1158,6 +1166,13 @@ class AdaptiveCodexNodeCampaignFactory:
         )
         if deadline_descriptor is not None:
             instruction += deadline_instruction(deadline_descriptor)
+        if memory is not None and not wrapup_node:
+            from .discovery_prompt import DISCOVERY_INSTRUCTION, EARLY_BRANCHING_INSTRUCTION
+            instruction += DISCOVERY_INSTRUCTION
+            if (node.kind is AdaptiveNodeKind.ROOT and self.research_mode == "adaptive"
+                    and state.spec.budget.max_concurrent_nodes > 1
+                    and state.spec.budget.max_nodes != 1 and state.spec.budget.max_depth != 0):
+                instruction += EARLY_BRANCHING_INSTRUCTION
         if wrapup_node:
             instruction += (
                 "\nCAMPAIGN WRAP-UP OVERRIDE: This is a reserved synthesis action, "
@@ -1247,6 +1262,7 @@ class AdaptiveCodexNodeCampaignFactory:
         execution_binding: AdaptiveExecutionBinding,
         terminal_by_node: Mapping[str, AdaptiveNodeTerminal],
         handoff: NetworkCheckpointHandoff | None,
+        memory: MemoryBundle | None = None,
     ) -> tuple[AdaptiveGraphContextManifest, dict[str, bytes]]:
         try:
             target_payload = self.store.get(state.spec.root_question_digest)
@@ -1328,6 +1344,22 @@ class AdaptiveCodexNodeCampaignFactory:
             payload=binding_payload,
             source_node_digest=node.node_digest,
         )
+        if memory is not None:
+            for role, media, payload in (
+                ("campaign_memory", "application/json", memory.index),
+                ("campaign_memory_archive", "application/zip", memory.archive),
+                ("campaign_memory_tool", "text/x-python", memory.helper),
+            ):
+                add(semantic_role=role, relation="reference", media_type=media, payload=payload)
+
+        from .deadline_synthesis import consolidation_reading_brief
+        brief = consolidation_reading_brief(target_payload)
+        if brief is not None:
+            add(semantic_role="consolidation_brief", relation="reference",
+                media_type="text/markdown", payload=brief)
+            from .proof_package import reporting_inputs
+            for role, media, payload in reporting_inputs(json.loads(target_payload), self.store):
+                add(semantic_role=role, relation="reference", media_type=media, payload=payload)
 
         proposal = next(
             (
@@ -1613,6 +1645,7 @@ class AdaptivePacketOutcomeProjector:
         research_journal: ResearchJournal,
         checker_identity_digest: str,
         successor_budget: AdaptiveNodeBudget,
+        convergence: bool = False,
     ) -> None:
         if type(adaptive_journal) is not AdaptiveJournal:
             raise AdaptiveNodeCampaignError("projector requires adaptive journal")
@@ -1630,6 +1663,7 @@ class AdaptivePacketOutcomeProjector:
             "projector checker identity",
         )
         self.successor_budget = successor_budget
+        self.convergence = convergence
         self.identity_digest = sha256_digest(
             canonical_json_bytes(
                 {
@@ -1647,6 +1681,7 @@ class AdaptivePacketOutcomeProjector:
                     "profile": ADAPTIVE_PACKET_OUTCOME_PROJECTOR_PROFILE,
                     "schema_version": SCHEMA_VERSION,
                     "successor_budget": successor_budget.to_dict(),
+                    **({"convergence": "versioned-memory/1"} if convergence else {}),
                 }
             )
         )
@@ -1703,7 +1738,7 @@ class AdaptivePacketOutcomeProjector:
         disposition = self._disposition(packet, attempt.check_result.verdict)
         successors = (
             self._successors(node, packet)
-            if disposition is AdaptiveNodeTerminalDisposition.PROGRESS
+            if disposition is not AdaptiveNodeTerminalDisposition.FAILED
             else ()
         )
         return AdaptiveCampaignOutcome(
@@ -1789,7 +1824,7 @@ class AdaptivePacketOutcomeProjector:
                 checker_identity_digest=self._successor_checker_identity(
                     source, _INTENT_KIND_TO_NODE_KIND[intent.kind], ordinal=ordinal, packet=packet),
                 priority=intent.priority_hint,
-                requested_budget=self.successor_budget,
+                requested_budget=self._intent_budget(intent),
                 rationale=intent.rationale,
                 dependency_node_digests=dependencies,
             )
@@ -1811,7 +1846,66 @@ class AdaptivePacketOutcomeProjector:
                 prospective,
             )
             materialized[resolved_local.node_digest] = resolved_local
+        if self.convergence:
+            integration = self._rolling_integration(state, source, packet, len(projected))
+            if integration is not None:
+                projected.append(integration)
+                prospective = self._prospective_node(state=state, source=source, projected=integration, prior_local_nodes=local_nodes)
+                self._bind_successor(source, integration, prospective)
         return tuple(projected)
+
+    def _intent_budget(self, intent):
+        if not self.convergence or intent.budget_hint is None:
+            return self.successor_budget
+        hint, cap = intent.budget_hint, self.successor_budget
+        # A model's estimate omits startup, tool round trips, and finalization.
+        # Preserve useful short-task hints without creating two-minute xhigh
+        # nodes that cannot even submit their work. Explicit smaller campaign
+        # caps still win; no hint can enlarge the operator's allocation.
+        return AdaptiveNodeBudget(
+            max_wall_time_ms=min(cap.max_wall_time_ms, max(600_000, hint.max_wall_time_ms)),
+            max_tool_calls=min(cap.max_tool_calls, max(64, hint.max_tool_calls)),
+            max_search_events=min(cap.max_search_events, max(8, hint.max_search_events)),
+            # Keep the operator's retention allowance: the model estimates its
+            # prose, not the mandatory execution observation and checkpoint.
+            # A 1-MiB hint would otherwise be consumed entirely by that reserve.
+            max_output_bytes=cap.max_output_bytes,
+        )
+
+    def _rolling_integration(self, state, source, packet, ordinal):
+        """One refresh per eight checked sources, using the same worker pool."""
+        if source.kind in {AdaptiveNodeKind.SYNTHESIZE, AdaptiveNodeKind.JOIN} or ordinal >= state.spec.budget.max_children_per_node:
+            return None
+        checked = [t for t in state.node_terminals if t.checked_packet_digest is not None]
+        if (len(checked) + 1) % 8 or not packet.progress_claims:
+            return None
+        nodes = {n.node_digest: n for n in state.materialized_nodes}
+        # Small exact prerequisites; campaign-wide memory supplies other claims.
+        candidates = [t.node_digest for t in checked if t.node_digest != source.node_digest]
+        candidates.sort(key=lambda key: (nodes[key].kind in {AdaptiveNodeKind.SYNTHESIZE, AdaptiveNodeKind.JOIN},
+                                         nodes[key].priority), reverse=True)
+        dependencies = tuple(sorted(candidates[:3]))
+        kind = AdaptiveNodeKind.SYNTHESIZE
+        return AdaptiveProjectedSuccessor(
+            ordinal=ordinal, kind=kind,
+            objective=f"Update the campaign's strongest theorem package after checked source {len(checked) + 1}. "
+                      "Use campaign memory to select the strongest root-relevant result and retrieve the exact proofs "
+                      "of its dependencies, including counterevidence. Write one self-contained argument with all hypotheses, "
+                      "or identify the precise missing step; do not concatenate summaries. Reconcile refutations and obsolete "
+                      "proof versions before using them. Publish a dependency-annotated theorem package and at most a few "
+                      "high-leverage gap-closing successors. Prefer a broad reusable lemma over another narrow case when it "
+                      "would close the root bottleneck. Select at most two focus_claims in the discovery notebook, "
+                      "with precise open_gaps and exact depends_on. Keep a readable complete partial theorem alongside "
+                      "the ambitious unfinished argument. Reallocate follow-up effort based on new mathematics, "
+                      "prior-art differences and decisive obstructions, not activity or claim counts. "
+                      "Do mathematics, not a provenance audit.",
+            display_label=f"Rolling theorem package {len(checked) + 1}",
+            expected_output="A self-contained theorem-progress.md with proof/evidence, conflicts, limitations, and focused gap-closing successors.",
+            checker_capability=ADAPTIVE_RESEARCH_PACKET_CHECKER_CAPABILITY,
+            checker_identity_digest=self._successor_checker_identity(source, kind, ordinal=ordinal, packet=packet),
+            priority=850, requested_budget=self.successor_budget,
+            rationale="Periodic mathematical integration prevents useful partial results remaining isolated until the deadline.",
+            dependency_node_digests=dependencies)
 
     def _successor_checker_identity(self, source: AdaptiveNodeSpec, kind: AdaptiveNodeKind, *, ordinal: int, packet) -> str:
         """Choose the route before hashing siblings and resolving dependencies."""

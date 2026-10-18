@@ -1,0 +1,59 @@
+{
+  "profile": "proofgraph.benchmark-failure-review/1",
+  "reviewed_utc_date": "2026-10-16",
+  "original_run_modified": false,
+  "original_run_restarted": false,
+  "observed": {
+    "fatal_work_digest": "sha256:0f32ebeb8e35f35e743cbe249ffd3a0d5cc42052b4903872410625fb1bda2bbc",
+    "fatal_node_creation_rank": 277,
+    "work_created_utc": "2026-10-15T22:47:03.449843Z",
+    "work_dead_letter_utc": "2026-10-15T22:53:43.595537Z",
+    "process_stopped_utc": "2026-10-15T23:43:53Z",
+    "dead_letter_reason": "lease_expired_after_max_deliveries",
+    "delivery_count": 3,
+    "failed_work_has_completion_or_telemetry": false,
+    "failed_work_unique_memory_inputs_present_in_any_worker_cache": false,
+    "failed_work_input_bytes": 29912275,
+    "failed_work_bundle_bytes": 33526,
+    "offline_exact_work_decode_and_bundle_seconds": 0.043,
+    "other_work_orders_redelivered_then_completed": 4,
+    "completed_research_packets": 130,
+    "materialized_nodes": 293,
+    "editorial_synthesis_completed": false,
+    "out_of_memory_kills_recorded": 0,
+    "remaining_usage_fractions_at_stop": [0.60, 0.61]
+  },
+  "diagnosis": {
+    "reproduced_bug": "An HTTP claim can time out while queued behind the coordinator fence. The handler subsequently acquires the fence and consumes a broker delivery even though the worker no longer receives its lease credential. The orphan expires; repeated abandoned requests can exhaust all three deliveries without starting research.",
+    "relationship_to_run": "Strongly consistent with the retained broker and cache evidence; the original process did not retain per-request timing/error traces, so the exact originating stall is not proven.",
+    "not_a_worker_mathematical_failure": true,
+    "deadline_or_usage_stop": false
+  },
+  "fix": {
+    "mechanism": "Propagate a bounded relative claim timeout; derive a server-local monotonic deadline at request arrival, reserve response time, and recheck before broker mutation after fence/policy waits. Expired requests return a retryable error without consuming a delivery. Network transaction waits count against the same budget. Closed error-response sockets are handled normally.",
+    "lease_expiry_and_stale_completion_checks_preserved": true,
+    "delivery_limit_unchanged": true,
+    "new_claim_timeout_header": "X-ProofGraph-Claim-Timeout-Ms",
+    "legacy_client_default_timeout_ms": 30000,
+    "remaining_risk": "This prevents late queued requests from consuming leases, not every possible post-commit network loss. Growing coordinator work can still delay dispatch; this is not a new full-duration soak qualification.",
+    "local_files": [
+      "src/proofgraph_research/distributed_http.py",
+      "src/proofgraph_research/network_http.py",
+      "tests/test_research_distributed_http.py"
+    ],
+    "staged_vultr_source": "/srv/proofgraph/source-erdos-gyarfas-20261016-dispatch-fix",
+    "frozen_original_source_preserved": true
+  },
+  "validation": {
+    "queued_timeout_regression_failed_before_fix": true,
+    "queued_timeout_regression_passed_after_fix": true,
+    "policy_wait_expiry_regression_passed": true,
+    "network_transaction_wait_regression_passed": true,
+    "local_research_suite": {"run": 1015, "skipped": 70, "outcome": "OK"},
+    "final_targeted_suite": {"run": 57, "skipped": 8, "outcome": "OK"},
+    "vultr_transport_and_fencing_suite": {"run": 34, "skipped": 0, "outcome": "OK"},
+    "vultr_broader_suite_limitation": "The first 49-test attempt hit 15 discovery-fixture setup errors because tests hardcode /usr/bin/lean, absent on this VM; actual campaigns use a configured versioned Lean path. A broader remote suite was interrupted rather than modifying the host for unrelated fixtures. The scoped 34 transport/fencing tests then passed. Full research coverage was obtained locally, with the stated skips.",
+    "new_paid_model_calls": 0
+  },
+  "benchmark_interpretation": "Retain this as a truncated adaptive arm and report the execution failure. Any repaired continuation or rerun must be separately identified, not represented as an uninterrupted twenty-hour experiment."
+}

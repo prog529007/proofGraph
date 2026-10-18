@@ -2220,6 +2220,12 @@ class CodexCliResearchWorker:
                      if isolation.auth_pool is not None else (isolation.codex_home,))
             usage_monitor.require_accounts(tuple(
                 f"{config.model_client}:{home if home is not None else 'inherited'}" for home in homes))
+            if config.model_client == CODEX_CLIENT:
+                from .codex_auth_pool import codex_usage_group
+                usage_monitor.register_account_groups({
+                    f"{config.model_client}:{home}": group for home in homes
+                    if home is not None and (group := codex_usage_group(home)) is not None
+                })
         # Per-run facts that ``build_argv`` needs after materialization live
         # in thread-local state so one worker may serve concurrent actions.
         self._run_local = threading.local()
@@ -2599,6 +2605,9 @@ class CodexCliResearchWorker:
             )
         progress = _ProgressEmitter(self._progress_sink, envelope, started)
         progress.emit("preparing")
+        # Read before, as well as after, an invocation while its auth lease is
+        # exclusively held. No concurrent refresh against a live Codex process.
+        self._observe_codex_usage()
 
         scratch: Path | None = None
         layout: _ScratchLayout | None = None
@@ -4424,7 +4433,7 @@ manifest object required by the schema.
                         "type": "error",
                     }:
                         exact_capacity_error_count += 1
-                    else:
+                    elif not (turn_open and self._is_transport_reconnect_notice(event)):
                         other_failure_seen = True
                 elif event == {
                     "error": {
@@ -4493,9 +4502,10 @@ manifest object required by the schema.
     def _is_transport_reconnect_notice(event: dict[str, Any]) -> bool:
         """Recognize the CLI's nonterminal stream-reconnection progress notice.
 
-        Authentication, capacity, filesystem errors, and turn.failed are not
-        transport progress. This exception only matters after a later completed
-        turn; it never starts a retry or validates an unfinished response.
+        Authentication, terminal capacity errors, filesystem errors, and
+        turn.failed are not transport progress. A later completed turn is still
+        required for success. A notice alone never starts a retry; the separately
+        validated terminal capacity failure is required for the capacity path.
         """
 
         if set(event) != {"type", "message"} or event.get("type") != "error":
@@ -4505,7 +4515,11 @@ manifest object required by the schema.
             return False
         match = re.fullmatch(
             r"Reconnecting\.\.\. ([1-9][0-9]?)/([1-9][0-9]?) "
-            r"\(stream disconnected before completion: [^\r\n]+\)",
+            r"\((?:stream disconnected before completion: [^\r\n]+|"
+            r"We['’]re currently experiencing high demand, which may cause temporary errors\.|"
+            r"unexpected status 503 Service Unavailable: An error occurred while processing your request\. "
+            r"You can retry your request, or contact us through our help center at help\.openai\.com "
+            r"if the error persists\.)\)",
             message,
         )
         return match is not None and int(match[1]) <= int(match[2])

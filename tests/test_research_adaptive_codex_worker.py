@@ -314,13 +314,15 @@ class _FinalizingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
     """Only replace subprocess execution; exercise the real finalization path."""
 
     def __init__(self, worker, *, output_provider=None, fail_finalizer=False,
-                 tamper_input=False, first_limits=(), first_events=b'{"type":"turn.started"}\n'):
+                 tamper_input=False, first_limits=(), first_events=b'{"type":"turn.started"}\n',
+                 complete_first=False):
         super().__init__(worker, capacity_retry_delays_ms=(0, 0))
         self.output_provider = output_provider
         self.fail_finalizer = fail_finalizer
         self.tamper_input = tamper_input
         self.first_limits = first_limits
         self.first_events = first_events
+        self.complete_first = complete_first
         self.final_events = None
         self.first_peak_memory_bytes = None
         self.final_peak_memory_bytes = None
@@ -335,7 +337,7 @@ class _FinalizingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
         self.observed_prompts.append(prompt)
         self.observed_argv.append(argv)
         self.observed_scratch.append(scratch)
-        if len(self.observed_timeouts) == 1:
+        if len(self.observed_timeouts) == 1 and not self.complete_first:
             (scratch / "work" / "progress.md").write_text("Partial reduction; one case remains.")
             if self.tamper_input:
                 target = scratch / "inputs" / "target.bin"
@@ -1004,6 +1006,25 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         )
         self.assert_scratch_removed()
 
+    def test_503_then_exact_capacity_failure_uses_existing_bounded_retry(self):
+        from tests.test_research_codex_reconnect import SERVICE_UNAVAILABLE
+        boundary = _RetryingAdaptiveCodexBoundary(self.base_worker)
+        execute = boundary._execute_codex_attempt
+        def with_notice(*args, **kwargs):
+            result = execute(*args, **kwargs)
+            if result.exit_code == 1:
+                lines = result.stdout.splitlines()
+                lines.insert(2, canonical_json_bytes(SERVICE_UNAVAILABLE))
+                return replace(result, stdout=b"\n".join(lines) + b"\n")
+            return result
+        with patch.object(boundary, "_execute_codex_attempt", side_effect=with_notice):
+            result = self.run_boundary(boundary)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        self.assertEqual(boundary.launch_count, 2)
+        self.assertEqual(len(set(boundary.observed_scratch)), 1)
+        self.assertLess(boundary.observed_timeouts[1], boundary.observed_timeouts[0])
+        self.assertIn("provider-model-capacity-retries:1", result.telemetry.diagnostic)
+
     def test_capacity_retry_resamples_campaign_deadline_before_relaunch(self) -> None:
         allowances = iter((10_000, 9_999, 9_999, 0))
         worker = CodexCliResearchWorker(
@@ -1237,15 +1258,30 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         self.assertIn(b"Handoff closes:", boundary.observed_prompts[0])
         self.assertFalse(hasattr(boundary._adaptive_local, "campaign_deadline"))
 
-    def test_accumulator_does_not_inherit_expired_research_cutoff(self):
-        boundary, envelope = self.finalization_fixture()
+    def test_accumulator_gets_full_window_without_research_cutoff_or_soft_restart(self):
+        boundary, envelope = self.finalization_fixture(complete_first=True)
         envelope = self.deadline_envelope(envelope, role="accumulator", research_ms=-20_000,
                                           handoff_ms=-10_000)
         boundary.emitted_outputs = ((ADAPTIVE_RESEARCH_PACKET_MEDIA_TYPE, self.packet(envelope).to_bytes()),)
         result = boundary.run(envelope, self.inputs)
         self.assertTrue(result.succeeded, result.telemetry.diagnostic)
-        self.assertGreater(boundary.observed_timeouts[0], 100_000)
+        self.assertEqual(len(boundary.observed_timeouts), 1)
+        self.assertGreater(boundary.observed_timeouts[0], 119_000)
         self.assertIn(b"Role: accumulator", boundary.observed_prompts[0])
+        self.assertIn(b"no later reporting invocation", boundary.observed_prompts[0])
+
+    def test_editor_timeout_remains_hard_bounded_without_second_consolidation(self):
+        boundary, envelope = self.finalization_fixture()
+        envelope = self.deadline_envelope(envelope, role="synthesis", research_ms=-20_000,
+                                          handoff_ms=-10_000, accumulator_ms=-5_000)
+        result = boundary.run(envelope, self.inputs)
+        self.assertEqual(len(boundary.observed_timeouts), 1)
+        self.assertGreater(boundary.observed_timeouts[0], 119_000)
+        self.assertLessEqual(boundary.observed_timeouts[0], 120_000)
+        self.assertEqual(result.telemetry.status, "timed_out")
+        self.assertEqual(result.outputs, ())
+        self.assertFalse(hasattr(boundary._adaptive_local, "consolidation_only"))
+        self.assert_scratch_removed()
 
     def test_expired_research_action_cannot_borrow_accumulator_time(self):
         boundary, envelope = self.finalization_fixture()
@@ -1318,6 +1354,45 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         recovered = self.restore_recovery_workspace(result, "finalization-timeout-recovery")
         self.assertIn("one case remains", (recovered / "progress.md").read_text())
         self.assert_scratch_removed()
+
+    def test_discovery_finalization_keeps_boundary_without_restarting_research_brief(self):
+        boundary, envelope = self.finalization_fixture()
+        with patch("proofgraph_research.discovery_prompt.discovery_runtime_guide",
+                   return_value="READY-TO-USE DISCOVERY PATHS\npacket-emitter --complete-manifest\n"):
+            result = boundary.run(envelope, self.inputs)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        final = boundary.observed_prompts[-1]
+        self.assertIn(b"Maximum declared output bytes:", final)
+        self.assertIn(b"control/output-schema.json", final)
+        self.assertIn(b"READY-TO-USE DISCOVERY PATHS", final)
+        self.assertIn(b"control/envelope.json", final)
+        self.assertIn(b"submit it without rewriting", final)
+        self.assertNotIn(b"<research_instruction>", final)
+
+    def test_consolidation_uses_compact_math_first_prompt_with_original_boundary(self):
+        boundary, envelope = self.finalization_fixture(complete_first=True)
+        with patch("proofgraph_research.discovery_prompt.discovery_runtime_guide",
+                   return_value="READY-TO-USE DISCOVERY PATHS\nREAD FIRST: inputs/brief.md\npacket-emitter --complete-manifest\n"):
+            result = boundary.run(envelope, self.inputs)
+        self.assertTrue(result.succeeded, result.telemetry.diagnostic)
+        self.assertEqual(len(boundary.observed_timeouts), 1)
+        self.assertGreater(boundary.observed_timeouts[0], 119_000)
+        self.assertFalse(hasattr(boundary._adaptive_local, "consolidation_only"))
+        prompt = boundary.observed_prompts[0]
+        self.assertIn(b"Maximum declared output bytes:", prompt)
+        self.assertIn(b"control/output-schema.json", prompt)
+        self.assertIn(b"CONSOLIDATION TASK, not new exploration:", prompt)
+        self.assertIn(b"READ FIRST: inputs/brief.md", prompt)
+        self.assertIn(b"citation_ids", prompt)
+        self.assertIn(b"[a-z][a-z0-9_]{0,63}", prompt)
+        self.assertNotIn(b"<research_instruction>", prompt)
+        from proofgraph_research.discovery_prompt import compact_handoff_prompt
+        final = compact_handoff_prompt(prompt, "READ FIRST: inputs/brief.md\n")
+        self.assertIn(b"Maximum declared output bytes:", final)
+        self.assertIn(b"Reference only if existing findings need clarification:", final)
+        self.assertIn(b"fix that field and resubmit immediately", final)
+        self.assertNotIn(b"CONSOLIDATION TASK, not new exploration:", final)
+        self.assertNotIn(b"READ FIRST:", final)
 
     def test_finalization_rechecks_campaign_deadline(self):
         allowances = iter((120_000, 120_000, 120_000, 0))

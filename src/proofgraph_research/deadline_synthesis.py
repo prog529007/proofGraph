@@ -148,6 +148,7 @@ def build_snapshot(
     terminal_by_node = {item.node_digest: item for item in state.node_terminals}
     activated = {item.node_digest: item for item in state.activations}
     sources: list[dict[str, Any]] = []
+    proof_records = []
     retrieval_errors: list[dict[str, str]] = []
     for rank, node in enumerate(state.materialized_nodes):
         terminal = terminal_by_node.get(node.node_digest)
@@ -175,6 +176,7 @@ def build_snapshot(
             if packet.node_digest != node.node_digest or packet.exploration_digest != exploration_digest:
                 raise ValueError("snapshot packet is bound to another source node")
             row["packet"] = packet.to_dict()
+        outputs_by_digest, names, update_indexes = {}, {}, []
         if terminal is not None:
             try:
                 child = research_journal.resume(terminal.campaign_digest)
@@ -191,10 +193,24 @@ def build_snapshot(
                             continue
                         seen_outputs.add(output.payload_digest)
                         media = output.media_type
+                        if "codex-run-observation" in media:
+                            observation = json.loads(output.payload)
+                            for item in observation.get("retained_artifacts", []):
+                                if item.get("path", "").startswith("outputs/"):
+                                    names[item["payload_digest"]] = item["path"]
+                                if item.get("role") == "discovery_update_index":
+                                    from .discovery_updates import delivered_index
+                                    try:
+                                        update_indexes.append(delivered_index(store, item["payload_digest"],
+                                            exploration_digest, node.node_digest))
+                                    except (OSError, LookupError, ValueError, TypeError):
+                                        pass
                         internal = any(token in media for token in (
                             "adaptive-research-packet", "workspace-checkpoint", "adaptive-workspace-blob", "codex-run-observation",
                         )) or output.payload_digest == terminal.checked_packet_digest
                         excerpt, truncated = (None, False) if internal else _text_excerpt(output.payload, artifact_excerpt_bytes)
+                        if not internal:
+                            outputs_by_digest[output.payload_digest] = output
                         row["artifacts"].append({
                             "payload_digest": output.payload_digest, "media_type": media,
                             "size_bytes": output.size_bytes, "text": excerpt,
@@ -206,12 +222,23 @@ def build_snapshot(
             except (OSError, LookupError, ValueError, RuntimeError) as exc:
                 retrieval_errors.append({"node_digest": node.node_digest, "error_type": type(exc).__name__})
                 row["artifact_retrieval_incomplete"] = True
+        for artifact in row["artifacts"]:
+            if artifact["payload_digest"] in names:
+                artifact["path"] = names[artifact["payload_digest"]]
+        if row["packet"] is not None:
+            from .discovery_memory import packet_annotations
+            proof_records.append({"node_digest": row["node_digest"], "kind": row["kind"],
+                "objective": row["objective"], "status": row["status"],
+                "terminal_digest": row["terminal_digest"], "packet_digest": row["checked_packet_digest"],
+                **packet_annotations(packet, outputs_by_digest, names, store, update_indexes=update_indexes)})
         sources.append(row)
+    from .proof_package import persist_records
     material = {
         "profile": SNAPSHOT_PROFILE, "authority_effect": "none", "closure_created": False,
         "source_exploration_digest": exploration_digest, "root_question_digest": root_digest,
         "observed_at_unix_ms": observed_at_unix_ms, "research_problem": problem_text,
         "nodes": sources, "retrieval_errors": retrieval_errors,
+        "proof_record_chunks": persist_records(proof_records, store),
         "coverage": {
             "total_nodes": len(sources), "terminal_nodes": len(state.node_terminals),
             "checked_packets": sum(row["packet"] is not None for row in sources),
@@ -344,7 +371,12 @@ _INSTRUCTIONS = (
     "to summarize it. Inspect contested mathematics as needed and label everything else "
     "with its actual verification level. Keep reports proportional to the findings. "
     "Use the supplied emitter with --complete-manifest and return its JSON as soon as "
-    "the deliverable is useful; the deadline is a ceiling, not a duration to fill."
+    "the deliverable is useful; the deadline is a ceiling, not a duration to fill. "
+    "A deliverable-first draft must already contain at least one actual mathematical "
+    "finding or a concrete account of why no progress was possible, not merely a "
+    "coverage inventory or a promise to inspect later. Set findings.json status to "
+    "completed, partial, or no_progress when submitting; an explicit in_progress/draft "
+    "status means editorial consolidation has not finished."
 )
 
 
@@ -400,6 +432,7 @@ def _source_row(row: Mapping[str, Any], *, include_excerpts: bool = True) -> dic
 def accumulator_questions(
     snapshot: Mapping[str, Any], *, max_shards: int, cutoff_unix_ms: int,
     max_question_bytes: int = DEFAULT_QUESTION_BYTES,
+    store: Any = None, max_evidence_bytes: int = 8 * 1024**2,
 ) -> tuple[bytes, ...]:
     """Pack bounded, disjoint source slices, exposing every omitted source.
 
@@ -418,8 +451,15 @@ def accumulator_questions(
                               "omitted_source_nodes": 0, "omitted_source_digests": [],
                               "omitted_digest_inventory_truncated": False}) for index in range(count)]
     sizes = [len(canonical_json_bytes(bucket)) for bucket in buckets]
+    assigned = {}
     for row in rows:
-        selected = min(range(count), key=lambda index: (sizes[index], index))
+        # Keep proof/critic/repair chains together when there is room, with a
+        # soft balance bound so a prolific branch cannot consume every shard.
+        neighbors = [assigned[key] for key in (*row.get("parent_node_digests", []),
+                                               *row.get("dependency_node_digests", [])) if key in assigned]
+        least = min(sizes)
+        candidates = [index for index in range(count) if sizes[index] <= 2 * least]
+        selected = min(candidates, key=lambda index: (-neighbors.count(index), sizes[index], index))
         bucket = buckets[selected]
         coverage = bucket["coverage"]
         coverage["assigned_source_nodes"] += 1
@@ -441,6 +481,21 @@ def accumulator_questions(
                 omitted.pop()
                 coverage["omitted_digest_inventory_truncated"] = True
         sizes[selected] = len(canonical_json_bytes(bucket))
+        assigned[row["node_digest"]] = selected
+    if store is not None:
+        from .proof_package import reporting_bundle
+        for index, bucket in enumerate(buckets):
+            bucket["proof_package"] = reporting_bundle(snapshot, store,
+                focus_nodes=[node for node, shard in assigned.items() if shard == index],
+                max_archive_bytes=max_evidence_bytes)
+            # Contexts transport exact evidence independently of this preview.
+            while bucket["sources"] and len(canonical_json_bytes(bucket)) > max_question_bytes:
+                removed = bucket["sources"].pop()
+                bucket["coverage"]["included_source_nodes"] -= 1
+                bucket["coverage"]["omitted_source_nodes"] += 1
+                bucket["coverage"]["omitted_source_digests"].append(removed["node_digest"])
+            if len(canonical_json_bytes(bucket)) > max_question_bytes:
+                raise ValueError("accumulator package metadata exceeds its input bound")
     return tuple(canonical_json_bytes(bucket) for bucket in buckets)
 
 
@@ -457,6 +512,7 @@ def _normal_result(value: Any) -> dict[str, Any]:
 def synthesis_question(
     snapshot: Mapping[str, Any], accumulator_results: Sequence[Mapping[str, Any]],
     *, cutoff_unix_ms: int, max_question_bytes: int = DEFAULT_QUESTION_BYTES,
+    store: Any = None, max_evidence_bytes: int = 8 * 1024**2,
 ) -> bytes:
     question = _input_base(snapshot, "synthesis", cutoff_unix_ms, max_question_bytes)
     question["instructions"] += (
@@ -467,6 +523,10 @@ def synthesis_question(
         "accumulator_results_available": len(accumulator_results),
         "accumulator_results_included": 0, "accumulator_results_omitted": 0,
     })
+    if store is not None:
+        from .proof_package import reporting_bundle, editorial_records
+        question["proof_package"] = reporting_bundle(snapshot, store, max_archive_bytes=max_evidence_bytes,
+                                                     extra_records=editorial_records(accumulator_results, store))
     for value in accumulator_results:
         result = _normal_result(value)
         question["accumulator_results"].append(result)
@@ -486,6 +546,83 @@ def synthesis_question(
     return payload
 
 
+def consolidation_reading_brief(payload: bytes, *, maximum_bytes: int = 96 * 1024) -> bytes | None:
+    """A math-first view, with the complete structured input kept alongside it.
+
+    This only renders supplied claims and proof excerpts. It neither judges
+    their truth nor silently replaces omitted material with generated text.
+    """
+    try:
+        question = json.loads(payload)
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(question, dict) or question.get("profile") != INPUT_PROFILE:
+        return None
+    if question.get("role") not in ("accumulator", "synthesis"):
+        return None
+    if type(maximum_bytes) is not int or maximum_bytes < 4096:
+        raise ValueError("consolidation brief bound must be at least 4096 bytes")
+    pieces = []
+    used = 0
+    omitted = 0
+
+    def add(text, limit=16 * 1024):
+        nonlocal used, omitted
+        available = min(limit, maximum_bytes - used - 512)
+        if available <= 0:
+            omitted += 1
+            return
+        excerpt, truncated = _text_excerpt(str(text).encode(), available)
+        pieces.append(excerpt)
+        used += len(excerpt.encode()) + 2
+        if truncated:
+            pieces.append("[Excerpt truncated; consult inputs/target.bin.]")
+            used += 64
+            omitted += 1
+
+    add("# Mathematical consolidation dossier\n\n"
+        "This is a reading aid, not independent verification. All statements below "
+        "are supplied worker reports. inputs/target.bin is a bounded preview, NOT "
+        "the full proofs. When provided, the separate proof-package index/archive "
+        "contains exact source artifacts and declared dependencies; use the supplied "
+        "helper to retrieve them. Check its explicit transfer omissions.\n\n"
+        "Write the mathematical conclusions and their hypotheses/proofs first. "
+        "Do not audit the runner, reconstruct manifests or recheck every source. "
+        "Report unresolved or missing evidence explicitly; never certify an LLM report.")
+    add("## Task\n" + str(question.get("instructions", "")))
+    add("## Original research problem\n" + str(question.get("research_problem", "")))
+    add("## Coverage and limits\n" + json.dumps({key: question.get(key) for key in
+        ("coverage", "campaign_coverage", "research_problem_truncated")}, ensure_ascii=False))
+    rows = question.get("sources", []) if question["role"] == "accumulator" else question.get("accumulator_results", [])
+    for row in rows:
+        source = row.get("node_digest", row.get("exploration_digest", "unidentified source"))
+        add(f"## Source {source}\n{row.get('display_label', row.get('role', ''))}\n"
+            f"Reported outcome: {row.get('status', row.get('disposition', 'unknown'))}")
+        packet = row.get("packet") or {}
+        add("Summary: " + str(packet.get("summary", "No accepted packet supplied; this is a coverage gap.")))
+        for claim in packet.get("progress_claims", []):
+            add("Claim: " + str(claim.get("statement", "")) + "\nReported basis: " + str(claim.get("basis", "")))
+        for blocker in packet.get("blockers", []):
+            add("Open issue: " + str(blocker.get("description", "")))
+        for artifact in row.get("artifacts", row.get("outputs", [])):
+            path = str(artifact.get("path", ""))
+            media = str(artifact.get("media_type", ""))
+            if path.endswith(".md") or "markdown" in media:
+                add(f"### Supplied proof/report {path}\n"
+                    f"Digest: {artifact.get('payload_digest', artifact.get('digest', 'not specified'))}; "
+                    f"source excerpt truncated: {artifact.get('excerpt_truncated', artifact.get('text_omitted', False))}\n"
+                    + str(artifact.get("text") or "Text unavailable; consult the full source inventory."))
+        if row.get("artifact_retrieval_incomplete") or row.get("auxiliary_outputs_omitted"):
+            add("Coverage warning: source artifact retrieval or transfer was incomplete.")
+    pieces.append(f"\nBrief sections omitted/truncated by its display bound: {omitted}. "
+                  "Consult the structured input and exact proof-package artifacts; "
+                  "neither an omitted excerpt nor a bare digest is an inspected proof.\n")
+    result = "\n\n".join(pieces).encode()
+    if len(result) > maximum_bytes:
+        raise ValueError("consolidation brief exceeds its display bound")
+    return result
+
+
 def _atomic_write(path: Path, payload: bytes) -> None:
     descriptor, name = tempfile.mkstemp(prefix=".deadline-synthesis-", dir=path.parent)
     try:
@@ -503,6 +640,7 @@ def export_findings(
     output_directory: Path, snapshot: Mapping[str, Any], *,
     accumulator_results: Sequence[Mapping[str, Any]] = (),
     synthesis_result: Mapping[str, Any] | None = None,
+    store: Any = None,
 ) -> dict[str, Any]:
     """Always export readable findings, preserving model output as commentary.
 
@@ -517,6 +655,18 @@ def export_findings(
     accumulators = [_normal_result(value) for value in accumulator_results]
     final_packet = final.get("packet")
     successful_final = isinstance(final_packet, Mapping) and bool(final_packet.get("summary"))
+    for output in final.get("outputs", ()):
+        if not isinstance(output, Mapping) or Path(str(output.get("path", ""))).name != "findings.json":
+            continue
+        try:
+            declared = json.loads(output.get("text") or "")
+        except (ValueError, TypeError):
+            continue
+        if isinstance(declared, dict) and declared.get("status") in (
+            "draft", "in_progress", "synthesis_in_progress", "accumulation_in_progress"
+        ):
+            successful_final = False
+            final["editorial_incomplete_reason"] = "model_reported_draft"
     findings = {
         "profile": FINDINGS_PROFILE, "authority_effect": "none", "closure_created": False,
         "status": "editorial_report_available" if successful_final else "partial_evidence_inventory",
@@ -526,6 +676,10 @@ def export_findings(
         "accumulator_results": accumulators, "synthesis_result": final,
         "mathematical_correctness_certified": False,
     }
+    if store is not None:
+        from .proof_package import export_package
+        findings["proof_package"] = export_package(directory / "proof-package", snapshot, store,
+                                                   editorial_results=[*accumulators, final])
     lines = ["# ProofGraph campaign findings", "",
              "This is a research consolidation, not a certificate of mathematical correctness.", "",
              f"Source exploration: `{snapshot['source_exploration_digest']}`",
@@ -537,6 +691,16 @@ def export_findings(
              f"- Accumulator results retained: {len(accumulators)}", "",
              "Packet checks establish schema and provenance, not theorem truth. Auxiliary "
              "artifacts and their claimed verification need their own mathematical review.", ""]
+    if "proof_package" in findings:
+        coverage = findings["proof_package"]["coverage"]
+        lines.extend(["## Portable proof dossier", "",
+            "Exact proofs, programs and counterevidence are in [proof-package/](proof-package/README.md). "
+            "The manifest records version-exact dependencies, open gaps and disputes.", "",
+            f"- Claims with complete **declared** support: {coverage['declared_support_complete']} / {coverage['claims']}.",
+            f"- Claims needing reconciliation (including downstream claims): {coverage['needs_reconciliation']}.",
+            f"- Missing exact artifacts: {len(coverage['missing_blobs'])}.", "",
+            "These are structural evidence checks, not independent mathematical verification. "
+            "An editorial report can finish while proof obligations remain open.", ""])
     for key, label in (
         ("snapshot_artifact_excerpts_omitted", "Artifact excerpts omitted from the bounded snapshot"),
         ("snapshot_packet_contents_omitted", "Packet bodies retained by digest but omitted from the bounded snapshot"),
@@ -588,4 +752,5 @@ def export_findings(
     return {"status": findings["status"], "findings_path": str(directory / "findings.json"),
             "report_path": str(directory / "report.md"),
             "snapshot_path": str(directory / "source-snapshot.json"),
-            "source_snapshot_digest": snapshot["snapshot_digest"]}
+            "source_snapshot_digest": snapshot["snapshot_digest"],
+            **({"proof_package": findings["proof_package"]} if "proof_package" in findings else {})}

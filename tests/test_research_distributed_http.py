@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from proofgraph_research.distributed_activity import (
     ExperimentalDistributedActivityStore,
@@ -20,6 +24,7 @@ from proofgraph_research.distributed_http import (
 )
 from proofgraph_research.distributed_runtime import CoordinatorFence
 from proofgraph_research.distributed_wire import CompletionBundle
+from proofgraph_research.network_http import _NetworkHandler
 from proofgraph_research.runtime_activity import ResearchRuntimeActivityRecord
 
 from tests import test_research_experimental_sqlite_broker as broker_fixtures
@@ -120,6 +125,127 @@ class DistributedHTTPTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.client = DistributedHTTPClient(base_url, self.principal.bearer_token)
+
+    def test_timed_out_queued_claim_does_not_consume_a_delivery(self):
+        """A busy coordinator must not lease work to a departed HTTP caller."""
+        client = DistributedHTTPClient(
+            self.client.base_url, self.principal.bearer_token, timeout_seconds=0.1,
+        )
+        original = self.server.service.claim
+        entered, settled = threading.Event(), threading.Event()
+
+        def observed_claim(*args, **kwargs):
+            entered.set()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                settled.set()
+
+        with patch.object(self.server.service, "claim", side_effect=observed_claim):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with self.fence.guard():
+                    pending = pool.submit(
+                        client.claim, "queued-worker",
+                        self.fixture.action.binding.worker_identity_digest,
+                        self.fixture.action.binding.checker_identity_digest,
+                    )
+                    self.assertTrue(entered.wait(2), "claim did not reach the server")
+                    with self.assertRaises(DistributedHTTPError) as failure:
+                        pending.result(timeout=2)
+                    self.assertEqual(failure.exception.reason_code, "transport_unavailable")
+                self.assertTrue(settled.wait(2), "queued handler did not finish")
+        state = self.fixture.broker.state(self.fixture.work.work_digest)
+        self.assertEqual(state.status, "pending")
+        self.assertEqual(state.delivery_count, 0)
+        # The next live request still gets its first delivery, not a retry.
+        grant = self.client.claim(
+            "live-worker", self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        self.assertIsNotNone(grant)
+        self.assertEqual(grant.credential.generation, 1)
+
+    def test_claim_expiry_after_priority_resolution_preserves_pending_work(self):
+        service = FencedBrokerService(
+            self.fixture.broker, self.fence, claim_campaign_priorities=lambda: None,
+        )
+        with patch("proofgraph_research.distributed_http.time.monotonic",
+                   side_effect=(0.0, 0.0, 2.0)):
+            with self.assertRaises(DistributedHTTPError) as expired:
+                service.claim(
+                    self.principal, "late-policy",
+                    self.fixture.action.binding.worker_identity_digest,
+                    self.fixture.action.binding.checker_identity_digest,
+                    request_deadline=1.0,
+                )
+        self.assertEqual((expired.exception.status, expired.exception.reason_code),
+                         (503, "claim_request_expired"))
+        state = self.fixture.broker.state(self.fixture.work.work_digest)
+        self.assertEqual((state.status, state.delivery_count), ("pending", 0))
+
+    def test_claim_budget_includes_network_transaction_wait(self):
+        """Exercise the network handler without requiring a PostgreSQL server."""
+        entered, release, settled = (threading.Event() for _ in range(3))
+
+        @contextmanager
+        def session():
+            entered.set()
+            try:
+                if not release.wait(2):
+                    raise AssertionError("test did not release transaction wait")
+                yield SimpleNamespace(worker_service=lambda: self.server.service)
+            finally:
+                settled.set()
+
+        self.server.RequestHandlerClass = _NetworkHandler
+        self.server.operator_api = False
+        self.server._local = threading.local()
+        self.server.runtime = SimpleNamespace(session=session)
+        client = DistributedHTTPClient(
+            self.client.base_url, self.principal.bearer_token, timeout_seconds=0.1,
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(
+                client.claim, "queued-network-worker",
+                self.fixture.action.binding.worker_identity_digest,
+                self.fixture.action.binding.checker_identity_digest,
+            )
+            try:
+                self.assertTrue(entered.wait(2))
+                with self.assertRaises(DistributedHTTPError):
+                    pending.result(timeout=2)
+            finally:
+                release.set()
+            self.assertTrue(settled.wait(2))
+        state = self.fixture.broker.state(self.fixture.work.work_digest)
+        self.assertEqual((state.status, state.delivery_count), ("pending", 0))
+
+    def test_discovery_channel_is_lease_scoped_and_optional(self):
+        grant = self.client.claim("updates", self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest)
+        self.assertFalse(self.client.discovery_updates(grant, 0)["available"])
+        calls = []
+        def updates(envelope, after):
+            calls.append((envelope, after))
+            return {"profile": "proofgraph.discovery-update/1", "cursor": after + 1, "available": True}
+        self.server.service._discovery_updates = updates
+        self.assertEqual(self.client.discovery_updates(grant, 2)["cursor"], 3)
+        self.assertEqual(calls, [(grant.work_bundle.action.envelope, 2)])
+        with self.assertRaises(DistributedHTTPError) as bad_cursor:
+            self.client.discovery_updates(grant, -1)
+        self.assertEqual(bad_cursor.exception.status, 400)
+        with self.assertRaises(DistributedHTTPError) as unauthorized:
+            DistributedHTTPClient(self.client.base_url, "B" * 64).discovery_updates(grant, 0)
+        self.assertEqual(unauthorized.exception.status, 401)
+        with self.assertRaises(DistributedHTTPError) as wrong_owner:
+            self.server.service.discovery_updates(replace(self.principal, principal_id="another-worker"),
+                grant.credential, 0)
+        self.assertEqual(wrong_owner.exception.status, 403)
+        self.fixture.clock.value = grant.lease_expires_ns + 1
+        with self.assertRaises(DistributedHTTPError) as expired:
+            self.client.discovery_updates(grant, 0)
+        self.assertEqual(expired.exception.status, 409)
+        self.assertEqual(len(calls), 1)
 
     def test_claim_admission_is_rechecked_under_coordinator_fence(self) -> None:
         service = FencedBrokerService(

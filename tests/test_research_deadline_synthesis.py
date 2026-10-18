@@ -17,7 +17,7 @@ from proofgraph_research.adaptive_packet import (
 )
 from proofgraph_research.deadline_synthesis import (
     DeadlineSynthesisPlan, accumulator_questions, build_snapshot, export_findings,
-    synthesis_question,
+    synthesis_question, consolidation_reading_brief,
 )
 
 
@@ -128,6 +128,32 @@ class DeadlineEvidenceTests(unittest.TestCase):
         self.assertEqual(snapshot["coverage"]["truncated_or_binary_artifacts"], 1)
         self.assertEqual(snapshot, self.snapshot())
 
+    def test_consolidation_brief_preserves_claims_proofs_and_missing_coverage(self):
+        source = json.loads(accumulator_questions(self.snapshot(), max_shards=1, cutoff_unix_ms=2000)[0])
+        source["sources"][0]["artifacts"].append({"path": "proof.md", "media_type": "text/markdown",
+            "payload_digest": digest("proof"), "text": "Exact argument: separated supports permit eleven changes.",
+            "excerpt_truncated": True})
+        payload = canonical_json_bytes(source)
+        brief = consolidation_reading_brief(payload).decode()
+        self.assertIn("Eleven changes suffice with separated supports.", brief)
+        self.assertIn("The needed supports may not exist.", brief)
+        self.assertIn("Exact argument: separated supports permit eleven changes.", brief)
+        self.assertIn("source excerpt truncated: True", brief)
+        self.assertEqual(canonical_json_bytes(source), payload)
+        final = synthesis_question(self.snapshot(), [{"packet": None, "disposition": "failed", "outputs": []}],
+                                   cutoff_unix_ms=3000)
+        self.assertIn("Reported outcome: failed", consolidation_reading_brief(final).decode())
+        self.assertIn("No accepted packet supplied", consolidation_reading_brief(final).decode())
+
+    def test_consolidation_brief_is_bounded_and_not_used_for_ordinary_questions(self):
+        source = json.loads(accumulator_questions(self.snapshot(), max_shards=1, cutoff_unix_ms=2000)[0])
+        source["sources"] *= 100
+        brief = consolidation_reading_brief(canonical_json_bytes(source), maximum_bytes=4096)
+        self.assertLessEqual(len(brief), 4096)
+        self.assertIn(b"omitted/truncated", brief)
+        self.assertIsNone(consolidation_reading_brief(b"An ordinary research problem."))
+        self.assertIsNone(consolidation_reading_brief(b"{}"))
+
     def test_packet_target_and_digest_tampering_fail_closed(self):
         with self.assertRaises(ValueError):
             build_snapshot(exploration_digest=self.exploration, adaptive_journal=self.adaptive,
@@ -207,6 +233,20 @@ class DeadlineEvidenceTests(unittest.TestCase):
         export_findings(self.root / "report", snapshot, synthesis_result=final)
         self.assertEqual(Path(result["findings_path"]).read_bytes(), before)
 
+    def test_schema_checked_placeholder_is_not_completed_editorial_synthesis(self):
+        for status in ("draft", "in_progress", "synthesis_in_progress", "accumulation_in_progress", "partial", "completed", "no_progress"):
+            with self.subTest(status=status):
+                final = {"packet": {"summary": "Source coverage noted."},
+                         "outputs": [{"path": "outputs/findings.json", "media_type": "application/json",
+                                      "text": json.dumps({"status": status, "findings": []})}]}
+                result = export_findings(self.root / status, self.snapshot(), synthesis_result=final)
+                unfinished = status in ("draft", "in_progress", "synthesis_in_progress", "accumulation_in_progress")
+                self.assertEqual(result["status"], "partial_evidence_inventory" if unfinished else "editorial_report_available")
+                if unfinished:
+                    findings = json.loads(Path(result["findings_path"]).read_bytes())
+                    self.assertEqual(findings["synthesis_result"]["editorial_incomplete_reason"], "model_reported_draft")
+                    self.assertIn("did not finish", Path(result["report_path"]).read_text())
+
     def test_snapshot_capacity_omits_excerpts_before_packets_and_chunks_large_inventory(self):
         from proofgraph_research.deadline_synthesis import _bound_snapshot
         material = {key: value for key, value in self.snapshot().items() if key != "snapshot_digest"}
@@ -233,6 +273,34 @@ class DeadlineEvidenceTests(unittest.TestCase):
                      for node in json.loads(self.store.get(chunk["payload_digest"]))["nodes"]]
         self.assertEqual(set(collected), {digest(f"inventory-{index}") for index in range(60)})
         self.assertEqual(len(collected), 60)
+
+    def test_long_proof_lost_from_preview_reaches_accumulator_editor_and_export_exactly(self):
+        from io import BytesIO
+        import zipfile
+        from proofgraph_research.proof_package import reporting_inputs
+        proof = b"All hypotheses and the complete twenty-page argument.\n" * 600
+        self.artifact = ResearchOutputBlob.capture("text/markdown", proof)
+        self.store.put(proof)
+        snapshot = build_snapshot(exploration_digest=self.exploration, adaptive_journal=self.adaptive,
+            research_journal=self.research, store=self.store, observed_at_unix_ms=1000,
+            artifact_excerpt_bytes=len(proof), max_snapshot_bytes=8192)
+        self.assertIsNone(snapshot["nodes"][0]["artifacts"][1]["text"])
+        for payload in (*accumulator_questions(snapshot, max_shards=1, cutoff_unix_ms=2000, store=self.store),
+                        synthesis_question(snapshot, [], cutoff_unix_ms=3000, store=self.store)):
+            question = json.loads(payload)
+            inputs = {role: data for role, _, data in reporting_inputs(question, self.store)}
+            index = json.loads(inputs["proof_package_index"])
+            self.assertEqual(index["coverage"]["indexed_sources"], 1)
+            with zipfile.ZipFile(BytesIO(inputs["proof_package_archive"])) as archive:
+                self.assertEqual(archive.read(self.artifact.payload_digest[7:]), proof)
+            self.assertFalse(index["mathematical_correctness_certified"])
+        result = export_findings(self.root / "complete-evidence", snapshot, store=self.store)
+        with zipfile.ZipFile(Path(result["proof_package"]["path"]) / "evidence.zip") as archive:
+            self.assertEqual(archive.read(self.artifact.payload_digest[7:]), proof)
+        self.assertEqual(result["proof_package"]["coverage"]["missing_blobs"], [])
+        # The legacy source didn't declare dependencies; exporting bytes must not
+        # invent a complete proof contract, even with no transport omissions.
+        self.assertEqual(result["proof_package"]["coverage"]["declared_support_complete"], 0)
 
 
 if __name__ == "__main__":

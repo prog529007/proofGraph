@@ -1,0 +1,72 @@
+{
+  "profile": "proofgraph.leech-trees-discovery-pair/1",
+  "condition_date": "2026-10-14",
+  "problem_source": "https://epoch.ai/frontiermath/open-problems/leech-trees",
+  "literature_cutoff": "2026-10-14",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "wall_time_hours_per_arm": 12,
+  "final_reporting_minutes_inside_budget": 60,
+  "execution": "parallel arms, one Vultr host, independent workspaces and native conversations",
+  "comparison": "systems",
+  "adaptive": {
+    "workers": 8,
+    "cpu_ids": "8-27",
+    "aggregate_memory_gib": 80,
+    "per_node_memory_gib": 10,
+    "per_tool_threads": 2,
+    "node_maximum_minutes": 90,
+    "node_limit": null,
+    "depth_limit": null,
+    "maximum_children_per_node": 8,
+    "node_tool_calls": 512,
+    "node_search_events": 128,
+    "node_output_bytes": 4194304,
+    "large_evidence_bytes_per_file": 536870912,
+    "large_evidence_bytes_per_attempt": 2147483648,
+    "convergence_profile": "versioned campaign memory, selective review, gap-aware scheduling, rolling synthesis",
+    "deadline_policy": "native handoff, parallel accumulators and editor inside the original wall allocation; quota-triggered early consolidation remains enabled"
+  },
+  "control": {
+    "researchers": 1,
+    "cpu_ids": "0-7",
+    "memory_gib": 24,
+    "per_tool_threads": 8,
+    "harness": "tools/run_vanilla_codex_control.py",
+    "proofgraph_imports": false,
+    "proofgraph_nodes_packets_checkpoints_or_memory": false,
+    "native_conversation_resume": true,
+    "multi_agent": false,
+    "followups": "fixed continue messages after completed turns, same-thread recovery after at most two consecutive failed invocations, and final-hour write-up reminder",
+    "deadline_policy": "prompt absolute UTC cutoffs; same-conversation write-up at the final-hour boundary; preserve files at the hard cap",
+    "per_turn_time_limit": null,
+    "structured_output_schema": null
+  },
+  "host_reserve": {"cpu_ids": "28-31", "memory_gib": 16},
+  "network": "open internet; no arm-to-arm artifact access",
+  "previous_problem_findings_supplied": false,
+  "shared_quota_warning": "Independent sign-ins may share the same account quota; remaining usage is not a duration guarantee.",
+  "metrics": {
+    "primary": "An eligible n >= 18 witness passes the independent exact checker; record time-to-first-validated-construction. Not an official Epoch verifier result.",
+    "secondary_mathematics": [
+      "Deduplicated new proved structural results, with explicit hypotheses and dependency gaps",
+      "Auditable finite exclusions: exact search domain, completion status, certificates and reproducibility",
+      "Useful algorithms or reductions with controlled performance comparisons",
+      "Novelty review against the frozen starting literature and subsequently discovered sources",
+      "Final report correctness, completeness and reproducibility, separately from packet validity"
+    ],
+    "engineering": [
+      "Accepted research outputs and failed/timed-out work, without treating counts as mathematical quality",
+      "Actual cross-branch evidence reuse and integrated theorem packages",
+      "CPU time, peak memory, model usage, tool/search events and reporting completion"
+    ]
+  },
+  "limitations": [
+    "One pair, not a statistically significant ranking or an isolation of coordination from extra inference",
+    "No equal-compute or equal-token claim; resources and inference are reported explicitly",
+    "Reported order-18 nonexistence does not solve the n >= 18 construction target",
+    "Exact witness validation does not certify novelty, general proofs, or nonexistence claims",
+    "Open web and provider capacity are not frozen",
+    "Same-model qualification is engineering evidence, not a reliability guarantee"
+  ]
+}

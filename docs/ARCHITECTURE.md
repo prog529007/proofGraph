@@ -34,6 +34,53 @@ especially [exploration](../src/proofgraph_research/adaptive.py),
 [packets](../src/proofgraph_research/adaptive_packet.py) and
 [worker context and checkpoints](../src/proofgraph_research/adaptive_codex.py).
 
+### Campaign memory and convergence
+
+New adaptive campaigns use the pinned `convergence/1` scheduler. Every activated
+node receives an immutable campaign-local index of completed claims, exact proof
+versions, blockers, citations, and submitted artifacts. A searchable, digest-bound
+archive supplies exact bytes without inserting the whole history into the prompt.
+The worker prompt includes ready-to-use memory and packet-emitter paths; workers
+need not rediscover the runner's input layout or repeat its digest checks.
+Workers can request dependency successors using completed unrelated branches.
+Restart reuses the original activation snapshot; no information crosses benchmark
+arms. Transfer bounds (1,024 indexed nodes, 4 MiB index, 24 MiB local archive /
+8 MiB network archive) are explicit;
+omitted artifacts can be requested through exact source dependencies.
+
+An additional lease-scoped inbox can deliver relevant completed findings to an
+already running researcher. Its immutable snapshots and evidence are retained
+separately from activation inputs, with delivery (not read) receipts. Polling
+failure does not stop the node. No model receives coordinator credentials, and
+no update changes packet input identities or crosses a campaign boundary.
+
+Optional discovery notebooks record hypotheses, evidence, exact-version proof
+dependencies, reproduction instructions, consequential gaps, superseded versions,
+and version-specific review results. Refutations and incomplete dependencies
+propagate to downstream claims; supersession does not silently repair old clients. These remain
+worker reports, not mathematical certification. The scheduler favors gap closing
+and important claims, deprioritizes unchanged reviews, and uses work-conserving
+research/validation/integration/alternative lanes. At eight workers, at most two
+validation jobs are preferred while other work is ready; spare capacity is not
+held idle. Periodic synthesis at eligible eight-packet milestones maintains
+theorem packages before deadline consolidation. Inconclusive packets can retain
+useful successors without being relabeled as successful proofs.
+Root/integration notebooks can choose two shared proof targets. Their exact
+versioned obligations guide scheduling, with a preference for unassigned gaps
+and preservation of independent attacks. The initial parallel scoping node is
+asked to open useful branches promptly; this is not a reduced tool/model budget
+or a hard startup timeout. See [proof collaboration](PROOF_PACKAGES.md#earlier-collaboration-and-an-active-proof-plan)
+for the optional annotations and inbox limits.
+Deadline accumulators and editors get a math-first preview plus separate exact
+source-evidence bundles, not just summaries of summaries. Proof text precedes
+bulk logs; all bounded-transfer omissions remain explicit. Finalization exports
+a portable [proof dossier](PROOF_PACKAGES.md) with versioned dependencies, original
+artifacts, counterevidence and structural completeness indicators. These do not
+certify mathematical correctness. Their shorter role-specific prompt preserves the normal
+output/security boundary and focuses on producing a substantive report.
+Successor templates inherit the full operator node allowance by default; a
+shorter focused task budget is opt-in, and cannot enlarge the operator's caps.
+
 ## Local and network execution
 
 | Area | Local adaptive launcher | Networked campaign |
@@ -41,7 +88,7 @@ especially [exploration](../src/proofgraph_research/adaptive.py),
 | State | Durable local journals, broker state, caches and objects | Shared PostgreSQL state and content-addressed objects |
 | Scheduling | Deadline/resource-driven exploration; optional explicit node/depth caps | Declared bounded network scheduler |
 | Workers | One host, multiple leased researchers | Independently enrolled Linux/macOS workers using HTTPS and mTLS |
-| Current graph limits | Node count and depth can be unlimited within the allocation | At most 100 nodes, four active nodes, eight approved profiles and 24 hours |
+| Current graph limits | Up to eight workers; node count and depth can be unlimited within the allocation | At most 100 nodes, eight active nodes, eight approved profiles and 24 hours |
 | Late joining | Use the saved local configuration | Workers may enroll during exploration using an already approved profile |
 | Quota-triggered wrap-up | Implemented across the configured login pool | Not aggregated across remote accounts |
 | Large certificate retention | Opt-in bounded local channel and experiment reconstruction | Large-object upload through that channel is not implemented |

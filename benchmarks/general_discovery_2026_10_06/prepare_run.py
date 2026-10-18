@@ -90,7 +90,8 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
             baseline_systemd_slice="proofgraph-general-control.slice",
             adaptive_systemd_slice="proofgraph-general-adaptive.slice",
             research_memory_gib=48, host_reserve_gib=24, runtime_roots=(),
-            wall_hours=24, comparison="controlled"):
+            wall_hours=24, comparison="controlled", adaptive_workers=4, model_profile=MODEL_PROFILE,
+            baseline_memory_gib=None, adaptive_memory_gib=None):
     files = public_files(problem, wall_hours=wall_hours)
     wall_time_ms = wall_hours * 3_600_000
     if comparison not in {"controlled", "systems"}:
@@ -100,9 +101,18 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
     runtime = {key: Path(value).resolve(strict=True) for key, value in runtime.items()}
     if set(runtime) != set(RUNTIME_NAMES) or not source.is_dir() or any(not p.is_file() for p in runtime.values()):
         raise ValueError("need a source directory and all six runtime executables")
-    if (type(research_memory_gib) is not int or research_memory_gib < 4 or research_memory_gib % 4
+    if type(adaptive_workers) is not int or not 1 <= adaptive_workers <= 8 or model_profile not in ADAPTIVE_MODEL_PROFILES:
+        raise ValueError("need 1..8 adaptive workers and an explicit supported model profile")
+    if (type(research_memory_gib) is not int or research_memory_gib < adaptive_workers or research_memory_gib % adaptive_workers
             or type(host_reserve_gib) is not int or host_reserve_gib < 1):
-        raise ValueError("research GiB must be positive and divisible by four; reserve must be positive")
+        raise ValueError("research GiB must be positive and divisible by worker count; reserve must be positive")
+    memory_gib = [research_memory_gib if baseline_memory_gib is None else baseline_memory_gib,
+                  research_memory_gib if adaptive_memory_gib is None else adaptive_memory_gib]
+    if any(type(value) is not int or value < 1 for value in memory_gib) or memory_gib[1] % adaptive_workers:
+        raise ValueError("memory allocations must be positive integer GiB; adaptive must divide across workers")
+    equal_memory = memory_gib[0] == memory_gib[1]
+    if not equal_memory and comparison != "systems":
+        raise ValueError("unequal RAM allocations require an explicit systems comparison")
     masks = [cpu_ids(baseline_cpus), cpu_ids(adaptive_cpus)]
     if masks[0] & masks[1]:
         raise ValueError("arms need disjoint CPU partitions")
@@ -139,9 +149,9 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
                         "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}}
 
     arms = []
-    for index, (name, adapter, workers) in enumerate((("single_stream", "adaptive-stream", 1), ("adaptive4", "adaptive", 4))):
-        memory = research_memory_gib * GIB // workers
-        options = ["--model-profile", MODEL_PROFILE, "--worker-platform", "linux",
+    for index, (name, adapter, workers) in enumerate((("single_stream", "adaptive-stream", 1), (f"adaptive{adaptive_workers}", "adaptive", adaptive_workers))):
+        memory = memory_gib[index] * GIB // workers
+        options = ["--model-profile", model_profile, "--worker-platform", "linux",
                    "--codex-home", str(pools[index] / "slot-00"), "--codex-auth-pool", str(pools[index]),
                    "--node-wall-time-ms", "5400000", "--node-processes", str(DEFAULT_NODE_TASKS),
                    "--node-tool-threads", str(max(1, len(masks[index]) // workers)),
@@ -154,15 +164,19 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
         for path in roots:
             options += ["--runtime-root", str(path)]
         arms.append({"id": name, "adapter": adapter, "workers": workers, "node_limit": None,
-                     "model": ADAPTIVE_MODEL_PROFILES[MODEL_PROFILE][1], "command": command(), "options": options})
+                     "model": ADAPTIVE_MODEL_PROFILES[model_profile][1], "command": command(), "options": options})
     cpu_description = ("equal aggregate local CPU/RAM/storage ceilings" if equal_cpus else
                        f"unequal CPU ceilings (control {len(masks[0])}, adaptive {len(masks[1])} vCPUs), equal aggregate RAM/storage ceilings")
-    spec = {"schema_version": 2, "name": f"general-{problem}-2026-10-06", "comparison": comparison,
+    if not equal_memory:
+        cpu_description = (f"explicit systems allocation: control {len(masks[0])} vCPUs/{memory_gib[0]} GiB, "
+                           f"adaptive {len(masks[1])} vCPUs/{memory_gib[1]} GiB; equal storage ceilings")
+    edition = "2026-10-06" if adaptive_workers == 4 and model_profile == MODEL_PROFILE else "convergence-2026-10-13"
+    spec = {"schema_version": 2, "name": f"general-{problem}-{edition}", "comparison": comparison,
             "repetitions": 1, "order_seed": 20261006,
-            "budget": {"wall_time_ms": wall_time_ms, "worker_time_ms": 4 * wall_time_ms,
+            "budget": {"wall_time_ms": wall_time_ms, "worker_time_ms": adaptive_workers * wall_time_ms,
                        "checker_time_ms": 900_000, "output_bytes": 64 * 1024**2},
             "knowledge": {"network": "open", "runtime_fingerprint": sha256_digest(canonical_json_bytes(runtime_manifest)),
-                          "description": f"Fresh general-discovery pair; equal starting text, model/reasoning and wall deadline; {cpu_description}. One checkpointed researcher, not raw Codex, versus four adaptive researchers. Inference measured, not equalized. Internet/provider state not frozen. General claims require manual proof and novelty review."},
+                          "description": f"Fresh general-discovery pair; equal starting text, model/reasoning and wall deadline; {cpu_description}. One checkpointed researcher, not raw Codex, versus {'four' if adaptive_workers == 4 else str(adaptive_workers)} adaptive researchers. Inference measured, not equalized. Internet/provider state not frozen. General claims require manual proof and novelty review."},
             "controls": {"isolation": "declared", "read_paths": [], "admission_budget": None, "faults": [],
                          "native_storage": native_storage_policy()},
             "tasks": [{"id": problem, "inputs": str(destination / "inputs"), "problem": "problem.txt",
@@ -170,14 +184,16 @@ def prepare(destination, source, runtime, *, problem, baseline_auth_pool,
                        "lean_project": None, "lean_statement": None}], "arms": arms}
     validate(spec)
     protocol = {"profile": "proofgraph.general-discovery-pair/1", "problem": problem,
-                "model_profile": MODEL_PROFILE, "model": "gpt-6-astra", "reasoning_effort": "xhigh",
+                "model_profile": model_profile, "model": ADAPTIVE_MODEL_PROFILES[model_profile][1],
+                "reasoning_effort": ADAPTIVE_MODEL_PROFILES[model_profile][2],
                 "allocation_ms": wall_time_ms, "synthesis_inside_allocation": True,
                 "comparison": comparison, "cpu_equalized": equal_cpus,
                 "cpu_counts": [len(mask) for mask in masks],
                 "node_limit": None, "depth_limit": None, "node_wall_time_ms": 5_400_000,
                 "raw_codex_control": False, "inference_equalized": False,
                 "cpu_masks": [baseline_cpus, adaptive_cpus], "systemd_slices": list(slices),
-                "aggregate_ram_bytes_per_arm": research_memory_gib * GIB,
+                "aggregate_ram_bytes_per_arm": memory_gib[0] * GIB if equal_memory else None,
+                **({"aggregate_ram_bytes": [value * GIB for value in memory_gib], "ram_equalized": False} if not equal_memory else {}),
                 "host_reserve_bytes": host_reserve_gib * GIB, "host_qualified": False,
                 "prior_problem_family_exposure": problem == "tuza", "previous_findings_supplied": False,
                 "disk": disk_requirement(spec, 2),
@@ -204,6 +220,10 @@ def main():
     parser.add_argument("--baseline-systemd-slice", default="proofgraph-general-control.slice")
     parser.add_argument("--adaptive-systemd-slice", default="proofgraph-general-adaptive.slice")
     parser.add_argument("--research-memory-gib", type=int, default=48)
+    parser.add_argument("--baseline-memory-gib", type=int, help="optional control RAM override; unequal allocations require systems")
+    parser.add_argument("--adaptive-memory-gib", type=int, help="optional aggregate adaptive RAM override")
+    parser.add_argument("--adaptive-workers", type=int, default=4)
+    parser.add_argument("--model-profile", choices=sorted(ADAPTIVE_MODEL_PROFILES), default=MODEL_PROFILE)
     parser.add_argument("--host-reserve-gib", type=int, default=24)
     parser.add_argument("--wall-hours", type=int, default=24,
                         help="total allocation including final-hour synthesis (2..42)")

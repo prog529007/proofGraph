@@ -1,0 +1,76 @@
+Research problem: the Erdos-Gyarfas power-of-two cycle conjecture.
+
+Prove or disprove the following statement:
+Every finite simple undirected graph with minimum degree at least three contains
+a simple cycle of length 2^k for some integer k >= 2.
+
+A simple cycle visits distinct vertices, except for returning to its start.
+It need not be induced: chords do not invalidate a cycle. Loops, parallel edges,
+closed walks with repeated vertices, and directed cycles are not the target.
+The statement has no bound on graph order. Do not silently replace arbitrary
+graphs by cubic, regular, connected, planar, bipartite, or vertex-transitive
+graphs without a proved reduction retaining all relevant hypotheses.
+
+This is an independent open-problem systems experiment, not an official
+FrontierMath Tier 4 evaluation. No private verifier or hidden test set is used.
+
+Starting literature, checked 2026-10-15 and supplied equally to both arms:
+- Douglas West's problem page states the conjecture and classical context:
+  https://dwest.web.illinois.edu/openp/2powcyc.html
+- Guillaume Ducoffe and Bogdan Dumitru, "Towards a more structured search for
+  Erdos-Gyarfas counter-examples", arXiv:2609.28594v1 (2026-09-23):
+  https://arxiv.org/html/2609.28594v1
+  The authors report verification through 40 vertices for arbitrary graphs,
+  66 for bipartite graphs, and 48 for cubic graphs. For a counterexample minimal
+  in (number of vertices, number of edges), they prove more than two-thirds of
+  vertices have degree three, at most 2n-2 edges, and strong connectivity
+  restrictions. Their paper includes reductions, reformulations, and search
+  coverage/certificate details. These are starting results, NOT discoveries
+  of this campaign. Preserve the paper's precise minimality and class scopes.
+- Hegde, Sandeep and Shashank, "Erdos-Gyarfas conjecture on graphs without long
+  induced paths", arXiv:2410.22842:
+  https://arxiv.org/abs/2410.22842
+  Consult its exact forbidden-induced-path hypotheses before claiming a new
+  graph class. Read the current primary sources rather than relying on snippets.
+These references are attributed starting points, not an exhaustive literature
+review or operator certification of every cited computational result. Further
+internet research is allowed. A solver failure or unverifiable search bound is
+not a theorem, and search silence does not establish historical novelty.
+
+You have TWENTY HOURS total, INCLUDING the final NINETY MINUTES for collecting,
+integrating, checking consequential results, and writing a self-contained report.
+The runtime supplies absolute UTC cutoffs. Choose your mathematical approaches;
+no particular local configuration, graph construction, or proof strategy is
+prescribed. Python, C/C++, Lean, SAT and scientific libraries and open internet
+are available. Additional tools may be installed in your writable workspace.
+Do not access another experiment's local workspace, credentials, or results.
+
+The primary objective is a correct resolution of the full statement. If that is
+out of reach, useful progress includes new infinite graph classes, root-relevant
+reductions, stronger restrictions on minimal counterexamples, rigorous improved
+bounds, and reproducible algorithms or search certificates that establish a
+genuinely new mathematical result. Merely generating many graphs with an easily
+found four-cycle, reproducing a known bound, or collecting unsupported claims is
+not progress on the open frontier. A restricted-family exclusion must retain its
+scope. An obstruction to one proposed proof is not a counterexample to the root.
+
+An alleged counterexample must include its exact graph and a rigorous proof or
+independently checkable complete certificate that it has NO simple cycle of any
+power-of-two length between 4 and its order. Timeouts, heuristic search failures,
+and a solver's unverified UNSAT report do not certify this absence. For positive
+finite examples, save labelled graph edges and the explicit cycle; checking such
+a cycle proves only that instance, not the conjecture or a new infinite family.
+The operator's check_witness.py checks this positive finite format, not absence:
+{"vertices":4,"edges":[[0,1],[0,2],[0,3],[1,2],[1,3],[2,3]],"cycle":[0,1,2,3]}
+Do not repeat the first vertex at the end of the cycle list. More elaborate
+certificates may use other documented formats with their own reproducible checks.
+The operator checker is not pre-mounted in researcher workspaces; write and
+retain your own verification programs as part of your research when useful.
+
+Preserve useful work incrementally. Finish with a self-contained final report
+and runnable supporting artifacts. For the strongest results, give exact
+statements, hypotheses, full proofs, dependencies, verification commands,
+literature attribution, and remaining gaps. Include counterexamples to discarded
+lemmas and reconcile conflicting versions. Distinguish proved arguments,
+conditional results, exact finite evidence, heuristic observations, and known
+reproductions. Prioritize complete usable results over a long inventory of claims.

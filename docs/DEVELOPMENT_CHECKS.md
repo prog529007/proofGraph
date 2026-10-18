@@ -13,6 +13,10 @@ rather than trusting the open-ended package lower-bound declaration.
 
 - `make doctor` reports all detected profiles as JSON without requiring them.
 - `make check-python-version` checks the package-wide Python 3.14 floor.
+- `make check-benchmarks` runs the current problem/checker, vanilla-control,
+  discovery-memory/collaboration, proof-package, quota and deadline regressions.
+  It calls no model and starts no campaign. It does not replace actual-host
+  native preflight, live qualification or the broader platform suites.
 - `make check-verifier-v2-python-version` checks the Python 3.14 reference floor
   used by the live Linux and native-Darwin V2 qualification targets.
 - `make check-package-entry-points` builds a wheel in a disposable directory,

@@ -190,6 +190,9 @@ class NetworkExecutionProfile:
                 "worker_identity_digest", "checker_implementation_identity_digest", "sandbox_policy_digest",
                 "execution_implementation_identity_digest", "max_peak_memory_bytes")},
             deadline_plan=deadline_plan,
+            discovery_memory=True,
+            # Fit the 16-MiB CAS object bound and the HTTP base64 envelope.
+            memory_archive_bytes=8 * 1024**2,
             **self.campaign_model_fields(),
         )
         if result.checker_identity_digest != self.checker_identity_digest:
@@ -261,8 +264,8 @@ class NetworkRunConfiguration:
         ):
             raise ValueError("network run requires a fixed deadline within 24 hours")
         budget = self.exploration_budget
-        if budget.max_nodes is None or not 1 <= budget.max_nodes <= 100 or budget.max_concurrent_nodes > 4 or budget.handoff_reserve_nodes is not None:
-            raise ValueError("prototype requires 1..100 nodes, at most four concurrent, no reserve allocation")
+        if budget.max_nodes is None or not 1 <= budget.max_nodes <= 100 or budget.max_concurrent_nodes > 8 or budget.handoff_reserve_nodes is not None:
+            raise ValueError("prototype requires 1..100 nodes, at most eight concurrent, no reserve allocation")
         if type(self.maximum_deliveries) is not int or not 1 <= self.maximum_deliveries <= 10:
             raise ValueError("prototype delivery count must be 1..10")
 
@@ -439,8 +442,10 @@ class NetworkComposition:
         else:
             self.projector = AdaptivePacketOutcomeProjector(
                 adaptive_journal=self.adaptive, research_journal=self.research,
-                checker_identity_digest=self.factory.checker_identity_digest, successor_budget=self.config.node_budget)
+                checker_identity_digest=self.factory.checker_identity_digest, successor_budget=self.config.node_budget,
+                convergence=True)
         self.policy = AdaptiveExpansionPolicy(require_checker_identity=True, outcome_projection_identity_digest=self.projector.identity_digest,
+            scheduling_profile="proofgraph.research.adaptive.scheduling.convergence/1",
             allow_operational_retry=self.config.routing_plan is not None and self.config.routing_plan.retry is not None)
         self.adaptive_coordinator = AdaptiveExplorationCoordinator(self.adaptive, self.research, self.policy, self.steering_journal)
         if "manifest" not in meta:
@@ -521,7 +526,7 @@ class NetworkComposition:
         return self.ready() and self.config.created_at_unix_ms <= self.now_ms() < self.config.deadline_unix_ms
 
     def research_admission_open(self):
-        return self.admission_open() and (self.deadline_campaign is None or self.deadline_campaign.research_open())
+        return self.admission_open() and (self.deadline_campaign is None or self.deadline_campaign.new_research_admission_open())
 
     def _enforce_synthesis_claims(self):
         """Fence off old-phase claims through the durable campaign controls.
@@ -565,7 +570,9 @@ class NetworkComposition:
             return
         reports = self.state.metadata.setdefault("deadline_synthesis_reports", {})
         retained = False
-        for name in ("report.md", "findings.json", "source-snapshot.json"):
+        for name in ("report.md", "findings.json", "source-snapshot.json",
+                     "proof-package/manifest.json", "proof-package/evidence.zip",
+                     "proof-package/inspect_evidence.py", "proof-package/README.md"):
             path = self.deadline_campaign.directory / name
             if path.is_file():
                 payload = path.read_bytes()
@@ -748,7 +755,9 @@ class NetworkComposition:
             raise DistributedHTTPError(401, "worker_admission_denied")
 
     def worker_service(self):
+        from .discovery_updates import build_update
         return FencedBrokerService(self.broker, self.fence, object_service=self.state.objects,
+            discovery_updates=lambda envelope, after: build_update(self.adaptive, self.research, envelope, after),
             activity_recorder=self.activity,
             control_plane=self.control, claim_admission_open=self.worker_claim_admission_open,
             worker_admission_check=self.require_worker_admission, resume_prior_term_leases=True)

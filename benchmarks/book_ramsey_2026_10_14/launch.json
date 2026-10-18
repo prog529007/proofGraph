@@ -1,0 +1,50 @@
+{
+  "profile": "proofgraph.book-ramsey-launch/1",
+  "observed_utc": "2026-10-14T23:41:30Z",
+  "status_at_observation": "both services running; adaptive root leased; vanilla executing tool and web searches",
+  "source_base_commit": "59fb13679e1f84cb74ed2918e9d5fa60148ee80d",
+  "source_has_uncommitted_changes": true,
+  "source_identity_note": "Actual condition is the hashed deployed snapshot, not the Git base alone. All 874 deployed files matched the local frozen backup.",
+  "source_root": "/srv/proofgraph/source-book-ramsey-20261014",
+  "deployed_protocol_sha256": "sha256:f5d5dbb176a78f92b9ede19a72119d2cfb2cb0e38c24a2e918759f6437b672a5",
+  "common_problem_sha256": "sha256:7e9b2c936f1086646a77e39c9ccc9050ef43a6af56abd256dd463a4a1ed07dc1",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "adaptive": {
+    "unit": "proofgraph-book-ramsey-20261014-adaptive.service",
+    "run_root": "/srv/proofgraph/experiments/book-ramsey-20261014/adaptive",
+    "exploration_digest": "sha256:4996211e34d273405cf1cc860e513bb966c7c72003d3a9674b28acc268d7de2e",
+    "started_utc": "2026-10-14T23:40:57.978Z",
+    "research_cutoff_utc": "2026-10-15T06:52:57.978Z",
+    "deadline_utc": "2026-10-15T07:40:57.978Z",
+    "workers": 8,
+    "ui_loopback_port": 8810,
+    "ui_health_checked": true
+  },
+  "control": {
+    "unit": "vanilla-book-ramsey-20261014.service",
+    "run_root": "/srv/vanilla-codex/book-ramsey-20261014",
+    "started_utc": "2026-10-14T23:40:52Z",
+    "research_cutoff_utc": "2026-10-15T06:52:52Z",
+    "deadline_utc": "2026-10-15T07:40:52Z",
+    "researchers": 1,
+    "framework_orchestration": false,
+    "live_connection_tools_and_isolation_check": "passed"
+  },
+  "adaptive_live_qualification": {
+    "receipt": "live_qualification.json",
+    "research_nodes": 5,
+    "successful_accumulators": 5,
+    "editorial_complete": true,
+    "proof_package_blobs": 50,
+    "missing_proof_package_blobs": 0,
+    "original_sources_retrieved_and_used_by_editor": true,
+    "new_open_problem_work_performed": false,
+    "full_eight_worker_parallel_or_duration_soak_test": false
+  },
+  "prelaunch_usage_remaining_fraction": 0.69,
+  "quota_note": "Independent grants can share usage quota; this observation does not guarantee an eight-hour allocation.",
+  "resource_sampler_unit": "book-ramsey-20261014-resource-sampler.service",
+  "resource_counter_note": "Shared slice CPU counters are cumulative: use start/end deltas. Slice peak memory can include historical high-water marks; use campaign attempt telemetry for attribution.",
+  "scored_mathematical_results": null
+}

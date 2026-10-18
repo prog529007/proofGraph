@@ -123,7 +123,16 @@ class AdaptiveDarwinComponentBuilder:
             raise ValueError("restricted Darwin research requires zero search allocation")
         worker_config = self.worker_config(context.scratch_root)
         from .large_evidence import capture_large_evidence
+        from .discovery_memory import memory_bundle
+        from .discovery_prompt import discovery_prompt_identity
+        from .discovery_updates import build_update
+        from .discovery_plan import proof_plan
+        from .deadline_synthesis import consolidation_reading_brief
+        from .proof_package import bundle_records
+        from .discovery_memory_tool import main as evidence_helper
         implementation = _source_closure_identity(AdaptiveDarwinComponentBuilder,
+            consolidation_reading_brief,
+            memory_bundle, discovery_prompt_identity, bundle_records, evidence_helper, build_update, proof_plan,
             parse_deadline_instruction,
             AdaptiveCodexWorkerBoundary, CodexCliResearchWorker, CodexCliResearchExecutor,
             AdaptiveCodexNodeCampaignFactory, claude_settings, capture_large_evidence)
@@ -148,10 +157,11 @@ class AdaptiveDarwinComponentBuilder:
             sandbox_policy_digest=identity, execution_implementation_identity_digest=implementation,
             max_peak_memory_bytes=self.limits.memory_bytes, research_network=self.research_network,
             research_mode=context.research_mode, deadline_plan=context.deadline_plan,
+            discovery_memory=context.research_mode == "adaptive",
             model_client=self.model_client, model=worker_config.model, model_effort=worker_config.model_effort)
         projector = AdaptivePacketOutcomeProjector(adaptive_journal=context.adaptive_journal,
             research_journal=context.research_journal, checker_identity_digest=factory.checker_identity_digest,
-            successor_budget=node_budget)
+            successor_budget=node_budget, convergence=context.research_mode == "adaptive")
         worker = CodexCliResearchWorker(worker_config, environment={},
                                       wall_time_limit_ms=context.run_deadline.remaining_ms,
                                       usage_monitor=context.usage_monitor)
