@@ -235,8 +235,8 @@ def _integer(value: object, label: str, minimum: int, maximum: int) -> int:
     return value
 
 
-def _sorted_unique_digests(value: object, label: str) -> list[str]:
-    result = [_digest(item, f"{label}[{index}]") for index, item in enumerate(_array(value, label, 256))]
+def _sorted_unique_digests(value: object, label: str, maximum: int = 256) -> list[str]:
+    result = [_digest(item, f"{label}[{index}]") for index, item in enumerate(_array(value, label, maximum))]
     if result != sorted(set(result)):
         _fail(f"{label} must be sorted and duplicate-free")
     return result
@@ -306,6 +306,7 @@ def _execution_binding(
     allowed = _sorted_unique_digests(
         binding["allowed_dependency_node_digests"],
         "execution binding allowed_dependency_node_digests",
+        maximum=1280,
     )
     if (
         binding["schema_version"] != SCHEMA_VERSION

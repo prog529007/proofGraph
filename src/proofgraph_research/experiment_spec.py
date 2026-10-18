@@ -255,8 +255,11 @@ def validate(spec, frozen=False):
     integer(spec["repetitions"], 1, 100, "repetitions")
     integer(spec["order_seed"], 0, 2**32 - 1, "order seed")
     budget = exact(spec["budget"], "wall_time_ms worker_time_ms checker_time_ms output_bytes", "budget")
-    for key in ("wall_time_ms", "worker_time_ms", "checker_time_ms"):
+    for key in ("wall_time_ms", "checker_time_ms"):
         integer(budget[key], 1, 7 * 86400_000, key)
+    # Aggregate researcher time is not elapsed time: eight workers need eight
+    # researcher-hours for each hour of the unchanged wall-clock allocation.
+    integer(budget["worker_time_ms"], 1, 8 * 7 * 86400_000, "worker_time_ms")
     integer(budget["output_bytes"], 1024, MAX_BYTES, "output bytes")
     knowledge = exact(spec["knowledge"], "network runtime_fingerprint description", "knowledge")
     if knowledge["network"] not in {"open", "disabled"}:
@@ -314,8 +317,8 @@ def validate(spec, frozen=False):
                 raise ExperimentError("single-agent arm requires one worker")
             if arm["adapter"] == "adaptive" and arm["node_limit"] is not None and arm["node_limit"] < arm["workers"]:
                 raise ExperimentError("adaptive node limit is below concurrency")
-            if arm["adapter"] == "adaptive" and arm["workers"] > 4:
-                raise ExperimentError("existing adaptive local launcher supports at most four workers")
+            if arm["adapter"] == "adaptive" and arm["workers"] > 8:
+                raise ExperimentError("adaptive local launcher supports at most eight workers")
             if arm["adapter"] in {"adaptive-single", "adaptive-independent"} and arm["node_limit"] != 1:
                 raise ExperimentError("single/independent controls require exactly one node per instance")
             if arm["adapter"] == "adaptive-stream" and arm["node_limit"] is not None:

@@ -1,0 +1,53 @@
+{
+  "profile": "proofgraph.benchmark-mathematical-review/1",
+  "reviewed_utc_date": "2026-10-16",
+  "scope": "Focused review of the strongest independently replayable partial theorem, not certification of every campaign claim or a comparison with the completed control.",
+  "root_conjecture_solved": false,
+  "strongest_reviewed_result": {
+    "statement": "Every nonempty finite simple undirected graph with minimum degree at least three and no induced path on fourteen vertices contains a simple cycle of length 4, 8, or 16.",
+    "additional_degree_or_order_bound": null,
+    "source_creation_rank": 4,
+    "independent_campaign_review_rank": 6,
+    "retained_in_final_rolling_package_rank": 285,
+    "claim_version": "sha256:5cf99bc5ebbd6357f4326505d9a0076591a48c88fba7b4648a6c5e62b818c788",
+    "proof_digest": "sha256:a4cb34751c74aecc694e52b75962c141723a6276fcdeaaeda543c53126688d4b",
+    "independent_review_digest": "sha256:80a39cf51c4c3ded6ad680c5f099702a7552648b3043cd6ea4016a8cac4ac72c",
+    "certificate_index_digest": "sha256:4fcc0e096b894069292a64defbe3da30ca61b0157e6080b8165ff956985d2705",
+    "retention_receipt_digest": "sha256:1f8741b38bbe4ee805b3d30fae060547b192de2feb81bc4c0ebc72bbd1b0f043",
+    "evidence": {
+      "cases": "k=3 through 14",
+      "files": 12,
+      "bytes": 17342282,
+      "states": 31553,
+      "neighborhoods": 94774,
+      "p14_states": 19924,
+      "p14_neighborhoods": 56999,
+      "p14_first_empty_layer_order": 38,
+      "empty_layer_is_target_graph_order_cap": false,
+      "source_certificates_regenerated_during_this_review": false,
+      "original_retained_chunks_and_whole_file_hashes_checked": true
+    },
+    "fresh_replay": {
+      "original_bitset_checker": "PASS",
+      "separately_written_campaign_edge_set_checker": "supported",
+      "checker_implementations_read_during_review": true,
+      "finite_closure_and_induction_argument_reviewed": true,
+      "kernel_formalized": false,
+      "external_expert_peer_review": false
+    },
+    "assessment": "Well-supported computational partial theorem for an infinite class. The proof covers every possible new-neighbor set at a deficient vertex, rejects only by explicit cycle or induced-path witnesses, and checks full isomorphisms into an acyclic finite closure. Consecutive k induction gives all P14-free graphs, not merely graphs below a tested order.",
+    "prior_art": {
+      "primary_source": "https://arxiv.org/html/2410.22842v2",
+      "documented_baseline": "Hegde, Sandeep and Shashank prove the P13-free dyadic-cycle result, and separately the P12-free C4-or-C8 result. Their reported k=14 parallel computation ended out of memory.",
+      "comparison": "The retained P14-free theorem extends that documented class boundary. The extension-search method builds on this literature; it is not an independently invented overall method.",
+      "historical_priority_established": false
+    }
+  },
+  "other_retained_work": {
+    "description": "Conditional cycle-lifting and smaller-graph reductions, exact obstruction/counterexample constructions against proposed shortcuts, and certificate-backed bounded subcases. The last rolling theorem package still names intrinsic supply and physical capacity as open obligations for the unrestricted root.",
+    "all_dependency_chains_independently_reviewed": false,
+    "counts_of_packets_or_claims_are_not_counts_of_proven_theorems": true
+  },
+  "evidence_packaging_caveat": "The ordinary exported evidence ZIP does not contain the large P14 certificate chunks. They were retained in the original CAS quarantine and successfully reconstructed using the trusted large-evidence receipt. Preserve that CAS/receipt when archiving; do not assume the ordinary ZIP alone is the entire computational proof.",
+  "local_exact_review_artifacts": "/root/proofgraph-private/erdos-gyarfas-review-20261016-Xf5rYz/p14"
+}

@@ -375,7 +375,7 @@ class AdaptiveNodeCampaignTests(unittest.TestCase):
         self.assertTrue(draft["blockers"])
         self.assertTrue(draft["citations"])
         self.assertTrue(
-            all(item["budget_hint"] is not None for item in draft["successor_intents"])
+            all(item["budget_hint"] is None for item in draft["successor_intents"])
         )
 
         temporary = tempfile.TemporaryDirectory(

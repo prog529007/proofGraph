@@ -43,6 +43,7 @@ from .adaptive_steering import AdaptiveNodeSteeringView, AdaptiveSteeringJournal
 from .campaign import ResearchCampaignResult
 from .distributed_campaign_fleet import DistributedCampaignSlot
 from .journal import ResearchJournal
+from .discovery_memory import CONVERGENCE_PROFILE, task_signals
 
 
 ADAPTIVE_COORDINATOR_POLICY_PROFILE = (
@@ -190,6 +191,7 @@ class AdaptiveExpansionPolicy:
         if self.scheduling_profile not in {
             None,
             ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE,
+            CONVERGENCE_PROFILE,
         }:
             raise AdaptiveRuntimeError(
                 "adaptive scheduling profile is unsupported"
@@ -244,7 +246,7 @@ class AdaptiveExpansionPolicy:
             self.scheduling_profile
             == ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE
         )
-        if deadline_governed != causal_lane:
+        if self.scheduling_profile != CONVERGENCE_PROFILE and deadline_governed != causal_lane:
             raise AdaptiveRuntimeError(
                 "adaptive scheduling profile differs from exploration budget"
             )
@@ -278,6 +280,7 @@ class AdaptiveExpansionPolicy:
         candidates: tuple[AdaptiveNodeSpec, ...],
         *,
         priority_overrides: Mapping[str, int] | None = None,
+        discovery_signals: Mapping[str, dict] | None = None,
     ) -> AdaptiveNodeSpec:
         """Select one ready node under the pinned work-conserving scheduler.
 
@@ -313,6 +316,8 @@ class AdaptiveExpansionPolicy:
         )
         if self.scheduling_profile is None:
             return ordered[0]
+        if self.scheduling_profile == CONVERGENCE_PROFILE:
+            return self._select_convergence(state, ordered, creation_rank, overrides, discovery_signals or {})
         if self.scheduling_profile != ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE:
             raise AdaptiveRuntimeError("adaptive scheduling profile is unsupported")
         nodes = {item.node_digest: item for item in state.materialized_nodes}
@@ -324,6 +329,63 @@ class AdaptiveExpansionPolicy:
             causal = tuple(item for item in ordered if self.is_causal_lane_node(item))
             if causal:
                 return causal[0]
+        return ordered[0]
+
+    @staticmethod
+    def _select_convergence(state, candidates, ranks, overrides, signals):
+        """Soft 4 research / 2 validation / 1 integration / 1 alternative lanes.
+
+        Work conserving: no idle slot merely because its preferred lane is empty.
+        An explicit operator priority overrides automatic scoring. Evidence reuse
+        demotes repeated reviews, never suppresses a dispute or certifies a claim.
+        """
+        validation = {AdaptiveNodeKind.VERIFY, AdaptiveNodeKind.FORMALIZE}
+        integration = {AdaptiveNodeKind.JOIN, AdaptiveNodeKind.SYNTHESIZE}
+        alternative = {AdaptiveNodeKind.ALTERNATIVE, AdaptiveNodeKind.COUNTEREXAMPLE}
+        nodes = {n.node_digest: n for n in state.materialized_nodes}
+        active = [nodes[key] for key in state.active_node_digests]
+        active_gaps = {gap for n in active if n.kind not in validation | integration | alternative
+                       for gap in signals.get(n.node_digest, {}).get("plan_obligations", ())}
+        def score(node):
+            signal = signals.get(node.node_digest, {})
+            if node.node_digest in overrides:
+                # Maximum explicit operator priority outranks all automatic
+                # gap/repair bonuses, even when those exceed the 0..1000 hint.
+                return 10000 if overrides[node.node_digest] == 1000 else overrides[node.node_digest]
+            bonus = (120 if signal.get("closes_gaps") else 0) + (120 if signal.get("importance") == "root" else 0)
+            if node.kind is AdaptiveNodeKind.REPAIR:
+                bonus += 80
+            if signal.get("needs_reconciliation") and signal.get("closes_gaps"):
+                bonus += 180 + 20 * min(6, signal.get("dependent_claims", 0))
+            if signal.get("already_reviewed"):
+                bonus -= 1200
+            if signal.get("plan_obligations"):
+                bonus += 220 + (100 if signal.get("plan_last_gap") else 0)
+                # Prefer complementary work while another researcher owns this
+                # obligation. Independent attacks/reviews remain welcome.
+                if (node.kind not in validation | integration | alternative
+                        and set(signal["plan_obligations"]) <= active_gaps):
+                    bonus -= 300
+            return node.priority + bonus
+        ordered = sorted(candidates, key=lambda node: (-score(node), ranks[node.node_digest], node.node_digest))
+        fresh = [n for n in ordered if not signals.get(n.node_digest, {}).get("already_reviewed") or n.node_digest in overrides]
+        if fresh:
+            ordered = fresh
+        # Explicit high-priority steering is an escape hatch from soft lanes.
+        if ordered[0].node_digest in overrides:
+            return ordered[0]
+        for lane in (integration, alternative):
+            ready = [n for n in ordered if n.kind in lane]
+            if ready and not any(n.kind in lane for n in active):
+                return ready[0]
+        cap = max(1, state.spec.budget.max_concurrent_nodes // 4)
+        saturated = set()
+        for lane, limit in ((validation, cap), (integration, 1), (alternative, 1)):
+            if sum(n.kind in lane for n in active) >= limit:
+                saturated.update(lane)
+        available = [n for n in ordered if n.kind not in saturated]
+        if available:
+            return available[0]
         return ordered[0]
 
     def effective_campaign_priority(
@@ -345,6 +407,8 @@ class AdaptiveExpansionPolicy:
             # that exact claim ordering when no scheduling profile or explicit
             # immutable steering decision is present.
             return priority if explicitly_steered else 0
+        if self.scheduling_profile == CONVERGENCE_PROFILE:
+            return priority
         if self.scheduling_profile != ADAPTIVE_CAUSAL_LANE_SCHEDULING_PROFILE:
             raise AdaptiveRuntimeError("adaptive scheduling profile is unsupported")
         if self.is_causal_lane_node(node):
@@ -802,6 +866,8 @@ class AdaptiveExplorationCoordinator:
                     for item in candidates
                     if item.node_digest in steering_views
                 },
+                discovery_signals=(task_signals(state, self.research_journal)
+                                   if self.policy.scheduling_profile == CONVERGENCE_PROFILE else None),
             )
             prerequisites = tuple(
                 AdaptivePrerequisiteTerminal(

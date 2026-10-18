@@ -10,7 +10,7 @@ sign-ins, start research, or claim a future host is already qualified.
 The [October 6 local qualification](QUALIFICATION.md) records both successful
 Astra/xhigh lifecycle checks, earlier failed canaries and the remaining host gates.
 
-## Fixed comparison
+## Historical default comparison
 
 | Setting | Control | Adaptive |
 | --- | --- | --- |
@@ -57,7 +57,27 @@ cannot see. The October 6 literature assessment is in the selection report;
 refresh openness before the actual freeze. Do not switch targets because an arm
 performed poorly on a scored trial.
 
-## Prepare on the intended Linux host
+## Eight-worker convergence condition (October 13)
+
+The preparer now also accepts `--adaptive-workers 8 --model-profile gpt-6.1-sol-xhigh`.
+Both arms and their synthesis workers use the selected model. Aggregate
+worker-time scales with the adaptive worker count; a 24-hour allocation remains
+24 elapsed hours, not 12. Historical defaults above are unchanged.
+
+On the 32-vCPU / approximately 121-GiB host, use explicit systems-comparison
+ceilings: control CPUs `0-7` / 24 GiB, adaptive CPUs `8-27` / 80 GiB, with
+16 GiB and CPUs `28-31` reserved for the host. Pass `--baseline-memory-gib 24
+--adaptive-memory-gib 80 --host-reserve-gib 16 --comparison systems` and the CPU
+flags above, and configure the parent systemd slices to match. The adaptive
+pool needs eight independent login grants; the simultaneous control needs its
+own grant. Report the asymmetry and actual usage in benchmark results.
+
+Run the [30-minute convergence qualification](../../docs/RUNNING_PROOFGRAPH.md#convergence-qualification)
+before freezing a new scored condition. This preparer's control remains a
+checkpointed single-stream researcher, **not vanilla Codex**; pin the separately
+selected control protocol when the experiment calls for vanilla Codex.
+
+## Prepare the historical default on the intended Linux host
 
 Use Python 3.14, the qualified native Codex **0.160.0** package, the repository's
 Linux toolchain provisioning and five **independent** Codex sign-ins: control

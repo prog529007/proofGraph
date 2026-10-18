@@ -9,6 +9,7 @@ from unittest.mock import PropertyMock, patch
 from proofgraph_research.adaptive_local import open_adaptive_local_runtime
 from proofgraph_research.adaptive_packet import AdaptiveResearchPacket
 from proofgraph_research.codex_worker import CodexRetainedArtifact
+from proofgraph_research.deadline_synthesis import DeadlineSynthesisPlan
 from tests import test_research_adaptive_local as local_tests
 
 
@@ -32,6 +33,15 @@ class DeadlineCampaignTests(unittest.TestCase):
                 node = runtime.adaptive_journal.load_node(packet.node_digest)
                 if not node.display_label.startswith("Deadline "):
                     return raw
+                self.assertTrue(any(value.startswith(b"# Mathematical consolidation dossier")
+                                    for value in inputs.values()))
+                package_indexes = [json.loads(value) for value in inputs.values()
+                    if value.startswith(b"{") and b'"profile":"proofgraph.proof-package/1"' in value
+                    and b'"claim_states"' in value]
+                self.assertEqual(len(package_indexes), 1)
+                self.assertGreater(package_indexes[0]["coverage"]["indexed_sources"], 0)
+                self.assertIn(package_indexes[0]["archive_digest"], inputs)
+                self.assertEqual(package_indexes[0]["source_exploration_digest"], runtime.manifest.exploration_digest)
                 report = f"# Detailed {node.display_label}\nConditional, not unconditional.\n".encode()
                 outputs = (*raw.outputs, ("text/markdown", report),
                            ("application/octet-stream", b"\x00binary evidence"))
@@ -72,6 +82,8 @@ class DeadlineCampaignTests(unittest.TestCase):
             self.assertTrue(binary["text_omitted"])
             self.assertIsNone(binary["text"])
             self.assertIn("# Detailed Deadline synthesis", (self.run_root / "synthesis/report.md").read_text())
+            self.assertEqual(findings["proof_package"]["status"], "exact_evidence_exported")
+            self.assertTrue((self.run_root / "synthesis/proof-package/evidence.zip").is_file())
 
     def test_single_stream_stops_continuations_and_uses_one_worker_for_wrapup(self):
         config = self.config(research_mode="single-stream", worker_count=1,
@@ -141,6 +153,42 @@ class DeadlineCampaignTests(unittest.TestCase):
             self.assertEqual(campaign.state["phase"], "research")
             self.assertEqual(campaign.state["accumulators"], [])
             self.assertEqual(campaign.claim_priorities(), ())
+
+    def test_late_admission_guard_keeps_existing_research_and_handoff_open(self):
+        with open_adaptive_local_runtime(self.config(), local_tests._FakeComponentBuilder(self.toolchain)) as runtime:
+            campaign = runtime.deadline_campaign
+            campaign.plan = DeadlineSynthesisPlan.create(0, 1_800_000, 900_000)
+            campaign.node_budget = replace(campaign.node_budget, max_wall_time_ms=600_000)
+            now = [810_000]  # Ninety seconds still available for actual research.
+            campaign.clock_ms = lambda: now[0]
+            self.assertTrue(campaign.new_research_admission_open())
+            now[0] += 1
+            self.assertFalse(campaign.new_research_admission_open())
+            self.assertTrue(campaign.research_open())
+            self.assertIsNone(campaign.claim_priorities())
+            self.assertEqual(campaign.state["phase"], "research")
+            # No new root activation, no fabricated failure, no removed frontier.
+            before = runtime.adaptive_journal.resume(runtime.manifest.exploration_digest)
+            runtime.fleet.tick(runtime.manifest.exploration_digest,
+                               admission_open=campaign.new_research_admission_open)
+            after = runtime.adaptive_journal.resume(runtime.manifest.exploration_digest)
+            self.assertEqual(after.activations, before.activations)
+            self.assertEqual(after.node_terminals, before.node_terminals)
+            self.assertEqual(after.materialized_nodes, before.materialized_nodes)
+            now[0] = campaign.plan.research_cutoff_unix_ms
+            self.assertFalse(campaign.research_open())
+            self.assertEqual(campaign.claim_priorities(), ())
+
+    def test_late_admission_guard_is_bounded_on_long_campaigns(self):
+        with open_adaptive_local_runtime(self.config(), local_tests._FakeComponentBuilder(self.toolchain)) as runtime:
+            campaign = runtime.deadline_campaign
+            campaign.plan = DeadlineSynthesisPlan.create(0, 86_400_000, 3_600_000)
+            campaign.node_budget = replace(campaign.node_budget, max_wall_time_ms=5_400_000)
+            campaign.clock_ms = lambda: campaign.plan.research_cutoff_unix_ms - 300_000
+            self.assertTrue(campaign.new_research_admission_open())
+            campaign.clock_ms = lambda: campaign.plan.research_cutoff_unix_ms - 299_999
+            self.assertFalse(campaign.new_research_admission_open())
+            self.assertTrue(campaign.research_open())
 
     def test_crash_after_initialize_reuses_pinned_question_and_exploration(self):
         config = self.config()

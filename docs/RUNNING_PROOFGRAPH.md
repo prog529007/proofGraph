@@ -166,6 +166,10 @@ chmod 0600 /private/proofgraph-codex-pool/slot-00/auth.json \
 Add `--codex-auth-pool /private/proofgraph-codex-pool` and
 `--codex-home /private/proofgraph-codex-pool/slot-00` to the saved launch command.
 Create enough independently signed-in slots for simultaneous researchers.
+The local adaptive launcher supports up to eight: set both `--workers 8` and
+`--max-concurrent 8`. For the current benchmark condition explicitly select
+`--model-profile gpt-6.1-sol-xhigh`. Size per-node memory times concurrency,
+plus the host reserve, below available RAM and the enclosing slice's limit.
 The runner leases each slot exclusively through retries and finalization;
 Codex persists its own refreshes. Do not copy one rotating refresh grant into
 several slots, share it across concurrent hosts, or print credentials. A pool
@@ -307,12 +311,16 @@ This allows adaptive growth until the fixed 24-hour deadline, with a
 smaller explicit campaign/node duration and node ceiling. Such a calibration
 tests execution and handoff, not the chance of solving an open problem.
 Start with ten minutes per node (`--node-wall-time-ms 600000`) for a short live
-handoff calibration. Nodes now reserve 20% of their allowance, capped at 15 minutes,
+handoff calibration. Research nodes reserve 20% of their allowance, capped at 15 minutes,
 for the optional same-model finalizer: one minute for a five-minute node. The old
 30-second reserve was insufficient in the retained C5 calibration even after the
 computation was complete. Finalization is best effort inside the original clock,
 not a guarantee of accepted output. Run the supplied packet emitter after the
 last output edit; it checks auxiliary output sizes as well as packet bindings.
+Accumulator and final-editor nodes are already consolidating: they use their
+full remaining phase/node allowance without a second soft-timeout reporting
+invocation. The hard deadline, normal output checks and bounded provider
+retries still apply; a timed-out draft is never automatically accepted.
 
 Save the exact command and `git rev-parse HEAD` with the run. An SSH disconnect
 should not own the campaign lifetime: start a persistent `tmux` session first
@@ -375,10 +383,21 @@ The same wrap-up also starts when the model accounts run low. Workers record
 each account's remaining usage: Claude Code reports its five-hour and weekly
 utilization in every turn's `rate_limit_event`, and for Codex the worker reads
 the same windows through the client's app-server (`account/rateLimits/read`)
-after attempts, at most every two minutes per account. Every configured auth
-pool slot must be observed before the account-usage signal can stop the pool.
-When every configured account has less than 5% left in its most used window,
-the local run stops admitting research and begins handoff. Running research
+before and after attempts, at most every two minutes per slot, while holding
+its login lease. This is not concurrent polling during a running Codex process.
+Slots with the same actual account ID share a quota group (only its hash is
+recorded). Unknown identities remain separate. When every configured quota group
+is low, the local run stops admitting research and begins handoff. The default
+quota reserve is **5%**, rising to at most **10%** only when sustained observed
+consumption projects a larger synthesis requirement. The forecast uses roughly
+the last hour of account usage, requires at least 30 minutes of observations,
+and replaces rather than adds to the 5% floor. It uses actual account consumption,
+not a model-name multiplier. Rounded percentage ticks and duplicate login slots
+do not count as independent consumption. Unchanged readings lower the estimate;
+readings older than ten minutes disable the forecast instead of increasing the
+reserve. A quota refill/reset clears the rate history; an observation whose reset
+has since passed cannot itself trigger shutdown. These are advisory estimates,
+not a guarantee that the provider will allow final synthesis. Running research
 processes enter the existing same-workspace finalization pass, bounded by two
 minutes and their remaining node/campaign allowances; retry waits wake on the
 same signal. Accumulator and synthesis jobs retain their original campaign
@@ -386,14 +405,66 @@ cutoffs and can use the remaining quota. The early handoff cutoff persists
 across resume. A run without a
 synthesis plan stops gracefully instead and can be resumed after the window
 resets. `status.json` reports the latest observation per account under
-`usage`, and the final diagnostic is `usage_limit_synthesis_complete`. With an
-auth pool, each slot is monitored separately, so research continues while any
-configured slot reports remaining usage. Slots are logins, not a promise of
-independent account quotas.
+`usage`; `usage.quota_groups` includes each group's effective reserve, observation
+age, and decision reason. The final diagnostic is `usage_limit_synthesis_complete`. With an
+auth pool, genuinely independent accounts are still considered separately.
+Slots are logins, not a promise of independent account quotas.
+
+New research admissions close shortly before the research cutoff, to avoid
+starting a session with only seconds left. The guard is the smallest of five
+minutes, one fifth of the configured node allowance, and one tenth of the
+campaign's research window. Existing researchers retain their original cutoff
+and handoff allowance; unactivated nodes remain in the retained frontier.
 
 Account-usage-triggered wrap-up currently applies to the local launcher.
 Network campaigns honor the same fixed deadline handoff and synthesis plan,
 but do not aggregate remote model-account usage into an early-stop signal.
+
+### Convergence qualification
+
+New adaptive launches also enable an early-scoping root, a targeted live findings
+inbox and a shared proof-gap agenda. No extra server or model session is needed;
+the inbox uses the existing lease-authenticated connection. Single-stream and
+vanilla controls do not receive these mechanisms. The startup time is a planning
+target, not a hard cap; all normal tools and research allowances remain available.
+See [proof collaboration and inbox instructions](PROOF_PACKAGES.md#earlier-collaboration-and-an-active-proof-plan).
+Keep an existing benchmark's frozen source unchanged; use a new source snapshot
+for the next run.
+
+Before a long eight-worker benchmark, run the known-answer collaboration test
+with the same native tools and private auth pool as the planned campaign:
+
+```sh
+PYTHONPATH=src python3.14 -B tools/run_campaign_qualification.py \
+  --convergence --run-root /absolute/new/qualification-run \
+  --codex-home /private/proofgraph-codex-pool/slot-00 \
+  --codex-auth-pool /private/proofgraph-codex-pool
+```
+
+Append the host-specific executable, resource, and platform flags from your
+normal launcher command. This condition selects eight Sol/xhigh workers and a
+30-minute total deadline, including an intentionally generous 15-minute reserve
+to exercise handoff, accumulators, and the editor. It checks actual shared-memory
+snapshots, cross-branch source references, a completed join, structured annotations,
+eight simultaneous research leases, and retained known answers. It does not
+establish open-problem effectiveness, novelty, or 24-hour reliability.
+The October 13 run exercised these mechanisms but did not pass the strict
+all-stages-completed check. Corrected accumulator/editor replays passed
+separately; see the [qualification record](../benchmarks/general_discovery_2026_10_06/QUALIFICATION.md#eight-worker-convergence-update-october-13)
+for the evidence and remaining qualification limits.
+
+The general discovery preparer also accepts `--adaptive-workers 8` and
+`--model-profile gpt-6.1-sol-xhigh`; aggregate worker-time grows with worker count
+so the wall allocation is not accidentally halved. Its historical four-worker
+Astra defaults are unchanged. Its control is still explicitly the checkpointed
+single-stream control, **not vanilla Codex**; choose/pin the intended control
+separately when preparing a new paper comparison.
+For the 32-vCPU/approximately 121-GiB VM, an explicit systems comparison can use
+`--baseline-cpus 0-7 --adaptive-cpus 8-27 --baseline-memory-gib 24
+--adaptive-memory-gib 80 --host-reserve-gib 16 --comparison systems`. Match the
+parent systemd slices to those aggregate ceilings. This gives each of eight
+adaptive nodes 10 GiB, with four CPUs and 16 GiB reserved for host/coordinator
+work. It is an asymmetric systems comparison, not equal-compute evidence.
 
 Provider rate limiting is retried rather than failing the node: an attempt
 that fails only with HTTP 429 or a rate-limit error is relaunched in the same
@@ -414,6 +485,13 @@ after drain, so unsuccessful synthesis still leaves usable source-indexed
 findings. Input bundles are bounded: truncated artifacts, omitted sources,
 unresolved conflicts and incomplete coverage must remain explicit. A packet
 schema check is not an independent proof check.
+
+`synthesis/proof-package/` contains a portable manifest, exact evidence archive
+and inspection helper. Accumulators and the editor receive separate bounded
+copies of original proof artifacts, in addition to the preview. See
+[proof packages](PROOF_PACKAGES.md) for dependency/reconciliation semantics,
+retrieval commands, reproduction limits and read-only replay of an older run.
+“Complete declared support” is a structural evidence label, not a verified theorem.
 
 The hard deadline remains a final process bound, not a promise that filesystem
 cleanup or completion delivery is instantaneous. Keep broker/journal state and

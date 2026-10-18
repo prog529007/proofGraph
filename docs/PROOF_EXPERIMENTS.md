@@ -1,6 +1,22 @@
 # Comparative proof experiments
 
-For the next prospective comparisons, use the
+For a new **eight-worker adaptive versus vanilla Codex** comparison, use the
+[current benchmark runbook](BENCHMARKS.md). It pins mainline and provides
+configuration-only launch instructions for both arms. The matrix harness and
+dated protocols below are different conditions, not required private setup.
+
+The October 14 Leech condition used [Leech trees](../benchmarks/leech_trees_2026_10_14/problem.txt):
+eight adaptive Sol/xhigh workers versus one ordinary Codex conversation, twelve
+hours each including final reporting. Its [protocol](../benchmarks/leech_trees_2026_10_14/protocol.json)
+records the asymmetric CPU/RAM allocation, updated order-18 literature and
+separate construction/partial-progress metrics. The standalone control uses
+[a clock/logger](../tools/run_vanilla_codex_control.py), native `exec resume`,
+and fixed reminders; it does not import ProofGraph or create research nodes.
+The independent [witness checker](../benchmarks/leech_trees_2026_10_14/check_submission.py)
+is not Epoch's official verifier. Run receipts, not this description, establish
+whether a particular prepared pair was actually launched or completed.
+
+The earlier general-problem suite uses the
 [October 6 general-problem selection](research/PROBLEM_TOURNAMENT_2026_10_GENERAL.md#2026-10-06-follow-up-the-next-discovery-benchmarks):
 Fan–Raspaud, linear arboricity, then general Tuza. Their
 [paired-plan builder and witness checkers](../benchmarks/general_discovery_2026_10_06/README.md)

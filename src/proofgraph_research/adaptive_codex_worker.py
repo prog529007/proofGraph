@@ -208,7 +208,8 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
 
     def _early_handoff_remaining_ms(self) -> int | None:
         descriptor = getattr(self._adaptive_local, "campaign_deadline", None)
-        if self._usage_monitor is None or (descriptor is not None and descriptor["role"] != "research"):
+        if (self._usage_monitor is None or getattr(self._adaptive_local, "consolidation_only", False)
+            or (descriptor is not None and descriptor["role"] != "research")):
             return None
         return self._usage_monitor.research_handoff_remaining_ms()
 
@@ -227,6 +228,19 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
 
     def _prompt(self, envelope: ResearchNodeEnvelope, request: dict[str, Any]) -> bytes:
         prompt = super()._prompt(envelope, request)
+        from .discovery_prompt import discovery_runtime_guide
+        guide = discovery_runtime_guide(
+            getattr(self._adaptive_local, "prompt_inputs", {}), request,
+            getattr(self._adaptive_local, "source_node_digest", None))
+        self._adaptive_local.discovery_guide = guide
+        self._adaptive_local.consolidation_only = "READ FIRST:" in guide
+        if self._adaptive_local.consolidation_only:
+            from .discovery_prompt import compact_consolidation_prompt
+            prompt = compact_consolidation_prompt(prompt, guide)
+            # The compact version already includes the path guide.
+            if b"CONSOLIDATION TASK, not new exploration:" in prompt:
+                guide = ""
+        prompt += guide.encode()
         prompt += (
             f"\nLOCAL TOOL CAPACITY: use about {self.config.native_tool_threads} threads per "
             "compute job (also in PROOFGRAPH_TOOL_THREADS). Set Lean -j and build-tool "
@@ -273,15 +287,15 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         """Extend base materialization with the writable continuation tree."""
 
         self._adaptive_local.scratch = scratch
-        layout, retained, protected = super()._materialize(
-            scratch,
-            envelope,
-            resolved_inputs,
-        )
-        self._adaptive_local.protected = protected
-        self._adaptive_local.envelope = envelope
         binding = self._execution_binding(envelope, resolved_inputs)
         self._adaptive_local.source_node_digest = binding.node_digest
+        self._adaptive_local.prompt_inputs = resolved_inputs
+        try:
+            layout, retained, protected = super()._materialize(scratch, envelope, resolved_inputs)
+        finally:
+            self._adaptive_local.prompt_inputs = {}
+        self._adaptive_local.protected = protected
+        self._adaptive_local.envelope = envelope
         checkpoint = self._checkpoint_from_inputs(envelope, resolved_inputs)
         validate_worker_handoff(envelope, resolved_inputs, checkpoint, binding)
         expected_checkpoint = self._input_checkpoint
@@ -305,6 +319,16 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             checkpoint.__post_init__()
             self._require_checkpoint_within_local_limits(checkpoint)
             checkpoint.restore_into(work)
+        if "CAMPAIGN FINDINGS INBOX" in getattr(self._adaptive_local, "discovery_guide", ""):
+            from .discovery_updates import DiscoveryInbox, UPDATE_PROVIDER
+            provider = UPDATE_PROVIDER.get()
+            if provider is not None:
+                try:
+                    self._adaptive_local.discovery_inbox = DiscoveryInbox(
+                        scratch, provider, binding.exploration_digest, binding.node_digest).start()
+                except (OSError, ValueError, RuntimeError):
+                    # Optional live knowledge must not prevent the original job.
+                    pass
         return layout, retained, protected
 
     def _execute_process(
@@ -322,7 +346,8 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         writing its packet. If research consumes its share, a fresh invocation
         of the same agent consolidates the same workspace. Only its normally
         validated final manifest can produce outputs; interrupted files alone
-        never become a submission.
+        never become a submission. Accumulators and editors are already doing
+        consolidation: they use their full bounded window without a soft restart.
         """
 
         prior_attempts: list[_ProcessCapture] = []
@@ -345,12 +370,20 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     "omitted_memory_complete": omitted_memory_complete,
                     "omitted_cgroup_oom_kills": omitted_oom,
                     "omitted_cgroup_process_limit_hits": omitted_process_hits}
-        finalization_reserve_ms = node_finalization_reserve_ms(timeout_ms)
+        descriptor = getattr(self._adaptive_local, "campaign_deadline", None)
+        consolidation_only = (getattr(self._adaptive_local, "consolidation_only", False)
+                              or descriptor is not None and descriptor["role"] != "research")
+        finalization_reserve_ms = 0 if consolidation_only else node_finalization_reserve_ms(timeout_ms)
         prompt += (
             f"\nTHIS NODE: original allowance {timeout_ms} ms, including "
             f"{finalization_reserve_ms} ms reserved for reporting. Retries use this "
             "same allowance; no retry or reporting pass extends it.\n"
         ).encode()
+        if consolidation_only:
+            prompt += (
+                "This entire allowance is already for consolidation; there is no later "
+                "reporting invocation. Finish and submit within this window.\n"
+            ).encode()
 
         def charged_ms() -> int:
             measured_ms = max(
@@ -409,7 +442,8 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                 timeout_ms,
                 reported_spent_ms + process.wall_time_ms,
             )
-            if process.timed_out and (finalization_reserve_ms or descriptor is not None):
+            if (process.timed_out and not consolidation_only
+                and (finalization_reserve_ms or descriptor is not None)):
                 finalization_ms = current_remaining_ms()
                 finalization_prompt = self._finalization_prompt(
                     prompt, (*prior_attempts, process), remaining_ms=finalization_ms,
@@ -588,6 +622,12 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             "Finish with the supplied packet emitter's --complete-manifest option "
             "and return the resulting final JSON immediately. Do not reread all "
             "contracts, build audit scripts, expand the report or rederive metadata. "
+            "If the existing draft contains actual findings and limitations, submit "
+            "it without rewriting for style, adding optional annotations, or repeating "
+            "completed checks. A schema-valid bootstrap placeholder is NOT a finished "
+            "report. Replace 'in progress' scaffolding with a short account of what "
+            "was actually found and what remains unresolved; do not claim completion "
+            "of work that is still pending. "
             "Existing valid partial results are enough. If concrete useful "
             "work remains, include a focused continuation intent and the notes/code "
             "it needs; a progress packet may contain that intent without claiming "
@@ -602,6 +642,8 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             note += ("\nThe runner requested early consolidation because model usage is low. "
                      "The remaining allowance above supersedes the later campaign research cutoff; "
                      "submit the current findings now so accumulator workers can use the remaining quota.\n").encode()
+        from .discovery_prompt import compact_handoff_prompt
+        prompt = compact_handoff_prompt(prompt, getattr(self._adaptive_local, "discovery_guide", ""))
         tail_budget = min(16 * 1024, self.config.max_prompt_bytes - len(prompt) - len(note))
         if tail_budget < 0:
             return None
@@ -675,6 +717,22 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     for field in ("research_cutoff_unix_ms", "execution_cutoff_unix_ms")
                 }
             result = super().run(envelope, resolved_inputs)
+            inbox = getattr(self._adaptive_local, "discovery_inbox", None)
+            if inbox is not None:
+                receipt = inbox.close()
+                retained = [CodexRetainedArtifact.capture("runner/discovery/receipt.json",
+                    "discovery_update_receipt", "application/json", receipt)]
+                for digest, index, archive in inbox.snapshots:
+                    retained.extend((
+                        CodexRetainedArtifact.capture(f"runner/discovery/{digest[7:]}.json",
+                            "discovery_update_index", "application/json", index),
+                        CodexRetainedArtifact.capture(f"runner/discovery/{digest[7:]}.zip",
+                            "discovery_update_archive", "application/zip", archive)))
+                # A delivered digest sorts before receipt.json; preserve the
+                # result boundary's canonical ordering even when the inbox is
+                # nonempty (and when the original research attempt failed).
+                result = replace(result, retained_artifacts=tuple(sorted(
+                    (*result.retained_artifacts, *retained), key=lambda item: item.path)))
             scratch = self._scratch_from_result_or_state(result)
             if not result.succeeded:
                 return self._retain_failed_workspace(result, scratch)
@@ -697,6 +755,9 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                 return self._retain_failed_workspace(failed, scratch)
             return attached
         finally:
+            inbox = getattr(self._adaptive_local, "discovery_inbox", None)
+            if inbox is not None:
+                inbox.close()
             if scratch is None:
                 scratch = self._state_scratch()
             if scratch is not None:
@@ -1189,6 +1250,12 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
             "source_node_digest",
             "campaign_deadline",
             "deadline_monotonic_ns",
+            "discovery_guide",
+            "consolidation_only",
+            "prompt_inputs",
+            "finalization_active",
+            "omitted_retry_facts",
+            "discovery_inbox",
         ):
             if hasattr(self._adaptive_local, name):
                 delattr(self._adaptive_local, name)

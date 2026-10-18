@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from proofgraph.canonical import canonical_json_bytes
 from proofgraph_research.adaptive_local import AdaptiveLocalRuntime
@@ -13,6 +14,7 @@ from proofgraph_research.codex_worker import CodexCliResearchWorker, _ProcessCap
 from proofgraph_research.usage_limits import (
     ClaudeUsageLineScanner,
     UsageMonitor,
+    UsageObservation,
     claude_usage_observation,
     codex_usage_observation,
 )
@@ -96,6 +98,215 @@ class UsageObservationTests(unittest.TestCase):
         self.assertFalse(monitor.snapshot()["accounts"])
         scanner.feed(line[17:])
         self.assertAlmostEqual(monitor.snapshot()["accounts"][0]["remaining_fraction"], 0.39)
+
+    def test_shared_quota_slots_do_not_require_eight_duplicate_observations(self):
+        monitor = UsageMonitor()
+        names = tuple(f"slot-{n}" for n in range(8))
+        monitor.require_accounts(names)
+        monitor.register_account_groups({name: "hashed-account-a" for name in names})
+        monitor.observe(codex_usage_observation(CODEX_RATE_LIMITS, names[0]))
+        self.assertTrue(monitor.low())
+        monitor.require_accounts(("different-account",))
+        self.assertFalse(monitor.low())
+
+    def test_projection_cap_never_reduces_an_explicit_threshold(self):
+        from dataclasses import replace
+        monitor = UsageMonitor(threshold=.6)
+        monitor.observe(replace(codex_usage_observation(CODEX_RATE_LIMITS, "account"), remaining_fraction=.5))
+        self.assertTrue(monitor.low())
+
+    def test_burn_estimate_reserves_synthesis_before_five_percent(self):
+        monitor = UsageMonitor(reserve_horizon_ms=3_600_000)
+        observation = codex_usage_observation(CODEX_RATE_LIMITS, "account")
+        monitor.observe(replace(observation, remaining_fraction=.28, observed_at_unix_ms=1_000_000, resets_at_unix_s=None))
+        monitor.observe(replace(observation, remaining_fraction=.08, observed_at_unix_ms=4_600_000, resets_at_unix_s=None))
+        with patch("proofgraph_research.usage_limits.time.time_ns", return_value=4_600_000_000_000):
+            self.assertTrue(monitor.low())
+        # A refreshed/reset quota must clear the old burn estimate.
+        monitor.observe(replace(observation, remaining_fraction=.9, observed_at_unix_ms=4_700_000, resets_at_unix_s=None))
+        self.assertFalse(monitor.low())
+
+    def test_shared_account_burn_accumulates_frequent_slot_observations(self):
+        monitor = UsageMonitor(reserve_horizon_ms=3_600_000)
+        names = tuple(f"slot-{n}" for n in range(8))
+        monitor.register_account_groups({name: "one-account" for name in names})
+        template = codex_usage_observation(CODEX_RATE_LIMITS, names[0])
+        # Forty minutes of shared-account observations, not eight independent
+        # budgets or eight times the account's actual consumption.
+        for index in range(241):
+            monitor.observe(replace(template, account=names[index % 8], remaining_fraction=.8 - index * .0001,
+                observed_at_unix_ms=1_000_000 + index * 10_000, resets_at_unix_s=None))
+        self.assertAlmostEqual(monitor.snapshot()["estimated_fraction_per_hour"]["one-account"], .036)
+
+
+class UsageForecastTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.started_ms = 1_792_136_446_269
+        self.now_ms = self.started_ms
+        clock = patch("proofgraph_research.usage_limits.time.time_ns", side_effect=lambda: self.now_ms * 1_000_000)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.monitor = UsageMonitor(reserve_horizon_ms=5_400_000)
+
+    def observe(self, minutes: float, remaining: float, *, account: str = "account",
+                reset: int | None = None, exhausted: bool = False) -> None:
+        observed = self.started_ms + round(minutes * 60_000)
+        self.now_ms = max(self.now_ms, observed)
+        self.monitor.observe(UsageObservation(account, remaining, exhausted, reset,
+            (("primary", 1 - remaining, reset),), observed))
+
+    def decision(self, group: str = "account") -> dict:
+        return self.monitor.snapshot()["quota_groups"][group]
+
+    def test_quantized_tick_cannot_repeat_the_33_percent_shutdown(self) -> None:
+        # The continuation's saved estimate was 0.1900123859925686/hour,
+        # which with a 90-minute horizon and additive 5% margin stopped at
+        # 33% remaining. A 1-point tick over ~189 seconds reproduces it.
+        self.observe(0, .34)
+        self.observe(189_461 / 60_000, .33)
+        legacy_reserve = .05 + (.01 / 189_461) * 5_400_000
+        self.assertGreater(legacy_reserve, .33)
+        self.assertFalse(self.monitor.low())
+        self.assertFalse(self.decision()["projection_active"])
+        self.assertEqual(self.decision()["effective_reserve_fraction"], .05)
+
+    def test_saved_continuation_start_and_final_readings_leave_research_open(self) -> None:
+        # Retained Oct 16 launch/status endpoints, not a fabricated full trace.
+        names = tuple(f"slot-{i}" for i in range(8))
+        self.monitor.require_accounts(names)
+        self.monitor.register_account_groups({name: "shared" for name in names})
+        reset = 1_792_649_625
+        self.observe(0, .57, account=names[0], reset=reset)
+        final_reads = [1_792_177_098_361, 1_792_174_877_409, 1_792_174_777_696,
+                       1_792_175_101_962, 1_792_175_034_764, 1_792_175_049_015,
+                       1_792_174_991_415, 1_792_176_099_839]
+        for name, observed in sorted(zip(names, final_reads), key=lambda item: item[1]):
+            self.observe((observed - self.started_ms) / 60_000, .33, account=name, reset=reset)
+        self.now_ms = 1_792_177_376_001
+        self.assertFalse(self.monitor.low())
+        self.assertEqual(self.decision("shared")["effective_reserve_fraction"], .05)
+        self.assertEqual(self.decision("shared")["reason"], "usage_available")
+
+    def test_a_spike_after_sustained_slow_usage_does_not_latch(self) -> None:
+        self.observe(0, .36)
+        self.observe(60, .34)
+        self.observe(63, .33)
+        self.assertAlmostEqual(self.monitor.snapshot()["estimated_fraction_per_hour"]["account"], .03 / 1.05)
+        self.assertEqual(self.decision()["effective_reserve_fraction"], .05)
+        self.assertFalse(self.monitor.low())
+        self.observe(123, .33)
+        self.assertEqual(self.monitor.snapshot()["estimated_fraction_per_hour"]["account"], 0)
+
+    def test_slow_model_consumption_keeps_the_five_percent_floor(self) -> None:
+        self.observe(0, .10)
+        self.observe(60, .08)
+        self.assertEqual(self.decision()["effective_reserve_fraction"], .05)
+        self.assertFalse(self.monitor.low())
+
+    def test_previous_high_consumption_ages_out_after_a_slow_hour(self) -> None:
+        self.observe(0, .60)
+        self.observe(60, .40)
+        self.assertEqual(self.decision()["effective_reserve_fraction"], .10)
+        self.observe(120, .38)
+        self.assertAlmostEqual(self.monitor.snapshot()["estimated_fraction_per_hour"]["account"], .02)
+        self.assertEqual(self.decision()["effective_reserve_fraction"], .05)
+
+    def test_sustained_forecast_is_a_floor_not_an_added_margin(self) -> None:
+        self.observe(0, .14)
+        self.observe(60, .08)
+        self.assertAlmostEqual(self.decision()["effective_reserve_fraction"], .09)
+        self.assertEqual(self.decision()["reason"], "below_projected_reserve")
+        self.assertTrue(self.monitor.low())
+
+    def test_high_burn_cannot_stop_research_above_ten_percent(self) -> None:
+        self.observe(0, .90)
+        self.observe(60, .33)
+        self.assertEqual(self.decision()["effective_reserve_fraction"], .10)
+        self.assertFalse(self.monitor.low())
+        self.observe(61, .09)
+        self.assertTrue(self.monitor.low())
+
+    def test_stale_reading_never_increases_the_reserve(self) -> None:
+        self.observe(0, .14)
+        self.observe(60, .08)
+        self.now_ms += 11 * 60_000
+        self.assertFalse(self.decision()["projection_active"])
+        self.assertEqual(self.decision()["effective_reserve_fraction"], .05)
+        self.assertFalse(self.monitor.low())
+        self.now_ms += 4 * 3_600_000
+        self.assertFalse(self.monitor.low())
+
+    def test_reset_clears_the_rate_even_if_the_remaining_fraction_is_unchanged(self) -> None:
+        reset = self.started_ms // 1000 + 10_000
+        self.observe(0, .14, reset=reset)
+        self.observe(60, .08, reset=reset)
+        self.assertTrue(self.monitor.low())
+        self.observe(61, .08, reset=reset + 10_000)
+        self.assertFalse(self.monitor.low())
+        self.assertFalse(self.decision()["projection_active"])
+
+    def test_exhaustion_and_base_reserve_still_trigger_handoff(self) -> None:
+        self.observe(0, .04)
+        self.assertTrue(self.monitor.low())
+        self.assertEqual(self.decision()["reason"], "below_base_reserve")
+        self.observe(1, .33, exhausted=True)
+        self.assertTrue(self.monitor.low())
+        self.assertEqual(self.decision()["reason"], "provider_exhausted")
+
+    def test_expired_window_needs_a_new_read_before_stopping(self) -> None:
+        reset = self.started_ms // 1000 + 60
+        self.observe(0, 0, reset=reset, exhausted=True)
+        self.assertTrue(self.monitor.low())
+        self.now_ms = reset * 1000
+        self.assertFalse(self.monitor.low())
+        self.assertEqual(self.decision()["reason"], "awaiting_post_reset_observation")
+        self.observe(2, .04, reset=reset + 10_000)
+        self.assertTrue(self.monitor.low())
+
+    def test_old_slot_observations_do_not_rewrite_the_group_estimate(self) -> None:
+        self.monitor.register_account_groups({"a": "shared", "b": "shared"})
+        self.observe(0, .36, account="a")
+        self.observe(60, .34, account="a")
+        before = self.decision("shared")
+        self.observe(30, .01, account="b")
+        self.assertEqual(self.decision("shared"), before)
+        self.assertFalse(self.monitor.low())
+
+    def test_duplicate_group_reads_are_not_additional_consumption(self) -> None:
+        names = tuple(f"slot-{i}" for i in range(8))
+        self.monitor.require_accounts(names)
+        self.monitor.register_account_groups({name: "shared" for name in names})
+        for minute, remaining in [(0, .35), (60, .33)]:
+            for name in names:
+                self.observe(minute, remaining, account=name)
+        self.assertAlmostEqual(self.monitor.snapshot()["estimated_fraction_per_hour"]["shared"], .02)
+        self.assertFalse(self.monitor.low())
+
+    def test_no_synthesis_horizon_uses_only_the_base_reserve(self) -> None:
+        self.monitor = UsageMonitor()
+        self.observe(0, .50)
+        self.observe(60, .08)
+        self.assertFalse(self.monitor.low())
+        self.assertEqual(self.decision()["effective_reserve_fraction"], .05)
+
+    def test_forecast_and_snapshot_agree_with_runtime_handoff(self) -> None:
+        campaign = MagicMock(started=False)
+        campaign.state = {}
+        runtime = SimpleNamespace(usage_monitor=self.monitor, _usage_wrapup=False,
+            _resource_wrapup=False, _resource_pressure_path=None, deadline_campaign=campaign)
+        self.observe(0, .36)
+        self.observe(60, .34)
+        self.observe(63, .33)
+        self.assertIsNone(AdaptiveLocalRuntime._start_usage_wrapup(runtime))
+        campaign.tick.assert_not_called()
+        self.assertIsNone(self.monitor.research_handoff_remaining_ms())
+        self.observe(123, .04)
+        self.assertEqual(AdaptiveLocalRuntime._start_usage_wrapup(runtime), "wrap_up")
+        self.assertTrue(self.monitor.low())
+        self.assertTrue(self.decision()["low"])
+        campaign.tick.assert_called_once_with(early=True)
+        self.assertEqual(campaign.state["early_reason"], "usage_limit")
+        self.assertIsNotNone(self.monitor.research_handoff_remaining_ms())
 
 
 class ClaudeRateLimitClassifierTests(unittest.TestCase):

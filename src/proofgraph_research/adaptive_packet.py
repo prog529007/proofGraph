@@ -295,6 +295,7 @@ class AdaptiveExecutionBinding:
         _digest_tuple(
             self.allowed_dependency_node_digests,
             "execution binding allowed_dependency_node_digests",
+            maximum=1280,
         )
         if (
             type(self.schema_version) is not int

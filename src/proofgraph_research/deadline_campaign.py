@@ -99,6 +99,22 @@ class DeadlineCampaign:
     def research_open(self):
         return not self.started and self._now() < self.plan.research_cutoff_unix_ms
 
+    def new_research_admission_open(self):
+        """Leave a useful research window before admitting another session.
+
+        This closes only new activation, not existing leases or their handoff.
+        Pending nodes remain in the frontier. Scale down for short campaigns;
+        the guard never exceeds five minutes, a fifth of the node allowance,
+        or a tenth of the original research window.
+        """
+        minimum = max(1, min(
+            300_000,
+            self.node_budget.max_wall_time_ms // 5,
+            (self.plan.research_cutoff_unix_ms - self.plan.created_at_unix_ms) // 10,
+        ))
+        return (self.research_open() and
+                self.plan.research_cutoff_unix_ms - self._now() >= minimum)
+
     def claim_priorities(self):
         if self.research_open():
             return None
@@ -160,6 +176,7 @@ class DeadlineCampaign:
             for terminal in state.node_terminals:
                 result = {**entry, "disposition": terminal.disposition.value,
                           "terminal_digest": terminal.terminal_digest,
+                          "checked_packet_digest": terminal.checked_packet_digest,
                           "packet": None, "outputs": []}
                 if terminal.checked_packet_digest:
                     result["packet"] = json.loads(self.store.get(terminal.checked_packet_digest))
@@ -246,11 +263,12 @@ class DeadlineCampaign:
                 self._save()
             snapshot = self._snapshot()
             # Save usable evidence before any fallible model synthesis.
-            export_findings(self.directory, snapshot)
+            export_findings(self.directory, snapshot, store=self.store)
             if now < self.plan.accumulation_cutoff_unix_ms:
                 if "accumulator_question_digests" not in self.state:
                     questions = accumulator_questions(snapshot, max_shards=self.worker_count,
-                                                       cutoff_unix_ms=self.plan.accumulation_cutoff_unix_ms)
+                                                       cutoff_unix_ms=self.plan.accumulation_cutoff_unix_ms,
+                                                       store=self.store)
                     self.state["accumulator_question_digests"] = [self.store.put(q) for q in questions]
                     self._save()
                 existing = {entry["question_digest"] for entry in self.state["accumulators"]}
@@ -277,7 +295,8 @@ class DeadlineCampaign:
             results = self._results(entries)
             if now < self.plan.synthesis_cutoff_unix_ms:
                 if "synthesis_question_digest" not in self.state:
-                    question = synthesis_question(self._snapshot(), results, cutoff_unix_ms=self.plan.synthesis_cutoff_unix_ms)
+                    question = synthesis_question(self._snapshot(), results, cutoff_unix_ms=self.plan.synthesis_cutoff_unix_ms,
+                                                  store=self.store)
                     self.state["synthesis_question_digest"] = self.store.put(question)
                     self._save()
                 question = self.store.get(self.state["synthesis_question_digest"])
@@ -326,7 +345,7 @@ class DeadlineCampaign:
             editorial["late_accumulator_terminals"] = sorted(
                 result["terminal_digest"] for result in accumulators
                 if result["terminal_digest"] not in summarized)
-        findings = export_findings(self.directory, snapshot,
+        findings = export_findings(self.directory, snapshot, store=self.store,
                                    accumulator_results=accumulators,
                                    synthesis_result=editorial)
         self.state["editorial_complete"] = findings["status"] == "editorial_report_available"

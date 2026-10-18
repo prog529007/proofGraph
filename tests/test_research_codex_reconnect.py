@@ -14,6 +14,9 @@ RECONNECT = {
     "message": "Reconnecting... 2/5 (stream disconnected before completion: "
                "websocket closed by server before response.completed)",
 }
+SERVICE_UNAVAILABLE = {"type": "error", "message":
+    "Reconnecting... 2/5 (unexpected status 503 Service Unavailable: An error occurred while processing your request. "
+    "You can retry your request, or contact us through our help center at help.openai.com if the error persists.)"}
 START = {"type": "turn.started"}
 COMPLETE = {"type": "turn.completed", "usage": {"input_tokens": 7, "output_tokens": 3}}
 
@@ -60,6 +63,19 @@ class CodexReconnectTests(unittest.TestCase):
         retained = {artifact.path: artifact.payload for artifact in result.retained_artifacts}
         self.assertIn(b"Reconnecting...", retained["raw/events.jsonl"])
 
+    def test_high_demand_reconnect_requires_a_clean_completed_turn(self):
+        # The October Tuza run lost three completed nodes to this exact notice.
+        for apostrophe in ("'", "’"):
+            notice = {"type": "error", "message":
+                      f"Reconnecting... 2/5 (We{apostrophe}re currently experiencing high demand, "
+                      "which may cause temporary errors.)"}
+            with self.subTest(apostrophe=apostrophe):
+                self.assertEqual(self.worker._parse_events(stream(START, notice, COMPLETE)).output_tokens, 3)
+                for events in ((START, notice), (notice, COMPLETE),
+                               (START, notice, {"type": "turn.failed", "error": {"message": "exhausted"}}, COMPLETE)):
+                    with self.assertRaises(ValueError):
+                        self.worker._parse_events(stream(*events))
+
     def test_auth_capacity_and_filesystem_errors_are_not_reconnect_notices(self):
         errors = (
             "Your access token could not be refreshed",
@@ -70,6 +86,19 @@ class CodexReconnectTests(unittest.TestCase):
         for message in errors:
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, "reports failure"):
                 self.worker._parse_events(stream(START, {"type": "error", "message": message}, COMPLETE))
+
+    def test_503_reconnect_is_recovered_only_by_a_completed_turn(self):
+        from proofgraph_research.codex_worker import CODEX_MODEL_CAPACITY_ERROR_MESSAGE, _ProcessCapture
+        self.assertEqual(self.worker._parse_events(stream(START, SERVICE_UNAVAILABLE, COMPLETE)).output_tokens, 3)
+        failed = stream(START, SERVICE_UNAVAILABLE,
+            {"type": "error", "message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE},
+            {"type": "turn.failed", "error": {"message": CODEX_MODEL_CAPACITY_ERROR_MESSAGE}})
+        with self.assertRaises(ValueError):
+            self.worker._parse_events(failed)
+        self.assertTrue(self.worker._is_transient_model_capacity_failure(
+            _ProcessCapture(1, failed, b"", 1, False, (), "")))
+        self.assertFalse(self.worker._is_transient_model_capacity_failure(
+            _ProcessCapture(1, stream(START, SERVICE_UNAVAILABLE), b"", 1, False, (), "")))
 
     def test_terminal_failures_and_unbalanced_turns_still_fail(self):
         failed = {"type": "turn.failed", "error": {"message": "connection exhausted"}}

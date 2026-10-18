@@ -144,7 +144,8 @@ class NetworkOutcomeProjector:
         self.projectors = {
             item.checker_identity_digest: _RoutedPacketProjector(
                 factory, adaptive_journal=factory.adaptive_journal, research_journal=factory.research_journal,
-                checker_identity_digest=item.checker_identity_digest, successor_budget=successor_budget)
+                checker_identity_digest=item.checker_identity_digest, successor_budget=successor_budget,
+                convergence=item.discovery_memory)
             for item in factory.factories
         }
         material = {

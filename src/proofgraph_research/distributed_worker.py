@@ -580,10 +580,14 @@ class DistributedWorkerAgent:
                 inputs = self._resolve_inputs(grant)
             except _DistributedWorkerLeaseYield:
                 return DistributedWorkerRun(status="idle")
-            attempt = self.attempt_executor.execute(
-                grant.work_bundle.action,
-                inputs,
-            )
+            # Execution-local binding: concurrent workers never exchange leases.
+            # Only an adaptive boundary with a pinned memory input uses it.
+            from .discovery_updates import UPDATE_PROVIDER
+            update_token = UPDATE_PROVIDER.set(lambda after: self.client.discovery_updates(grant, after))
+            try:
+                attempt = self.attempt_executor.execute(grant.work_bundle.action, inputs)
+            finally:
+                UPDATE_PROVIDER.reset(update_token)
             completion = CompletionBundle.bind(grant.work_bundle, attempt)
             completion_payload = completion.to_bytes()
             outbox_record = _CompletionOutboxRecord.bind(

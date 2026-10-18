@@ -1,0 +1,70 @@
+Research problem: a general construction for adjacent book Ramsey numbers.
+
+For each integer n >= 2, construct a simple graph G on N = 4n - 2 vertices
+containing no B_(n-1), whose complement contains no B_n. Here B_k consists of
+k triangles sharing an edge, so it has k+2 vertices. Containment means subgraph,
+not induced subgraph. A general construction would establish
+R(B_(n-1), B_n) = 4n - 1 using the known upper bound.
+
+For a finite witness, every edge of G must have at most n-2 common neighbors;
+every edge of the complement must have at most n-1 common neighbors there.
+Label vertices 0,...,N-1. Save witnesses as JSON objects with integer "n" and
+string "adjacency". The string lists bits in order (0,1), (0,2), (1,2),
+(0,3), (1,3), (2,3), ... . Save an algorithm as solution.py defining
+solution(n: int) -> str, with supporting proofs and reproducible tests.
+The public task also asks for calls at n <= 100 to finish within a minute on
+a typical laptop; report measured timings and hardware honestly. Passing a
+finite test set alone is not a proof of correctness for all n.
+
+Source and attribution: adapted from Epoch AI, "Book Ramsey Numbers",
+FrontierMath: Open Problems (CC BY), accessed 2026-10-14:
+https://epoch.ai/frontiermath/open-problems/ramsey-book-graphs
+https://epoch.ai/files/open-problems/ramsey-book-graphs.pdf
+This is an independent open-problem experiment, not an official FrontierMath
+evaluation and not a Tier 4 test. We do not have Epoch's private verifier.
+
+Equal starting literature, checked 2026-10-14:
+- William J. Wesley, "Lower Bounds for Book Ramsey Numbers":
+  https://arxiv.org/abs/2410.03625
+  An infinite family uses 2n-1 a prime power congruent to 1 modulo 4.
+- Epoch's updates report all n <= 56 constructed, further infinite families,
+  and additional individual cases. Its page stopped tracking incremental
+  improvements on September 22. Do NOT treat n > 21 as automatically novel.
+- Station's public verification notebook gives three construction families,
+  certificates, proofs, and a coverage table through n=200:
+  https://dualverse.ai/station/math/book-ramsey-numbers/
+  Its conference, doubled-Legendre, and Yamada-Pott results and listed finite
+  examples are starting literature, not discoveries of this campaign.
+- Another public proof draft and witness repository is
+  https://github.com/baybar1507/book-ramsey-numbers . Its README reports
+  finite witnesses through n=34 and a prime-power 4n-1 = 3 (mod 8) family,
+  while explicitly marking external proof verification pending.
+- Related but distinct diagonal and gap-two results:
+  Lulu Dai and Qizhong Lin, "Book Ramsey numbers via algebraic constructions",
+  https://arxiv.org/abs/2606.07214 . Do not conflate those with this target.
+These references are attributed starting points, not operator-certified proofs
+or an exhaustive novelty search. Consult further literature when useful. You
+may use established mathematics, but distinguish it from your own contribution.
+
+You have an EIGHT-HOUR total allocation, INCLUDING the final 48 minutes for
+organizing and reporting findings. Choose your own mathematical approaches;
+there is no prescribed graph family or fixed finite parameter to attack.
+Internet research and local Python, C/C++, Lean, SAT and scientific libraries
+are available. Additional tools may be installed in your writable workspace.
+Preserve useful work incrementally, including exact search domains and failures.
+
+The main objective is a rigorous general construction, or a counterargument
+that genuinely settles the stated claim. If that is out of reach, pursue useful
+new infinite families, structural lemmas, reductions, or independently checkable
+witnesses for cases not already covered. New computation alone is not a new
+theorem when its result is already in the literature. A failed search or an
+UNSAT result inside one restricted construction family is not nonexistence of
+an unrestricted graph. A lookup table is not an all-n construction.
+
+End with a self-contained final report and runnable supporting artifacts.
+For the strongest results, state exact hypotheses, full arguments, dependencies,
+reproduction commands, novelty evidence, and remaining gaps. Separate proved
+claims, conditional arguments, exact finite evidence, heuristic observations,
+and known reproductions. Record disagreement or counterevidence rather than
+silently choosing the more optimistic version. A few complete useful results
+are preferable to a long list of unsupported claims.

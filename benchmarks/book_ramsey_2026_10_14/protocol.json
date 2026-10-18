@@ -1,0 +1,74 @@
+{
+  "profile": "proofgraph.book-ramsey-discovery-pair/1",
+  "condition_date": "2026-10-14",
+  "problem_source": "https://epoch.ai/frontiermath/open-problems/ramsey-book-graphs",
+  "literature_cutoff": "2026-10-14",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "wall_time_hours_per_arm": 8,
+  "final_reporting_minutes_inside_budget": 48,
+  "execution": "parallel arms, one Vultr host, independent workspaces and native conversations",
+  "comparison": "systems",
+  "adaptive": {
+    "workers": 8,
+    "cpu_ids": "8-27",
+    "aggregate_memory_gib": 80,
+    "per_node_memory_gib": 10,
+    "per_tool_threads": 2,
+    "node_maximum_minutes": 90,
+    "node_limit": null,
+    "depth_limit": null,
+    "maximum_children_per_node": 8,
+    "node_tool_calls": 512,
+    "node_search_events": 128,
+    "node_output_bytes": 4194304,
+    "large_evidence_bytes_per_file": 536870912,
+    "large_evidence_bytes_per_attempt": 2147483648,
+    "convergence_profile": "versioned campaign memory, selective review, gap-aware scheduling, rolling synthesis, exact proof-package handoff and dispute propagation",
+    "deadline_policy": "native handoff, parallel accumulators and editor inside the original wall allocation; quota-triggered early consolidation remains enabled"
+  },
+  "control": {
+    "researchers": 1,
+    "cpu_ids": "0-7",
+    "memory_gib": 24,
+    "per_tool_threads": 8,
+    "harness": "tools/run_vanilla_codex_control.py",
+    "proofgraph_imports": false,
+    "proofgraph_nodes_packets_checkpoints_or_memory": false,
+    "native_conversation_resume": true,
+    "multi_agent": false,
+    "followups": "fixed continue messages after completed turns, at most two consecutive same-thread execution retries, final-48-minute write-up reminder",
+    "deadline_policy": "absolute UTC cutoffs in prompt; same-conversation final write-up; preserve files at hard cap",
+    "per_turn_time_limit": null,
+    "structured_output_schema": null
+  },
+  "host_reserve": {"cpu_ids": "28-31", "memory_gib": 16},
+  "network": "open internet; arm-to-arm local artifact and loopback access blocked",
+  "previous_problem_findings_supplied": false,
+  "shared_quota_warning": "Independent sign-ins can share account quota. Remaining usage is not a duration guarantee.",
+  "metrics": {
+    "primary": "Correct, self-contained resolution of the general construction target, assessed independently; not an official Epoch verifier score.",
+    "secondary_mathematics": [
+      "Scope and validity of new infinite families and root-relevant structural theorems",
+      "Exact finite witnesses and time-to-first validated, provisionally novel witness; check against current literature, not the obsolete n <= 21 frontier",
+      "Reusable algorithms: measured coverage on n=2..100 and timings, with known and new cases separated",
+      "Self-contained proof packages with exact dependencies, no unresolved contradictions or missing proof steps",
+      "Reproducibility, independent verification, and novelty relative to published work"
+    ],
+    "engineering": [
+      "Research and reporting completion; failed and timed-out work",
+      "Exact-evidence retrieval, actual cross-branch reuse, integration and unresolved dependency gaps",
+      "CPU time, peak memory, observable LLM usage and unavailable usage fields",
+      "Claim/node counts reported only as activity, not mathematical quality"
+    ]
+  },
+  "limitations": [
+    "One pair does not establish statistical superiority",
+    "Systems comparison, not equal tokens, equal CPU, or isolation of coordination from additional inference",
+    "Public problem and open web; not held out from training or an official FrontierMath Tier 4 evaluation",
+    "Finite adjacency checker certifies only the submitted instance, not novelty or an all-n theorem",
+    "Exact artifact availability and complete dependency declarations are not mathematical certification",
+    "Public prior-art lists are incomplete and provider availability and account quota may change",
+    "Live qualification is a smoke test, not an eight-hour reliability guarantee"
+  ]
+}

@@ -75,6 +75,15 @@ class AuthPoolTests(unittest.TestCase):
             with lease_codex_auth(self.pool, deadline=time.monotonic() + 1):
                 self.fail("unsafe lock was leased")
 
+    def test_preflight_catches_nonprivate_existing_lease_locks(self):
+        lock = self.pool / ".slot-02.lock"
+        lock.touch(mode=0o644)
+        lock.chmod(0o644)
+        with self.assertRaisesRegex(CodexAuthPoolError, "private"):
+            codex_auth_pool_slots(self.pool)
+        lock.chmod(0o600)
+        self.assertEqual(codex_auth_pool_slots(self.pool), tuple(self.slots))
+
     def test_parallel_leases_are_distinct_and_rotation_persists(self):
         barrier = threading.Barrier(2)
         def execute(_):
