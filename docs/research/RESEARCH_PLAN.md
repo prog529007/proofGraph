@@ -77,6 +77,8 @@ should be stronger than the earlier elementary-facts-only outline:
   2-connected chordless graph is 2-sparse or has a proper 2-cutset; a minimum-side
   split in the non-2-sparse case has a 2-sparse marker block and both separator
   vertices have at least two neighbours on that side.
+  These are Theorems 2 and 3 of the earlier
+  [Machado, de Figueiredo and Trotignon paper](https://arxiv.org/abs/1309.1842).
 - Leave the reference's stronger new structural refinement (Lemma 5), its
   specialised recolouring extension (Lemma 6), and the final acyclic-colouring
   proof to the researchers. Supply exact statements and permitted supporting
@@ -90,13 +92,15 @@ not establish that either method can solve the task in six hours.
 Required order before scored campaigns:
 
 1. Prepare the first planned VM, SSH access and matching pinned tools.
-2. Test `feat/hourly-research-checkpoints` on Linux with short unrelated tasks
-   and accelerated intervals, covering exact bytes, final capture, failure
-   isolation and resource overhead. Merge after validation.
-3. Add an explicit closed-research setting to the standalone control and test
-   both arms' actual information boundaries. Verify that hosted search and
-   command-line networking fail while model requests, Python, compilation,
-   SAT and Lean succeed. Test the concurrent CPU/RAM layout, then merge.
+2. Implement the standalone control's explicit closed-research setting on
+   `feat/closed-proof-reconstruction`, which includes the checkpoint branch.
+   Keep checkpointing and access-control changes separately reviewable.
+3. Test both features together on that one VM before merging either into main.
+   Use short unrelated tasks and accelerated checkpoint intervals. Check exact
+   saved bytes, final capture, failure isolation and resource overhead. Verify
+   that hosted search and command-line networking fail while model requests,
+   native continuation, Python, compilation, SAT and Lean succeed. Test the
+   concurrent CPU/RAM layout. Merge only after this combined Linux validation.
 4. Freeze the merged source, shared background packet, correctness procedure,
    comparable partial outcomes and common checking/writeup reserve inside the
    six-hour horizon. Verify provider capacity for up to 18 researcher sessions

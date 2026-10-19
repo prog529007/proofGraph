@@ -16,7 +16,149 @@ import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import time
+
+
+DISABLED_HOSTED_FEATURES = (
+    "apps", "auth_elicitation", "browser_use", "browser_use_external",
+    "browser_use_full_cdp_access", "computer_use", "goals", "hooks",
+    "image_generation", "in_app_browser", "in_app_chat", "in_app_dictation",
+    "in_app_updates", "memories", "mentions_v2", "multi_agent", "multi_agent_v2",
+    "plugin_sharing", "plugins", "remote_plugin", "skill_mcp_dependency_install",
+    "skill_search", "tool_call_mcp_elicitation", "tool_suggest", "view_image",
+    "workspace_dependencies",
+)
+STATE_MOUNT = "/proofgraph-state"
+LOG_MOUNT = "/control-logs"
+RUNTIME_MOUNT = "/proofgraph-runtime"
+SANDBOX_EXECUTABLE = RUNTIME_MOUNT + "/codex-linux-sandbox"
+
+
+def overlaps(first, second):
+    return first == second or first in second.parents or second in first.parents
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class ClosedAccess:
+    """Linux filesystem namespace plus Codex's command-network sandbox.
+
+    The stock client retains model transport. Its commands see only the working
+    directory and declared mathematical runtimes, without credentials or network.
+    Native conversation state persists outside the researcher workspace.
+    """
+
+    def __init__(self, root, executable, codex_home, bubblewrap, read_only_paths,
+                 command_search_paths):
+        if sys.platform != "linux":
+            raise ValueError("closed control access requires Linux and Bubblewrap")
+        self.root = root.resolve()
+        self.executable = Path(executable).resolve(strict=True)
+        self.bubblewrap = Path(bubblewrap).resolve(strict=True)
+        self.auth = (codex_home / "auth.json").absolute()
+        for executable_path in (self.executable, self.bubblewrap):
+            if not executable_path.is_file() or not os.access(executable_path, os.X_OK):
+                raise ValueError("closed access requires executable Codex and Bubblewrap files")
+        with self.executable.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                raise ValueError("--codex must name the native Linux binary, not a wrapper")
+        if self.auth.is_symlink() or not self.auth.is_file():
+            raise ValueError("--codex-home must contain a regular, non-symlink auth.json")
+        self.read_only_paths = tuple(sorted(set(path.absolute() for path in read_only_paths)))
+        if not self.read_only_paths:
+            raise ValueError("closed access requires explicit --read-only-path runtimes")
+        private = (self.root, codex_home.resolve(strict=True), self.executable,
+                   Path("/proc"), Path("/dev"), Path("/tmp"), Path("/workspace"),
+                   Path(STATE_MOUNT), Path(LOG_MOUNT), Path(RUNTIME_MOUNT))
+        for path in self.read_only_paths:
+            if any(overlaps(path, denied) for denied in private):
+                raise ValueError(f"read-only path overlaps private or reserved storage: {path}")
+            resolved = path.resolve(strict=True)
+            if not (resolved.is_file() or resolved.is_dir()):
+                raise ValueError("read-only paths must be regular files or directories")
+            if any(overlaps(candidate, denied) for candidate in (path, resolved) for denied in private):
+                raise ValueError(f"read-only path overlaps private or reserved storage: {path}")
+        for index, path in enumerate(self.read_only_paths):
+            if any(overlaps(path, other) for other in self.read_only_paths[index + 1:]):
+                raise ValueError("read-only paths must not overlap")
+        self.command_search_paths = tuple(path.absolute() for path in command_search_paths)
+        if not self.command_search_paths or any(
+            not path.is_dir() or not any(
+                path == root or root in path.parents for root in self.read_only_paths)
+            for path in self.command_search_paths
+        ):
+            raise ValueError("command search paths must be directories inside declared runtimes")
+        self.state_directory = self.root / "codex-state"
+        if self.state_directory.exists():
+            raise ValueError("closed access requires fresh native conversation state")
+
+    def prepare(self):
+        self.state_directory.mkdir(mode=0o700)
+        # Copy only authentication, never the operator's config, MCPs or skills.
+        with self.auth.open("rb") as source, (self.state_directory / "auth.json").open("xb") as target:
+            os.fchmod(target.fileno(), 0o600)
+            shutil.copyfileobj(source, target)
+        (self.state_directory / "home").mkdir(mode=0o700)
+        for name in ("home", "tmp"):
+            (self.root / "workspace" / name).mkdir(mode=0o700, exist_ok=True)
+
+    def configuration(self):
+        filesystem = {":minimal": "read", "/proc": "deny", STATE_MOUNT: "deny",
+                      LOG_MOUNT: "deny", RUNTIME_MOUNT: "deny", "/workspace": "write"}
+        filesystem.update({str(path): "read" for path in self.read_only_paths})
+        policy = "{" + ",".join(f"{json.dumps(key)}={json.dumps(value)}"
+                                  for key, value in filesystem.items()) + "}"
+        return {
+            "approval_policy": '"never"', "default_permissions": '"closed_research"',
+            "permissions.closed_research.filesystem": policy,
+            "permissions.closed_research.network.enabled": "false",
+            "agents.enabled": "false", "orchestrator.mcp.enabled": "false",
+            "orchestrator.skills.enabled": "false", "skills.bundled.enabled": "false",
+            "skills.include_instructions": "false", "web_search": '"disabled"',
+            "shell_environment_policy.inherit": '"none"',
+            "shell_environment_policy.set.PATH": json.dumps(":".join(map(str, self.command_search_paths))),
+            "shell_environment_policy.set.HOME": '"/workspace/home"',
+            "shell_environment_policy.set.TMPDIR": '"/workspace/tmp"',
+            **{f"features.{name}": "false" for name in DISABLED_HOSTED_FEATURES},
+        }
+
+    def wrap(self, command):
+        paths = (*self.read_only_paths, self.executable, Path(SANDBOX_EXECUTABLE),
+                 Path(STATE_MOUNT), Path(LOG_MOUNT), Path("/workspace"))
+        directories = {parent for path in paths for parent in path.parents if parent != Path("/")}
+        argv = [str(self.bubblewrap), "--unshare-all", "--share-net", "--die-with-parent",
+                "--new-session", "--clearenv", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+        for directory in sorted(directories, key=lambda path: (len(path.parts), str(path))):
+            if directory not in (Path("/proc"), Path("/dev"), Path("/tmp")):
+                argv += ["--dir", str(directory)]
+        for path in self.read_only_paths:
+            argv += ["--ro-bind", str(path), str(path)]
+        argv += ["--ro-bind", str(self.executable), str(self.executable),
+                 "--ro-bind", str(self.executable), SANDBOX_EXECUTABLE,
+                 "--bind", str(self.state_directory), STATE_MOUNT,
+                 "--bind", str(self.root / "logs"), LOG_MOUNT,
+                 "--bind", str(self.root / "workspace"), "/workspace"]
+        for key, value in {"CODEX_HOME": STATE_MOUNT, "HOME": STATE_MOUNT + "/home",
+                           "PATH": ":".join(map(str, self.command_search_paths)),
+                           "TMPDIR": "/tmp", "LANG": "C.UTF-8"}.items():
+            argv += ["--setenv", key, value]
+        return argv + ["--chdir", "/workspace", "--", *command]
+
+    def receipt(self):
+        return {"filesystem_isolation": "bubblewrap", "command_network": "disabled",
+                "hosted_search": "disabled", "model_transport": "enabled",
+                "codex_sha256": file_sha256(self.executable),
+                "bubblewrap_sha256": file_sha256(self.bubblewrap),
+                "read_only_paths": list(map(str, self.read_only_paths)),
+                "command_search_paths": list(map(str, self.command_search_paths)),
+                "linux_live_qualification": "required"}
 
 
 def validate_duration(hours, writeup_minutes):
@@ -25,12 +167,14 @@ def validate_duration(hours, writeup_minutes):
         raise ValueError("write-up must be positive and inside a finite total deadline")
 
 
-def prepare_problem(root, problem):
+def prepare_problem(root, problem, research_network="open"):
     """Copy the common input and add only the standalone control's fixed brief.
 
     Preparation calls no model and starts no clock. Refuse an existing root so
     a fresh benchmark cannot overwrite results or reset an old allowance.
     """
+    if research_network not in ("open", "disabled"):
+        raise ValueError("unsupported research network profile")
     payload = problem.read_bytes()
     problem_text = payload.decode("utf-8")
     if not problem_text.strip():
@@ -40,7 +184,9 @@ def prepare_problem(root, problem):
     prompt = (
         "You are one mathematical researcher working on the problem below. "
         "Choose your own approaches and use the available shell, computation, "
-        "proof tools and internet. Work in this conversation and workspace; "
+        + ("proof tools and internet. " if research_network == "open" else
+           "proof tools and the supplied local background. Research internet access is disabled. ") +
+        "Work in this conversation and workspace; "
         "do not delegate to other AI researchers or use ProofGraph orchestration.\n"
         "Start: {{START_UTC}}. Final deadline: {{DEADLINE_UTC}}. "
         "Reserve the period from {{WRITEUP_UTC}} for checking and writing up.\n"
@@ -58,6 +204,7 @@ def prepare_problem(root, problem):
         "prompt_template_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "model_calls": 0,
         "clock_started": False,
+        "research_network": research_network,
     }
     atomic_json(root / "preparation.json", receipt)
     return receipt
@@ -107,19 +254,47 @@ def cgroup_sample():
 
 
 class Run:
-    def __init__(self, root, hours, writeup_minutes, executable, model):
+    def __init__(self, root, hours, writeup_minutes, executable, model,
+                 research_network="open", closed_access=None):
         validate_duration(hours, writeup_minutes)
         self.root = root.resolve()
         self.workspace = self.root / "workspace"
         self.logs = self.root / "logs"
         self.executable = executable
         self.model = model
+        if research_network not in ("open", "disabled") or ((research_network == "disabled") != (closed_access is not None)):
+            raise ValueError("disabled research access requires an explicit closed sandbox")
+        if closed_access and (closed_access.root != self.root or
+                              closed_access.executable != Path(executable).resolve(strict=True)):
+            raise ValueError("closed sandbox must match the run root and Codex executable")
+        if closed_access:
+            self.executable = str(closed_access.executable)
+        self.closed_access = closed_access
+        preparation = self.root / "preparation.json"
+        if preparation.is_file():
+            prepared = json.loads(preparation.read_text())
+            if prepared.get("research_network", "open") != research_network:
+                raise ValueError("research network differs from the prepared problem profile")
+            if closed_access and any(
+                file_sha256(self.root / name) != prepared[key]
+                for name, key in (("problem.txt", "problem_sha256"),
+                                  ("research-prompt.txt", "prompt_template_sha256"))
+            ):
+                raise ValueError("prepared problem or prompt was changed")
+        elif closed_access:
+            raise ValueError("closed control requires a prepared problem and preparation.json")
+        if closed_access and any(path.is_symlink() for path in (self.logs, self.workspace)):
+            raise ValueError("closed control logs and workspace must not be symlinks")
         self.logs.mkdir(exist_ok=True)
         self.workspace.mkdir(exist_ok=True)
         self.duration = hours * 3600
         self.writeup_seconds = writeup_minutes * 60
         if (self.logs / "status.json").exists():
             raise RuntimeError("This run already started; do not silently reset its clock")
+        access_receipt = None
+        if closed_access:
+            closed_access.prepare()
+            access_receipt = closed_access.receipt()
         self.start = time.time()
         self.deadline = self.start + self.duration
         self.writeup = self.deadline - self.writeup_seconds
@@ -134,6 +309,7 @@ class Run:
             "thread_id": None, "invocations": [], "tool_events": 0, "web_search_events": 0,
             "usage_reports": [], "unparsed_event_lines": 0,
             "framework_imports": False, "native_conversation_resume": True,
+            "research_network": research_network, "closed_access": access_receipt,
         }
         signal.signal(signal.SIGTERM, self.request_stop)
         signal.signal(signal.SIGINT, self.request_stop)
@@ -161,6 +337,9 @@ class Run:
             self.state["unparsed_event_lines"] += 1
             return
         kind = obj.get("type")
+        if self.closed_access and kind in ("item.started", "item.completed") and obj.get("item", {}).get("type") in ("web_search", "mcp_tool_call"):
+            self.stop_requested = True
+            self.state.update(status="failed", failure_reason="Forbidden hosted research tool appeared in a closed run")
         if kind == "thread.started":
             thread = obj.get("thread_id")
             if self.state["thread_id"] not in (None, thread):
@@ -191,9 +370,18 @@ class Run:
         if self.state["thread_id"]:
             cmd += ["resume", self.state["thread_id"]]
         cmd += ["--model", self.model, "--config", 'model_reasoning_effort="xhigh"',
-                "--config", 'web_search="live"', "--disable", "multi_agent",
-                "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--json",
-                "--output-last-message", str(self.logs / f"{label}.last-message.txt"), "-"]
+                "--disable", "multi_agent"]
+        if self.closed_access:
+            cmd += ["--ignore-user-config", "--ignore-rules", "--strict-config"]
+            for key, value in self.closed_access.configuration().items():
+                cmd += ["--config", f"{key}={value}"]
+            last_message = f"{LOG_MOUNT}/{label}.last-message.txt"
+        else:
+            cmd += ["--config", 'web_search="live"', "--dangerously-bypass-approvals-and-sandbox"]
+            last_message = str(self.logs / f"{label}.last-message.txt")
+        cmd += ["--skip-git-repo-check", "--json", "--output-last-message", last_message, "-"]
+        if self.closed_access:
+            cmd = self.closed_access.wrap(cmd)
         invocation = {"number": number, "phase": phase, "started_utc": utc(time.time()),
                       "argv": cmd, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
         self.state["invocations"].append(invocation)
@@ -317,21 +505,38 @@ def main(argv=None):
     parser.add_argument("--writeup-minutes", type=float, default=60)
     parser.add_argument("--codex", default=shutil.which("codex") or "codex")
     parser.add_argument("--model", required=True, help="Explicit pinned model; no fallback")
+    parser.add_argument("--research-network", choices=("open", "disabled"), default="open")
+    parser.add_argument("--codex-home", type=Path, help="closed mode: private file-backed credential source")
+    parser.add_argument("--bubblewrap", type=Path, help="closed mode: native Bubblewrap executable")
+    parser.add_argument("--read-only-path", type=Path, action="append", default=[],
+                        help="closed mode: repeat for the common tools, libraries and frozen documentation")
+    parser.add_argument("--command-search-path", type=Path, action="append", default=[],
+                        help="closed mode: repeat for declared mathematical tool directories")
     args = parser.parse_args(argv)
     try:
         validate_duration(args.hours, args.writeup_minutes)
         if args.prepare_only and args.problem is None:
             parser.error("--prepare-only requires --problem")
         if args.problem is not None:
-            receipt = prepare_problem(args.root, args.problem)
+            receipt = prepare_problem(args.root, args.problem, args.research_network)
             if args.prepare_only:
                 print(json.dumps(receipt))
                 return 0
         if not (args.root / "research-prompt.txt").is_file():
             parser.error("supply --problem for a fresh run, or a prepared root with research-prompt.txt")
+        closed_access = None
+        if args.research_network == "disabled":
+            if args.codex_home is None or args.bubblewrap is None:
+                parser.error("--research-network disabled requires --codex-home and --bubblewrap")
+            closed_access = ClosedAccess(args.root, args.codex, args.codex_home, args.bubblewrap,
+                                         args.read_only_path, args.command_search_path)
+        elif args.codex_home or args.bubblewrap or args.read_only_path or args.command_search_path:
+            parser.error("closed sandbox options require --research-network disabled")
+        run = Run(args.root, args.hours, args.writeup_minutes, args.codex, args.model,
+                  args.research_network, closed_access)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    return Run(args.root, args.hours, args.writeup_minutes, args.codex, args.model).run()
+    return run.run()
 
 
 if __name__ == "__main__":

@@ -192,6 +192,89 @@ It refuses to reset an existing started run, does not silently change thread,
 model or account, and records failures. It does not inherit ProofGraph's quota
 forecast or accumulators. A provider outage can still interrupt either arm.
 
+### Closed proof reconstruction
+
+The standalone control now accepts `--research-network disabled`, matching the
+adaptive launcher's profile name. Its default remains `open`. This Linux mode
+requires a native Codex binary, Bubblewrap and explicit read-only runtime paths.
+It runs the stock Codex conversation with a private persistent state directory,
+so native resume still works. It imports no ProofGraph research orchestration.
+
+Prepare the common problem without a model call or a running clock:
+
+```sh
+python3.14 tools/run_vanilla_codex_control.py \
+  --root /absolute/closed-control-001 --problem /absolute/common/problem.txt \
+  --hours 6 --writeup-minutes 36 --model gpt-6.1-sol \
+  --research-network disabled --prepare-only
+```
+
+Launch using `--research-network disabled` again, omitting `--problem` and
+`--prepare-only`. Add the following host-specific arguments:
+
+- `--codex /absolute/private-runtime/codex`: the same qualified native client
+  as the adaptive arm, outside the researcher-readable tool roots.
+- `--codex-home /absolute/private-login`: a regular file-backed `auth.json`.
+  Only that file is copied into fresh private state. User config, MCP servers,
+  plugins and skills are not copied.
+- `--bubblewrap /absolute/bwrap`: the actual executable used on this host.
+- Repeated `--read-only-path /absolute/path` for the identical frozen tools,
+  compiler libraries, Lean runtime, common documentation and the client's
+  required dynamic libraries, CA certificates and resolver files. Include
+  literal `/bin`, `/lib` and `/lib64` aliases when their loaders need them.
+  Use the same audited runtime closure as adaptive, excluding the Codex client
+  itself, which the helper mounts privately. Do not expose a home directory,
+  reference solutions, evaluator notes or another campaign.
+- Repeated `--command-search-path /absolute/bin-directory` for the matching
+  mathematical tools. Each directory must be inside a declared runtime root.
+
+The outer filesystem namespace contains only those inputs, this workspace,
+private native conversation state and private control logs. The command
+permissions deny native state, logs and `/proc`, disable command networking,
+and give write access to `/workspace`. Hosted search and research connectors
+are disabled separately. The trusted Codex client retains model transport.
+These settings follow the [official permissions reference](https://learn.chatgpt.com/docs/permissions).
+There is no sandbox bypass in this mode. Preparation/run profile mismatches,
+modified prepared inputs and existing conversation state are rejected.
+
+The status receipt records the access settings, client/helper hashes and runtime
+paths. It marks Linux live qualification as required. These declarations and
+the local unit tests do not establish that a particular VM enforces them.
+Retain the same separate non-administrative execution users and arm resource
+limits as above. Audit the frozen runtime contents before scoring.
+
+### Combined Linux validation before merging
+
+Use the first planned VM, without starting a six-hour theorem campaign:
+
+1. Run both arms on a short unrelated tool-check task. Use the same pinned
+   model, reasoning, tools and frozen input. Require a shell command, a Python
+   computation, a compiled C/C++ program, a SAT check and a Lean proof to work.
+   Confirm at least one successful native resume for the serial control.
+2. Start a tiny trusted HTTP canary on the host, outside researcher namespaces.
+   Confirm it responds from the host and trusted client boundary, then attempt
+   access from each arm's actual model-launched commands. Test Python sockets,
+   curl, DNS, public HTTP(S), loopback and a spawned subprocess. These must fail.
+   Check native tool events for absence of hosted search and research MCP calls.
+   Probe dummy credential/reference/other-arm sentinel files and `/proc` reads
+   without using real secrets as test payloads. Those reads must fail.
+3. Set adaptive `--checkpoint-interval-seconds 60` for this short test. Attach
+   `proofgraph-checkpoints --run-root /absolute/closed-control-001
+   --interval-seconds 60` from outside the serial research namespace. Save a
+   changing draft across two intervals and native continuation. Verify both
+   retained versions by hash, timestamps, final capture, bounded collector CPU
+   and disk use, and exclusion of private authentication state. Checkpoint
+   directories must not become readable to researchers.
+4. Exercise collector failure separately with simulated workers, including a
+   busy database and exhausted checkpoint storage. Confirm research continues.
+   Check the intended 20/8/4 CPU layout and arm memory limits before scoring.
+
+Record exact source/client versions and actual probe outcomes. Merge the two
+changes only after this combined test passes. An unavailable network endpoint
+alone does not demonstrate blocking, so retain the successful outside-canary
+check alongside failed inside attempts. Shortened intervals are for validation,
+with one hour retained as the campaign default.
+
 ## Observe and preserve the result
 
 - Adaptive: `status.json`, `synthesis/report.md`, `synthesis/findings.json`,
