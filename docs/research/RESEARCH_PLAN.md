@@ -13,6 +13,7 @@ experiment protocols remain references, but their run counts and scope are not
 commitments for this study.
 
 - [Research direction and provisional thesis](#research-direction-and-provisional-thesis)
+- [Upcoming chordless-graph reconstruction study](#upcoming-chordless-graph-reconstruction-study)
 - [System description](#system-description)
 - [The two main experiments](#the-two-main-experiments)
 - [Mathematical outcomes and progress within a run](#mathematical-outcomes-and-progress-within-a-run)
@@ -21,6 +22,88 @@ commitments for this study.
 - [Mechanism experiments and open ideas](#mechanism-experiments-and-open-ideas)
 - [Paper organization](#paper-organization)
 - [Research progress](#research-progress)
+
+## Upcoming chordless-graph reconstruction study
+
+Current user-selected layout: two Vultr VX1 instances, plan
+`vx1-g-32c-128g-1920s`, at the user's quoted $1.22 per instance-hour. Each
+instance hosts one fresh paired repetition, with both approaches running
+concurrently for at most six hours. This gives two repetitions per method,
+four campaigns total. It supersedes the earlier sequential-run proposal.
+
+| Allocation on each VM | vCPUs | Researchers |
+| --- | --- | --- |
+| ProofGraph researcher pool | 20 | 8 concurrent slots |
+| Continuing serial control | 8 | 1 researcher, with parallel mathematical tools allowed |
+| Host, coordinators and observation | 4 | Infrastructure |
+
+Both methods use `gpt-6.1-sol` with `xhigh` reasoning. The CPU allocation is
+intentionally asymmetric, so this is a comparison of the stated deployed
+configurations at a common deadline, not the equal-resource Experiment A above.
+Record coordination overhead separately from the researcher pools. Proposed RAM
+allocation, pending host inspection and user refinement: equal 48 GiB limits
+for the two research arms, with remaining guest RAM reserved for the host.
+Enforce aggregate worker and descendant limits through separate Linux cgroups
+and disjoint CPU sets, respecting the guest's SMT topology where exposed.
+Researcher scopes must inherit their arm's limit; constraining only the
+coordinator does not constrain the adaptive fleet.
+
+At the quoted rate, the six-hour experimental window costs $14.64 for both VMs.
+Setup, validation, model usage and other provider charges are additional.
+
+The shared target is a constructive proof that every connected finite simple
+chordless graph of maximum degree Delta >= 3 has a proper Delta-edge-colouring
+without a bichromatic cycle. This is a known theorem from
+[Basavaraju, Hegde and Kulamarva (2023)](https://arxiv.org/abs/2302.01638).
+The study concerns proof reconstruction. Closed information access does not
+eliminate knowledge of the result from model training.
+
+Both arms receive identical frozen definitions, background facts, installed
+mathematical tools and permitted local documentation. Shell, Python, compilers,
+SAT and Lean remain available. Published solutions and live research browsing
+are inaccessible. Disable hosted search and enforce blocked networking for
+research commands and their descendants, while preserving trusted model-service
+and necessary framework communication. Keep reference solutions, evaluator
+notes, other campaigns and unrestricted credentials outside researcher access.
+
+After examining the reference's dependencies, the proposed background packet
+should be stronger than the earlier elementary-facts-only outline:
+
+- Include ordinary graph definitions and generic missing-colour / alternating-
+  path criteria for extending a partial acyclic edge-colouring.
+- Define 2-sparse graphs, proper 2-cutsets and their marker blocks.
+- Supply the older structural results restated as Lemmas 3 and 4 in
+  [Section 3 of the reference](https://arxiv.org/html/2302.01638v1#S3): a
+  2-connected chordless graph is 2-sparse or has a proper 2-cutset; a minimum-side
+  split in the non-2-sparse case has a 2-sparse marker block and both separator
+  vertices have at least two neighbours on that side.
+- Leave the reference's stronger new structural refinement (Lemma 5), its
+  specialised recolouring extension (Lemma 6), and the final acyclic-colouring
+  proof to the researchers. Supply exact statements and permitted supporting
+  proofs/references for background facts without mounting the solution paper.
+
+This background choice is a recommendation to freeze before launch. It makes
+the task construction of the acyclic-colouring argument from established
+structural facts. Reading the reference verifies these dependencies but does
+not establish that either method can solve the task in six hours.
+
+Required order before scored campaigns:
+
+1. Prepare the first planned VM, SSH access and matching pinned tools.
+2. Test `feat/hourly-research-checkpoints` on Linux with short unrelated tasks
+   and accelerated intervals, covering exact bytes, final capture, failure
+   isolation and resource overhead. Merge after validation.
+3. Add an explicit closed-research setting to the standalone control and test
+   both arms' actual information boundaries. Verify that hosted search and
+   command-line networking fail while model requests, Python, compilation,
+   SAT and Lean succeed. Test the concurrent CPU/RAM layout, then merge.
+4. Freeze the merged source, shared background packet, correctness procedure,
+   comparable partial outcomes and common checking/writeup reserve inside the
+   six-hour horizon. Verify provider capacity for up to 18 researcher sessions
+   across both VMs and record throttling and native usage coverage.
+5. Start fresh isolated campaign state on both VMs, retain hourly evidence and
+   operational records for both arms, and validate exact retained versions
+   afterward. Scored six-hour runs begin only after both implementation gates.
 
 ## Research direction and provisional thesis
 
