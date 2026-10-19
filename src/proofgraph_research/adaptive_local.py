@@ -19,6 +19,7 @@ import argparse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -435,6 +436,8 @@ class AdaptiveLocalLaunchConfig:
     ui_port: int = 8765
     coordinator_poll_seconds: float = 0.20
     maximum_deliveries: int = 3
+    checkpoint_interval_seconds: float = 3600
+    checkpoint_max_storage_mib: int = 64
 
     def __post_init__(self) -> None:
         if type(self.run_root) is not type(Path()) or not self.run_root.is_absolute():
@@ -450,6 +453,13 @@ class AdaptiveLocalLaunchConfig:
             raise AdaptiveLocalLaunchError("problem_path must be a Path or None")
         if type(self.resume) is not bool:
             raise AdaptiveLocalLaunchError("resume must be boolean")
+        if (isinstance(self.checkpoint_interval_seconds, bool)
+                or not isinstance(self.checkpoint_interval_seconds, (int, float))
+                or not math.isfinite(self.checkpoint_interval_seconds)
+                or self.checkpoint_interval_seconds < 0):
+            raise AdaptiveLocalLaunchError("checkpoint interval must be finite and nonnegative")
+        if type(self.checkpoint_max_storage_mib) is not int or self.checkpoint_max_storage_mib <= 0:
+            raise AdaptiveLocalLaunchError("checkpoint storage limit must be a positive integer")
         if self.deadline_unix_ms is not None and (type(self.deadline_unix_ms) is not int or self.deadline_unix_ms <= 0):
             raise AdaptiveLocalLaunchError("deadline_unix_ms must be positive")
         if self.synthesis_reserve_ms is not None and (type(self.synthesis_reserve_ms) is not int or self.synthesis_reserve_ms < 0):
@@ -1433,6 +1443,11 @@ class AdaptiveLocalRuntime:
         self._ui_server: ResearchWebUIServer | None = None
         self._ui_thread: threading.Thread | None = None
         self._closed = False
+        from .research_checkpoints import CheckpointProcess
+        self._checkpoint_process = CheckpointProcess(
+            config.run_root, interval_seconds=config.checkpoint_interval_seconds,
+            scratch_root=paths.scratch, max_storage_mib=config.checkpoint_max_storage_mib,
+        )
         self.deadline_campaign = None
         if manifest.deadline_plan is not None:
             plan = DeadlineSynthesisPlan.from_dict(manifest.deadline_plan)
@@ -1512,6 +1527,13 @@ class AdaptiveLocalRuntime:
             "status": status,
             "terminal_nodes": len(state.node_terminals),
             "updated_at_unix_ms": time.time_ns() // 1_000_000,
+            "checkpoints": {
+                "interval_seconds": self.config.checkpoint_interval_seconds,
+                "max_storage_mib": self.config.checkpoint_max_storage_mib,
+                "latest_path": "checkpoints/latest.json",
+                "health_path": "checkpoints/health.json",
+                "start_error": self._checkpoint_process.start_error,
+            },
         }
         if self.config.research_mode == "single-stream":
             status_payload["research_mode"] = "single-stream"
@@ -1737,6 +1759,7 @@ class AdaptiveLocalRuntime:
             if ready is not None:
                 ready(self)
             self._write_status("running")
+            self._checkpoint_process.start()
             status = "interrupted"
             diagnostic = "operator_stop"
             while not self._stop.is_set():
@@ -1915,6 +1938,7 @@ class AdaptiveLocalRuntime:
         self._closed = True
         self._stop.set()
         self._drain_worker_threads()
+        self._checkpoint_process.close()
         if self._ui_server is not None:
             self._ui_server.shutdown()
             self._ui_server.server_close()
@@ -2868,6 +2892,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--scratch-root", type=Path,
                         help="optional separate native scratch directory, pinned on resume")
     parser.add_argument("--problem", type=Path)
+    parser.add_argument("--checkpoint-interval-seconds", type=float, default=3600,
+                        help="passive research snapshot interval, default 3600; 0 disables capture")
+    parser.add_argument("--checkpoint-max-storage-mib", type=_positive_int, default=64,
+                        help="maximum extra checkpoint storage per run, default 64 MiB")
     parser.add_argument(
         "--resume",
         action="store_true",
@@ -3063,6 +3091,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_wall_time_ms=args.run_wall_time_ms,
             deadline_unix_ms=args.deadline_unix_ms,
             synthesis_reserve_ms=args.synthesis_reserve_ms,
+            checkpoint_interval_seconds=args.checkpoint_interval_seconds,
+            checkpoint_max_storage_mib=args.checkpoint_max_storage_mib,
             ui_port=args.ui_port,
         )
         builder = default_live_component_builder(args)

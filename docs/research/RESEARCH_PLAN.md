@@ -467,6 +467,27 @@ Packet counts, graph size, search calls and bytes are explanatory diagnostics.
 The outcome is the mathematical result or the controlled downstream completion.
 There is no proposed scalar research-quality score.
 
+Hourly evidence retention is implemented on
+`feat/hourly-research-checkpoints` in a separate worktree. The local runner starts
+a passive background exporter, with a configurable one-hour default and an
+asynchronous final capture. It retains exact submitted-evidence references and
+small saved draft versions, without asking researchers to summarize or stopping
+their work. Storage, reads, CPU and capture duration are bounded, with omissions
+and skipped captures made explicit. See the
+[operational instructions](../RUNNING_PROOFGRAPH.md#passive-hourly-research-checkpoints).
+These records support retrospective validation at hourly resolution. Native
+retained usage is still incomplete for active or unretained model requests, and
+automatic remote-worker snapshot transport remains separate work.
+
+Validation on October 18 used small fixtures and simulated research workers,
+without model calls, GPUs or long campaigns. The related runner, proof-package,
+deadline and checkpoint suite passed 90 tests with two platform-specific skips.
+Additional retention and pacing checks cover draft storage reservations and
+reuse of unchanged evidence. A small eight-worker fixture took 0.019 CPU seconds
+and roughly 53 KiB of allocated checkpoint storage for its first snapshot. Its
+unchanged second snapshot took 0.002 CPU seconds and copied no evidence bytes.
+These measurements cover a small fixture, not full-campaign overhead.
+
 ## Selecting problems and sizing the study
 
 Select problems with a credible route to completion by ProofGraph within a
