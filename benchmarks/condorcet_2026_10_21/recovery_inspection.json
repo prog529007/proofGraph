@@ -1,0 +1,89 @@
+{
+  "profile": "proofgraph.condorcet-recovery-inspection/1",
+  "adaptive": {
+    "arm": "adaptive",
+    "audited_utc": "2026-10-21T16:48:11.186571+00:00",
+    "checkpoints": 7,
+    "latest_utc": "2026-10-21T16:40:35.858000+00:00",
+    "complete": true,
+    "omissions": {},
+    "checkpoint_blob_count": 613,
+    "checkpoint_blob_integrity_ok": true,
+    "source_artifacts": 928,
+    "source_artifact_bytes": 34434201,
+    "source_artifacts_missing": 0,
+    "source_artifact_integrity_ok": true,
+    "snapshot_coverage": {
+      "artifact_retrieval_errors": 0,
+      "auxiliary_artifact_bytes": 32709666,
+      "auxiliary_artifacts": 671,
+      "checked_packets": 47,
+      "included_artifact_text_bytes": 5577421,
+      "inline_node_inventory_omitted": 0,
+      "mathematical_correctness_certified": false,
+      "snapshot_artifact_excerpts_omitted": 0,
+      "snapshot_packet_contents_omitted": 0,
+      "status_counts": {
+        "blocked": 1,
+        "failed": 3,
+        "not_executed": 18,
+        "progress": 46,
+        "unfinished_active": 1
+      },
+      "terminal_nodes": 50,
+      "total_nodes": 69,
+      "truncated_or_binary_artifacts": 117,
+      "unfinished_nodes": 19
+    }
+  },
+  "baselines": [
+    {
+      "arm": "shared",
+      "checkpoints": 7,
+      "latest_utc": "2026-10-21T16:40:28.017000+00:00",
+      "reason": "interval",
+      "complete": false,
+      "omissions": {
+        "file_size_limit": 139,
+        "new_bytes_limit": 351,
+        "scan_entry_limit": 3
+      },
+      "draft_count": 1945,
+      "saved_drafts": 996,
+      "blob_count": 1005,
+      "blob_bytes": 29359873,
+      "blob_integrity_ok": true,
+      "root_workspace_present": true
+    },
+    {
+      "arm": "serial",
+      "checkpoints": 6,
+      "latest_utc": "2026-10-21T15:26:45.101000+00:00",
+      "reason": "final",
+      "complete": false,
+      "omissions": {
+        "file_size_limit": 221,
+        "new_bytes_limit": 151,
+        "scan_entry_limit": 2
+      },
+      "draft_count": 2040,
+      "saved_drafts": 1657,
+      "blob_count": 1796,
+      "blob_bytes": 25165565,
+      "blob_integrity_ok": true,
+      "root_workspace_present": true
+    }
+  ],
+  "oom_policy_check": {
+    "checked_utc": "2026-10-21T16:50:06.939565+00:00",
+    "case": "child OOM with OOMPolicy continue",
+    "unit_exit_code": 0,
+    "stdout": "{\"child_returncode\": -9, \"supervisor_survived\": true}\n",
+    "stderr": "",
+    "live_campaigns_modified": false
+  },
+  "live_allocations_changed": false,
+  "automatic_synthesis_overwritten": false,
+  "baseline_native_histories_verified": 9,
+  "operator_synthesis_assistance": true
+}

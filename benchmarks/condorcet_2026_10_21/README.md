@@ -24,6 +24,23 @@ run directory and the private native conversation homes alongside hourly
 snapshots. Additional work after a deadline is a separately labelled
 continuation. Do not reset the original scored clock or publish credentials.
 
+## Usage exhaustion and saved results
+
+Account usage was exhausted during the revised run. Serial stopped at 15:26:12
+UTC on October 21 after a child-process memory kill caused its baseline service
+to stop. Seven shared researchers then stopped on usage-limit errors. The eighth
+retained its existing session and local searches. ProofGraph entered early
+deadline consolidation. These are interrupted runs, not completed 24-hour results.
+
+The [operator-assisted synthesis](OPERATOR_SYNTHESIS.md) consolidates the saved
+proofGraph findings separately from the automatic campaign output. It records no
+accepted election and preserves the exact source inventory and selected proofs.
+The [recovery note](RECOVERY.md) describes the verified saved state, bounded
+checkpoint coverage, missing baseline OOM policy, proposed memory changes and
+the difference between same-deadline recovery and further research continuation.
+The machine-readable [inspection receipt](recovery_inspection.json) records the
+checkpoint integrity checks and a passing isolated child-OOM survival test.
+
 ## Original two-arm preparation
 
 Prepare eight adaptive ProofGraph researchers on the 16-vCPU / 96-GiB UpCloud
