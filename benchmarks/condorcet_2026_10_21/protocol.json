@@ -11,6 +11,7 @@
   "research_internet": "open",
   "checkpoint_interval_seconds": 3600,
   "common_starting_information": "Identical problem.txt and standalone check_submission.py bytes, with matching native tools and no previous research findings.",
+  "shared_checker_path": "/usr/bin/condorcet-check, root-owned and read-only to researchers on both VMs",
   "adaptive": {
     "host": "proofgraph-research-01",
     "zone": "us-nyc1",

@@ -19,9 +19,10 @@ winning sets of sizes one and two.
 Save a proposed witness as rankings.txt: exactly one voter per line, with m
 whitespace-separated integers giving a permutation of 1,...,m, best first.
 There are no header lines. A witness succeeds only if EVERY size-three
-committee is overthrown by some outside candidate. The supplied independent
-checker accepts this same matrix format. Preserve a separately named version
-of each claimed solution, its checker output and reproduction instructions.
+committee is overthrown by some outside candidate. Run the shared independent
+checker with: python3.14 /usr/bin/condorcet-check rankings.txt
+It accepts this same matrix format. Preserve a separately named version of
+each claimed solution, its checker output and reproduction instructions.
 
 Internet research and the installed mathematical tools are available. Preserve
 complete arguments, useful intermediate results, programs, tested claims,
