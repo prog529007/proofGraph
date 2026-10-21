@@ -9,6 +9,12 @@ six-hour control finished normally and was checksum-archived before its
 compute allocation was released. Original protocols and evidence remain
 intact and are not silently relabelled as the replacement run.
 
+At 09:00 UTC, a [supplemental single-Codex control](single_control.md) started
+on the eight-person control's host, at the user's request. It has its own
+24-hour clock, isolated files, a four-core-equivalent CPU quota and 8-GiB RAM
+ceiling. Neither existing arm was restarted. The supplemental protocol records
+the shared-host resource contention and later-start caveats.
+
 The common [problem input](problem.txt) is Epoch AI's explicit construction
 target: `n > q > r > 5`, `r < 10`, `n < 200`. The problem page and its linked
 brief were checked on October 21, 2026. This is an open-problem research pilot,
