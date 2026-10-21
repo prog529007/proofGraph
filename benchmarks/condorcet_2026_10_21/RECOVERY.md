@@ -58,4 +58,3 @@ These are proposed continuation settings, not applied live settings. Moving the 
 All original deadlines are approximately October 22, 09:40 UTC, or 05:40 Eastern. Baseline recovery currently refuses an expired deadline. Usage resets after that date require a separately recorded continuation clock and corresponding launcher support. They do not require discarding the saved research or starting the native conversations from scratch.
 
 The immediate user requirement is usable account allowance, such as replenished credits or the natural reset. No new device authorization is presently required by the saved login state. After allowance returns, check authentication and available usage, apply and validate the resource and OOM changes, choose the continuation time allowance, then resume each method using its own saved evidence.
-

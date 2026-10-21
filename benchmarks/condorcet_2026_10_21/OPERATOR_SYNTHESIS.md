@@ -73,4 +73,3 @@ The claim ledger marks some counterexample statements as reported refutations be
 4. Reuse the archived negative repair results to avoid searches already excluded under the same retained-row assumptions.
 
 The operator report is stored outside the live experiment workspace. It should not be fed back as campaign-generated evidence or silently included in a baseline's starting information.
-
