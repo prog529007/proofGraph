@@ -1,0 +1,12 @@
+{
+  "degree_patterns": 80,
+  "boundary_states": 3114,
+  "sat": 3114,
+  "unsat": 0,
+  "unknown": 0,
+  "max_search_nodes": 13,
+  "obstructions": [],
+  "wall_seconds": 0.27966737502720207,
+  "cpu_seconds": 0.279668,
+  "scope": "Dense leaf K3 completely joined to a three-vertex boundary, fixed incoming color degrees summing to four at each boundary vertex."
+}

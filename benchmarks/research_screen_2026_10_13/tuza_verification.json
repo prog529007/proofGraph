@@ -1,0 +1,9 @@
+{
+  "accepted": true,
+  "families": 872,
+  "boxes": 26415,
+  "covered_multiplicity_triples": 21267208,
+  "wall_seconds": 8.391028374957386,
+  "certificate_sha256": "f535983eb50895a6e46b9b8f3f262c17352c76c9804758b8e5165722a98a73a5",
+  "scope": "Finite multiplicities 0..28. Infinite extension uses the separately documented truncation argument."
+}

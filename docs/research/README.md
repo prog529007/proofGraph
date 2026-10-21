@@ -1,4 +1,14 @@
-# Research reports
+# Research planning and reports
+
+## Working research document
+
+[ProofGraph research](RESEARCH_PLAN.md) brings together the system description,
+provisional thesis, two main experiments, mathematical outcomes, mechanism ideas,
+paper organization and dated progress. It evolves with the research discussion.
+The thesis and mechanism selection remain provisional, and earlier proposed run
+counts are not commitments for this study.
+
+## Dated reports
 
 These are dated selection and comparison reports, not automatically verified
 mathematics or continually maintained openness assessments. Use the

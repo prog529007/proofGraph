@@ -1,0 +1,10 @@
+{
+  "families": 872,
+  "boxes": 26415,
+  "corner_searches": 52736,
+  "covered_multiplicity_triples": 21267208,
+  "unresolved_singletons": [],
+  "wall_seconds": 35.642935665964615,
+  "cpu_seconds": 35.64264,
+  "scope": "At most three distinct active neighborhood types on K8, multiplicities 0..28."
+}

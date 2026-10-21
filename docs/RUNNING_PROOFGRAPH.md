@@ -349,6 +349,89 @@ Read the local machine-readable result at `RUN_ROOT/status.json`:
 python -m json.tool "$HOME/proofgraph-runs/my-campaign-001/status.json"
 ```
 
+### Passive hourly research checkpoints
+
+New local Linux/macOS runs start an independent, low-priority checkpoint process.
+The default interval is one hour, anchored to the original campaign start.
+`--checkpoint-interval-seconds 7200` selects two hours and `0` disables capture.
+`--checkpoint-max-storage-mib 16` lowers the default 64 MiB extra-storage budget.
+These observation settings may change on resume without changing the research
+allocation or prompts. Do not update an existing campaign's frozen source in place.
+
+The child never calls a model, invokes a checker, signals a worker, changes
+scheduling or opens a writable research database. It reads committed records in
+a short read-only SQLite transaction, then releases that transaction before
+copying draft files. All new files stay under `RUN_ROOT/checkpoints/`.
+
+Read `checkpoints/latest.json` for the newest published checkpoint directory.
+That directory contains `report.md` and `manifest.json` with reported findings,
+gaps, objectives, exact original-store evidence references, saved drafts, capture
+timestamps and available native usage counters. `checkpoints/health.json` records
+the latest collector outcome, including a skipped capture. The runner's status
+links these paths and reports collector launch failures.
+
+Submitted evidence stays in the existing run store. Small changed files under
+local worker `outputs/` and `work/`, or a standalone control's `workspace/`, are
+saved by content hash in `checkpoints/blobs/`. Unchanged drafts reuse their old
+object. Build trees, hidden directories, caches, symlinks and special files are
+excluded. Logs remain in their original locations with recorded byte positions.
+Keep the whole original run store and logs when preserving checkpoints.
+
+Defaults deliberately favor ongoing research and limited disk space:
+
+| Limit | Default |
+| --- | --- |
+| Extra checkpoint storage, including metadata and allocated file blocks | 64 MiB per run |
+| New draft bytes | 4 MiB per capture |
+| Individual captured file | 1 MiB |
+| Paced draft/evidence reads | 256 KiB/s |
+| Total draft/evidence reads | 8 MiB per capture |
+| Cooperative CPU / elapsed capture budget | 1 CPU second / 30 seconds |
+| Free disk space preserved | 512 MiB |
+
+Draft blobs can use at most half the total storage budget, leaving space for
+later metadata checkpoints after draft retention fills. Unchanged submitted
+packets and usage indexes reuse already inspected metadata without rereading
+their evidence files. The automatic child sleeps until the next capture or
+parent shutdown. A manually attached watcher checks for run termination at most
+once a minute.
+
+Small health receipts have reserved budget and may still update below the free
+space threshold, so a skipped capture remains diagnosable without copying drafts.
+
+SQLite inventory and metadata reads are separately size/time bounded. Capture has
+some CPU and I/O overhead and is not a filesystem quota. Limits can omit evidence,
+and all detected omissions are recorded. A busy collector lock is skipped rather
+than waited on. The research process never waits for export completion. Closing
+the runner requests an asynchronous final snapshot, so check the final receipt
+before copying or deleting the run directory. A terminated machine cannot finish
+that export.
+
+Snapshots capture saved bytes over an explicit time window, not a globally atomic
+worker state. An unfinished worker may not have saved its latest reasoning.
+Recorded checks and packet acceptance do not certify mathematical correctness.
+Validate exact retained versions afterward to reconstruct hourly outcomes. Active
+or unretained requests can be absent from native usage, so these counters are not
+a complete per-call cost ledger. Earlier missed hours are never backfilled with
+later findings.
+
+The same collector can inspect existing runs or standalone baseline workspaces:
+
+```sh
+PYTHONPATH=src python3 -B -m proofgraph_research.research_checkpoints \
+  --run-root /absolute/run-root --once
+
+PYTHONPATH=src python3 -B -m proofgraph_research.research_checkpoints \
+  --run-root /absolute/run-root --interval-seconds 3600 --max-storage-mib 16
+```
+
+The installed command is `proofgraph-checkpoints`. Its help lists file, byte,
+CPU, time, disk-reserve and read-rate overrides. A local collector cannot access
+remote workers' unpublished files or a PostgreSQL/S3-only authority store. These
+are not recovered by this local implementation. Remote worker-host collectors
+can retain their local drafts separately, but there is no automatic remote
+checkpoint transport or merged global snapshot yet.
+
 `settled` means the research frontier finished; inspect its mathematical results.
 `finalized` means the deadline consolidation phase finished (possibly with a
 partial evidence inventory); it does **not** mean the conjecture was proved.

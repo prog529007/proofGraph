@@ -1,0 +1,93 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+TOOLS = Path(__file__).resolve().parents[1] / 'tools'
+sys.path.insert(0, str(TOOLS))
+import run_shared_codex_control as shared
+
+
+class SharedControlTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.base = Path(self.temporary.name).resolve()
+        self.problem = self.base / 'problem.txt'
+        self.problem.write_text('Prove a finite mathematical statement.')
+        self.root = self.base / 'run'
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+
+    def test_preparation_shared_notebook_private_workspaces_and_fixed_editor(self):
+        receipt = shared.prepare(self.root, self.problem, 4)
+        self.assertFalse(receipt['clock_started'])
+        self.assertEqual(receipt['model_calls'], 0)
+        for index in range(4):
+            worker = self.root / 'workers' / f'researcher-{index:02d}'
+            self.assertEqual((worker / 'problem.txt').read_bytes(), self.problem.read_bytes())
+            prompt = (worker / 'research-prompt.txt').read_text()
+            self.assertIn(str(self.root / 'workspace'), prompt)
+            self.assertIn(f'researcher-{index:02d}', prompt)
+            self.assertEqual('You are also the final editor' in prompt, index == 0)
+        with self.assertRaises(FileExistsError):
+            shared.prepare(self.root, self.problem, 4)
+
+    def test_native_continuation_preserves_permission_to_collaborate(self):
+        shared.prepare(self.root, self.problem, 2)
+        run = shared.TeamResearcher(self.root, 0, 2, time.time() + 60, 0.2, 'codex', 'gpt-6.1-sol')
+        with patch.object(shared.vanilla.Run, 'invoke', return_value={'exit_code': 0}) as invoke:
+            run.invoke('Continue. Do not delegate to other AI researchers.', 'research')
+        prompt = invoke.call_args.args[0]
+        self.assertNotIn('Do not delegate to other AI researchers.', prompt)
+        self.assertIn('Coordinate only with your existing fixed team.', prompt)
+        self.assertIn('Do not start additional AI agents', prompt)
+
+    def test_real_two_process_clock_and_shared_visibility(self):
+        shared.prepare(self.root, self.problem, 2)
+        homes = []
+        for index in range(2):
+            home = self.base / f'auth-{index}'
+            home.mkdir()
+            (home / 'auth.json').write_text(json.dumps({'tokens': {'refresh_token': f'fake-{index}'}}))
+            homes.extend(['--codex-home', str(home)])
+        executable = self.base / 'fake-codex'
+        executable.write_text('#!' + sys.executable + '\n' + '''
+import json, pathlib, sys
+prompt = sys.stdin.read()
+cwd = pathlib.Path.cwd()
+worker = cwd.parent.name
+shared = cwd.parents[2] / 'workspace'
+(shared / worker / 'contribution.md').write_text(worker)
+(cwd / 'final-report.md').write_text('Candidate report only')
+if worker == 'researcher-00':
+    (shared / 'final-report.md').write_text('Team candidate report')
+print(json.dumps({'type':'thread.started','thread_id':'thread-' + worker}))
+print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_tokens':1}}))
+''')
+        executable.chmod(0o700)
+        result = shared.main(['--root', str(self.root), '--hours', '0.004',
+            '--writeup-minutes', '0.1', '--model', 'gpt-6.1-sol',
+            '--codex', str(executable), *homes])
+        self.assertEqual(result, 0)
+        state = json.loads((self.root / 'logs/status.json').read_text())
+        self.assertEqual(state['status'], 'completed')
+        self.assertTrue(state['final_report_present'])
+        self.assertFalse(state['framework_imports'])
+        for index in range(2):
+            self.assertTrue((self.root / 'workspace' / f'researcher-{index:02d}/contribution.md').exists())
+            worker = json.loads((self.root / 'workers' / f'researcher-{index:02d}/logs/status.json').read_text())
+            self.assertEqual(worker['deadline_utc'], state['deadline_utc'])
+            self.assertEqual(worker['thread_id'], f'thread-researcher-{index:02d}')
+            self.assertGreaterEqual(len(worker['invocations']), 2)
+            self.assertIn('resume', worker['invocations'][1]['argv'])
+
+
+if __name__ == '__main__':
+    unittest.main()

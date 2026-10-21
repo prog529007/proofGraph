@@ -1,0 +1,14 @@
+[
+  {
+    "corruption": "empty_cover",
+    "rejected": true
+  },
+  {
+    "corruption": "overlap",
+    "rejected": true
+  },
+  {
+    "corruption": "missing_family",
+    "rejected": true
+  }
+]

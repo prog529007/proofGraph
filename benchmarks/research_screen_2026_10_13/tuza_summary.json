@@ -1,0 +1,96 @@
+{
+  "seed": 20261012,
+  "canonical_neighborhood_triples": 872,
+  "multiplicities": [
+    [
+      1,
+      1,
+      1
+    ],
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      1,
+      3,
+      2
+    ],
+    [
+      1,
+      7,
+      28
+    ],
+    [
+      1,
+      28,
+      7
+    ],
+    [
+      2,
+      1,
+      3
+    ],
+    [
+      2,
+      2,
+      2
+    ],
+    [
+      2,
+      3,
+      1
+    ],
+    [
+      3,
+      1,
+      2
+    ],
+    [
+      3,
+      2,
+      1
+    ],
+    [
+      3,
+      3,
+      3
+    ],
+    [
+      7,
+      1,
+      28
+    ],
+    [
+      7,
+      28,
+      1
+    ],
+    [
+      28,
+      1,
+      7
+    ],
+    [
+      28,
+      7,
+      1
+    ],
+    [
+      28,
+      28,
+      28
+    ]
+  ],
+  "attempts_per_case": 16,
+  "tested": 13952,
+  "certified": 13952,
+  "unresolved": [],
+  "attempt_histogram": {
+    "1": 13952
+  },
+  "wall_seconds": 10.393328249978367,
+  "cpu_seconds": 10.393006,
+  "scope": "All canonical triples, only the sixteen listed multiplicity triples. No global theorem."
+}

@@ -119,6 +119,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_book_ramsey_benchmark \
 	tests.test_erdos_gyarfas_benchmark \
 	tests.test_vanilla_codex_control \
+	tests.test_shared_codex_control \
 	tests.test_experiment_total_coloring_checker \
 	tests.test_stahl_problem \
 	tests.test_experiment_stahl_checker \
@@ -137,6 +138,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_research_codex_reconnect \
 	tests.test_research_codex_scope_retry \
 	tests.test_research_deadline_synthesis \
+	tests.test_research_checkpoints \
 	tests.test_research_deadline_campaign \
 	tests.test_research_deadline_claims \
 	tests.test_research_discovery_memory \
@@ -436,10 +438,11 @@ check-benchmarks: check-python-version
 	PYTHONPATH=src python3 -B -m unittest -q \
 		tests.test_general_discovery_benchmark \
 		tests.test_leech_benchmark tests.test_book_ramsey_benchmark \
-		tests.test_erdos_gyarfas_benchmark tests.test_vanilla_codex_control \
+		tests.test_erdos_gyarfas_benchmark tests.test_vanilla_codex_control tests.test_shared_codex_control \
 		tests.test_research_discovery_memory tests.test_research_discovery_collaboration \
 		tests.test_research_proof_package tests.test_research_usage_limits \
-		tests.test_research_deadline_synthesis tests.test_research_deadline_campaign
+		tests.test_research_deadline_synthesis tests.test_research_deadline_campaign \
+		tests.test_research_checkpoints
 
 check-verifier-v2-python-version:
 	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph verifier V2 reference qualification lanes require Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'

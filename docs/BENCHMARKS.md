@@ -11,12 +11,14 @@ mix those experimental conditions.
 
 Install the [worker prerequisites](RUNNING_PROOFGRAPH.md) first. Use a clean
 checkout, keep its revision fixed throughout the run, and keep results and
-credentials outside it. The `benchmark-ready-2026-10-18` tag pins the mainline
+credentials outside it. The `benchmark-ready-2026-10-21` tag pins the mainline
 checkpoint containing campaign memory, live findings, proof-gap scheduling,
-rolling theorem packages, deadline consolidation, dispatch and quota fixes.
+rolling theorem packages, deadline consolidation, dispatch and quota fixes,
+passive hourly checkpoints, closed Linux serial controls, and the optional
+fixed shared-notebook control. Earlier benchmarks retain their original tags.
 
 ```sh
-git switch --detach benchmark-ready-2026-10-18
+git switch --detach benchmark-ready-2026-10-21
 git status --porcelain
 git rev-parse HEAD
 make check-benchmarks
@@ -32,6 +34,8 @@ as a new condition; do not modify a campaign's installed source in place.
 Choose one common UTF-8 problem file and supply identical bytes to both arms.
 Available starting briefs include:
 
+- [Large Steiner systems](../benchmarks/steiner_systems_2026_10_21/problem.txt)
+  and its [shared-notebook pilot protocol](../benchmarks/steiner_systems_2026_10_21/README.md).
 - [Erdős–Gyárfás](../benchmarks/erdos_gyarfas_2026_10_15/problem.txt)
   and its [run-history notes](../benchmarks/erdos_gyarfas_2026_10_15/README.md).
 - [Book Ramsey](../benchmarks/book_ramsey_2026_10_14/problem.txt).
@@ -191,6 +195,140 @@ The control's clock includes every native continuation and the final write-up.
 It refuses to reset an existing started run, does not silently change thread,
 model or account, and records failures. It does not inherit ProofGraph's quota
 forecast or accumulators. A provider outage can still interrupt either arm.
+
+### Fixed shared-notebook team control
+
+`tools/run_shared_codex_control.py` is a separate, explicitly labelled control:
+N ordinary continuing Codex conversations share a notebook, with no ProofGraph
+research imports, nodes, task generation or dependency scheduler. Each has a
+private conversation/build directory. They may plan and coordinate freely in
+shared files. Researcher 00 also edits the final report, within its existing
+allowance; there is no extra synthesis researcher. This mode currently supports
+**open** research networking only. Do not label it a closed-resource control.
+
+Prepare on a dedicated control host without starting the clock:
+
+```sh
+python3.14 tools/run_shared_codex_control.py \
+  --root /absolute/team-control-001 --problem /absolute/common/problem.txt \
+  --workers 4 --hours 24 --writeup-minutes 90 --model gpt-6.1-sol --prepare-only
+```
+
+Run with the same root, hours, write-up reserve and model, omitting `--problem`
+and `--prepare-only`. Supply `--codex /absolute/native/codex`, one distinct
+`--codex-home /private/login` per researcher and `--tool-threads 2`. Each home
+must have its own independently authenticated grant, never copies of one grant.
+The helper refuses duplicate grants and already-started roots. It gives every
+researcher the same absolute deadline, retains native resume and event logs,
+and keeps other researchers running if one fails. Failures remain visible.
+
+On a dedicated Linux host, place the whole supervisor and all descendants in
+one CPU/RAM-limited systemd service. For stronger user separation, a root
+operator can repeat `--worker-user USER` in the same order as the login homes.
+Give each account ownership of its `workers/researcher-NN/` tree and its own
+private login; share only `workspace/` through a writable common group. The
+parent directories and `preparation.json` must be readable/traversable by those
+accounts. Do not grant them access to operator credentials or another arm.
+
+`workspace/final-report.md` is the team report. `logs/status.json` summarizes
+the fixed team; each worker retains its own detailed logs. The passive
+checkpoint collector may run separately as the operator against the team root,
+without exposing those checkpoints to researchers or importing the research
+framework into their sessions. Its saved draft coverage is the shared notebook;
+archive individual workspaces and events separately too.
+
+This is not the serial control. Report the number of researchers, aggregate
+resource envelope, all observed inference usage, and any asymmetric allocation.
+
+### Closed proof reconstruction
+
+The standalone control now accepts `--research-network disabled`, matching the
+adaptive launcher's profile name. Its default remains `open`. This Linux mode
+requires a native Codex binary, Bubblewrap and explicit read-only runtime paths.
+It runs the stock Codex conversation with a private persistent state directory,
+so native resume still works. It imports no ProofGraph research orchestration.
+
+Prepare the common problem without a model call or a running clock:
+
+```sh
+python3.14 tools/run_vanilla_codex_control.py \
+  --root /absolute/closed-control-001 --problem /absolute/common/problem.txt \
+  --hours 6 --writeup-minutes 36 --model gpt-6.1-sol \
+  --research-network disabled --prepare-only
+```
+
+Launch using `--research-network disabled` again, omitting `--problem` and
+`--prepare-only`. Add the following host-specific arguments:
+
+- `--codex /absolute/private-runtime/codex`: the same qualified native client
+  as the adaptive arm, outside the researcher-readable tool roots.
+  Keep its adjacent `codex-code-mode-host` binary: it is mounted explicitly
+  and fingerprinted too. Mounting only the main executable disables shell
+  tools with the qualified 0.160.0 client.
+- `--codex-home /absolute/private-login`: a regular file-backed `auth.json`.
+  Only that file is copied into fresh private state. User config, MCP servers,
+  plugins and skills are not copied.
+  This must be an exclusive, idle login. The helper leases it and returns any
+  refreshed grant on normal exit; never run another client from the source
+  home concurrently. After an unclean process kill, retain and inspect private
+  `codex-state/` before reusing the source login; it may hold the newer grant.
+- `--bubblewrap /absolute/bwrap`: the actual executable used on this host.
+- Repeated `--read-only-path /absolute/path` for the identical frozen tools,
+  compiler libraries, Lean runtime, common documentation and the client's
+  required dynamic libraries, CA certificates and resolver files. Include
+  literal `/bin`, `/lib` and `/lib64` aliases when their loaders need them.
+  Use the same audited runtime closure as adaptive, excluding the Codex client
+  itself, which the helper mounts privately. Do not expose a home directory,
+  reference solutions, evaluator notes or another campaign.
+- Repeated `--command-search-path /absolute/bin-directory` for the matching
+  mathematical tools. Each directory must be inside a declared runtime root.
+
+The outer filesystem namespace contains only those inputs, this workspace,
+private native conversation state and private control logs. The command
+permissions deny native state, logs and `/proc`, disable command networking,
+and give write access to `/workspace`. Hosted search and research connectors
+are disabled separately. The trusted Codex client retains model transport.
+These settings follow the [official permissions reference](https://learn.chatgpt.com/docs/permissions).
+There is no sandbox bypass in this mode. Preparation/run profile mismatches,
+modified prepared inputs and existing conversation state are rejected.
+
+The status receipt records the access settings, client/helper hashes and runtime
+paths. It marks Linux live qualification as required. These declarations and
+the local unit tests do not establish that a particular VM enforces them.
+Retain the same separate non-administrative execution users and arm resource
+limits as above. Audit the frozen runtime contents before scoring.
+
+### Combined Linux validation before merging
+
+Use the first planned VM, without starting a six-hour theorem campaign:
+
+1. Run both arms on a short unrelated tool-check task. Use the same pinned
+   model, reasoning, tools and frozen input. Require a shell command, a Python
+   computation, a compiled C/C++ program, a SAT check and a Lean proof to work.
+   Confirm at least one successful native resume for the serial control.
+2. Start a tiny trusted HTTP canary on the host, outside researcher namespaces.
+   Confirm it responds from the host and trusted client boundary, then attempt
+   access from each arm's actual model-launched commands. Test Python sockets,
+   curl, DNS, public HTTP(S), loopback and a spawned subprocess. These must fail.
+   Check native tool events for absence of hosted search and research MCP calls.
+   Probe dummy credential/reference/other-arm sentinel files and `/proc` reads
+   without using real secrets as test payloads. Those reads must fail.
+3. Set adaptive `--checkpoint-interval-seconds 60` for this short test. Attach
+   `proofgraph-checkpoints --run-root /absolute/closed-control-001
+   --interval-seconds 60` from outside the serial research namespace. Save a
+   changing draft across two intervals and native continuation. Verify both
+   retained versions by hash, timestamps, final capture, bounded collector CPU
+   and disk use, and exclusion of private authentication state. Checkpoint
+   directories must not become readable to researchers.
+4. Exercise collector failure separately with simulated workers, including a
+   busy database and exhausted checkpoint storage. Confirm research continues.
+   Check the intended 20/8/4 CPU layout and arm memory limits before scoring.
+
+Record exact source/client versions and actual probe outcomes. Merge the two
+changes only after this combined test passes. An unavailable network endpoint
+alone does not demonstrate blocking, so retain the successful outside-canary
+check alongside failed inside attempts. Shortened intervals are for validation,
+with one hour retained as the campaign default.
 
 ## Observe and preserve the result
 

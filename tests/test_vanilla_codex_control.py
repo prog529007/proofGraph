@@ -5,6 +5,7 @@ from pathlib import Path
 import signal
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -16,9 +17,9 @@ spec.loader.exec_module(clock)
 
 class VanillaControlTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = tempfile.TemporaryDirectory(prefix='.proofgraph-control-test-', dir=Path.home())
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         for sig in (signal.SIGTERM, signal.SIGINT):
             previous = signal.getsignal(sig)
             self.addCleanup(signal.signal, sig, previous)
@@ -112,6 +113,179 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         with self.assertRaises(ValueError):
             clock.prepare_problem(destination, problem)
         self.assertFalse(destination.exists())
+
+    def closed_fixture(self, **overrides):
+        native = self.root / 'native-codex'
+        native.write_bytes(b'\x7fELF-not-a-real-client')
+        native.chmod(0o700)
+        helper = native.with_name('codex-code-mode-host')
+        helper.write_bytes(b'\x7fELF-not-a-real-helper')
+        helper.chmod(0o700)
+        home = self.root / 'operator-home'
+        home.mkdir(exist_ok=True)
+        (home / 'auth.json').write_text('{"synthetic": "private"}')
+        (home / 'config.toml').write_text('web_search="live"\n')
+        tools = self.root / 'tools'
+        tools.mkdir(exist_ok=True)
+        destination = self.root / 'closed-run'
+        problem = self.root / 'problem.txt'
+        problem.write_text('Prove a statement using the supplied background.\n')
+        if not destination.exists():
+            clock.prepare_problem(destination, problem, 'disabled')
+        arguments = dict(root=destination, executable=native, codex_home=home,
+                         bubblewrap=self.executable, read_only_paths=[tools],
+                         command_search_paths=[tools])
+        arguments.update(overrides)
+        with patch.object(clock.sys, 'platform', 'linux'):
+            access = clock.ClosedAccess(**arguments)
+        self.addCleanup(access.close)
+        return destination, native, access
+
+    def test_closed_preparation_freezes_information_profile(self):
+        root, native, access = self.closed_fixture()
+        prompt = (root / 'research-prompt.txt').read_text()
+        self.assertIn('Research internet access is disabled', prompt)
+        self.assertNotIn('proof tools and internet', prompt)
+        with self.assertRaisesRegex(ValueError, 'differs from the prepared'):
+            clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol')
+        with self.assertRaisesRegex(ValueError, 'explicit closed sandbox'):
+            clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled')
+        self.assertFalse((root / 'logs/status.json').exists())
+
+    def test_closed_preparation_detects_modified_inputs(self):
+        root, native, access = self.closed_fixture()
+        (root / 'research-prompt.txt').write_text('A different problem')
+        with self.assertRaisesRegex(ValueError, 'was changed'):
+            clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        self.assertFalse(access.state_directory.exists())
+
+    def test_closed_native_resume_uses_same_private_state_and_no_search(self):
+        root, native, access = self.closed_fixture()
+        run = clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        commands = []
+
+        def fake_namespace(command):
+            commands.append(list(command))
+            command = [str(self.executable), *command[1:]]
+            output_index = command.index('--output-last-message') + 1
+            command[output_index] = str(root / 'logs' / Path(command[output_index]).name)
+            return command
+
+        with patch.object(access, 'wrap', side_effect=fake_namespace):
+            for prompt in ('Test only.', 'Continue the same test.'):
+                self.assertEqual(run.invoke(prompt, 'research')['exit_code'], 0)
+        self.assertEqual(run.state['thread_id'], 'same-native-thread')
+        self.assertNotIn('resume', commands[0])
+        self.assertIn('resume', commands[1])
+        self.assertFalse((access.state_directory / 'config.toml').exists())
+        self.assertEqual((access.state_directory / 'auth.json').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(access.state_directory.stat().st_mode & 0o777, 0o700)
+        for command in commands:
+            self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', command)
+            self.assertIn('--ignore-user-config', command)
+            self.assertIn('--ignore-rules', command)
+            self.assertIn('--strict-config', command)
+            configs = tomllib.loads('\n'.join(command[index + 1] for index, item in
+                                            enumerate(command) if item == '--config'))
+            self.assertEqual(configs['web_search'], 'disabled')
+            self.assertFalse(configs['permissions']['closed_research']['network']['enabled'])
+            self.assertEqual(configs['shell_environment_policy']['inherit'], 'none')
+            self.assertEqual(configs['model_reasoning_effort'], 'xhigh')
+            for feature in clock.DISABLED_HOSTED_FEATURES:
+                self.assertFalse(configs['features'][feature])
+        self.assertEqual(run.state['closed_access']['linux_live_qualification'], 'required')
+
+    def test_closed_namespace_mounts_only_declared_inputs_and_private_state(self):
+        root, native, access = self.closed_fixture()
+        argv = access.wrap([str(native), 'exec'])
+        triples = list(zip(argv, argv[1:], argv[2:]))
+        self.assertIn(('--ro-bind', str(native), clock.SANDBOX_EXECUTABLE), triples)
+        self.assertIn(('--ro-bind', str(access.code_mode_host), str(access.code_mode_host)), triples)
+        self.assertIn(('--bind', str(root / 'workspace'), '/workspace'), triples)
+        self.assertIn(('--bind', str(access.state_directory), clock.STATE_MOUNT), triples)
+        self.assertNotIn(str(access.auth.parent), argv)
+        for flag in ('--bind', '--ro-bind'):
+            self.assertNotIn((flag, str(root.parent)), list(zip(argv, argv[1:])))
+        self.assertIn('--clearenv', argv)
+        self.assertIn('--share-net', argv)  # Only the trusted client keeps model transport.
+        policy = tomllib.loads('policy=' + access.configuration()['permissions.closed_research.filesystem'])['policy']
+        for denied in ('/proc', clock.STATE_MOUNT, clock.LOG_MOUNT, clock.RUNTIME_MOUNT):
+            self.assertEqual(policy[denied], 'deny')
+        self.assertEqual(policy['/workspace'], 'write')
+
+    def test_closed_rejects_broad_or_private_mounts_and_symlink_aliases(self):
+        self.closed_fixture()
+        alias = self.root / 'credential-alias'
+        alias.symlink_to(self.root / 'operator-home', target_is_directory=True)
+        for path in (Path('/'), self.root, self.root / 'operator-home', alias,
+                     Path('/proc'), self.root / 'closed-run'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'overlaps private'):
+                self.closed_fixture(read_only_paths=[path])
+
+    def test_closed_rejects_missing_tools_wrappers_and_unsupported_hosts(self):
+        for override in ({'read_only_paths': []}, {'command_search_paths': []},
+                         {'executable': self.executable}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                self.closed_fixture(**override)
+        root, native, access = self.closed_fixture()
+        with patch.object(clock.sys, 'platform', 'darwin'), self.assertRaisesRegex(ValueError, 'requires Linux'):
+            clock.ClosedAccess(root, native, access.auth.parent, self.executable,
+                               access.read_only_paths, access.command_search_paths)
+
+    def test_closed_rejects_missing_command_host_before_model_launch(self):
+        root, native, access = self.closed_fixture()
+        access.code_mode_host.unlink()
+        with self.assertRaisesRegex(ValueError, 'codex-code-mode-host'):
+            clock.ClosedAccess(root, native, access.auth.parent, self.executable,
+                               access.read_only_paths, access.command_search_paths)
+
+    def test_closed_returns_rotated_authentication_to_exclusive_source(self):
+        root, native, access = self.closed_fixture()
+        clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        rotated = '{"synthetic": "rotated-private"}'
+        (access.state_directory / 'auth.json').write_text(rotated)
+        access.close()
+        self.assertEqual(access.auth.read_text(), rotated)
+        self.assertEqual(access.auth.stat().st_mode & 0o777, 0o600)
+        access.close()
+
+    def test_closed_stops_if_forbidden_hosted_tool_appears(self):
+        root, native, access = self.closed_fixture()
+        run = clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        run.event(json.dumps({'type': 'item.started', 'item': {'type': 'web_search'}}).encode())
+        self.assertTrue(run.stop_requested)
+        self.assertEqual(run.state['status'], 'failed')
+
+    def test_closed_configuration_matches_adaptive_disabled_hosted_features(self):
+        # The control itself stays standalone. This test catches policy drift.
+        from proofgraph_research.codex_worker import CODEX_DISABLED_HOSTED_FEATURES
+        self.assertEqual(clock.DISABLED_HOSTED_FEATURES, CODEX_DISABLED_HOSTED_FEATURES)
+
+    def test_closed_checkpoints_capture_drafts_without_native_authentication_state(self):
+        from proofgraph_research.research_checkpoints import CheckpointCollector
+        root, native, access = self.closed_fixture()
+        run = clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        run.flush(True)
+        draft = root / 'workspace' / 'proof.md'
+        draft.write_text('An initial proof draft.')
+        collector = CheckpointCollector(root)
+        first = collector.capture()
+        draft.write_text('A revised proof draft.')
+        second = collector.capture()
+        manifests = [json.loads((directory / 'manifest.json').read_text()) for directory in (first, second)]
+        self.assertNotEqual(manifests[0]['drafts'][0]['digest'], manifests[1]['drafts'][0]['digest'])
+        self.assertEqual(draft.read_text(), 'A revised proof draft.')
+        for manifest in manifests:
+            self.assertEqual([row['path'] for row in manifest['drafts']], ['workspace/proof.md'])
+            self.assertNotIn('auth.json', json.dumps(manifest))
+        self.assertEqual((access.state_directory / 'auth.json').read_text(), '{"synthetic": "private"}')
+
+    def test_closed_rejects_symlink_workspaces(self):
+        root, native, access = self.closed_fixture()
+        (root / 'workspace').symlink_to(self.root / 'tools', target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'must not be symlinks'):
+            clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        self.assertFalse(access.state_directory.exists())
 
 
 if __name__ == '__main__':

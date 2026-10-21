@@ -21,6 +21,8 @@ For a benchmark, use its frozen source tag rather than a moving branch.
 
 ## Benchmark and evaluate findings
 
+- [Working research document](research/RESEARCH_PLAN.md): system description,
+  provisional thesis, main comparisons, mechanism ideas, outcomes and progress.
 - [Current benchmark runbook](BENCHMARKS.md): pinned mainline, eight Sol/xhigh
   researchers versus a genuinely vanilla control, common inputs, configuration,
   offline checks, launch and evidence retention without private launch scripts.
@@ -41,7 +43,8 @@ For a benchmark, use its frozen source tag rather than a moving branch.
 - [Proof packages](PROOF_PACKAGES.md): exact source evidence, versioned proof
   dependencies, conflict propagation, portable exports and post-hoc replay.
 - [Proposed broader paper study](PAPER_EXPERIMENT_PROTOCOL.md): a separate
-  controlled design requiring additional execution qualification.
+  controlled design requiring additional execution qualification. Its proposed
+  study size is not the commitment of the current working plan.
 - [Research reports](research/README.md): candidate selection and dated
   external-system comparison. Refresh mathematical status before launching.
 

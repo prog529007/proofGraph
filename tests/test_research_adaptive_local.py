@@ -992,6 +992,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             run_wall_time_ms=60_000,
             ui_port=0,
             coordinator_poll_seconds=0.02,
+            checkpoint_interval_seconds=0,
         )
 
     def test_direct_runtime_constructor_keeps_legacy_collaborators_optional(

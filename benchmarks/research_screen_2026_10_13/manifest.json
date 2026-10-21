@@ -1,0 +1,39 @@
+{
+  "date": "2026-10-13",
+  "purpose": "Computational and mathematical screening. No scored agent comparisons.",
+  "machine": "Apple M2 Ultra",
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+  "python": "3.14.7",
+  "z3_version": "4.15.4",
+  "cage_repository": "https://github.com/AGT-Kulak/smallRegGirthGraphs",
+  "cage_revision": "c2a1a4e334cd9f4dd31247f1ebfb6e18c004e4bc",
+  "sources": [
+    "https://www.preprints.org/manuscript/202608.1304",
+    "https://doi.org/10.1016/j.dam.2026.02.025",
+    "https://arxiv.org/pdf/2511.07247",
+    "https://houseofgraphs.org/data/cages/k4_g9_n270.g6",
+    "https://houseofgraphs.org/data/cages/k4_g10_n320.g6"
+  ],
+  "files": {
+    "cage_summary.json": "ca3f5a40e07181cf645dbf9cac8cb31f90b07819ea3625bcd1ae712918401376",
+    "k4_g10_n320.g6": "2e0186417514270a2d9488c83baaeb0f6fe797d3829da05f98f4dada6fe8147d",
+    "k4_g9_n270.g6": "b2f7ef96469f839a093f42352a419435a0655a068cd345732d42b48899406e8d",
+    "linear_boundary_summary.json": "7a9036d2d26a1441171f3da0c923e121561d1eb73c3b984a4f92c51a814c01a6",
+    "linear_boundary_witnesses.jsonl.gz": "8d118d0c89975c16180882b13d06bd99213e83a5fcb96d461027cff06bffbdca",
+    "linear_summary.json": "5b760b797d93ac8f1c9eddc8b07b8d3631d583401fa1426422400ebd90e4b00f",
+    "linear_witnesses.json": "a29e93ef52e3d2b556015da5e9c3f64931a993ab338d5f0b7137eff25e5a3798",
+    "tuza_boxes.jsonl.gz": "f535983eb50895a6e46b9b8f3f262c17352c76c9804758b8e5165722a98a73a5",
+    "tuza_boxes_summary.json": "9b87bbb325ab878afb6f9ac1086ba5edbf11b7d79c582578e6147e55d8cedafd",
+    "tuza_negative_checks.json": "26b07c5a67de16d21dce9698a5531017dc64fc619fc3c4648686898637e4107c",
+    "tuza_summary.json": "0ab078c030b64c418cd9541153710e61d01fd77fda86f6c88bb3ec5201c00fde",
+    "tuza_verification.json": "efe2cf11fd2e39cedc3c169eb7c8b417b7cd375c2ccce1fe2e6dc3157da39051",
+    "tuza_witnesses.jsonl.gz": "39d72425fa23d417301a2fec4a65f492b6e55808bed124b294ef4f120db0c8a2"
+  },
+  "scripts": {
+    "tools/research_screen/cages.py": "e065145caa876a4389765d555967f7f83be32e4428e1d08d7adf34c6744d1548",
+    "tools/research_screen/linear_arboricity.py": "18f59e222d2f3ed60b1c8be78163ff3fb789bd9363037b1ad5061418f6e70435",
+    "tools/research_screen/linear_boundary.py": "35ff0021042ceca26a40c33c627f17cbc62494688a2f7f640559fe8c2c52cd39",
+    "tools/research_screen/tuza.py": "958e018713ef7493b58221b6472d2c76452140e63fedd380db8ccd05888927d9",
+    "tools/research_screen/verify_tuza.py": "b2d398200614655b9c6260e92ba9c98ed06217c09d74a46e7c06f6c4c23b9351"
+  }
+}
