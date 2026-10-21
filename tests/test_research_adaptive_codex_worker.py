@@ -183,8 +183,10 @@ class _RetryingAdaptiveCodexBoundary(AdaptiveCodexWorkerBoundary):
         capacity_failures: int = 1,
         tamper_target: bool = False,
         failure_message: str = CODEX_MODEL_CAPACITY_ERROR_MESSAGE,
+        retry_capacity_until_deadline: bool = False,
     ) -> None:
-        super().__init__(worker, capacity_retry_delays_ms=(0, 0))
+        super().__init__(worker, capacity_retry_delays_ms=(0, 0),
+                         retry_capacity_until_deadline=retry_capacity_until_deadline)
         self.capacity_failures = capacity_failures
         self.tamper_target = tamper_target
         self.failure_message = failure_message
@@ -1079,6 +1081,22 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         self.assertIn("raw/attempts/002/events.jsonl", retained_paths)
         self.assertIn("raw/events.jsonl", retained_paths)
         self.assert_scratch_removed()
+
+    def test_capacity_can_recover_past_two_retries_with_bounded_retention(self) -> None:
+        boundary = _RetryingAdaptiveCodexBoundary(self.base_worker, capacity_failures=6,
+                                                retry_capacity_until_deadline=True)
+        with patch.object(boundary, '_capacity_delay_ms', return_value=0):
+            result = self.run_boundary(boundary)
+        self.assertTrue(result.succeeded)
+        self.assertEqual(boundary.launch_count, 7)
+        self.assertEqual(len(set(boundary.observed_scratch)), 1)
+        self.assertIn('provider-model-capacity-retries:6', result.telemetry.diagnostic)
+        retained = {artifact.path: artifact for artifact in result.retained_artifacts}
+        summary = json.loads(retained['raw/retry-summary.json'].payload)
+        self.assertEqual(summary['model_capacity_retries'], 6)
+        self.assertEqual(summary['total_attempts'], 7)
+        self.assertIn('raw/attempts/002/events.jsonl', retained)
+        self.assertNotIn('raw/attempts/003/events.jsonl', retained)
 
     def test_rate_limit_retries_past_the_capacity_bound_and_retain_two_attempts(self) -> None:
         from proofgraph_research import adaptive_codex_worker as module

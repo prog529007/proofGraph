@@ -1797,6 +1797,7 @@ class _ProcessCapture:
     # Rate-limit retries are unbounded in count; only the first few failed
     # attempts are kept in ``prior_attempts`` (``rate_limited_retained``).
     rate_limit_retries: int = 0
+    model_capacity_retries: int = 0
     rate_limited_retained: int = 0
     omitted_event_facts: _EventFacts | None = None
     omitted_stdout_bytes: int = 0
@@ -2737,7 +2738,8 @@ class CodexCliResearchWorker:
             stderr_bytes=stderr_bytes,
         )
         status = "succeeded"
-        capacity_retries = (len(process.prior_attempts) - int(process.finalization_prompt is not None)
+        capacity_retries = (process.model_capacity_retries or
+                            len(process.prior_attempts) - int(process.finalization_prompt is not None)
                             - process.rate_limited_retained)
         diagnostic = ";".join(
             item for item in (
@@ -2948,6 +2950,8 @@ class CodexCliResearchWorker:
                 canonical_json_bytes(
                     {
                         "attempts": len(process_attempts),
+                        "total_attempts": 1 + capacity_retries + process.rate_limit_retries + int(process.finalization_prompt is not None),
+                        "model_capacity_retries": capacity_retries,
                         "cause": (
                             "provider_rate_limit" if process.rate_limit_retries and not capacity_retries
                             and process.finalization_prompt is None

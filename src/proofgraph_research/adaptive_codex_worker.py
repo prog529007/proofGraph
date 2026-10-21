@@ -145,6 +145,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         capacity_retry_delays_ms: tuple[int, ...] = (
             ADAPTIVE_MODEL_CAPACITY_RETRY_DELAYS_MS
         ),
+        retry_capacity_until_deadline: bool = False,
     ) -> None:
         if type(worker) is not CodexCliResearchWorker:
             raise AdaptiveCodexWorkerBoundaryError(
@@ -188,7 +189,16 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
         self._input_checkpoint = input_checkpoint
         self._checkpoint_limits = checkpoint_limits
         self._capacity_retry_delays_ms = capacity_retry_delays_ms
+        if type(retry_capacity_until_deadline) is not bool:
+            raise AdaptiveCodexWorkerBoundaryError("capacity retry policy must be boolean")
+        self._retry_capacity_until_deadline = retry_capacity_until_deadline
         self._adaptive_local = threading.local()
+
+    def _capacity_delay_ms(self, retries: int) -> int:
+        if retries < len(self._capacity_retry_delays_ms):
+            return self._capacity_retry_delays_ms[retries]
+        return min(ADAPTIVE_RATE_LIMIT_MAX_DELAY_MS,
+                   60_000 * 2 ** min(3, retries - len(self._capacity_retry_delays_ms)))
 
     @staticmethod
     def _rate_limit_delay_ms(failure: tuple[str, int | None], retries: int) -> int:
@@ -364,6 +374,7 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
 
         def counts() -> dict[str, Any]:
             return {"rate_limit_retries": rate_limit_retries, "rate_limited_retained": rate_limited_retained,
+                    "model_capacity_retries": capacity_retries,
                     "omitted_event_facts": self._adaptive_local.omitted_retry_facts,
                     "omitted_stdout_bytes": omitted_stdout, "omitted_stderr_bytes": omitted_stderr,
                     "omitted_peak_memory_bytes": omitted_peak, "omitted_peak_swap_bytes": omitted_swap,
@@ -478,8 +489,8 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
                     )
             capacity = self._is_transient_model_capacity_failure(process)
             rate_limit = None if capacity else self._rate_limit_failure(process)
-            if capacity and capacity_retries < len(self._capacity_retry_delays_ms):
-                delay_ms = self._capacity_retry_delays_ms[capacity_retries]
+            if capacity and (capacity_retries < len(self._capacity_retry_delays_ms) or self._retry_capacity_until_deadline):
+                delay_ms = self._capacity_delay_ms(capacity_retries)
             elif rate_limit is not None:
                 delay_ms = self._rate_limit_delay_ms(rate_limit, rate_limit_retries)
             else:
@@ -527,26 +538,28 @@ class AdaptiveCodexWorkerBoundary(CodexCliResearchWorker):
 
             if rate_limit is None:
                 capacity_retries += 1
-                prior_attempts.append(process)
+                retain_attempt = capacity_retries <= ADAPTIVE_RATE_LIMIT_RETAINED_ATTEMPTS
             else:
                 rate_limit_retries += 1
-                if rate_limited_retained < ADAPTIVE_RATE_LIMIT_RETAINED_ATTEMPTS:
+                retain_attempt = rate_limited_retained < ADAPTIVE_RATE_LIMIT_RETAINED_ATTEMPTS
+                if retain_attempt:
                     rate_limited_retained += 1
-                    prior_attempts.append(process)
-                else:
-                    facts = self._parse_observed_events(process.stdout)
-                    previous = self._adaptive_local.omitted_retry_facts
-                    self._adaptive_local.omitted_retry_facts = self._aggregate_event_facts(
-                        (facts,) if previous is None else (previous, facts))
-                    omitted_stdout += len(process.stdout)
-                    omitted_stderr += len(process.stderr)
-                    omitted_memory_complete &= process.peak_memory_bytes is not None
-                    if process.peak_memory_bytes is not None:
-                        omitted_peak = max(omitted_peak or 0, process.peak_memory_bytes)
-                    if process.peak_swap_bytes is not None:
-                        omitted_swap = max(omitted_swap or 0, process.peak_swap_bytes)
-                    omitted_oom += process.cgroup_oom_kills
-                    omitted_process_hits += process.cgroup_process_limit_hits
+            if retain_attempt:
+                prior_attempts.append(process)
+            else:
+                facts = self._parse_observed_events(process.stdout)
+                previous = self._adaptive_local.omitted_retry_facts
+                self._adaptive_local.omitted_retry_facts = self._aggregate_event_facts(
+                    (facts,) if previous is None else (previous, facts))
+                omitted_stdout += len(process.stdout)
+                omitted_stderr += len(process.stderr)
+                omitted_memory_complete &= process.peak_memory_bytes is not None
+                if process.peak_memory_bytes is not None:
+                    omitted_peak = max(omitted_peak or 0, process.peak_memory_bytes)
+                if process.peak_swap_bytes is not None:
+                    omitted_swap = max(omitted_swap or 0, process.peak_swap_bytes)
+                omitted_oom += process.cgroup_oom_kills
+                omitted_process_hits += process.cgroup_process_limit_hits
             progress.emit(
                 "launching",
                 elapsed_ms=charged_ms(),

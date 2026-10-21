@@ -441,6 +441,12 @@ class Run:
                 self.state["usage_reports"].append({"invocation": self.current["number"], **obj["usage"]})
         if kind in ("error", "turn.failed"):
             self.current["reported_error"] = str(obj)[:2000]
+            error = obj.get("error") or {}
+            message = obj.get("message") or (error.get("message") if isinstance(error, dict) else error)
+            if message == "Selected model is at capacity. Please try a different model.":
+                self.current["capacity_error_events"] = self.current.get("capacity_error_events", 0) + 1
+            else:
+                self.current["other_failure_seen"] = True
         if kind == "item.completed":
             item = obj.get("item", {})
             if item.get("type") == "agent_message":
@@ -541,6 +547,7 @@ class Run:
                       "Do not delegate to other AI researchers.")
         (self.workspace / "research-request.txt").write_text(prompt)
         errors = 0
+        capacity_errors = 0
         phase = "research"
         while self.remaining() > 0 and not self.stop_requested:
             if time.time() >= self.writeup:
@@ -558,6 +565,7 @@ class Run:
                 continue
             if outcome["exit_code"] == 0 and outcome.get("turn_completed"):
                 errors = 0
+                capacity_errors = 0
                 if phase == "writeup":
                     self.state["status"] = "completed"
                     break
@@ -566,15 +574,23 @@ class Run:
                           f"The deadline is {utc(self.deadline)}; reserve the period from {utc(self.writeup)} "
                           "for your final write-up. Do not delegate to other AI researchers.")
             else:
-                errors += 1
-                if errors >= 3 or not self.state["thread_id"]:
+                capacity = outcome.get("capacity_error_events") and not outcome.get("other_failure_seen")
+                if capacity:
+                    capacity_errors += 1
+                    self.state['capacity_retries'] = self.state.get('capacity_retries', 0) + 1
+                else:
+                    errors += 1
+                    capacity_errors = 0
+                if errors >= 3 or (not self.state["thread_id"] and not capacity):
                     self.state["status"] = "failed"
                     self.state["failure_reason"] = "Codex invocation failed; no fresh-thread fallback or model/account substitution"
                     break
-                prompt = (f"Continue the original research after the execution interruption. Keep the existing "
-                          f"conversation and files. The final deadline is {utc(self.deadline)}.")
+                if self.state["thread_id"]:
+                    prompt = (f"Continue the original research after the execution interruption. Keep the existing "
+                              f"conversation and files. The final deadline is {utc(self.deadline)}.")
             # A small pause prevents a busy loop on immediate answers or transient errors.
-            until = time.monotonic() + (30 * errors if errors else 5)
+            delay = (5, 20, 60, 120, 240, 300)[min(capacity_errors - 1, 5)] if capacity_errors else 30 * errors if errors else 5
+            until = time.monotonic() + delay
             while time.monotonic() < until and self.remaining() > 0 and not self.stop_requested:
                 self.flush()
                 time.sleep(1)

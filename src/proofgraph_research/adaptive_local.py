@@ -1104,7 +1104,7 @@ class AdaptiveLocalLiveComponentBuilder:
             wall_time_limit_ms=context.run_deadline.remaining_ms,
             usage_monitor=context.usage_monitor,
         )
-        boundary = AdaptiveCodexWorkerBoundary(base_worker)
+        boundary = AdaptiveCodexWorkerBoundary(base_worker, retry_capacity_until_deadline=True)
         base_executor = CodexCliResearchExecutor(
             boundary,
             worker_identity_digest=worker_identity,

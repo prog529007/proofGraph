@@ -1,5 +1,6 @@
 """Test the plain CLI clock/logger without invoking a model or ProofGraph."""
 import importlib.util
+import itertools
 import json
 from pathlib import Path
 import signal
@@ -115,6 +116,32 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         run.invoke('First session.', 'research')
         with self.assertRaisesRegex(RuntimeError, 'already using'):
             clock.Run(self.root, 12, 60, str(self.executable), 'gpt-6.1-sol', resume=True)
+
+    def test_capacity_outage_does_not_consume_generic_three_error_limit(self):
+        (self.root / 'research-prompt.txt').write_text('The original problem.')
+        run = self.make_run()
+        self.addCleanup(run.close)
+        run.state['thread_id'] = 'same-native-thread'
+        failed = {'exit_code': 1, 'interruption': None, 'capacity_error_events': 2}
+        completed = {'exit_code': 0, 'interruption': None, 'turn_completed': True}
+        with patch.object(run, 'invoke', side_effect=[failed] * 6 + [completed]) as invoke, \
+             patch.object(run, 'remaining', return_value=1), \
+             patch.object(clock.time, 'time', return_value=run.deadline - 1), \
+             patch.object(clock.time, 'monotonic', side_effect=itertools.count(0, 1000)):
+            self.assertEqual(run.run(), 0)
+        self.assertEqual(invoke.call_count, 7)
+        self.assertEqual(run.state['capacity_retries'], 6)
+        self.assertEqual(run.state['thread_id'], 'same-native-thread')
+
+    def test_capacity_classification_requires_the_exact_provider_message(self):
+        run = self.make_run()
+        self.addCleanup(run.close)
+        run.current = {'number': 1}
+        run.event(json.dumps({'type': 'turn.failed', 'error': {
+            'message': 'Selected model is at capacity. Please try a different model.'}}).encode())
+        self.assertEqual(run.current['capacity_error_events'], 1)
+        run.event(json.dumps({'type': 'error', 'message': 'authentication failed'}).encode())
+        self.assertTrue(run.current['other_failure_seen'])
 
     def test_reporting_must_fit_original_deadline(self):
         with self.assertRaises(ValueError):
