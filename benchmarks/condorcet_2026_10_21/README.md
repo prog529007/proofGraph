@@ -9,8 +9,18 @@ See [protocol.json](protocol.json) for exact allocations and launch gates.
 
 This replaces the previously discussed chordless-graph reconstruction campaign
 for the present run. Closed research networking is not the selected condition.
-Wait for the collaborator's incoming main changes, then freeze the exact source
-before qualification and launch. No benchmark campaign has started yet.
+The collaborator's main update landed at `d728fb1`. Both VMs have the same
+deployment commit, `297e772`, whose framework and tool sources match that main
+revision exactly. No benchmark campaign has started yet.
+
+Prelaunch validation on these VMs passed 178 benchmark tests, five independent
+Condorcet checker tests and the native adaptive preflight. The serial control
+passed Python, C++, SAT, Lean, HTTPS and hosted-search checks, then resumed the
+same native conversation. Its passive observer retained both exact draft
+versions and a final checkpoint. The separate 30-minute, eight-worker adaptive
+qualification started at 07:42 UTC on October 21 and still needs its final
+convergence and reporting checks. These are engineering checks on unrelated
+known answers, with no Condorcet research time counted.
 
 The [Epoch task](https://epoch.ai/frontiermath/open-problems/condorcet-winning-sets)
 asks for a finite election with no size-three Condorcet winning set. Follow the
