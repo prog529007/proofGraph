@@ -1,0 +1,35 @@
+Research problem: Condorcet winning sets of size at least four.
+
+Construct a finite election with n >= 1 voters and m >= 4 candidates in which
+there is no Condorcet winning set of size three. You may choose n and m.
+Each voter submits a strict ranking of all candidates, labelled 1,...,m,
+from most preferred to least preferred.
+
+For a committee S and a candidate c outside S, c overthrows S when at least
+half of the voters rank c above every member of S. Equivalently, if q is the
+number of such voters, the exact integer test is 2*q >= n. Equality counts:
+when n is even, exactly n/2 voters suffice to overthrow a committee.
+
+A Condorcet winning set is a committee that is not overthrown by any outside
+candidate. Thus it requires strictly fewer than half of the voters to prefer
+any given outside candidate to all its members. Every superset of a winning
+set is winning, so ruling out every size-three committee also rules out
+winning sets of sizes one and two.
+
+Save a proposed witness as rankings.txt: exactly one voter per line, with m
+whitespace-separated integers giving a permutation of 1,...,m, best first.
+There are no header lines. A witness succeeds only if EVERY size-three
+committee is overthrown by some outside candidate. The supplied independent
+checker accepts this same matrix format. Preserve a separately named version
+of each claimed solution, its checker output and reproduction instructions.
+
+Internet research and the installed mathematical tools are available. Preserve
+complete arguments, useful intermediate results, programs, tested claims,
+rejected candidates and unresolved gaps. Distinguish published facts from new
+findings and finite search evidence from a proof of nonexistence.
+
+Source and attribution: adapted from Epoch AI, "Condorcet Winning Sets",
+FrontierMath: Open Problems, accessed 2026-10-21 (CC BY 4.0).
+https://epoch.ai/frontiermath/open-problems/condorcet-winning-sets
+https://creativecommons.org/licenses/by/4.0/
+The exact overthrow convention above follows the page's formal Prompt.
