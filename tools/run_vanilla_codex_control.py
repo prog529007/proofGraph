@@ -7,6 +7,7 @@ The only follow-ups are fixed continue/write-up messages in the same native thre
 """
 import argparse
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import math
@@ -69,12 +70,16 @@ class ClosedAccess:
         with self.executable.open("rb") as stream:
             if stream.read(4) != b"\x7fELF":
                 raise ValueError("--codex must name the native Linux binary, not a wrapper")
+        self.code_mode_host = self.executable.with_name("codex-code-mode-host")
+        if (self.code_mode_host.is_symlink() or not self.code_mode_host.is_file()
+                or not os.access(self.code_mode_host, os.X_OK)):
+            raise ValueError("closed access requires the adjacent codex-code-mode-host executable")
         if self.auth.is_symlink() or not self.auth.is_file():
             raise ValueError("--codex-home must contain a regular, non-symlink auth.json")
         self.read_only_paths = tuple(sorted(set(path.absolute() for path in read_only_paths)))
         if not self.read_only_paths:
             raise ValueError("closed access requires explicit --read-only-path runtimes")
-        private = (self.root, codex_home.resolve(strict=True), self.executable,
+        private = (self.root, codex_home.resolve(strict=True), self.executable, self.code_mode_host,
                    Path("/proc"), Path("/dev"), Path("/tmp"), Path("/workspace"),
                    Path(STATE_MOUNT), Path(LOG_MOUNT), Path(RUNTIME_MOUNT))
         for path in self.read_only_paths:
@@ -96,10 +101,20 @@ class ClosedAccess:
         ):
             raise ValueError("command search paths must be directories inside declared runtimes")
         self.state_directory = self.root / "codex-state"
+        self._auth_lock = None
+        self._source_auth_digest = None
         if self.state_directory.exists():
             raise ValueError("closed access requires fresh native conversation state")
 
     def prepare(self):
+        self._auth_lock = (self.auth.parent / '.closed-control.lock').open('a+b')
+        try:
+            fcntl.flock(self._auth_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self._auth_lock.close()
+            self._auth_lock = None
+            raise ValueError('this Codex login is already leased by a closed control') from None
+        self._source_auth_digest = file_sha256(self.auth)
         self.state_directory.mkdir(mode=0o700)
         # Copy only authentication, never the operator's config, MCPs or skills.
         with self.auth.open("rb") as source, (self.state_directory / "auth.json").open("xb") as target:
@@ -108,6 +123,24 @@ class ClosedAccess:
         (self.state_directory / "home").mkdir(mode=0o700)
         for name in ("home", "tmp"):
             (self.root / "workspace" / name).mkdir(mode=0o700, exist_ok=True)
+
+    def close(self):
+        """Return a rotated exclusive grant without exposing it to evidence."""
+        if self._auth_lock is None:
+            return
+        try:
+            current = self.state_directory / 'auth.json'
+            if current.is_file() and not current.is_symlink():
+                if file_sha256(self.auth) != self._source_auth_digest:
+                    raise RuntimeError('source authentication changed during exclusive lease; retain private state')
+                temporary = self.auth.with_name('.closed-control-auth.tmp')
+                with temporary.open('xb') as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(current.read_bytes())
+                os.replace(temporary, self.auth)
+        finally:
+            self._auth_lock.close()
+            self._auth_lock = None
 
     def configuration(self):
         filesystem = {":minimal": "read", "/proc": "deny", STATE_MOUNT: "deny",
@@ -130,7 +163,7 @@ class ClosedAccess:
         }
 
     def wrap(self, command):
-        paths = (*self.read_only_paths, self.executable, Path(SANDBOX_EXECUTABLE),
+        paths = (*self.read_only_paths, self.executable, self.code_mode_host, Path(SANDBOX_EXECUTABLE),
                  Path(STATE_MOUNT), Path(LOG_MOUNT), Path("/workspace"))
         directories = {parent for path in paths for parent in path.parents if parent != Path("/")}
         argv = [str(self.bubblewrap), "--unshare-all", "--share-net", "--die-with-parent",
@@ -141,6 +174,7 @@ class ClosedAccess:
         for path in self.read_only_paths:
             argv += ["--ro-bind", str(path), str(path)]
         argv += ["--ro-bind", str(self.executable), str(self.executable),
+                 "--ro-bind", str(self.code_mode_host), str(self.code_mode_host),
                  "--ro-bind", str(self.executable), SANDBOX_EXECUTABLE,
                  "--bind", str(self.state_directory), STATE_MOUNT,
                  "--bind", str(self.root / "logs"), LOG_MOUNT,
@@ -155,6 +189,7 @@ class ClosedAccess:
         return {"filesystem_isolation": "bubblewrap", "command_network": "disabled",
                 "hosted_search": "disabled", "model_transport": "enabled",
                 "codex_sha256": file_sha256(self.executable),
+                "code_mode_host_sha256": file_sha256(self.code_mode_host),
                 "bubblewrap_sha256": file_sha256(self.bubblewrap),
                 "read_only_paths": list(map(str, self.read_only_paths)),
                 "command_search_paths": list(map(str, self.command_search_paths)),
@@ -536,7 +571,11 @@ def main(argv=None):
                   args.research_network, closed_access)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    return run.run()
+    try:
+        return run.run()
+    finally:
+        if closed_access:
+            closed_access.close()
 
 
 if __name__ == "__main__":

@@ -118,6 +118,9 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         native = self.root / 'native-codex'
         native.write_bytes(b'\x7fELF-not-a-real-client')
         native.chmod(0o700)
+        helper = native.with_name('codex-code-mode-host')
+        helper.write_bytes(b'\x7fELF-not-a-real-helper')
+        helper.chmod(0o700)
         home = self.root / 'operator-home'
         home.mkdir(exist_ok=True)
         (home / 'auth.json').write_text('{"synthetic": "private"}')
@@ -135,6 +138,7 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         arguments.update(overrides)
         with patch.object(clock.sys, 'platform', 'linux'):
             access = clock.ClosedAccess(**arguments)
+        self.addCleanup(access.close)
         return destination, native, access
 
     def test_closed_preparation_freezes_information_profile(self):
@@ -196,6 +200,7 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         argv = access.wrap([str(native), 'exec'])
         triples = list(zip(argv, argv[1:], argv[2:]))
         self.assertIn(('--ro-bind', str(native), clock.SANDBOX_EXECUTABLE), triples)
+        self.assertIn(('--ro-bind', str(access.code_mode_host), str(access.code_mode_host)), triples)
         self.assertIn(('--bind', str(root / 'workspace'), '/workspace'), triples)
         self.assertIn(('--bind', str(access.state_directory), clock.STATE_MOUNT), triples)
         self.assertNotIn(str(access.auth.parent), argv)
@@ -226,6 +231,23 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         with patch.object(clock.sys, 'platform', 'darwin'), self.assertRaisesRegex(ValueError, 'requires Linux'):
             clock.ClosedAccess(root, native, access.auth.parent, self.executable,
                                access.read_only_paths, access.command_search_paths)
+
+    def test_closed_rejects_missing_command_host_before_model_launch(self):
+        root, native, access = self.closed_fixture()
+        access.code_mode_host.unlink()
+        with self.assertRaisesRegex(ValueError, 'codex-code-mode-host'):
+            clock.ClosedAccess(root, native, access.auth.parent, self.executable,
+                               access.read_only_paths, access.command_search_paths)
+
+    def test_closed_returns_rotated_authentication_to_exclusive_source(self):
+        root, native, access = self.closed_fixture()
+        clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        rotated = '{"synthetic": "rotated-private"}'
+        (access.state_directory / 'auth.json').write_text(rotated)
+        access.close()
+        self.assertEqual(access.auth.read_text(), rotated)
+        self.assertEqual(access.auth.stat().st_mode & 0o777, 0o600)
+        access.close()
 
     def test_closed_stops_if_forbidden_hosted_tool_appears(self):
         root, native, access = self.closed_fixture()
