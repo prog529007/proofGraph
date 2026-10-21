@@ -1,5 +1,11 @@
 # Large Steiner systems: 24-hour open-research pilot
 
+**Operator update, October 21:** this original eight-versus-four pilot was
+interrupted at the user's request. The replacement is a fresh
+[eight-versus-eight condition](eight_vs_eight.md), with matched research-pool
+CPU and aggregate RAM ceilings. The original protocol below and its evidence
+remain intact; they are not silently relabelled as the replacement run.
+
 The common [problem input](problem.txt) is Epoch AI's explicit construction
 target: `n > q > r > 5`, `r < 10`, `n < 200`. The problem page and its linked
 brief were checked on October 21, 2026. This is an open-problem research pilot,
