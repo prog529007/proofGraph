@@ -17,10 +17,22 @@ Prelaunch validation on these VMs passed 178 benchmark tests, five independent
 Condorcet checker tests and the native adaptive preflight. The serial control
 passed Python, C++, SAT, Lean, HTTPS and hosted-search checks, then resumed the
 same native conversation. Its passive observer retained both exact draft
-versions and a final checkpoint. The separate 30-minute, eight-worker adaptive
-qualification started at 07:42 UTC on October 21 and still needs its final
-convergence and reporting checks. These are engineering checks on unrelated
-known answers, with no Condorcet research time counted.
+versions and a final checkpoint.
+
+The 07:42 UTC eight-worker qualification passed parallel leases, campaign
+memory, cross-branch evidence reuse, joins and claim annotation checks. Its
+eight accumulators and editor timed out in approximately seven-minute and
+four-minute windows, so the overall receipt remains failed. A separate known-
+answer pipeline qualification started at 08:15 UTC with a seven-minute research
+window and 23-minute reporting reserve. This is staged validation on unchanged
+source, not a clean pass of the first convergence trial. Both use Sol/xhigh.
+
+An independent one-shot launch supervisor is armed. It requires the original
+mechanism checks, a passing second pipeline receipt, final passive checkpoints,
+the verified serial control and matching frozen inputs before starting either
+24-hour clock. It preserves failed receipts and refuses to restart a campaign.
+These are engineering checks on unrelated known answers, with no Condorcet
+research time counted.
 
 The [Epoch task](https://epoch.ai/frontiermath/open-problems/condorcet-winning-sets)
 asks for a finite election with no size-three Condorcet winning set. Follow the

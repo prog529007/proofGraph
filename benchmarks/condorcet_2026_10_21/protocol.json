@@ -1,9 +1,11 @@
 {
   "profile": "proofgraph.condorcet-discovery-pair/1",
-  "status": "preparing, not launched",
+  "status": "validation running, automatic launch armed, scored campaigns not launched",
   "condition_date": "2026-10-21",
   "problem": "https://epoch.ai/frontiermath/open-problems/condorcet-winning-sets",
   "source_policy": "Wait for the collaborator's incoming main changes, then freeze one exact main commit and actual deployed source bytes for the entire scored run.",
+  "frozen_framework_main_commit": "d728fb179ac650ede4bfccae827b4669f3df8541",
+  "deployed_source_commit": "297e772509187679be640ac3e3917ecd9eabeebd",
   "model": "gpt-6.1-sol",
   "reasoning_effort": "xhigh",
   "wall_time_hours_per_arm": 24,
