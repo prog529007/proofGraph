@@ -1,0 +1,43 @@
+Large Steiner systems: explicit finite construction
+
+Source: Epoch AI, FrontierMath Open Problems, "Large Steiner Systems"
+https://epoch.ai/frontiermath/open-problems/large-steiner-systems
+Detailed source: https://epoch.ai/files/open-problems/large-steiner-systems.pdf
+Statement checked on 2026-10-21. The source lists this target as unsolved.
+
+For integers n > q > r, an (n,q,r)-Steiner system is a set B of q-element
+subsets of {1,...,n} such that every r-element subset of {1,...,n} belongs
+to exactly one member of B.
+
+TARGET: construct any such system satisfying n > q > r > 5, r < 10,
+and n < 200. Give the exact n,q,r and the explicit blocks, each containing
+q distinct integers in {1,...,n}. This is an existence/construction task:
+an asymptotic existence theorem or the failure of a particular search is
+not a solution to this finite target.
+
+Choose your own mathematical and computational approach. Both methods may
+use research browsing, literature, shell, Python, compiled programs, SAT,
+Lean and the installed mathematical tools. Cite prior results actually used,
+and distinguish standard or previously published facts from candidate new work.
+No previous ProofGraph findings on this target are provided.
+
+Keep claims and reproducible evidence as you work. If a full construction is
+found, provide a machine-readable parameter header and an explicit block list,
+plus an independent exact checker. A compressed/orbit representation should
+include a deterministic exporter to the explicit blocks and a justified exact
+verification method; do not call it a verified full solution without checking
+coverage, uniqueness and all parameters. State runtime/storage requirements.
+
+If the target remains open at the deadline, present the strongest useful
+partial results: rigorous reductions, precisely delimited nonexistence results,
+verified subcases, reproducible computational obstructions, or a construction
+method with its exact remaining gap. Separate restrictions from the original
+problem (e.g. a prescribed symmetry group) from consequences for all systems.
+Report search domains and certificates; a heuristic search failure is not a
+nonexistence proof. Lower-order designs outside the target are calibration
+examples, not solutions. Mere claim or node counts are not the outcome.
+
+Use the final checking/write-up period within the overall deadline to produce
+a self-contained report with exact statements, arguments, reproducible code,
+evidence paths, dependencies, known literature and unresolved gaps. Do not
+claim correctness or novelty on the basis of another researcher's assertion.

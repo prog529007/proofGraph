@@ -1,6 +1,6 @@
 # ProofGraph working research document
 
-Updated October 18, 2026. This is the current working direction for the paper,
+Updated October 21, 2026. This is the working direction for the paper,
 based on the repository audit and research discussion through this date. The
 thesis, contributions and mechanism experiments remain open to revision. The
 submission planning target is MLSys, with October 30 as the deadline supplied
@@ -25,7 +25,12 @@ commitments for this study.
 
 ## Upcoming chordless-graph reconstruction study
 
-Current user-selected layout: two Vultr VX1 instances, plan
+October 18 proposal, retained for context: the October 21 requested launch is
+instead the [24-hour large-Steiner-systems open-research pilot](../../benchmarks/steiner_systems_2026_10_21/README.md)
+on UpCloud, with eight adaptive researchers and a four-session shared-notebook
+control. The six-hour/two-repetition layout below is not a launch commitment.
+
+Previously proposed layout: two Vultr VX1 instances, plan
 `vx1-g-32c-128g-1920s`, at the user's quoted $1.22 per instance-hour. Each
 instance hosts one fresh paired repetition, with both approaches running
 concurrently for at most six hours. This gives two repetitions per method,
@@ -554,8 +559,8 @@ Packet counts, graph size, search calls and bytes are explanatory diagnostics.
 The outcome is the mathematical result or the controlled downstream completion.
 There is no proposed scalar research-quality score.
 
-Hourly evidence retention is implemented on
-`feat/hourly-research-checkpoints` in a separate worktree. The local runner starts
+Hourly evidence retention from `feat/hourly-research-checkpoints` is integrated
+into mainline. The local runner starts
 a passive background exporter, with a configurable one-hour default and an
 asynchronous final capture. It retains exact submitted-evidence references and
 small saved draft versions, without asking researchers to summarize or stopping

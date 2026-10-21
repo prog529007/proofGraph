@@ -119,6 +119,7 @@ PORTABLE_TEST_MODULES := \
 	tests.test_book_ramsey_benchmark \
 	tests.test_erdos_gyarfas_benchmark \
 	tests.test_vanilla_codex_control \
+	tests.test_shared_codex_control \
 	tests.test_experiment_total_coloring_checker \
 	tests.test_stahl_problem \
 	tests.test_experiment_stahl_checker \
@@ -437,7 +438,7 @@ check-benchmarks: check-python-version
 	PYTHONPATH=src python3 -B -m unittest -q \
 		tests.test_general_discovery_benchmark \
 		tests.test_leech_benchmark tests.test_book_ramsey_benchmark \
-		tests.test_erdos_gyarfas_benchmark tests.test_vanilla_codex_control \
+		tests.test_erdos_gyarfas_benchmark tests.test_vanilla_codex_control tests.test_shared_codex_control \
 		tests.test_research_discovery_memory tests.test_research_discovery_collaboration \
 		tests.test_research_proof_package tests.test_research_usage_limits \
 		tests.test_research_deadline_synthesis tests.test_research_deadline_campaign \

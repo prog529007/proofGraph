@@ -32,6 +32,8 @@ as a new condition; do not modify a campaign's installed source in place.
 Choose one common UTF-8 problem file and supply identical bytes to both arms.
 Available starting briefs include:
 
+- [Large Steiner systems](../benchmarks/steiner_systems_2026_10_21/problem.txt)
+  and its [shared-notebook pilot protocol](../benchmarks/steiner_systems_2026_10_21/README.md).
 - [Erdős–Gyárfás](../benchmarks/erdos_gyarfas_2026_10_15/problem.txt)
   and its [run-history notes](../benchmarks/erdos_gyarfas_2026_10_15/README.md).
 - [Book Ramsey](../benchmarks/book_ramsey_2026_10_14/problem.txt).
@@ -192,6 +194,50 @@ It refuses to reset an existing started run, does not silently change thread,
 model or account, and records failures. It does not inherit ProofGraph's quota
 forecast or accumulators. A provider outage can still interrupt either arm.
 
+### Fixed shared-notebook team control
+
+`tools/run_shared_codex_control.py` is a separate, explicitly labelled control:
+N ordinary continuing Codex conversations share a notebook, with no ProofGraph
+research imports, nodes, task generation or dependency scheduler. Each has a
+private conversation/build directory. They may plan and coordinate freely in
+shared files. Researcher 00 also edits the final report, within its existing
+allowance; there is no extra synthesis researcher. This mode currently supports
+**open** research networking only. Do not label it a closed-resource control.
+
+Prepare on a dedicated control host without starting the clock:
+
+```sh
+python3.14 tools/run_shared_codex_control.py \
+  --root /absolute/team-control-001 --problem /absolute/common/problem.txt \
+  --workers 4 --hours 24 --writeup-minutes 90 --model gpt-6.1-sol --prepare-only
+```
+
+Run with the same root, hours, write-up reserve and model, omitting `--problem`
+and `--prepare-only`. Supply `--codex /absolute/native/codex`, one distinct
+`--codex-home /private/login` per researcher and `--tool-threads 2`. Each home
+must have its own independently authenticated grant, never copies of one grant.
+The helper refuses duplicate grants and already-started roots. It gives every
+researcher the same absolute deadline, retains native resume and event logs,
+and keeps other researchers running if one fails. Failures remain visible.
+
+On a dedicated Linux host, place the whole supervisor and all descendants in
+one CPU/RAM-limited systemd service. For stronger user separation, a root
+operator can repeat `--worker-user USER` in the same order as the login homes.
+Give each account ownership of its `workers/researcher-NN/` tree and its own
+private login; share only `workspace/` through a writable common group. The
+parent directories and `preparation.json` must be readable/traversable by those
+accounts. Do not grant them access to operator credentials or another arm.
+
+`workspace/final-report.md` is the team report. `logs/status.json` summarizes
+the fixed team; each worker retains its own detailed logs. The passive
+checkpoint collector may run separately as the operator against the team root,
+without exposing those checkpoints to researchers or importing the research
+framework into their sessions. Its saved draft coverage is the shared notebook;
+archive individual workspaces and events separately too.
+
+This is not the serial control. Report the number of researchers, aggregate
+resource envelope, all observed inference usage, and any asymmetric allocation.
+
 ### Closed proof reconstruction
 
 The standalone control now accepts `--research-network disabled`, matching the
@@ -214,9 +260,16 @@ Launch using `--research-network disabled` again, omitting `--problem` and
 
 - `--codex /absolute/private-runtime/codex`: the same qualified native client
   as the adaptive arm, outside the researcher-readable tool roots.
+  Keep its adjacent `codex-code-mode-host` binary: it is mounted explicitly
+  and fingerprinted too. Mounting only the main executable disables shell
+  tools with the qualified 0.160.0 client.
 - `--codex-home /absolute/private-login`: a regular file-backed `auth.json`.
   Only that file is copied into fresh private state. User config, MCP servers,
   plugins and skills are not copied.
+  This must be an exclusive, idle login. The helper leases it and returns any
+  refreshed grant on normal exit; never run another client from the source
+  home concurrently. After an unclean process kill, retain and inspect private
+  `codex-state/` before reusing the source login; it may hold the newer grant.
 - `--bubblewrap /absolute/bwrap`: the actual executable used on this host.
 - Repeated `--read-only-path /absolute/path` for the identical frozen tools,
   compiler libraries, Lean runtime, common documentation and the client's
