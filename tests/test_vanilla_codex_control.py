@@ -72,6 +72,50 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         with self.assertRaises(RuntimeError):
             run.event(json.dumps({'type': 'thread.started', 'thread_id': 'different'}).encode())
 
+    def test_process_recovery_preserves_native_thread_deadline_and_logs(self):
+        run = self.make_run()
+        run.invoke('First session.', 'research')
+        deadline, start = run.deadline, run.start
+        run.close()
+        resumed = clock.Run(self.root, 12, 60, str(self.executable), 'gpt-6.1-sol', resume=True)
+        self.addCleanup(resumed.close)
+        self.assertEqual(resumed.deadline, deadline)
+        self.assertEqual(resumed.start, start)
+        self.assertEqual(resumed.state['thread_id'], 'same-native-thread')
+        outcome = resumed.invoke('Continue after recovery.', 'research')
+        self.assertEqual(outcome['number'], 2)
+        self.assertIn('resume', outcome['argv'])
+        self.assertEqual(len(resumed.state['recoveries']), 1)
+        self.assertTrue((resumed.logs / '0001-research.events.jsonl').exists())
+
+    def test_recovery_rejects_expired_or_extended_allocation(self):
+        run = self.make_run()
+        run.invoke('First session.', 'research')
+        deadline = run.deadline
+        run.close()
+        with self.assertRaisesRegex(ValueError, 'original allocation'):
+            clock.Run(self.root, 24, 60, str(self.executable), 'gpt-6.1-sol', resume=True)
+        with patch.object(clock.time, 'time', return_value=deadline + 1), \
+                self.assertRaisesRegex(ValueError, 'deadline has expired'):
+            clock.Run(self.root, 12, 60, str(self.executable), 'gpt-6.1-sol', resume=True)
+
+    def test_recovery_finds_thread_saved_before_status_flush(self):
+        run = self.make_run()
+        run.invoke('First session.', 'research')
+        run.state['thread_id'] = None
+        run.flush(True)
+        run.close()
+        resumed = clock.Run(self.root, 12, 60, str(self.executable), 'gpt-6.1-sol', resume=True)
+        self.addCleanup(resumed.close)
+        self.assertEqual(resumed.state['thread_id'], 'same-native-thread')
+
+    def test_recovery_cannot_run_alongside_existing_process(self):
+        run = self.make_run()
+        self.addCleanup(run.close)
+        run.invoke('First session.', 'research')
+        with self.assertRaisesRegex(RuntimeError, 'already using'):
+            clock.Run(self.root, 12, 60, str(self.executable), 'gpt-6.1-sol', resume=True)
+
     def test_reporting_must_fit_original_deadline(self):
         with self.assertRaises(ValueError):
             self.make_run(hours=1, writeup=60)

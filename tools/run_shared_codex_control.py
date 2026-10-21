@@ -83,10 +83,14 @@ def prepare(root, problem, count):
 
 
 class TeamResearcher(vanilla.Run):
-    def __init__(self, root, index, count, deadline, writeup_minutes, codex, model):
+    def __init__(self, root, index, count, deadline, writeup_minutes, codex, model, *, resume=False):
         remaining_hours = (deadline - time.time()) / 3600
-        super().__init__(root / 'workers' / f'researcher-{index:02d}',
-                         remaining_hours, writeup_minutes, codex, model)
+        worker = root / 'workers' / f'researcher-{index:02d}'
+        if resume:
+            saved = json.loads((worker / 'logs/status.json').read_text())
+            start = saved.get('started_unix_seconds', vanilla.dt.datetime.fromisoformat(saved['started_utc']).timestamp())
+            remaining_hours = (deadline - start) / 3600
+        super().__init__(worker, remaining_hours, writeup_minutes, codex, model, resume=resume)
         self.team_root, self.index, self.count = root, index, count
         # One exact wall-clock cutoff for the entire team, including synthesis.
         self.deadline = deadline
@@ -94,6 +98,7 @@ class TeamResearcher(vanilla.Run):
         self.monotonic_deadline = time.monotonic() + max(0, deadline - time.time())
         self.state.update(kind='shared_notebook_codex_researcher', researcher=index,
                           team_size=count, deadline_utc=vanilla.utc(deadline),
+                          deadline_unix_seconds=deadline, writeup_unix_seconds=self.writeup,
                           writeup_utc=vanilla.utc(self.writeup))
 
     def invoke(self, prompt, phase):
@@ -103,6 +108,12 @@ class TeamResearcher(vanilla.Run):
 
 
 def run_team(args):
+    with (args.root / 'logs/run.lock').open('a') as lock:
+        vanilla.fcntl.flock(lock, vanilla.fcntl.LOCK_EX | vanilla.fcntl.LOCK_NB)
+        return _run_team(args)
+
+
+def _run_team(args):
     root = args.root.resolve()
     prepared = json.loads((root / 'preparation.json').read_text())
     count = prepared['researchers']
@@ -130,8 +141,10 @@ def run_team(args):
             raise ValueError('duplicate rotating authentication grant')
         fingerprints.add(digest)
     status_path = root / 'logs' / 'status.json'
-    if status_path.exists():
+    if status_path.exists() and not args.resume:
         raise ValueError('team already started; never reset its deadline')
+    if args.resume and not status_path.exists():
+        raise ValueError('--resume requires an existing team status')
     start = time.time()
     deadline = start + args.hours * 3600
     state = {**prepared, 'kind': 'shared_notebook_codex_control', 'status': 'running',
@@ -139,9 +152,28 @@ def run_team(args):
         'started_utc': vanilla.utc(start), 'deadline_utc': vanilla.utc(deadline),
         'writeup_utc': vanilla.utc(deadline - args.writeup_minutes * 60),
         'model': args.model, 'reasoning_effort': 'xhigh',
+        'codex_homes': [str(home.resolve()) for home in args.codex_home],
+        'worker_users': args.worker_user, 'tool_threads': args.tool_threads,
         'workers': {}, 'mathematical_correctness_certified': False}
     # Preparation has made no calls; it is not a runtime inference counter.
     state.pop('model_calls', None)
+    if args.resume:
+        state = json.loads(status_path.read_text())
+        start = vanilla.dt.datetime.fromisoformat(state['started_utc']).timestamp()
+        deadline = state.get('deadline_unix_seconds', vanilla.dt.datetime.fromisoformat(state['deadline_utc']).timestamp())
+        if (state['model'] != args.model or state['reasoning_effort'] != 'xhigh'
+                or state['researchers'] != count
+                or state.get('codex_homes') != [str(home.resolve()) for home in args.codex_home]
+                or state.get('worker_users') != args.worker_user
+                or state.get('tool_threads') != args.tool_threads
+                or abs(deadline - start - args.hours * 3600) > 1
+                or state['writeup_utc'] != vanilla.utc(deadline - args.writeup_minutes * 60)):
+            raise ValueError('resume must retain the original team, model, allocation and write-up reserve')
+        if time.time() >= deadline:
+            raise ValueError('original team deadline has expired; recovery cannot extend it')
+        state.setdefault('recoveries', []).append({'resumed_utc': vanilla.utc(time.time()), 'previous_status': state['status']})
+        state.update(status='running')
+    state['deadline_unix_seconds'] = deadline
     vanilla.atomic_json(status_path, state)
     stopped = []
     def request_stop(signum, frame):
@@ -156,6 +188,8 @@ def run_team(args):
                 '--hours', str(args.hours), '--writeup-minutes', str(args.writeup_minutes),
                 '--model', args.model, '--codex', args.codex,
                 '--worker-index', str(index), '--deadline', str(deadline)]
+            if args.resume:
+                command.append('--resume')
             environment = {'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
                 'LANG': 'C.UTF-8', 'CODEX_HOME': str(home),
                 'HOME': str(home.parent), 'OMP_NUM_THREADS': str(args.tool_threads),
@@ -165,7 +199,7 @@ def run_team(args):
                 account = pwd.getpwnam(args.worker_user[index])
                 environment['HOME'] = account.pw_dir
                 command = [runuser, '-u', account.pw_name, '--', *command]
-            stream = (root / 'logs' / f'researcher-{index:02d}.supervisor.log').open('xb')
+            stream = (root / 'logs' / f'researcher-{index:02d}.supervisor.log').open('ab' if args.resume else 'xb')
             streams.append(stream)
             processes.append(subprocess.Popen(command, env=environment, stdout=stream,
                                               stderr=subprocess.STDOUT, start_new_session=True))
@@ -219,6 +253,7 @@ def main(argv=None):
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--problem', type=Path)
     parser.add_argument('--prepare-only', action='store_true')
+    parser.add_argument('--resume', action='store_true', help='recover native team conversations without extending the original common deadline')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--hours', required=True, type=float)
     parser.add_argument('--writeup-minutes', type=float, default=90)
@@ -232,6 +267,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.root = args.root.resolve()
     vanilla.validate_duration(args.hours, args.writeup_minutes)
+    if args.resume and (args.prepare_only or args.problem is not None):
+        parser.error('--resume uses the retained problem and cannot prepare a new team')
     if args.prepare_only:
         if args.problem is None:
             parser.error('--prepare-only requires --problem')
@@ -242,8 +279,16 @@ def main(argv=None):
         count = json.loads((args.root / 'preparation.json').read_text())['researchers']
         if args.deadline is None or not 0 <= args.worker_index < count:
             parser.error('worker requires a valid index and common deadline')
-        return TeamResearcher(args.root, args.worker_index, count, args.deadline,
-                              args.writeup_minutes, args.codex, args.model).run()
+        worker_status = args.root / 'workers' / f'researcher-{args.worker_index:02d}' / 'logs/status.json'
+        if args.resume and worker_status.exists() and json.loads(worker_status.read_text())['status'] == 'completed':
+            return 0
+        run = TeamResearcher(args.root, args.worker_index, count, args.deadline,
+                             args.writeup_minutes, args.codex, args.model,
+                             resume=args.resume and worker_status.exists())
+        try:
+            return run.run()
+        finally:
+            run.close()
     return run_team(args)
 
 

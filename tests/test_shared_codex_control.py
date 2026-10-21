@@ -114,6 +114,42 @@ print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_toke
         with self.assertRaisesRegex(ValueError, 'already started'):
             shared.main(args)
 
+    def test_team_recovery_retains_common_deadline_and_worker_threads(self):
+        args = self.launch_arguments()
+        with patch.object(shared.subprocess, 'Popen', side_effect=FileNotFoundError('fixture')):
+            self.assertEqual(shared.main(args), 1)
+        original = json.loads((self.root / 'logs/status.json').read_text())
+        # A process that died before spawning a worker can recover that same
+        # fixed team. The failed launch still consumed part of its allocation.
+        with patch.object(shared.subprocess, 'Popen', side_effect=FileNotFoundError('fixture')):
+            self.assertEqual(shared.main(args + ['--resume']), 1)
+        recovered = json.loads((self.root / 'logs/status.json').read_text())
+        self.assertEqual(recovered['started_utc'], original['started_utc'])
+        self.assertEqual(recovered['deadline_utc'], original['deadline_utc'])
+        self.assertEqual(recovered['deadline_unix_seconds'], original['deadline_unix_seconds'])
+        self.assertEqual(len(recovered['recoveries']), 1)
+
+    def test_team_recovery_rejects_new_allocation_and_changed_login_paths(self):
+        args = self.launch_arguments()
+        with patch.object(shared.subprocess, 'Popen', side_effect=FileNotFoundError('fixture')):
+            self.assertEqual(shared.main(args), 1)
+        changed = list(args)
+        changed[changed.index('--hours') + 1] = '0.008'
+        with self.assertRaisesRegex(ValueError, 'original team'):
+            shared.main(changed + ['--resume'])
+
+    def test_worker_recovery_reuses_thread_and_common_deadline(self):
+        shared.prepare(self.root, self.problem, 2)
+        deadline = time.time() + 300
+        worker = shared.TeamResearcher(self.root, 0, 2, deadline, 1, 'codex', 'gpt-6.1-sol')
+        worker.state['thread_id'] = 'existing-team-thread'
+        worker.flush(True)
+        worker.close()
+        recovered = shared.TeamResearcher(self.root, 0, 2, deadline, 1, 'codex', 'gpt-6.1-sol', resume=True)
+        self.addCleanup(recovered.close)
+        self.assertEqual(recovered.state['thread_id'], 'existing-team-thread')
+        self.assertEqual(recovered.deadline, deadline)
+
     def test_worker_user_lookup_includes_sbin_with_minimal_service_path(self):
         args = self.launch_arguments() + ['--worker-user', 'first', '--worker-user', 'second']
         account = SimpleNamespace(pw_name='first', pw_dir='/home/first')

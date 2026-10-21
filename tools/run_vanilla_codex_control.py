@@ -8,6 +8,7 @@ The only follow-ups are fixed continue/write-up messages in the same native thre
 import argparse
 import datetime as dt
 import fcntl
+import fcntl
 import hashlib
 import json
 import math
@@ -290,7 +291,7 @@ def cgroup_sample():
 
 class Run:
     def __init__(self, root, hours, writeup_minutes, executable, model,
-                 research_network="open", closed_access=None):
+                 research_network="open", closed_access=None, *, resume=False):
         validate_duration(hours, writeup_minutes)
         self.root = root.resolve()
         self.workspace = self.root / "workspace"
@@ -310,7 +311,7 @@ class Run:
             prepared = json.loads(preparation.read_text())
             if prepared.get("research_network", "open") != research_network:
                 raise ValueError("research network differs from the prepared problem profile")
-            if closed_access and any(
+            if any(
                 file_sha256(self.root / name) != prepared[key]
                 for name, key in (("problem.txt", "problem_sha256"),
                                   ("research-prompt.txt", "prompt_template_sha256"))
@@ -324,8 +325,19 @@ class Run:
         self.workspace.mkdir(exist_ok=True)
         self.duration = hours * 3600
         self.writeup_seconds = writeup_minutes * 60
-        if (self.logs / "status.json").exists():
+        status_path = self.logs / "status.json"
+        if status_path.exists() and not resume:
             raise RuntimeError("This run already started; do not silently reset its clock")
+        if resume and closed_access:
+            raise ValueError("process recovery currently supports open research access")
+        if resume and not status_path.exists():
+            raise ValueError("--resume requires an existing run status")
+        self._run_lock = (self.logs / "run.lock").open("a")
+        try:
+            fcntl.flock(self._run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self._run_lock.close()
+            raise RuntimeError("Another process is already using this control root") from None
         access_receipt = None
         if closed_access:
             closed_access.prepare()
@@ -345,9 +357,50 @@ class Run:
             "usage_reports": [], "unparsed_event_lines": 0,
             "framework_imports": False, "native_conversation_resume": True,
             "research_network": research_network, "closed_access": access_receipt,
+            "executable": self.executable,
+            "started_unix_seconds": self.start, "deadline_unix_seconds": self.deadline,
+            "writeup_unix_seconds": self.writeup,
         }
+        self.resumed = resume
+        if resume:
+            self.state = json.loads(status_path.read_text())
+            if (self.state["model"] != model or self.state["reasoning_effort"] != "xhigh"
+                    or self.state.get("research_network", "open") != research_network
+                    or self.state.get("executable", executable) != executable):
+                self.close()
+                raise ValueError("resume must retain the original model, reasoning, access and executable")
+            def saved_time(name):
+                return self.state.get(name + "_unix_seconds", dt.datetime.fromisoformat(self.state[name + "_utc"]).timestamp())
+            self.start, self.deadline, self.writeup = map(saved_time, ("started", "deadline", "writeup"))
+            if (abs(self.deadline - self.start - self.duration) > 1
+                    or abs(self.deadline - self.writeup - self.writeup_seconds) > 1):
+                self.close()
+                raise ValueError("resume must retain the original allocation and write-up reserve")
+            if time.time() >= self.deadline:
+                self.close()
+                raise ValueError("original deadline has expired; recovery cannot extend it")
+            self.monotonic_deadline = time.monotonic() + self.deadline - time.time()
+            if not self.state['thread_id'] and self.state['invocations']:
+                last = self.state['invocations'][-1]
+                events = self.logs / f"{last['number']:04d}-{last['phase']}.events.jsonl"
+                if events.exists():
+                    with events.open('rb') as stream:
+                        for line in stream:
+                            try:
+                                event = json.loads(line)
+                            except ValueError:
+                                continue
+                            if event.get('type') == 'thread.started':
+                                self.state['thread_id'] = event['thread_id']
+                                break
+            self.state.setdefault("recoveries", []).append({"resumed_utc": utc(time.time()), "previous_status": self.state["status"]})
+            self.state.update(status="running")
+            self.state.pop("operator_signal", None)
         signal.signal(signal.SIGTERM, self.request_stop)
         signal.signal(signal.SIGINT, self.request_stop)
+
+    def close(self):
+        self._run_lock.close()
 
     def request_stop(self, signum, frame):
         self.stop_requested = True
@@ -479,6 +532,11 @@ class Run:
     def run(self):
         template = (self.root / "research-prompt.txt").read_text()
         prompt = template.replace("{{START_UTC}}", utc(self.start)).replace("{{DEADLINE_UTC}}", utc(self.deadline)).replace("{{WRITEUP_UTC}}", utc(self.writeup))
+        if self.resumed and self.state["thread_id"]:
+            prompt = (f"Resume the original problem in this same conversation and workspace after an interruption. "
+                      f"Inspect your saved work and continue. The original deadline remains {utc(self.deadline)}. "
+                      f"Reserve the period from {utc(self.writeup)} for your final write-up. "
+                      "Do not delegate to other AI researchers.")
         (self.workspace / "research-request.txt").write_text(prompt)
         errors = 0
         phase = "research"
@@ -536,6 +594,7 @@ def main(argv=None):
                         help="prepare a fresh root from this common UTF-8 problem file")
     parser.add_argument("--prepare-only", action="store_true",
                         help="with --problem, save the brief without starting a clock or calling Codex")
+    parser.add_argument("--resume", action="store_true", help="recover the same conversation without extending its original deadline")
     parser.add_argument("--hours", type=float, required=True)
     parser.add_argument("--writeup-minutes", type=float, default=60)
     parser.add_argument("--codex", default=shutil.which("codex") or "codex")
@@ -550,6 +609,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         validate_duration(args.hours, args.writeup_minutes)
+        if args.resume and (args.problem is not None or args.prepare_only):
+            parser.error("--resume uses the retained problem and cannot prepare a new root")
         if args.prepare_only and args.problem is None:
             parser.error("--prepare-only requires --problem")
         if args.problem is not None:
@@ -568,12 +629,13 @@ def main(argv=None):
         elif args.codex_home or args.bubblewrap or args.read_only_path or args.command_search_path:
             parser.error("closed sandbox options require --research-network disabled")
         run = Run(args.root, args.hours, args.writeup_minutes, args.codex, args.model,
-                  args.research_network, closed_access)
+                  args.research_network, closed_access, resume=args.resume)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     try:
         return run.run()
     finally:
+        run.close()
         if closed_access:
             closed_access.close()
 
