@@ -1,0 +1,96 @@
+{
+  "profile": "proofgraph.condorcet-three-arm/2",
+  "status": "running",
+  "problem": "https://epoch.ai/frontiermath/open-problems/condorcet-winning-sets",
+  "source_commit": "d9e794773a97595163450ccd458fb88ae8efe465",
+  "source_main_base": "09cc301",
+  "problem_sha256": "9e9c4b4f65e24b7bad5cc0f932091c2d76d8b0594aeb014751eb547f7c85b48e",
+  "checker_sha256": "728dab079a5fc55c5859ff4c98e2301f90513512354a141221d812ec63e1fd00",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "research_network": "open",
+  "hours_per_arm": 24,
+  "reporting_minutes_inside_budget": 90,
+  "hosts": {
+    "adaptive": {
+      "hostname": "proofgraph-research-01",
+      "ipv4": "85.9.194.137",
+      "vcpu": 16,
+      "ram_gib": 64,
+      "storage_gib": 400,
+      "storage_tier": "standard"
+    },
+    "baselines": {
+      "hostname": "proofgraph-control-01",
+      "ipv4": "85.9.199.17",
+      "vcpu": 16,
+      "ram_gib": 64,
+      "storage_gib": 400,
+      "storage_tier": "standard"
+    }
+  },
+  "arms": {
+    "adaptive": {
+      "researcher_slots": 8,
+      "cpu_ids": "2-11",
+      "aggregate_memory_gib": 44,
+      "per_node_memory_gib": 5,
+      "coordinator_memory_gib": 4,
+      "per_tool_threads": 2,
+      "run_root": "/srv/proofgraph/experiments/condorcet-v2-20261021/adaptive",
+      "created_unix_ms": 1792575635748,
+      "deadline_unix_ms": 1792662035748
+    },
+    "shared_notebook": {
+      "researchers": 8,
+      "cpu_ids": "2-11",
+      "aggregate_memory_gib": 44,
+      "per_tool_threads": 2,
+      "fixed_native_conversations": true,
+      "editor": "researcher-00, within the existing eight",
+      "run_root": "/srv/shared-codex/condorcet-v2-20261021",
+      "started_utc": "2026-10-21T09:40:28+00:00",
+      "deadline_utc": "2026-10-22T09:40:28+00:00"
+    },
+    "serial": {
+      "researchers": 1,
+      "cpu_ids": "12-15",
+      "aggregate_memory_gib": 12,
+      "per_tool_threads": 4,
+      "run_root": "/srv/vanilla-codex/pgcontrol/condorcet-v2-20261021",
+      "started_utc": "2026-10-21T09:40:29+00:00",
+      "deadline_utc": "2026-10-22T09:40:29+00:00"
+    }
+  },
+  "baseline_schedule": "Concurrent, with disjoint CPU sets and separate memory limits. Host CPUs 0-1 remain outside the three methods.",
+  "comparison": "The two eight-worker systems have equal aggregate CPU and memory ceilings. Serial has its explicitly smaller allocation. Co-location and actual inference expenditure must be recorded.",
+  "checkpoints": {
+    "interval_seconds": 3600,
+    "extra_storage_cap_mib_per_arm": 64,
+    "max_capture_cpu_seconds": 1,
+    "max_capture_wall_seconds": 30,
+    "max_new_blob_mib_per_capture": 4,
+    "max_draft_file_mib": 1,
+    "shared_coverage": "Common notebook and all eight private saved workspaces",
+    "capture": "Passive independent low-priority process. No model calls or research pause."
+  },
+  "recovery": {
+    "adaptive": "Retain the complete authority journal, content-addressed store, native scratch and launch configuration. --resume retains the original deadline.",
+    "baselines": "Retain all workspaces, native Codex conversation homes and append-only invocation logs. --resume reattaches existing threads and retains the original deadline, model and resource settings. Per-root locks prevent concurrent recovery.",
+    "hourly_snapshot_scope": "Small saved research artifacts and references. These complement continuous run state and native history. They are not a full VM or conversation backup.",
+    "after_original_deadline": "Further work is an explicitly labelled continuation, not an extension hidden inside the original 24-hour comparison."
+  },
+  "capacity_errors": "Linux adaptive and both baselines back off on the exact selected-model-at-capacity failure within their original deadlines, keeping the pinned model and saved workspace. Adaptive retry retention is bounded and counts include omitted attempts.",
+  "validation": {
+    "benchmark_tests": 191,
+    "worker_reconnect_and_checker_tests": 51,
+    "outcome": "all passed",
+    "native_preflight": "passed after resize with the actual CPU/memory profile",
+    "live_baselines": "Nine native threads stopped and recovered with identical thread IDs and original deadlines, then all produced final reports. Eight researchers published shared contributions and reuse notes. Both exact draft versions and final checkpoints survived recovery.",
+    "max_observed_shared_checkpoint_cpu_seconds": 0.035822514,
+    "max_observed_serial_checkpoint_cpu_seconds": 0.008981954
+  },
+  "prior_condition": "The original two-arm run started at approximately 08:37 UTC and was stopped at the user\u2019s request when this hardware/baseline design changed. Preserve it as an interrupted pilot. Its Condorcet findings were not imported into these fresh runs.",
+  "authentication": "17 independently authenticated native logins. No additional sign-ins are pending. Credentials and raw native histories are private.",
+  "external_submission": "No submission to Epoch or other third parties."
+}

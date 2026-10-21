@@ -1,5 +1,31 @@
 # Condorcet winning sets: 24-hour comparison
 
+The current condition is the [three-arm revised protocol](revised_protocol.json),
+launched at approximately 09:40 UTC on October 21. Both UpCloud hosts now have
+16 vCPUs, 64 GiB RAM and 400 GiB Standard storage. ProofGraph and the fixed
+eight-researcher shared-notebook team each have a 10-CPU, 44-GiB envelope.
+Serial runs concurrently with the team on its own four CPUs and 12 GiB.
+All three use Sol/xhigh, the same problem/checker, open internet, 24-hour
+ceilings and hourly passive checkpoints. The two-arm preparation below is
+historical. Its run started around 08:37 UTC and was interrupted when the user
+selected the revised condition. No findings from that pilot seed the new runs.
+
+The revised source is `d9e7947`. Its 242 offline checks passed. A live check
+stopped and recovered all nine baseline processes with their original native
+threads and deadlines, verified shared notes and final reports, and retained
+both exact saved draft versions. Shared checkpoints now include all eight
+private workspaces under the existing 64-MiB cap. Linux capacity retries can
+continue with bounded retention until the existing node/campaign allowance
+runs out, and both baselines also retry this exact provider error.
+
+Both baseline helpers now accept `--resume` with their saved arguments. It
+preserves the native conversations and original deadlines. Preserve the entire
+run directory and the private native conversation homes alongside hourly
+snapshots. Additional work after a deadline is a separately labelled
+continuation. Do not reset the original scored clock or publish credentials.
+
+## Original two-arm preparation
+
 Prepare eight adaptive ProofGraph researchers on the 16-vCPU / 96-GiB UpCloud
 VM and one ordinary continuing Codex conversation on the 4-vCPU / 16-GiB VM.
 Both use `gpt-6.1-sol/xhigh`, open research internet, identical starting inputs
