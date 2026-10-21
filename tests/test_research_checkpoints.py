@@ -115,6 +115,34 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(record["nodes"][0]["objective"], "Check the missing premise")
         self.assertEqual(record["drafts"][0]["status"], "unsubmitted_draft")
 
+    def test_shared_team_captures_private_workspaces_with_one_bounded_store(self):
+        (self.workspace / 'team.md').write_text('shared result')
+        for index in range(8):
+            workspace = self.root / 'workers' / f'researcher-{index:02d}' / 'workspace'
+            workspace.mkdir(parents=True)
+            (workspace / 'progress.md').write_text(f'private result {index}')
+            (workspace / 'auth.json').write_text('must not capture')
+            (workspace / '.codex').mkdir()
+            (workspace / '.codex/auth.json').write_text('must not capture')
+        collector = self.collector()
+        _, first = self.snapshot(collector)
+        paths = {row['path'] for row in first['drafts']}
+        self.assertEqual(paths, {'workspace/team.md'} | {
+            f'workers/researcher-{index:02d}/workspace/progress.md' for index in range(8)})
+        _, second = self.snapshot(collector)
+        self.assertEqual(second['collector']['new_blob_bytes'], 0)
+        self.assertEqual(second['limits']['max_storage_bytes'], self.limits.max_storage_bytes)
+
+    def test_shared_team_does_not_follow_worker_workspace_symlinks(self):
+        outside = self.root / 'private-runtime'
+        outside.mkdir()
+        (outside / 'secret').write_text('must not capture')
+        worker = self.root / 'workers/researcher-00'
+        worker.mkdir(parents=True)
+        (worker / 'workspace').symlink_to(outside, target_is_directory=True)
+        _, record = self.snapshot(self.collector())
+        self.assertEqual(record['drafts'], [])
+
     def test_excludes_builds_credentials_symlinks_special_files_and_logs(self):
         for name in ("build", ".lake", ".codex", "node_modules"):
             directory = self.workspace / name

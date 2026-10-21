@@ -36,7 +36,7 @@ MIB = 1024 * 1024
 TERMINAL_STATES = frozenset({"settled", "finalized", "failed", "budget_exhausted", "interrupted",
                              "completed", "stopped", "deadline_reached"})
 EXCLUDED = frozenset({".git", ".lake", ".cache", "__pycache__", "node_modules", "build",
-                      "dist", "target", ".venv", "venv", "tmp", "home", ".codex", ".claude"})
+                      "dist", "target", ".venv", "venv", "tmp", "home", ".codex", ".claude", "auth.json"})
 RECORD_KINDS = ("AdaptiveExplorationSpec", "AdaptiveNodeSpec", "AdaptiveNodeActivation",
                 "AdaptiveNodeTerminal")
 
@@ -354,6 +354,20 @@ class CheckpointCollector:
         workspace = self.root / "workspace"
         if workspace.is_dir() and not workspace.is_symlink():
             yield "workspace", workspace
+        workers = self.root / "workers"
+        if workers.is_dir() and not workers.is_symlink():
+            with os.scandir(workers) as entries:
+                for entry in entries:
+                    self._scan_entries += 1
+                    self._check()
+                    if self._scan_entries > self.limits.max_entries:
+                        self._omit("scan_entry_limit")
+                        return
+                    if (entry.is_dir(follow_symlinks=False) and entry.name.startswith("researcher-")
+                            and entry.name.removeprefix("researcher-").isdigit()):
+                        path = Path(entry.path) / "workspace"
+                        if path.is_dir() and not path.is_symlink():
+                            yield f"workers/{entry.name}/workspace", path
         if self.scratch.is_dir() and not self.scratch.is_symlink():
             with os.scandir(self.scratch) as entries:
                 for entry in entries:
@@ -456,7 +470,7 @@ class CheckpointCollector:
                     "interval_seconds": self.interval_seconds,
                     "mathematical_correctness_certified": False,
                     "usage_coverage": "retained_counters_only; not a complete per-call expenditure ledger",
-                    "draft_coverage": "local saved outputs/ and work/, or standalone workspace/; bounded and non-atomic"}
+                    "draft_coverage": "local saved outputs/ and work/, standalone workspace/, and fixed team workspaces; bounded and non-atomic"}
         for name, path in (("launch", self.root / "launch.json"), ("status", self.root / "status.json"),
                            ("control_status", self.root / "logs" / "status.json")):
             if path.exists():

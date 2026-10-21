@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import time
+import weakref
 
 
 DISABLED_HOSTED_FEATURES = (
@@ -333,6 +334,7 @@ class Run:
         if resume and not status_path.exists():
             raise ValueError("--resume requires an existing run status")
         self._run_lock = (self.logs / "run.lock").open("a")
+        self._close_lock = weakref.finalize(self, self._run_lock.close)
         try:
             fcntl.flock(self._run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -400,7 +402,7 @@ class Run:
         signal.signal(signal.SIGINT, self.request_stop)
 
     def close(self):
-        self._run_lock.close()
+        self._close_lock()
 
     def request_stop(self, signum, frame):
         self.stop_requested = True
