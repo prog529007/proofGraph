@@ -6,6 +6,7 @@ import signal
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -35,6 +36,7 @@ class SharedControlTests(unittest.TestCase):
             prompt = (worker / 'research-prompt.txt').read_text()
             self.assertIn(str(self.root / 'workspace'), prompt)
             self.assertIn(f'researcher-{index:02d}', prompt)
+            self.assertIn('group-readable and writable', prompt)
             self.assertEqual('You are also the final editor' in prompt, index == 0)
         with self.assertRaises(FileExistsError):
             shared.prepare(self.root, self.problem, 4)
@@ -80,6 +82,8 @@ print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_toke
         self.assertEqual(state['status'], 'completed')
         self.assertTrue(state['final_report_present'])
         self.assertFalse(state['framework_imports'])
+        self.assertTrue(state['clock_started'])
+        self.assertNotIn('model_calls', state)
         for index in range(2):
             self.assertTrue((self.root / 'workspace' / f'researcher-{index:02d}/contribution.md').exists())
             worker = json.loads((self.root / 'workers' / f'researcher-{index:02d}/logs/status.json').read_text())
@@ -87,6 +91,40 @@ print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_toke
             self.assertEqual(worker['thread_id'], f'thread-researcher-{index:02d}')
             self.assertGreaterEqual(len(worker['invocations']), 2)
             self.assertIn('resume', worker['invocations'][1]['argv'])
+
+    def launch_arguments(self):
+        shared.prepare(self.root, self.problem, 2)
+        args = ['--root', str(self.root), '--hours', '0.004',
+                '--writeup-minutes', '0.1', '--model', 'gpt-6.1-sol']
+        for index in range(2):
+            home = self.base / f'auth-{index}'
+            home.mkdir()
+            (home / 'auth.json').write_text(json.dumps({'tokens': {'refresh_token': f'fake-{index}'}}))
+            args.extend(['--codex-home', str(home)])
+        return args
+
+    def test_spawn_failure_is_terminal_and_never_left_running(self):
+        args = self.launch_arguments()
+        with patch.object(shared.subprocess, 'Popen', side_effect=FileNotFoundError('fixture missing executable')):
+            self.assertEqual(shared.main(args), 1)
+        state = json.loads((self.root / 'logs/status.json').read_text())
+        self.assertEqual(state['status'], 'failed')
+        self.assertIn('FileNotFoundError', state['failure_reason'])
+        self.assertTrue(state['clock_started'])
+        with self.assertRaisesRegex(ValueError, 'already started'):
+            shared.main(args)
+
+    def test_worker_user_lookup_includes_sbin_with_minimal_service_path(self):
+        args = self.launch_arguments() + ['--worker-user', 'first', '--worker-user', 'second']
+        account = SimpleNamespace(pw_name='first', pw_dir='/home/first')
+        with patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}), \
+             patch.object(shared.os, 'geteuid', return_value=0), \
+             patch.object(shared.pwd, 'getpwnam', return_value=account), \
+             patch.object(shared.shutil, 'which', return_value='/usr/sbin/runuser') as lookup, \
+             patch.object(shared.subprocess, 'Popen', side_effect=FileNotFoundError('fixture')) as spawn:
+            self.assertEqual(shared.main(args), 1)
+        self.assertIn('/usr/sbin', lookup.call_args.kwargs['path'].split(':'))
+        self.assertEqual(spawn.call_args.args[0][:4], ['/usr/sbin/runuser', '-u', 'first', '--'])
 
 
 if __name__ == '__main__':

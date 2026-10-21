@@ -14,8 +14,16 @@ helper before starting the model. A trial that denied execution of the main
 client also prevented its own filesystem helper from starting; that trial was
 rejected. Native credential refresh is returned to an exclusive source login
 on normal exit, with an advisory lease and source-change detection.
-The final merged benchmark regression lane passed 178 tests, including the
-new shared-notebook process tests and credential/helper regressions.
+The initial integrated benchmark regression lane passed 178 tests, including
+the shared-notebook process tests and credential/helper regressions. After the
+shared-team startup correction below, the lane passed 180 tests.
+
+A separate non-root portable run exercised 2,087 tests with 58 skips. Its nine
+errors all came from historical-source fixtures: the source archive lacked Git
+history. Supplying an exact local Git object database and rerunning both affected
+modules passed all 19 tests. This is a corrected focused rerun, not a claim that
+the original all-in-one invocation passed. The earlier root invocation also
+encountered expected non-root fixture and pinned-host disk preconditions.
 
 ## Actual native checks
 
@@ -46,3 +54,24 @@ This establishes the tested Linux configuration, not native macOS closed-mode
 support or every possible runtime closure. Requalify after client, host or
 sandbox changes. The new Steiner campaign uses **open** research access for
 both arms; it does not depend on a closed-resource scientific claim.
+
+## Shared-team launch qualification
+
+The first four-user launch check failed before model execution because the
+minimal service PATH omitted `runuser` in `/usr/sbin`. The helper now resolves
+that utility explicitly before starting the clock and retains a terminal
+failure status if process creation fails. Runtime status no longer inherits
+the preparation receipt's false `clock_started` or zero model-call field.
+Regression tests cover the minimal PATH and launch failure. The initial frozen
+tag is preserved; the corrected launch uses `benchmark-ready-2026-10-21-v2`.
+
+The live team test also exposed mode-0600 temporary files being atomically
+published into the shared notebook. Researchers identified and corrected this
+themselves. The common team instructions now explain group-readable/writable
+publication and setting permissions before a temporary-file rename.
+
+The corrected five-minute live test passed: four distinct native conversations,
+same-thread continuation for all four, Python/C/Lean checks, shared publications,
+four private final reports and one team report. Every researcher completed its
+write-up before the cutoff. This test used an unrelated engineering fixture;
+no scored problem research or benchmark allowance was used.

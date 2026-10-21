@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,6 +33,9 @@ def team_brief(root, index, count):
         f'Keep private builds in your current workspace; publish stable contributions '
         f'under {shared}/researcher-{index:02d}/. Use atomic renames or file locks '
         'when updating shared files; do not overwrite teammates\' work. '
+        'Keep published files group-readable and writable (for example, mode 0660); '
+        'temporary files often start at mode 0600, so set their permissions before '
+        'renaming them into the shared notebook. '
         'Maintain an up-to-date contribution.md with exact claims, evidence, gaps '
         'and reproduction instructions so teammates can use it even before shutdown. '
         + (f'You are also the final editor: maintain {shared}/final-report.md, '
@@ -108,6 +112,13 @@ def run_team(args):
         raise ValueError('supply one distinct --worker-user per researcher, or none')
     if args.worker_user and os.geteuid() != 0:
         raise ValueError('switching execution users requires a root operator')
+    runuser = None
+    if args.worker_user:
+        # Service PATHs commonly omit sbin. Resolve before passing the smaller
+        # researcher environment, and fail before starting the benchmark clock.
+        runuser = shutil.which('runuser', path='/usr/sbin:/sbin:' + os.environ.get('PATH', ''))
+        if runuser is None:
+            raise ValueError('--worker-user requires the Linux runuser utility')
     fingerprints = set()
     for home in args.codex_home:
         auth = json.loads((home / 'auth.json').read_text())
@@ -124,10 +135,13 @@ def run_team(args):
     start = time.time()
     deadline = start + args.hours * 3600
     state = {**prepared, 'kind': 'shared_notebook_codex_control', 'status': 'running',
+        'clock_started': True,
         'started_utc': vanilla.utc(start), 'deadline_utc': vanilla.utc(deadline),
         'writeup_utc': vanilla.utc(deadline - args.writeup_minutes * 60),
         'model': args.model, 'reasoning_effort': 'xhigh',
         'workers': {}, 'mathematical_correctness_certified': False}
+    # Preparation has made no calls; it is not a runtime inference counter.
+    state.pop('model_calls', None)
     vanilla.atomic_json(status_path, state)
     stopped = []
     def request_stop(signum, frame):
@@ -135,6 +149,7 @@ def run_team(args):
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
     processes, streams = [], []
+    supervisor_error = None
     try:
         for index, home in enumerate(args.codex_home):
             command = [sys.executable, str(Path(__file__).resolve()), '--root', str(root),
@@ -149,7 +164,7 @@ def run_team(args):
             if args.worker_user:
                 account = pwd.getpwnam(args.worker_user[index])
                 environment['HOME'] = account.pw_dir
-                command = ['runuser', '-u', account.pw_name, '--', *command]
+                command = [runuser, '-u', account.pw_name, '--', *command]
             stream = (root / 'logs' / f'researcher-{index:02d}.supervisor.log').open('xb')
             streams.append(stream)
             processes.append(subprocess.Popen(command, env=environment, stdout=stream,
@@ -172,6 +187,8 @@ def run_team(args):
             if stopped or time.time() >= deadline or all(p.poll() is not None for p in processes):
                 break
             time.sleep(1)
+    except Exception as exc:
+        supervisor_error = f'{type(exc).__name__}: {exc}'
     finally:
         # Signal all researchers before waiting, so teardown does not multiply
         # the final cutoff by the number of workers.
@@ -188,12 +205,13 @@ def run_team(args):
         for stream in streams:
             stream.close()
     failed = [i for i, p in enumerate(processes) if p.returncode != 0]
-    state.update(status='interrupted' if stopped else 'failed' if failed else
+    state.update(status='interrupted' if stopped else 'failed' if failed or supervisor_error else
                         'deadline_reached' if time.time() >= deadline else 'completed',
                  finished_utc=vanilla.utc(time.time()), failed_workers=failed,
+                 failure_reason=supervisor_error,
                  final_report_present=(root / 'workspace' / 'final-report.md').is_file())
     vanilla.atomic_json(status_path, state)
-    return int(bool(failed))
+    return int(bool(failed or supervisor_error))
 
 
 def main(argv=None):
