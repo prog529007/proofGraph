@@ -11,14 +11,14 @@ mix those experimental conditions.
 
 Install the [worker prerequisites](RUNNING_PROOFGRAPH.md) first. Use a clean
 checkout, keep its revision fixed throughout the run, and keep results and
-credentials outside it. The `benchmark-ready-2026-10-21` tag pins the mainline
+credentials outside it. The `benchmark-ready-2026-10-21-v2` tag pins the mainline
 checkpoint containing campaign memory, live findings, proof-gap scheduling,
 rolling theorem packages, deadline consolidation, dispatch and quota fixes,
 passive hourly checkpoints, closed Linux serial controls, and the optional
 fixed shared-notebook control. Earlier benchmarks retain their original tags.
 
 ```sh
-git switch --detach benchmark-ready-2026-10-21
+git switch --detach benchmark-ready-2026-10-21-v2
 git status --porcelain
 git rev-parse HEAD
 make check-benchmarks
