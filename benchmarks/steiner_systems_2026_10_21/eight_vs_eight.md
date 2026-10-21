@@ -1,5 +1,10 @@
 # Large Steiner systems: eight-versus-eight restart
 
+**Operator update:** this condition was interrupted at approximately 08:40 UTC
+on October 21, at the user's request to use the full account compute quota.
+The fresh [full-quota condition](max_quota.md) started at 08:42 UTC. The
+protocol below and its original clocks remain part of the pilot record.
+
 The operator requested this change shortly after the original eight-versus-four
 pilot began. Both original arms were explicitly interrupted, their evidence and
 original deadlines retained, and their results excluded from this fresh run.

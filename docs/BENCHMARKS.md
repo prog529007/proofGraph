@@ -35,7 +35,8 @@ Choose one common UTF-8 problem file and supply identical bytes to both arms.
 Available starting briefs include:
 
 - [Large Steiner systems](../benchmarks/steiner_systems_2026_10_21/problem.txt)
-  and its [shared-notebook pilot protocol](../benchmarks/steiner_systems_2026_10_21/README.md).
+  and its [current full-quota eight-versus-eight protocol](../benchmarks/steiner_systems_2026_10_21/max_quota.md)
+  ([earlier pilot records](../benchmarks/steiner_systems_2026_10_21/README.md)).
 - [Erdős–Gyárfás](../benchmarks/erdos_gyarfas_2026_10_15/problem.txt)
   and its [run-history notes](../benchmarks/erdos_gyarfas_2026_10_15/README.md).
 - [Book Ramsey](../benchmarks/book_ramsey_2026_10_14/problem.txt).

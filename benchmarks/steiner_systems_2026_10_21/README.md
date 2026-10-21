@@ -1,10 +1,13 @@
 # Large Steiner systems: 24-hour open-research pilot
 
-**Operator update, October 21:** this original eight-versus-four pilot was
-interrupted at the user's request. The replacement is a fresh
-[eight-versus-eight condition](eight_vs_eight.md), with matched research-pool
-CPU and aggregate RAM ceilings. The original protocol below and its evidence
-remain intact; they are not silently relabelled as the replacement run.
+**Operator update, October 21:** this original eight-versus-four pilot and the
+subsequent [eight-versus-eight pilot](eight_vs_eight.md) were interrupted at the
+user's request. The current [full-quota condition](max_quota.md) started at
+08:42 UTC: eight researchers per arm, each on a 16-vCPU / 64-GiB host, with a
+fresh 24-hour cap. Both research pools can access all 16 CPUs. The older
+six-hour control finished normally and was checksum-archived before its
+compute allocation was released. Original protocols and evidence remain
+intact and are not silently relabelled as the replacement run.
 
 The common [problem input](problem.txt) is Epoch AI's explicit construction
 target: `n > q > r > 5`, `r < 10`, `n < 200`. The problem page and its linked
