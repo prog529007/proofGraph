@@ -14,6 +14,8 @@ helper before starting the model. A trial that denied execution of the main
 client also prevented its own filesystem helper from starting; that trial was
 rejected. Native credential refresh is returned to an exclusive source login
 on normal exit, with an advisory lease and source-change detection.
+The final merged benchmark regression lane passed 178 tests, including the
+new shared-notebook process tests and credential/helper regressions.
 
 ## Actual native checks
 
