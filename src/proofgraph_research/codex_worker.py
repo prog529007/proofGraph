@@ -2921,6 +2921,27 @@ class CodexCliResearchWorker:
         )
         events_role = f"{self._client_label}_events"
         stderr_role = f"{self._client_label}_stderr"
+        accounting_facts = tuple(attempt_facts) + omitted_facts
+        token_fields = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
+        # The legacy exact counters deliberately remain null when any attempt
+        # is unmeasured. Preserve known portions separately rather than losing
+        # a successful retry's counts with its interrupted predecessor.
+        retained_seed["raw/token-accounting.json"] = (
+            "run_telemetry", "application/json", canonical_json_bytes({
+                "profile": "proofgraph.codex-attempt-token-accounting/1",
+                "coverage": "retained CLI attempts; native history ledger also covers active and unretained work",
+                "retained_attempts": len(process_attempts),
+                "omitted_retry_attempts": process.rate_limit_retries - process.rate_limited_retained,
+                "measurements": {field: {
+                    "total": getattr(events, field),
+                    "known_subtotal": sum(getattr(item, field) or 0 for item in accounting_facts),
+                    "measured_groups": sum(getattr(item, field) is not None for item in accounting_facts),
+                    "expected_groups": len(accounting_facts),
+                } for field in token_fields},
+                "attempts": [{field: getattr(item, field) for field in token_fields}
+                             for item in attempt_facts],
+            }),
+        )
         retained_seed["raw/events.jsonl"] = (
             events_role,
             "application/x-ndjson",

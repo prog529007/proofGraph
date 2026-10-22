@@ -22,7 +22,7 @@ quota retries, and one team researcher continued local work after the other
 seven stopped. Counting the full elapsed windows avoids extending either
 method past the requested total wall-time cap.
 
-The frozen runtime source is `a4d78f2174e3318959d7cf712f5b34189358e765`.
+The frozen runtime source is recorded in `qualification.json`.
 The two UpCloud hosts remain 16-vCPU / 64-GiB / 400-GiB machines. ProofGraph
 runs on the research VM with eight slots, ten CPUs and 44 GiB for its fleet.
 The other VM runs eight shared-notebook researchers on ten CPUs and a serial
@@ -65,11 +65,31 @@ quota failures and one successful capacity-retry case. CLI telemetry reads
 marks the combined counters unknown. Original workers used ephemeral native
 sessions, so retained checkpoint metadata cannot reconstruct those counters.
 The separate API reservation ledger was not used by these device-login runs.
-Private history retention is a recovery prerequisite, not a complete fix to
-checkpoint accounting. A follow-up must reconcile per-response counters into
-per-attempt known subtotals, avoid counting cumulative readings twice, and
-report missing-provider-usage coverage after interruption. Never label a
-lower bound as a complete total or replace unknown usage with zero.
+`native_token_accounting.py` now reconciles the private native histories for
+all three methods. It runs separately from the researchers every sixty seconds
+and reads only newly appended bytes. SQLite commits counters and file offsets
+together. It uses the last cumulative reading per native thread, subtracts
+the phase's recorded starting offsets, and sums across threads. Retries,
+soft-timeout finalization, failed nodes and live work are therefore included
+without adding repeated cumulative readings. Reinitializing an existing
+baseline is refused. No prompts, tool output or credentials are copied.
+
+Each run receives `accounting/native-tokens.json` and a reader health receipt.
+Hourly checkpoint manifests and reports retain these small summaries,
+including their age. Counters are kept as known subtotals if a failed or
+unfinished turn has unreported usage. Complete totals remain null until all
+tracked turns finish with reported counters and the reader has no backlog or
+detected gaps. Unreported provider usage cannot be reconstructed and is never
+treated as zero. Old incomplete totals remain incomplete.
+
+The reader uses a maximum of ten percent of one CPU, CPUs zero and one,
+128 MiB of memory, nice level nineteen, low I/O weight, and an eight-MiB read
+allowance per poll. Its private accounting database is capped at 32 MiB.
+It starts before research, restarts on failure without resetting counters,
+and stops after its method ends. A fresh adaptive run root stays empty until
+the research launcher has created its manifest. Worker observations also
+retain a compact `raw/token-accounting.json` with known per-attempt subtotals,
+while their legacy exact-count fields remain null when incomplete.
 
 `supervise.py` polls the account every five minutes. It requires ordinary
 usage to be allowed, at most ten percent of the reported primary window used,

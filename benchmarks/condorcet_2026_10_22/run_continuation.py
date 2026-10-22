@@ -74,6 +74,44 @@ def unit(case):
     return 'proofgraph-' + NAME + '-' + case
 
 
+def accounting_argv(case):
+    homes = ([Path('/private/proofgraph-codex-pool') / f'slot-{i:02d}' for i in range(8)]
+             if case == 'adaptive' else [Path(f'/home/pgteam{i:02d}/.codex') for i in range(8)]
+             if case == 'shared' else [Path('/home/pgcontrol/.codex-condorcet-v2')])
+    argv = ['/usr/bin/python3.14', str(SOURCE / 'src/proofgraph_research/native_token_accounting.py'),
+            '--state-dir', str(PREP / (case + '-native-accounting')), '--run-root', str(ROOT[case])]
+    for home in homes:
+        argv += ['--codex-home', str(home)]
+    return argv
+
+
+def prepare_accounting(case):
+    state = PREP / (case + '-native-accounting')
+    summary = read(state / 'native-tokens.json')
+    if not summary or not summary.get('initialized_utc'):
+        assert not (PREP / (case + '-launch.json')).exists()
+        result = json.loads(command(accounting_argv(case) + ['--initialize']))
+        write(PREP / (case + '-native-accounting-initialized.json'), result)
+    else:
+        assert not (PREP / (case + '-launch.json')).exists(), 'cannot prepare an active phase'
+
+
+def start_accounting(case):
+    name = unit(case) + '-token-accounting'
+    active = subprocess.run(['systemctl', 'is-active', '--quiet', name], check=False).returncode == 0
+    if not active:
+        subprocess.run(['systemd-run', '--collect', '--unit=' + name,
+                        '--property=Nice=19', '--property=CPUWeight=1', '--property=CPUQuota=10%',
+                        '--property=CPUAffinity=0-1', '--property=IOWeight=1',
+                        '--property=MemoryMax=128M', '--property=TasksMax=32',
+                        '--property=Restart=on-failure', '--property=RestartSec=30',
+                        '--property=RuntimeMaxSec=' + str((budget(case)['remaining_ms'] + 999) // 1000 + 600),
+                        *accounting_argv(case), '--interval-seconds', '60',
+                        '--until-unit', unit(case), '--launch-receipt', str(PREP / (case + '-launch.json'))],
+                       check=True, capture_output=True)
+    return name
+
+
 def usage():
     sys.path.insert(0, str(OLD_SOURCE / 'src'))
     from proofgraph_research.codex_auth_pool import lease_codex_auth
@@ -151,6 +189,7 @@ def prepare_baselines():
             'prepared_utc': utc(), 'source': str(old), 'root': str(root),
             'workspace_storage': 'overlay with unchanged source as lower layer',
             'threads': 8 if case == 'shared' else 1, 'budget': budget(case)})
+        prepare_accounting(case)
     slice_properties('proofgraph-condorcet-baselines.slice', '2-15', '56G')
 
 
@@ -203,6 +242,7 @@ def prepare_adaptive():
     write(PREP / 'adaptive-args.json', argv)
     write(PREP / 'adaptive-prepared.json', {'prepared_utc': utc(), 'seed': str(seed),
                                           'budget': budget('adaptive'), 'operator_synthesis_included': False})
+    prepare_accounting('adaptive')
     slice_properties('proofgraph-condorcet-continuation.slice', '2-11', '44G')
 
 
@@ -225,6 +265,10 @@ def validate(case):
     assert hashlib.sha256((OLD_SOURCE / 'benchmarks/condorcet_2026_10_21/problem.txt').read_bytes()).hexdigest() == PROBLEM_SHA
     assert hashlib.sha256(Path('/usr/bin/condorcet-check').read_bytes()).hexdigest() == CHECKER_SHA
     assert read(PREP / (case + '-prepared.json'))['budget'] == budget(case)
+    accounting = read(PREP / (case + '-native-accounting') / 'native-tokens.json') or {}
+    assert accounting.get('initialized_utc'), 'native accounting not initialized'
+    assert accounting['coverage']['complete'] and not any(accounting['known_subtotal'].values())
+    assert read(PREP / 'accounting-validation.json')['passed'], 'native accounting tests not complete'
     if case == 'adaptive':
         args = read(PREP / 'adaptive-args.json')
         assert int(args[args.index('--run-wall-time-ms') + 1]) == budget(case)['remaining_ms']
@@ -282,6 +326,7 @@ def launch(case):
         if previous:
             return previous
         assert not status_path(case).exists(), 'refusing to reset an existing clock'
+        accounting_unit = start_accounting(case)
         common = ['systemd-run', '--collect', '--unit=' + unit(case),
                   '--property=RuntimeMaxSec=45000', '--property=TimeoutStopSec=120',
                   '--property=OOMPolicy=continue', '--property=MemorySwapMax=0',
@@ -302,7 +347,9 @@ def launch(case):
         subprocess.run(common + argv, check=True, capture_output=True)
         receipt = {'case': case, 'submitted_utc': utc(), 'revision': revision(), 'budget': budget(case),
                    'model': MODEL, 'reasoning_effort': 'xhigh', 'source_run': str(OLD[case]),
-                   'run_root': str(ROOT[case]), 'unit': unit(case), 'argv': common + argv}
+                   'run_root': str(ROOT[case]), 'unit': unit(case), 'argv': common + argv,
+                   'native_accounting_unit': accounting_unit,
+                   'native_accounting_baseline': str(PREP / (case + '-native-accounting-initialized.json'))}
         write(receipt_path, receipt)
         if case != 'adaptive':
             subprocess.run(['systemd-run', '--collect', '--unit=' + unit(case) + '-checkpoints',

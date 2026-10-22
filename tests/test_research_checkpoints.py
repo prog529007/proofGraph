@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import fcntl
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -83,6 +84,41 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse(record["mathematical_correctness_certified"])
         self.assertEqual(before, list(self.db.iterdump()))
         self.assertFalse((self.root / "checkpoints" / "blobs").exists())
+
+    def test_hourly_snapshot_keeps_native_response_counts_for_active_failed_work(self):
+        directory = self.root / 'accounting'
+        directory.mkdir()
+        self.write_json(directory / 'native-tokens.json', {
+            'profile': 'proofgraph.native-token-accounting/1',
+            'updated_utc': dt.datetime.now(dt.timezone.utc).isoformat(),
+            'known_subtotal': {'input_tokens': 1234, 'output_tokens': 50},
+            'total': None, 'coverage': {'complete': False, 'active_turns': 1,
+                'turns_with_unreported_usage': 1, 'gaps': []},
+            'collector': {'pending_bytes': 0}})
+        self.write_json(directory / 'health.json', {'status': 'captured'})
+        output, record = self.snapshot(self.collector())
+        self.assertEqual(record['native_usage']['known_subtotal']['input_tokens'], 1234)
+        self.assertIsNone(record['native_usage']['total'])
+        report = (output / 'report.md').read_text()
+        self.assertIn('1234 reported', report)
+        self.assertIn('Unreported usage is not zero', report)
+        self.assertNotIn('native_usage_stale', record['omissions'])
+
+    def test_stale_or_failed_native_reader_is_visible_without_losing_other_results(self):
+        self.result()
+        directory = self.root / 'accounting'
+        directory.mkdir()
+        self.write_json(directory / 'native-tokens.json', {
+            'profile': 'proofgraph.native-token-accounting/1',
+            'updated_utc': '2020-01-01T00:00:00+00:00', 'known_subtotal': {},
+            'total': None, 'coverage': {'complete': False, 'active_turns': 0,
+                'turns_with_unreported_usage': 1, 'gaps': []},
+            'collector': {'pending_bytes': 0}})
+        self.write_json(directory / 'health.json', {'status': 'capture_failed'})
+        _, record = self.snapshot(self.collector())
+        self.assertIn('native_usage_stale', record['omissions'])
+        self.assertIn('native_usage_reader_failed', record['omissions'])
+        self.assertEqual(len(record['nodes']), 1)
 
     def test_old_versions_survive_and_unchanged_files_are_deduplicated(self):
         path = self.workspace / "proof.lean"

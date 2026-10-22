@@ -481,6 +481,25 @@ class CheckpointCollector:
         start = _run_start_ms(manifest.get("launch", {}), manifest.get("control_status", {}))
         if start is not None:
             manifest["elapsed_ms"] = max(0, started_ms - start)
+        native = self.root / 'accounting/native-tokens.json'
+        if native.exists():
+            try:
+                accounting = _read_json(native, self.limits.max_file_bytes)
+                if accounting.get('profile') != 'proofgraph.native-token-accounting/1':
+                    raise ValueError('unsupported native accounting profile')
+                updated = dt.datetime.fromisoformat(accounting['updated_utc']).timestamp()
+                age = max(0, started_ms / 1000 - updated)
+                manifest['native_usage'] = accounting
+                manifest['native_usage_age_seconds'] = age
+                if age > 180:
+                    self._omit('native_usage_stale')
+                health = self.root / 'accounting/health.json'
+                if health.exists():
+                    manifest['native_usage_health'] = _read_json(health, 4096)
+                    if manifest['native_usage_health'].get('status') != 'captured':
+                        self._omit('native_usage_reader_failed')
+            except (OSError, ValueError, KeyError, TypeError):
+                self._omit('native_usage_unavailable')
         try:
             journal = self._journal()
             manifest["journal"] = {key: value for key, value in journal.items() if key != "records"}
@@ -533,6 +552,18 @@ class CheckpointCollector:
             known = [row["telemetry"][key] for row in records if row["telemetry"].get(key) is not None]
             lines.append(f"- {key}: {sum(known) if known else 'unknown'} ({len(known)}/{len(records)} retained records measured)")
         lines.extend(["", "Token subsets are included in their input/output totals. These are not complete invocation or dollar-cost totals.", ""])
+        native = manifest.get('native_usage')
+        if native:
+            coverage = native['coverage']
+            lines.extend(['## Native response accounting', '',
+                          f"Observed: {native['updated_utc']}. Age at capture: {manifest['native_usage_age_seconds']:.1f} seconds.",
+                          'Counters cover this phase, after subtracting its recorded native-thread offsets.', ''])
+            for key, value in native['known_subtotal'].items():
+                lines.append(f'- {key}: {value} reported')
+            lines.extend(['', f"Complete total: {coverage['complete']}.",
+                          f"Active turns: {coverage['active_turns']}. Turns with unreported usage: {coverage['turns_with_unreported_usage']}.",
+                          f"Unread history bytes: {native['collector']['pending_bytes']}. Reader gaps: {coverage['gaps']}.",
+                          'Failed or unfinished turns retain their reported counts. Unreported usage is not zero.', ''])
         for row in manifest.get("nodes", ()):
             label = "new result" if row.get("packet_digest") and row["node_digest"] not in previous else row["status"]
             lines.extend([f"## {row['kind']}: {label}", "", str(row.get("objective") or ""), ""])
