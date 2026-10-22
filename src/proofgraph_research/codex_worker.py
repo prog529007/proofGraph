@@ -4102,11 +4102,16 @@ manifest object required by the schema.
                 return None
             if candidate.name != unit_name:
                 return None
+            # pids.events.local is absent on supported older cgroup-v2 kernels.
+            # The hierarchical counter still measures this scope's descendants.
+            pids_events = candidate / 'pids.events.local'
+            if not pids_events.exists():
+                pids_events = candidate / 'pids.events'
             files = (
                 candidate / "memory.events.local",
                 candidate / "memory.peak",
                 candidate / "memory.swap.peak",
-                candidate / "pids.events.local",
+                pids_events,
             )
             if any(path.is_symlink() or not path.is_file() for path in files):
                 return None
