@@ -268,13 +268,18 @@ def validate(case):
     assert read(PREP / (case + '-prepared.json'))['budget'] == budget(case)
     accounting = read(PREP / (case + '-native-accounting') / 'native-tokens.json') or {}
     assert accounting.get('initialized_utc'), 'native accounting not initialized'
-    assert accounting['coverage']['complete'] and not any(accounting['known_subtotal'].values())
-    assert read(PREP / 'accounting-validation.json')['passed'], 'native accounting tests not complete'
+    if not (PREP / (case + '-launch.json')).exists():
+        assert accounting['coverage']['complete'] and not any(accounting['known_subtotal'].values())
+    native_validation = read(PREP / 'accounting-validation.json') or {}
+    assert native_validation.get('passed') and native_validation['revision'] == revision(), 'native accounting tests not complete'
+    live_validation = read(PREP / 'accounting-live-validation.json') or {}
+    assert live_validation.get('passed') and live_validation['revision'] == revision(), 'native accounting service not qualified'
     if case == 'adaptive':
         args = read(PREP / 'adaptive-args.json')
         assert int(args[args.index('--run-wall-time-ms') + 1]) == budget(case)['remaining_ms']
     if case == 'adaptive':
-        assert read(PREP / 'native-preflight.json')['exit_code'] == 0
+        preflight = read(PREP / 'native-preflight.json') or {}
+        assert preflight.get('exit_code') == 0 and preflight['revision'] == revision()
         assert len(list(Path('/private/proofgraph-codex-pool').glob('slot-*/auth.json'))) == 8
     else:
         assert (ROOT[case] / 'workspace').is_mount()
@@ -282,7 +287,8 @@ def validate(case):
             home = Path(f'/home/pgteam{i:02d}/.codex') if i is not None else Path('/home/pgcontrol/.codex-condorcet-v2')
             assert (home / 'auth.json').is_file()
             previous = OLD[case] / 'workers' / f'researcher-{i:02d}' if i is not None else OLD[case]
-            assert read(previous / 'logs/status.json')['thread_id']
+            thread = read(previous / 'logs/status.json')['thread_id']
+            assert thread in {row['thread_id'] for row in accounting['sessions']}, 'source native thread not indexed for accounting'
     return {'passed': True, 'revision': revision(), 'budget': budget(case), 'case': case,
             'operator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 
@@ -347,6 +353,7 @@ def launch(case):
             argv = ['/usr/bin/python3.14', str(PREP / 'run_continuation.py'), 'run', case]
         subprocess.run(common + argv, check=True, capture_output=True)
         receipt = {'case': case, 'submitted_utc': utc(), 'revision': revision(), 'budget': budget(case),
+                   'operator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                    'model': MODEL, 'reasoning_effort': 'xhigh', 'source_run': str(OLD[case]),
                    'run_root': str(ROOT[case]), 'unit': unit(case), 'argv': common + argv,
                    'native_accounting_unit': accounting_unit,

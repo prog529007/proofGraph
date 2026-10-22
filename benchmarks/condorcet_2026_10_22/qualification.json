@@ -1,153 +1,140 @@
 {
   "passed": true,
-  "revision": "a4d78f2174e3318959d7cf712f5b34189358e765",
+  "revision": "b592232d5bcef8354f79ff2acac491b685c027df",
+  "operator_sha256": "57c1b70033213da437a9c380f706a5f201724d5061337c411d11495aec871bfe",
+  "total_cap_hours": 12,
   "model": "gpt-6.1-sol",
   "reasoning_effort": "xhigh",
-  "receipts": {
+  "checks": {
     "adaptive": {
-      "regression-final.json": {
-        "exit_code": 0,
-        "elapsed_seconds": 63.05453705787659,
-        "revision": "a4d78f2174e3318959d7cf712f5b34189358e765"
+      "passed": true,
+      "revision": "b592232d5bcef8354f79ff2acac491b685c027df",
+      "budget": {
+        "total_cap_hours": 12,
+        "prior_started_unix_ms": 1792575635748,
+        "prior_stopped_unix_ms": 1792605816014,
+        "prior_elapsed_ms": 30180266,
+        "remaining_ms": 13019734,
+        "remaining_hours": 3.616592777777778,
+        "accounting": "method start to terminal status, including synthesis and retries"
       },
-      "native-preflight.json": {
-        "exit_code": 0,
-        "elapsed_seconds": 7.86424708366394,
-        "revision": "a4d78f2174e3318959d7cf712f5b34189358e765"
+      "case": "adaptive",
+      "operator_sha256": "57c1b70033213da437a9c380f706a5f201724d5061337c411d11495aec871bfe"
+    },
+    "shared": {
+      "passed": true,
+      "revision": "b592232d5bcef8354f79ff2acac491b685c027df",
+      "budget": {
+        "total_cap_hours": 12,
+        "prior_started_unix_ms": 1792575628000,
+        "prior_stopped_unix_ms": 1792603741000,
+        "prior_elapsed_ms": 28113000,
+        "remaining_ms": 15087000,
+        "remaining_hours": 4.190833333333333,
+        "accounting": "method start to terminal status, including synthesis and retries"
       },
-      "adaptive-prepared.json": {
-        "prepared_utc": "2026-10-22T08:55:00.199833+00:00",
-        "seed": "/srv/proofgraph/experiments/condorcet-continuation-20261022/seed",
-        "hours": 12,
-        "operator_synthesis_included": false
+      "case": "shared",
+      "operator_sha256": "57c1b70033213da437a9c380f706a5f201724d5061337c411d11495aec871bfe"
+    },
+    "serial": {
+      "passed": true,
+      "revision": "b592232d5bcef8354f79ff2acac491b685c027df",
+      "budget": {
+        "total_cap_hours": 12,
+        "prior_started_unix_ms": 1792575629059,
+        "prior_stopped_unix_ms": 1792596372000,
+        "prior_elapsed_ms": 20742941,
+        "remaining_ms": 22457059,
+        "remaining_hours": 6.238071944444444,
+        "accounting": "method start to terminal status, including synthesis and retries"
+      },
+      "case": "serial",
+      "operator_sha256": "57c1b70033213da437a9c380f706a5f201724d5061337c411d11495aec871bfe"
+    }
+  },
+  "validation": {
+    "adaptive": {
+      "tests": {
+        "passed": true,
+        "exit_code": 0,
+        "elapsed_seconds": 71.8475924939994,
+        "revision": "b592232d5bcef8354f79ff2acac491b685c027df",
+        "suites": [
+          "tests.test_research_codex_worker",
+          "tests.test_research_codex_auth_pool",
+          "tests.test_research_adaptive_codex_worker",
+          "tests.test_vanilla_codex_control",
+          "tests.test_shared_codex_control",
+          "tests.test_native_token_accounting",
+          "tests.test_research_checkpoints",
+          "tests.test_research_codex_executor"
+        ],
+        "test_summary": [
+          "Ran 183 tests in 71.008s"
+        ]
+      },
+      "live_service": {
+        "passed": true,
+        "reader_recovered_from_sigkill": true,
+        "reported_input_tokens": 350,
+        "final_checkpoint_has_last_counters": true,
+        "fresh_adaptive_root_not_populated": true,
+        "database_bytes": 36864,
+        "service_properties": "NRestarts=1\nMemoryPeak=11030528\nCPUUsageNSec=94108000\nCPUWeight=1\nCPUQuotaPerSecUSec=100ms\nIOWeight=1\nMemoryMax=134217728\nNice=19\n",
+        "model_calls": 0,
+        "revision": "b592232d5bcef8354f79ff2acac491b685c027df"
+      },
+      "native_preflight": {
+        "exit_code": 0,
+        "revision": "b592232d5bcef8354f79ff2acac491b685c027df",
+        "elapsed_seconds": 7.57373965800798
+      },
+      "model_preflight": {
+        "campaign_started": false,
+        "model": "gpt-6.1-sol",
+        "reasoning_effort": "xhigh",
+        "model_client": "codex",
+        "codex_version": "0.160.0"
       }
     },
     "baselines": {
-      "overlay-check.json": {
+      "tests": {
         "passed": true,
-        "workers": [
-          {
-            "worker": 0,
-            "private_write_isolated": true
-          },
-          {
-            "worker": 1,
-            "private_write_isolated": true
-          },
-          {
-            "worker": 2,
-            "private_write_isolated": true
-          },
-          {
-            "worker": 3,
-            "private_write_isolated": true
-          },
-          {
-            "worker": 4,
-            "private_write_isolated": true
-          },
-          {
-            "worker": 5,
-            "private_write_isolated": true
-          },
-          {
-            "worker": 6,
-            "private_write_isolated": true
-          },
-          {
-            "worker": 7,
-            "private_write_isolated": true
-          }
+        "exit_code": 0,
+        "elapsed_seconds": 62.846313364003436,
+        "revision": "b592232d5bcef8354f79ff2acac491b685c027df",
+        "suites": [
+          "tests.test_native_token_accounting",
+          "tests.test_research_checkpoints",
+          "tests.test_vanilla_codex_control",
+          "tests.test_shared_codex_control"
         ],
-        "source_report_unchanged": true,
-        "serial_private_write_isolated": true
-      },
-      "resource-boundary-check.json": {
-        "passed": true,
-        "no_campaign_clock_started": true,
-        "checks": [
-          {
-            "arm": "serial",
-            "exit_code": 0,
-            "result": "{\"old_workspace_read_only\": true, \"uid\": 1001}\n",
-            "error": ""
-          },
-          {
-            "arm": "shared",
-            "exit_code": 0,
-            "result": "{\"old_workspace_read_only\": true, \"uid\": 1002}\n",
-            "error": ""
-          }
+        "test_summary": [
+          "Ran 82 tests in 62.042s"
         ]
       },
-      "shared-prepared.json": {
-        "prepared_utc": "2026-10-22T08:55:00.111382+00:00",
-        "source": "/srv/shared-codex/condorcet-v2-20261021",
-        "root": "/srv/shared-codex/condorcet-continuation-20261022",
-        "workspace_storage": "overlay with unchanged source as lower layer",
-        "threads": 8,
-        "hours": 12
+      "live_service": {
+        "passed": true,
+        "reader_recovered_from_sigkill": true,
+        "reported_input_tokens": 350,
+        "final_checkpoint_has_last_counters": true,
+        "fresh_adaptive_root_not_populated": true,
+        "database_bytes": 36864,
+        "service_properties": "NRestarts=1\nMemoryPeak=11091968\nCPUUsageNSec=102572000\nCPUWeight=1\nCPUQuotaPerSecUSec=100ms\nIOWeight=1\nMemoryMax=134217728\nNice=19\n",
+        "model_calls": 0,
+        "revision": "b592232d5bcef8354f79ff2acac491b685c027df"
       },
-      "serial-prepared.json": {
-        "prepared_utc": "2026-10-22T08:55:00.115969+00:00",
-        "source": "/srv/vanilla-codex/pgcontrol/condorcet-v2-20261021",
-        "root": "/srv/vanilla-codex/pgcontrol/condorcet-continuation-20261022",
-        "workspace_storage": "overlay with unchanged source as lower layer",
-        "threads": 1,
-        "hours": 12
-      }
+      "source_native_threads_indexed": true
     }
   },
-  "total_cap_hours": 12,
-  "allocation_correction": {
-    "previous_additional_12h_superseded_before_launch": true,
-    "checks": {
-      "adaptive": {
-        "passed": true,
-        "revision": "a4d78f2174e3318959d7cf712f5b34189358e765",
-        "budget": {
-          "total_cap_hours": 12,
-          "prior_started_unix_ms": 1792575635748,
-          "prior_stopped_unix_ms": 1792605816014,
-          "prior_elapsed_ms": 30180266,
-          "remaining_ms": 13019734,
-          "remaining_hours": 3.616592777777778,
-          "accounting": "method start to terminal status, including synthesis and retries"
-        },
-        "case": "adaptive",
-        "operator_sha256": "659b10fa3f266201452ecce684ea7d48f6c3bb8f7df3febaf3b23d5d2505eea0"
-      },
-      "shared": {
-        "passed": true,
-        "revision": "a4d78f2174e3318959d7cf712f5b34189358e765",
-        "budget": {
-          "total_cap_hours": 12,
-          "prior_started_unix_ms": 1792575628000,
-          "prior_stopped_unix_ms": 1792603741000,
-          "prior_elapsed_ms": 28113000,
-          "remaining_ms": 15087000,
-          "remaining_hours": 4.190833333333333,
-          "accounting": "method start to terminal status, including synthesis and retries"
-        },
-        "case": "shared",
-        "operator_sha256": "659b10fa3f266201452ecce684ea7d48f6c3bb8f7df3febaf3b23d5d2505eea0"
-      },
-      "serial": {
-        "passed": true,
-        "revision": "a4d78f2174e3318959d7cf712f5b34189358e765",
-        "budget": {
-          "total_cap_hours": 12,
-          "prior_started_unix_ms": 1792575629059,
-          "prior_stopped_unix_ms": 1792596372000,
-          "prior_elapsed_ms": 20742941,
-          "remaining_ms": 22457059,
-          "remaining_hours": 6.238071944444444,
-          "accounting": "method start to terminal status, including synthesis and retries"
-        },
-        "case": "serial",
-        "operator_sha256": "659b10fa3f266201452ecce684ea7d48f6c3bb8f7df3febaf3b23d5d2505eea0"
-      }
-    },
-    "earlier_prepared_receipts": "historical receipts for the superseded allocation; current allocations are in allocation_correction.checks"
+  "accounting_scope": "Continuation phases only. Historical missing counts cannot be repaired. Unreported usage remains unknown.",
+  "previous_qualification_commit": "9f8dcac",
+  "operator_smoke": {
+    "passed": true,
+    "cases": [
+      "unlaunched nonzero accounting rejected",
+      "already launched phase remains idempotent",
+      "stale service qualification rejected"
+    ]
   }
 }
