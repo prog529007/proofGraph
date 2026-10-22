@@ -107,6 +107,8 @@ def prepare_baselines():
                 account = pwd.getpwnam(f'pgteam{i:02d}')
                 worker = root / 'workers' / name
                 for directory, dirs, files in os.walk(worker):
+                    if 'workspace' in dirs:
+                        dirs.remove('workspace')
                     os.chown(directory, account.pw_uid, account.pw_gid)
                     os.chmod(directory, 0o700)
                     for file in files:
@@ -118,6 +120,8 @@ def prepare_baselines():
             for directory, dirs, files in os.walk(root):
                 if 'overlay-state' in dirs:
                     dirs.remove('overlay-state')
+                if 'workspace' in dirs:
+                    dirs.remove('workspace')
                 os.chown(directory, account.pw_uid, account.pw_gid)
                 os.chmod(directory, 0o700)
                 for file in files:
@@ -268,7 +272,7 @@ def launch(case):
                        '--property=AllowedCPUs=' + ('2-11' if case == 'shared' else '12-15'),
                        '--property=MemoryHigh=' + ('40G' if case == 'shared' else '16G'),
                        '--property=MemoryMax=56G', '--property=ReadOnlyPaths=' + str(OLD[case])]
-            argv = ['/usr/bin/python3.14', str(PREP / 'operator.py'), 'run', case]
+            argv = ['/usr/bin/python3.14', str(PREP / 'run_continuation.py'), 'run', case]
         subprocess.run(common + argv, check=True, capture_output=True)
         receipt = {'case': case, 'submitted_utc': utc(), 'revision': revision(), 'hours': 12,
                    'model': MODEL, 'reasoning_effort': 'xhigh', 'source_run': str(OLD[case]),

@@ -114,6 +114,36 @@ print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_toke
         with self.assertRaisesRegex(ValueError, 'already started'):
             shared.main(args)
 
+    def test_new_team_continuation_preserves_threads_and_original_clock(self):
+        args = self.launch_arguments()
+        executable = self.base / 'fake-codex'
+        executable.write_text('#!' + sys.executable + '\n' + '''
+import json,pathlib,sys
+sys.stdin.read()
+worker=pathlib.Path.cwd().parent.name
+thread='thread-'+worker
+if 'resume' in sys.argv:
+    assert sys.argv[sys.argv.index('resume')+1]==thread
+print(json.dumps({'type':'thread.started','thread_id':thread}))
+print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_tokens':1}}))
+''')
+        executable.chmod(0o700)
+        args.extend(['--codex', str(executable)])
+        self.assertEqual(shared.main(args), 0)
+        original = (self.root / 'logs/status.json').read_bytes()
+        target = self.base / 'continued'
+        shared.prepare(target, self.problem, 2)
+        args[args.index('--root')+1] = str(target)
+        args.extend(['--continue-from', str(self.root)])
+        self.assertEqual(shared.main(args), 0)
+        current = json.loads((target / 'logs/status.json').read_text())
+        self.assertEqual(current['continuation']['source_root'], str(self.root))
+        for i in range(2):
+            state = json.loads((target/'workers'/f'researcher-{i:02d}'/'logs/status.json').read_text())
+            self.assertEqual(state['thread_id'], f'thread-researcher-{i:02d}')
+            self.assertIn('resume', state['invocations'][0]['argv'])
+        self.assertEqual((self.root / 'logs/status.json').read_bytes(), original)
+
     def test_team_recovery_retains_common_deadline_and_worker_threads(self):
         args = self.launch_arguments()
         with patch.object(shared.subprocess, 'Popen', side_effect=FileNotFoundError('fixture')):

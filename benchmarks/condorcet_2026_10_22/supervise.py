@@ -10,7 +10,7 @@ import subprocess
 import time
 
 STATE = Path('/Users/akaashrp/.config/upcloud/condorcet-continuation-20261022')
-REMOTE = '/var/lib/proofgraph-preparation/condorcet-continuation-20261022/operator.py'
+REMOTE = '/var/lib/proofgraph-preparation/condorcet-continuation-20261022/run_continuation.py'
 HOSTS = {'adaptive': '85.9.194.137', 'shared': '85.9.199.17', 'serial': '85.9.199.17'}
 SSH = ['ssh', '-F', '/dev/null', '-i', '/Users/akaashrp/.ssh/proofgraph_upcloud_ed25519',
        '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',

@@ -570,6 +570,11 @@ class Run:
                       f"Inspect your saved work and continue. The original deadline remains {utc(self.deadline)}. "
                       f"Reserve the period from {utc(self.writeup)} for your final write-up. "
                       "Do not delegate to other AI researchers.")
+        if self.state.get('continuation'):
+            prompt = (f"This is an explicitly authorized new {self.duration / 3600:g}-hour continuation. "
+                      f"The previous phase is preserved at {self.state['continuation']['source_root']}. "
+                      f"Your current restored workspace is {self.workspace}. Write new work there. "
+                      f"The active deadline is {utc(self.deadline)}. Earlier deadlines are historical.\n\n" + prompt)
         (self.workspace / "research-request.txt").write_text(prompt)
         errors = 0
         capacity_errors = 0
