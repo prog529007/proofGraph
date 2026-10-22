@@ -3091,7 +3091,6 @@ class CodexCliResearchWorker:
         argv: list[str] = [
             str(self.config.codex_executable),
             "exec",
-            "--ephemeral",
             "--json",
             "--output-schema",
             str(schema),
@@ -3108,6 +3107,11 @@ class CodexCliResearchWorker:
             "--color",
             "never",
         ]
+        # A leased home is private and durable. Preserve its native per-response
+        # token counters even if a long turn is interrupted before turn.completed.
+        # Every node still starts a fresh conversation and imports no past thread.
+        if self.config.filesystem_isolation.auth_pool is None:
+            argv.insert(2, '--ephemeral')
         if self.config.filesystem_isolation.mode == "scratch_cwd":
             exec_index = argv.index("exec")
             argv[exec_index + 1 : exec_index + 1] = ["--sandbox", _SAFE_SANDBOX]
