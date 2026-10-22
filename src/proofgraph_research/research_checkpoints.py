@@ -644,7 +644,7 @@ class CheckpointProcess:
                 pass
 
 
-def _watch(collector, interval, *, parent_stdin=False):
+def _watch(collector, interval, *, parent_stdin=False, until_unit=None):
     collector.interval_seconds = interval
     start = time.time()
     launch = collector.root / "launch.json"
@@ -674,6 +674,15 @@ def _watch(collector, interval, *, parent_stdin=False):
                         final = _read_json(path).get("status") in TERMINAL_STATES
                     except (OSError, ValueError):
                         pass
+            if until_unit:
+                # A baseline's supervisor can recover a transient interrupted
+                # status. Its service lifetime defines the final boundary.
+                result = subprocess.run(['systemctl', 'is-active', until_unit],
+                                        check=False, capture_output=True, text=True, timeout=10)
+                state = result.stdout.strip()
+                if state not in ('active', 'activating', 'deactivating', 'reloading', 'inactive', 'failed', 'unknown'):
+                    raise RuntimeError('could not read supervisor service state')
+                final = state in ('inactive', 'failed', 'unknown')
         if final or time.time() >= next_due:
             try:
                 collector.capture(reason="final" if final else "interval", scheduled_at_unix_ms=int(next_due * 1000) if not final else None)
@@ -703,6 +712,7 @@ def main(argv: Sequence[str] | None = None):
     parser.add_argument("--max-capture-seconds", type=float, default=30)
     parser.add_argument("--free-space-reserve-mib", type=int, default=512)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--until-unit", help="keep observing while this supervisor service is active")
     parser.add_argument("--parent-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not math.isfinite(args.interval_seconds) or args.interval_seconds <= 0:
@@ -720,7 +730,7 @@ def main(argv: Sequence[str] | None = None):
     if args.once:
         print(collector.capture(reason="manual"))
     else:
-        _watch(collector, args.interval_seconds, parent_stdin=args.parent_stdin)
+        _watch(collector, args.interval_seconds, parent_stdin=args.parent_stdin, until_unit=args.until_unit)
     return 0
 
 

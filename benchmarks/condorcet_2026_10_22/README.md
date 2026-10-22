@@ -86,7 +86,10 @@ The reader uses a maximum of ten percent of one CPU, CPUs zero and one,
 128 MiB of memory, nice level nineteen, low I/O weight, and an eight-MiB read
 allowance per poll. Its private accounting database is capped at 32 MiB.
 It starts before research, restarts on failure without resetting counters,
-and stops after its method ends. A fresh adaptive run root stays empty until
+and drains remaining counters before saving a final checkpoint after its
+method ends. Baseline hourly observers follow the supervisor service lifetime
+so a recoverable researcher failure does not stop their checkpoints.
+A fresh adaptive run root stays empty until
 the research launcher has created its manifest. Worker observations also
 retain a compact `raw/token-accounting.json` with known per-attempt subtotals,
 while their legacy exact-count fields remain null when incomplete.

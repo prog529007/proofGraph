@@ -18,6 +18,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -172,11 +173,19 @@ class NativeTokenLedger:
         read_bytes, pending = 0, 0
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            cursor = db.execute("SELECT value FROM meta WHERE key='cursor'").fetchone()
+            names = [str(p) for p, _ in paths]
+            if cursor and cursor[0] in names:
+                index = names.index(cursor[0]) + 1
+                paths = paths[index:] + paths[:index]
+            last_read = None
             for path, sid in paths:
                 before = path.stat()
                 identity = f'{before.st_dev}:{before.st_ino}'
                 saved = db.execute('SELECT identity,offset,discarding,session FROM files WHERE path=?', (str(path),)).fetchone()
                 offset, discarding = (saved[1], bool(saved[2])) if saved else (0, False)
+                if saved and saved[0] == identity and before.st_size == offset:
+                    continue
                 row = db.execute('SELECT data FROM sessions WHERE id=?', (sid,)).fetchone()
                 session = json.loads(row[0]) if row else {
                     'cumulative': dict(ZERO), 'baseline': dict(ZERO), 'counter_events': 0,
@@ -202,6 +211,7 @@ class NativeTokenLedger:
                         read_bytes += len(line)
                         if not line:
                             break
+                        last_read = str(path)
                         if discarding:
                             offset = stream.tell()
                             discarding = not line.endswith(b'\n')
@@ -219,6 +229,8 @@ class NativeTokenLedger:
                     pending += max(0, os.fstat(stream.fileno()).st_size - offset)
                 db.execute('INSERT OR REPLACE INTO sessions VALUES (?,?)', (sid, json.dumps(session)))
                 db.execute('INSERT OR REPLACE INTO files VALUES (?,?,?,?,?)', (str(path), identity, offset, int(discarding), sid))
+            if last_read is not None:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('cursor',?)", (last_read,))
             indexed = {r[0] for r in db.execute('SELECT path FROM files')}
             if indexed - {str(p) for p, _ in paths}:
                 self.gap(db, 'native_history_disappeared')
@@ -292,6 +304,7 @@ def main(argv=None):
     parser.add_argument('--interval-seconds', type=float, default=60)
     parser.add_argument('--until-unit')
     parser.add_argument('--launch-receipt', type=Path)
+    parser.add_argument('--final-checkpoint', action='store_true')
     args = parser.parse_args(argv)
     if not 1 <= args.interval_seconds <= 3600:
         parser.error('interval-seconds must be between one second and one hour')
@@ -323,11 +336,22 @@ def main(argv=None):
                 print(json.dumps(result))
                 return 0
             if args.until_unit and args.launch_receipt and args.launch_receipt.exists():
-                active = subprocess.run(['systemctl', 'is-active', '--quiet', args.until_unit],
-                                        check=False, timeout=10).returncode == 0
+                unit = subprocess.run(['systemctl', 'is-active', args.until_unit],
+                                      check=False, capture_output=True, text=True, timeout=10)
+                state = unit.stdout.strip()
+                if state not in ('active', 'activating', 'deactivating', 'reloading', 'inactive', 'failed', 'unknown'):
+                    raise RuntimeError('could not read supervisor service state')
+                active = state in ('active', 'activating', 'deactivating', 'reloading')
                 if not active:
                     result = ledger.poll()
                     if not result['collector']['pending_bytes']:
+                        if args.final_checkpoint:
+                            result = subprocess.run([
+                                sys.executable, str(Path(__file__).with_name('research_checkpoints.py')),
+                                '--run-root', str(ledger.root), '--once'], check=False, timeout=45)
+                            if result.returncode:
+                                time.sleep(args.interval_seconds)
+                                continue
                         return 0
             time.sleep(args.interval_seconds)
 

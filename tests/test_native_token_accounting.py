@@ -6,8 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from proofgraph_research.native_token_accounting import FIELDS, NativeTokenLedger
+from proofgraph_research.native_token_accounting import FIELDS, NativeTokenLedger, main
 
 
 class NativeTokenAccountingTests(unittest.TestCase):
@@ -192,6 +194,32 @@ time.sleep(60)
         self.ledger.initialize()
         with self.assertRaisesRegex(ValueError, 'different homes or run'):
             NativeTokenLedger(self.state, self.base / 'other', [self.home])
+
+    def test_final_checkpoint_follows_the_last_counter_drain(self):
+        self.ledger.initialize()
+        self.root.mkdir()
+        (self.root / 'launch.json').write_text('{}')
+        receipt = self.base / 'launch-receipt.json'
+        receipt.write_text('{}')
+        self.append('task_started')
+        self.append('token_count', count=100)
+        checkpoints = []
+
+        def run(argv, **kwargs):
+            if argv[0] == 'systemctl':
+                self.append('token_count', count=150)
+                self.append('task_complete')
+                return SimpleNamespace(returncode=3, stdout='inactive\n')
+            checkpoints.append(json.loads((self.root / 'accounting/native-tokens.json').read_text()))
+            return SimpleNamespace(returncode=0)
+
+        with patch('proofgraph_research.native_token_accounting.subprocess.run', side_effect=run):
+            result = main(['--state-dir', str(self.state), '--run-root', str(self.root),
+                           '--codex-home', str(self.home), '--until-unit', 'fixture.service',
+                           '--launch-receipt', str(receipt), '--final-checkpoint'])
+        self.assertEqual(result, 0)
+        self.assertEqual(len(checkpoints), 1)
+        self.assertEqual(checkpoints[0]['total']['input_tokens'], 150)
 
 
 if __name__ == '__main__':

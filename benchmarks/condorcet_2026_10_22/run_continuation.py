@@ -107,7 +107,8 @@ def start_accounting(case):
                         '--property=Restart=on-failure', '--property=RestartSec=30',
                         '--property=RuntimeMaxSec=' + str((budget(case)['remaining_ms'] + 999) // 1000 + 600),
                         *accounting_argv(case), '--interval-seconds', '60',
-                        '--until-unit', unit(case), '--launch-receipt', str(PREP / (case + '-launch.json'))],
+                        '--until-unit', unit(case), '--launch-receipt', str(PREP / (case + '-launch.json')),
+                        '--final-checkpoint'],
                        check=True, capture_output=True)
     return name
 
@@ -354,10 +355,11 @@ def launch(case):
         if case != 'adaptive':
             subprocess.run(['systemd-run', '--collect', '--unit=' + unit(case) + '-checkpoints',
                             '--property=Nice=19', '--property=CPUWeight=1', '--property=IOWeight=1',
+                            '--property=Restart=on-failure', '--property=RestartSec=30',
                             '--property=MemoryMax=256M', '--property=RuntimeMaxSec=45000',
                             '/usr/bin/python3.14', str(HELPERS / 'research_checkpoints.py'),
                             '--run-root', str(ROOT[case]), '--interval-seconds', '3600',
-                            '--max-storage-mib', '64'], check=True, capture_output=True)
+                            '--max-storage-mib', '64', '--until-unit', unit(case)], check=True, capture_output=True)
         return receipt
 
 

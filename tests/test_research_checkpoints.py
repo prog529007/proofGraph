@@ -381,6 +381,20 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(collector.capture.call_args_list[0].kwargs["scheduled_at_unix_ms"], int((start + 7200) * 1000))
         self.assertEqual(collector.capture.call_args_list[1].kwargs["reason"], "final")
 
+    def test_supervised_baseline_keeps_checkpoints_through_transient_interruption(self):
+        self.write_json(self.root / 'status.json', {'status': 'interrupted'})
+        collector = self.collector()
+        collector.capture = unittest.mock.Mock()
+        sleeps = []
+        with patch('proofgraph_research.research_checkpoints.time.sleep', side_effect=lambda _: sleeps.append(1)), \
+             patch('proofgraph_research.research_checkpoints.subprocess.run', side_effect=[
+                 SimpleNamespace(stdout='active\n'), SimpleNamespace(stdout='deactivating\n'),
+                 SimpleNamespace(stdout='inactive\n')]):
+            _watch(collector, 3600, until_unit='fixture.service')
+        self.assertEqual(len(sleeps), 3)
+        collector.capture.assert_called_once()
+        self.assertEqual(collector.capture.call_args.kwargs['reason'], 'final')
+
     def test_collectors_do_not_wait_for_each_other(self):
         collector = self.collector()
         lock = os.open(collector.directory / "collector.lock", os.O_CREAT | os.O_RDWR, 0o600)
