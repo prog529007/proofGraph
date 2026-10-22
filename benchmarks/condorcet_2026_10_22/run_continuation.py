@@ -1,4 +1,4 @@
-"""Prepare and launch the explicitly authorized twelve-hour Condorcet continuations."""
+"""Continue interrupted Condorcet methods up to twelve total elapsed hours."""
 import datetime as dt
 import fcntl
 import hashlib
@@ -27,6 +27,25 @@ CODEX = '/usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-li
 MODEL = 'gpt-6.1-sol'
 PROBLEM_SHA = '9e9c4b4f65e24b7bad5cc0f932091c2d76d8b0594aeb014751eb547f7c85b48e'
 CHECKER_SHA = '728dab079a5fc55c5859ff4c98e2301f90513512354a141221d812ec63e1fd00'
+TOTAL_CAP_MS = 12 * 3600 * 1000
+# Charge the original method's full start-to-terminal wall time, including
+# synthesis and retries. The offline gap between phases is not charged.
+PRIOR_CLOCKS = {
+    'adaptive': (1792575635748, 1792605816014),
+    'shared': (1792575628000, 1792603741000),
+    'serial': (1792575629059, 1792596372000),
+}
+
+
+def budget(case):
+    started, stopped = PRIOR_CLOCKS[case]
+    spent = stopped - started
+    remaining = TOTAL_CAP_MS - spent
+    assert 0 < remaining <= TOTAL_CAP_MS
+    return {'total_cap_hours': 12, 'prior_started_unix_ms': started,
+            'prior_stopped_unix_ms': stopped, 'prior_elapsed_ms': spent,
+            'remaining_ms': remaining, 'remaining_hours': remaining / 3600000,
+            'accounting': 'method start to terminal status, including synthesis and retries'}
 
 
 def utc():
@@ -131,7 +150,7 @@ def prepare_baselines():
         write(PREP / (case + '-prepared.json'), {
             'prepared_utc': utc(), 'source': str(old), 'root': str(root),
             'workspace_storage': 'overlay with unchanged source as lower layer',
-            'threads': 8 if case == 'shared' else 1, 'hours': 12})
+            'threads': 8 if case == 'shared' else 1, 'budget': budget(case)})
     slice_properties('proofgraph-condorcet-baselines.slice', '2-15', '56G')
 
 
@@ -157,7 +176,9 @@ def prepare_adaptive():
                   for p in seed.rglob('*') if p.is_file() and p.name != 'seed-manifest.json'}})
     problem = (OLD_SOURCE / 'benchmarks/condorcet_2026_10_21/problem.txt').read_text()
     brief = (problem + '\nCONTINUATION OF THIS METHOD\n'
-             f'This is twelve additional hours continuing the same mathematical problem. '
+             f'This continues the same mathematical problem up to twelve total elapsed hours. '
+             f'The previous phase used {budget("adaptive")["prior_elapsed_ms"] / 3600000:.6f} hours. '
+             f'This phase has {budget("adaptive")["remaining_hours"]:.9f} hours remaining, including final reporting. '
              f'Your own previous research is retained read-only at {seed}. '
              'Start by reading seed-manifest.json, the source-indexed report.md and the source snapshot. '
              'Reuse established proofs, code, negative results and pending directions. '
@@ -172,7 +193,7 @@ def prepare_adaptive():
     args = prior[1:]
     for flag, value in [('--run-root', str(ROOT['adaptive'])),
                         ('--problem', str(seed / 'continuation-problem.txt')),
-                        ('--run-wall-time-ms', '43200000'),
+                        ('--run-wall-time-ms', str(budget('adaptive')['remaining_ms'])),
                         ('--systemd-slice', 'proofgraph-condorcet-continuation.slice')]:
         args[args.index(flag) + 1] = value
     args.extend(['--runtime-root', str(seed)])
@@ -181,7 +202,7 @@ def prepare_adaptive():
     argv = ['/opt/proofgraph/venv/bin/python', '-m', 'proofgraph_research.adaptive_local', *args]
     write(PREP / 'adaptive-args.json', argv)
     write(PREP / 'adaptive-prepared.json', {'prepared_utc': utc(), 'seed': str(seed),
-                                          'hours': 12, 'operator_synthesis_included': False})
+                                          'budget': budget('adaptive'), 'operator_synthesis_included': False})
     slice_properties('proofgraph-condorcet-continuation.slice', '2-11', '44G')
 
 
@@ -203,7 +224,10 @@ def validate(case):
     assert os.cpu_count() == 16
     assert hashlib.sha256((OLD_SOURCE / 'benchmarks/condorcet_2026_10_21/problem.txt').read_bytes()).hexdigest() == PROBLEM_SHA
     assert hashlib.sha256(Path('/usr/bin/condorcet-check').read_bytes()).hexdigest() == CHECKER_SHA
-    assert (PREP / (case + '-prepared.json')).exists()
+    assert read(PREP / (case + '-prepared.json'))['budget'] == budget(case)
+    if case == 'adaptive':
+        args = read(PREP / 'adaptive-args.json')
+        assert int(args[args.index('--run-wall-time-ms') + 1]) == budget(case)['remaining_ms']
     if case == 'adaptive':
         assert read(PREP / 'native-preflight.json')['exit_code'] == 0
         assert len(list(Path('/private/proofgraph-codex-pool').glob('slot-*/auth.json'))) == 8
@@ -214,7 +238,8 @@ def validate(case):
             assert (home / 'auth.json').is_file()
             previous = OLD[case] / 'workers' / f'researcher-{i:02d}' if i is not None else OLD[case]
             assert read(previous / 'logs/status.json')['thread_id']
-    return {'passed': True, 'revision': revision(), 'hours': 12, 'case': case}
+    return {'passed': True, 'revision': revision(), 'budget': budget(case), 'case': case,
+            'operator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 
 
 def run_baseline(case):
@@ -227,7 +252,8 @@ def run_baseline(case):
             if deadline and time.time() >= deadline:
                 return 0
         argv = ['/usr/bin/python3.14', str(HELPERS / ('run_shared_codex_control.py' if case == 'shared' else 'run_vanilla_codex_control.py')),
-                '--root', str(root), '--hours', '12', '--writeup-minutes', '90', '--model', MODEL, '--codex', CODEX]
+                '--root', str(root), '--hours', str(budget(case)['remaining_hours']),
+                '--writeup-minutes', '90', '--model', MODEL, '--codex', CODEX]
         argv += ['--resume'] if state else ['--continue-from', str(OLD[case])]
         environment = os.environ.copy()
         if case == 'shared':
@@ -274,7 +300,7 @@ def launch(case):
                        '--property=MemoryMax=56G', '--property=ReadOnlyPaths=' + str(OLD[case])]
             argv = ['/usr/bin/python3.14', str(PREP / 'run_continuation.py'), 'run', case]
         subprocess.run(common + argv, check=True, capture_output=True)
-        receipt = {'case': case, 'submitted_utc': utc(), 'revision': revision(), 'hours': 12,
+        receipt = {'case': case, 'submitted_utc': utc(), 'revision': revision(), 'budget': budget(case),
                    'model': MODEL, 'reasoning_effort': 'xhigh', 'source_run': str(OLD[case]),
                    'run_root': str(ROOT[case]), 'unit': unit(case), 'argv': common + argv}
         write(receipt_path, receipt)

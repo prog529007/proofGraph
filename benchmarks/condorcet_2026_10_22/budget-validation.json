@@ -1,0 +1,50 @@
+{
+  "total_cap_hours": 12,
+  "checks": {
+    "adaptive": {
+      "passed": true,
+      "revision": "a4d78f2174e3318959d7cf712f5b34189358e765",
+      "budget": {
+        "total_cap_hours": 12,
+        "prior_started_unix_ms": 1792575635748,
+        "prior_stopped_unix_ms": 1792605816014,
+        "prior_elapsed_ms": 30180266,
+        "remaining_ms": 13019734,
+        "remaining_hours": 3.616592777777778,
+        "accounting": "method start to terminal status, including synthesis and retries"
+      },
+      "case": "adaptive",
+      "operator_sha256": "659b10fa3f266201452ecce684ea7d48f6c3bb8f7df3febaf3b23d5d2505eea0"
+    },
+    "shared": {
+      "passed": true,
+      "revision": "a4d78f2174e3318959d7cf712f5b34189358e765",
+      "budget": {
+        "total_cap_hours": 12,
+        "prior_started_unix_ms": 1792575628000,
+        "prior_stopped_unix_ms": 1792603741000,
+        "prior_elapsed_ms": 28113000,
+        "remaining_ms": 15087000,
+        "remaining_hours": 4.190833333333333,
+        "accounting": "method start to terminal status, including synthesis and retries"
+      },
+      "case": "shared",
+      "operator_sha256": "659b10fa3f266201452ecce684ea7d48f6c3bb8f7df3febaf3b23d5d2505eea0"
+    },
+    "serial": {
+      "passed": true,
+      "revision": "a4d78f2174e3318959d7cf712f5b34189358e765",
+      "budget": {
+        "total_cap_hours": 12,
+        "prior_started_unix_ms": 1792575629059,
+        "prior_stopped_unix_ms": 1792596372000,
+        "prior_elapsed_ms": 20742941,
+        "remaining_ms": 22457059,
+        "remaining_hours": 6.238071944444444,
+        "accounting": "method start to terminal status, including synthesis and retries"
+      },
+      "case": "serial",
+      "operator_sha256": "659b10fa3f266201452ecce684ea7d48f6c3bb8f7df3febaf3b23d5d2505eea0"
+    }
+  }
+}

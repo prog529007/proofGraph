@@ -48,22 +48,29 @@ def main():
             try:
                 usage = remote(HOSTS['adaptive'], ['usage'])
                 ready = STATE / 'ready.json'
-                available = usage.get('ordinary_usage_allowed') is True and usage.get('used_percent', 100) <= 10
+                used = usage.get('used_percent')
+                available = (usage.get('ordinary_usage_allowed') is True
+                             and type(used) in (int, float) and used <= 10)
                 save({'status': 'quota_available_waiting_for_validation' if available else 'waiting_for_reset',
                       'poll_interval_seconds': 300, 'usage': usage, 'validation_ready': ready.exists()})
                 if available and ready.exists():
                     gate = json.loads(ready.read_text())
-                    assert gate['passed'] and gate['hours'] == 12
+                    assert gate['passed'] and gate['total_cap_hours'] == 12
                     assert gate['model'] == 'gpt-6.1-sol' and gate['reasoning_effort'] == 'xhigh'
                     checks = {case: remote(host, ['validate', case]) for case, host in HOSTS.items()}
-                    assert all(c['passed'] and c['revision'] == gate['revision'] for c in checks.values())
+                    assert all(c['passed'] and c['revision'] == gate['revision']
+                               and c['operator_sha256'] == gate['operator_sha256']
+                               and c['budget'] == gate['budgets'][case]
+                               and c['budget']['prior_elapsed_ms'] + c['budget']['remaining_ms'] == 43200000
+                               for case, c in checks.items())
                     save({'status': 'launching', 'usage': usage, 'validation': checks})
                     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
                         futures = {case: pool.submit(remote, host, ['launch', case], 120)
                                    for case, host in HOSTS.items()}
                         launches = {case: future.result() for case, future in futures.items()}
                     receipt = {'started_utc': utc(), 'launches': launches, 'validation': checks,
-                               'model': 'gpt-6.1-sol', 'reasoning_effort': 'xhigh', 'hours': 12}
+                               'model': 'gpt-6.1-sol', 'reasoning_effort': 'xhigh',
+                               'total_cap_hours': 12, 'budgets': gate['budgets']}
                     (STATE / 'launched.json').write_text(json.dumps(receipt, indent=2) + '\n')
                     save({'status': 'running', **receipt})
                     return
