@@ -100,6 +100,39 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
                 self.assertRaisesRegex(ValueError, 'deadline has expired'):
             clock.Run(self.root, 12, 60, str(self.executable), 'gpt-6.1-sol', resume=True)
 
+    def test_new_continuation_reuses_thread_with_separate_clock_and_source_untouched(self):
+        (self.root / 'problem.txt').write_text('Same mathematical problem.')
+        run = self.make_run()
+        run.invoke('First session.', 'research')
+        run.close()
+        original = (self.root / 'logs/status.json').read_bytes()
+        target = self.root / 'continuation'
+        target.mkdir()
+        (target / 'problem.txt').write_text('Same mathematical problem.')
+        with patch.object(clock.time, 'time', return_value=run.deadline + 1):
+            continued = clock.Run(target, 12, 60, str(self.executable), 'gpt-6.1-sol',
+                                  continue_from=self.root)
+        self.addCleanup(continued.close)
+        self.assertEqual(continued.state['thread_id'], 'same-native-thread')
+        self.assertGreater(continued.start, run.deadline)
+        self.assertEqual(continued.deadline - continued.start, 12 * 3600)
+        self.assertEqual(continued.state['invocations'], [])
+        outcome = continued.invoke('Continue in the new workspace.', 'research')
+        self.assertIn('resume', outcome['argv'])
+        self.assertEqual((self.root / 'logs/status.json').read_bytes(), original)
+
+    def test_new_continuation_refuses_a_changed_problem(self):
+        (self.root / 'problem.txt').write_text('Original problem.')
+        run = self.make_run()
+        run.invoke('First session.', 'research')
+        run.close()
+        target = self.root / 'continuation'
+        target.mkdir()
+        (target / 'problem.txt').write_text('Different problem.')
+        with self.assertRaisesRegex(ValueError, 'retain the problem'):
+            clock.Run(target, 12, 60, str(self.executable), 'gpt-6.1-sol',
+                      continue_from=self.root)
+
     def test_recovery_finds_thread_saved_before_status_flush(self):
         run = self.make_run()
         run.invoke('First session.', 'research')
@@ -142,6 +175,22 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         self.assertEqual(run.current['capacity_error_events'], 1)
         run.event(json.dumps({'type': 'error', 'message': 'authentication failed'}).encode())
         self.assertTrue(run.current['other_failure_seen'])
+
+    def test_usage_exhaustion_waits_without_discarding_the_conversation(self):
+        (self.root / 'research-prompt.txt').write_text('The original problem.')
+        run = self.make_run()
+        self.addCleanup(run.close)
+        run.state['thread_id'] = 'same-native-thread'
+        failed = {'exit_code': 1, 'interruption': None, 'usage_limit_events': 2}
+        completed = {'exit_code': 0, 'interruption': None, 'turn_completed': True}
+        with patch.object(run, 'invoke', side_effect=[failed] * 4 + [completed]) as invoke, \
+             patch.object(run, 'remaining', return_value=1), \
+             patch.object(clock.time, 'time', return_value=run.deadline - 1), \
+             patch.object(clock.time, 'monotonic', side_effect=itertools.count(0, 1000)):
+            self.assertEqual(run.run(), 0)
+        self.assertEqual(invoke.call_count, 5)
+        self.assertEqual(run.state['usage_limit_waits'], 4)
+        self.assertFalse(run.state['waiting_for_usage'])
 
     def test_reporting_must_fit_original_deadline(self):
         with self.assertRaises(ValueError):

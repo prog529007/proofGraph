@@ -8,7 +8,6 @@ The only follow-ups are fixed continue/write-up messages in the same native thre
 import argparse
 import datetime as dt
 import fcntl
-import fcntl
 import hashlib
 import json
 import math
@@ -292,13 +291,15 @@ def cgroup_sample():
 
 class Run:
     def __init__(self, root, hours, writeup_minutes, executable, model,
-                 research_network="open", closed_access=None, *, resume=False):
+                 research_network="open", closed_access=None, *, resume=False, continue_from=None):
         validate_duration(hours, writeup_minutes)
         self.root = root.resolve()
         self.workspace = self.root / "workspace"
         self.logs = self.root / "logs"
         self.executable = executable
         self.model = model
+        if continue_from is not None and (resume or closed_access):
+            raise ValueError("a new continuation requires open access and cannot also resume")
         if research_network not in ("open", "disabled") or ((research_network == "disabled") != (closed_access is not None)):
             raise ValueError("disabled research access requires an explicit closed sandbox")
         if closed_access and (closed_access.root != self.root or
@@ -364,6 +365,28 @@ class Run:
             "writeup_unix_seconds": self.writeup,
         }
         self.resumed = resume
+        if continue_from is not None:
+            source = Path(continue_from).resolve(strict=True)
+            if source == self.root:
+                self.close()
+                raise ValueError("a continuation requires a new run root")
+            with (source / 'logs/run.lock').open('r') as source_lock:
+                fcntl.flock(source_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                previous = json.loads((source / 'logs/status.json').read_text())
+                if (previous['model'] != model or previous['reasoning_effort'] != 'xhigh'
+                        or previous.get('research_network', 'open') != research_network
+                        or previous.get('executable', executable) != executable
+                        or not previous.get('thread_id')
+                        or file_sha256(source / 'problem.txt') != file_sha256(self.root / 'problem.txt')):
+                    self.close()
+                    raise ValueError("continuation must retain the problem, model, access and native thread")
+            self.state['thread_id'] = previous['thread_id']
+            self.state['continuation'] = {
+                'source_root': str(source), 'source_status': previous['status'],
+                'source_deadline_utc': previous['deadline_utc'],
+                'new_allocation_hours': hours,
+            }
+            self.resumed = True
         if resume:
             self.state = json.loads(status_path.read_text())
             if (self.state["model"] != model or self.state["reasoning_effort"] != "xhigh"
@@ -445,6 +468,8 @@ class Run:
             message = obj.get("message") or (error.get("message") if isinstance(error, dict) else error)
             if message == "Selected model is at capacity. Please try a different model.":
                 self.current["capacity_error_events"] = self.current.get("capacity_error_events", 0) + 1
+            elif isinstance(message, str) and 'usage limit' in message.lower():
+                self.current['usage_limit_events'] = self.current.get('usage_limit_events', 0) + 1
             else:
                 self.current["other_failure_seen"] = True
         if kind == "item.completed":
@@ -550,6 +575,7 @@ class Run:
         capacity_errors = 0
         phase = "research"
         while self.remaining() > 0 and not self.stop_requested:
+            quota_wait = False
             if time.time() >= self.writeup:
                 phase = "writeup"
                 prompt = (f"There is at most {max(0, int(self.remaining()/60))} minutes left, until {utc(self.deadline)}. "
@@ -564,6 +590,7 @@ class Run:
             if outcome["interruption"] == "writeup_reminder":
                 continue
             if outcome["exit_code"] == 0 and outcome.get("turn_completed"):
+                self.state['waiting_for_usage'] = False
                 errors = 0
                 capacity_errors = 0
                 if phase == "writeup":
@@ -575,13 +602,18 @@ class Run:
                           "for your final write-up. Do not delegate to other AI researchers.")
             else:
                 capacity = outcome.get("capacity_error_events") and not outcome.get("other_failure_seen")
-                if capacity:
+                quota_wait = outcome.get('usage_limit_events') and not outcome.get('other_failure_seen')
+                if quota_wait:
+                    self.state['waiting_for_usage'] = True
+                    self.state['usage_limit_waits'] = self.state.get('usage_limit_waits', 0) + 1
+                    capacity_errors = 0
+                elif capacity:
                     capacity_errors += 1
                     self.state['capacity_retries'] = self.state.get('capacity_retries', 0) + 1
                 else:
                     errors += 1
                     capacity_errors = 0
-                if errors >= 3 or (not self.state["thread_id"] and not capacity):
+                if errors >= 3 or (not self.state["thread_id"] and not capacity and not quota_wait):
                     self.state["status"] = "failed"
                     self.state["failure_reason"] = "Codex invocation failed; no fresh-thread fallback or model/account substitution"
                     break
@@ -589,7 +621,9 @@ class Run:
                     prompt = (f"Continue the original research after the execution interruption. Keep the existing "
                               f"conversation and files. The final deadline is {utc(self.deadline)}.")
             # A small pause prevents a busy loop on immediate answers or transient errors.
-            delay = (5, 20, 60, 120, 240, 300)[min(capacity_errors - 1, 5)] if capacity_errors else 30 * errors if errors else 5
+            delay = (300 if quota_wait else
+                     (5, 20, 60, 120, 240, 300)[min(capacity_errors - 1, 5)] if capacity_errors
+                     else 30 * errors if errors else 5)
             until = time.monotonic() + delay
             while time.monotonic() < until and self.remaining() > 0 and not self.stop_requested:
                 self.flush()
@@ -613,6 +647,8 @@ def main(argv=None):
     parser.add_argument("--prepare-only", action="store_true",
                         help="with --problem, save the brief without starting a clock or calling Codex")
     parser.add_argument("--resume", action="store_true", help="recover the same conversation without extending its original deadline")
+    parser.add_argument("--continue-from", type=Path,
+                        help="new root and time allowance, retaining a stopped run's native conversation")
     parser.add_argument("--hours", type=float, required=True)
     parser.add_argument("--writeup-minutes", type=float, default=60)
     parser.add_argument("--codex", default=shutil.which("codex") or "codex")
@@ -627,7 +663,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         validate_duration(args.hours, args.writeup_minutes)
-        if args.resume and (args.problem is not None or args.prepare_only):
+        if args.resume and (args.problem is not None or args.prepare_only or args.continue_from):
             parser.error("--resume uses the retained problem and cannot prepare a new root")
         if args.prepare_only and args.problem is None:
             parser.error("--prepare-only requires --problem")
@@ -647,7 +683,7 @@ def main(argv=None):
         elif args.codex_home or args.bubblewrap or args.read_only_path or args.command_search_path:
             parser.error("closed sandbox options require --research-network disabled")
         run = Run(args.root, args.hours, args.writeup_minutes, args.codex, args.model,
-                  args.research_network, closed_access, resume=args.resume)
+                  args.research_network, closed_access, resume=args.resume, continue_from=args.continue_from)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     try:

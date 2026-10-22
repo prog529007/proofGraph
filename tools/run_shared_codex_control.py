@@ -83,14 +83,15 @@ def prepare(root, problem, count):
 
 
 class TeamResearcher(vanilla.Run):
-    def __init__(self, root, index, count, deadline, writeup_minutes, codex, model, *, resume=False):
+    def __init__(self, root, index, count, deadline, writeup_minutes, codex, model, *, resume=False, continue_from=None):
         remaining_hours = (deadline - time.time()) / 3600
         worker = root / 'workers' / f'researcher-{index:02d}'
         if resume:
             saved = json.loads((worker / 'logs/status.json').read_text())
             start = saved.get('started_unix_seconds', vanilla.dt.datetime.fromisoformat(saved['started_utc']).timestamp())
             remaining_hours = (deadline - start) / 3600
-        super().__init__(worker, remaining_hours, writeup_minutes, codex, model, resume=resume)
+        super().__init__(worker, remaining_hours, writeup_minutes, codex, model,
+                         resume=resume, continue_from=continue_from)
         self.team_root, self.index, self.count = root, index, count
         # One exact wall-clock cutoff for the entire team, including synthesis.
         self.deadline = deadline
@@ -157,6 +158,21 @@ def _run_team(args):
         'workers': {}, 'mathematical_correctness_certified': False}
     # Preparation has made no calls; it is not a runtime inference counter.
     state.pop('model_calls', None)
+    if args.continue_from is not None:
+        source = args.continue_from.resolve(strict=True)
+        with (source / 'logs/run.lock').open('r') as source_lock:
+            vanilla.fcntl.flock(source_lock, vanilla.fcntl.LOCK_EX | vanilla.fcntl.LOCK_NB)
+            previous = json.loads((source / 'logs/status.json').read_text())
+            if (source == root or previous['model'] != args.model
+                    or previous['researchers'] != count
+                    or previous.get('codex_homes') != state['codex_homes']
+                    or previous.get('worker_users') != args.worker_user
+                    or previous.get('tool_threads') != args.tool_threads
+                    or previous['problem_sha256'] != prepared['problem_sha256']):
+                raise ValueError('continuation must retain the team, model and source problem')
+        state['continuation'] = {'source_root': str(source),
+                                 'source_deadline_utc': previous['deadline_utc'],
+                                 'new_allocation_hours': args.hours}
     if args.resume:
         state = json.loads(status_path.read_text())
         start = vanilla.dt.datetime.fromisoformat(state['started_utc']).timestamp()
@@ -190,6 +206,8 @@ def _run_team(args):
                 '--worker-index', str(index), '--deadline', str(deadline)]
             if args.resume:
                 command.append('--resume')
+            if args.continue_from is not None and not args.resume:
+                command.extend(['--continue-from', str(args.continue_from)])
             environment = {'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
                 'LANG': 'C.UTF-8', 'CODEX_HOME': str(home),
                 'HOME': str(home.parent), 'OMP_NUM_THREADS': str(args.tool_threads),
@@ -254,6 +272,7 @@ def main(argv=None):
     parser.add_argument('--problem', type=Path)
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--resume', action='store_true', help='recover native team conversations without extending the original common deadline')
+    parser.add_argument('--continue-from', type=Path, help='new team root and allowance using the stopped source conversations')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--hours', required=True, type=float)
     parser.add_argument('--writeup-minutes', type=float, default=90)
@@ -267,7 +286,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.root = args.root.resolve()
     vanilla.validate_duration(args.hours, args.writeup_minutes)
-    if args.resume and (args.prepare_only or args.problem is not None):
+    if args.resume and (args.prepare_only or args.problem is not None or args.continue_from):
         parser.error('--resume uses the retained problem and cannot prepare a new team')
     if args.prepare_only:
         if args.problem is None:
@@ -284,7 +303,9 @@ def main(argv=None):
             return 0
         run = TeamResearcher(args.root, args.worker_index, count, args.deadline,
                              args.writeup_minutes, args.codex, args.model,
-                             resume=args.resume and worker_status.exists())
+                             resume=args.resume and worker_status.exists(),
+                             continue_from=(args.continue_from / 'workers' / f'researcher-{args.worker_index:02d}'
+                                            if args.continue_from else None))
         try:
             return run.run()
         finally:
