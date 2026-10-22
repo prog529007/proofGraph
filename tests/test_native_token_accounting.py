@@ -107,6 +107,12 @@ class NativeTokenAccountingTests(unittest.TestCase):
         self.assertEqual(self.ledger.poll()['known_subtotal']['input_tokens'], 100)
         self.assertEqual(self.ledger.poll()['known_subtotal']['input_tokens'], 100)
 
+    def test_initialization_refuses_an_unfinished_baseline_without_spinning(self):
+        self.path.write_bytes(b'{"type":"event_msg"')
+        with self.assertRaisesRegex(ValueError, 'complete pre-launch baseline'):
+            self.ledger.initialize()
+        self.assertIsNone(self.ledger.summary()['initialized_utc'])
+
     def test_large_tool_output_is_skipped_with_bounded_reads(self):
         self.ledger = NativeTokenLedger(self.state, self.root, [self.home], read_limit=4096, line_limit=1024)
         self.ledger.initialize()
@@ -220,6 +226,24 @@ time.sleep(60)
         self.assertEqual(result, 0)
         self.assertEqual(len(checkpoints), 1)
         self.assertEqual(checkpoints[0]['total']['input_tokens'], 150)
+
+    def test_shutdown_records_an_incomplete_tail_instead_of_waiting_forever(self):
+        self.ledger.initialize()
+        self.append('task_started')
+        self.append('token_count', count=100)
+        with self.path.open('ab') as stream:
+            stream.write(b'{"type":"event_msg"')
+        receipt = self.base / 'launch-receipt.json'
+        receipt.write_text('{}')
+        with patch('proofgraph_research.native_token_accounting.subprocess.run',
+                   return_value=SimpleNamespace(returncode=3, stdout='inactive\n')):
+            self.assertEqual(main(['--state-dir', str(self.state), '--run-root', str(self.root),
+                                   '--codex-home', str(self.home), '--until-unit', 'fixture.service',
+                                   '--launch-receipt', str(receipt)]), 0)
+        result = self.ledger.summary()
+        self.assertEqual(result['known_subtotal']['input_tokens'], 100)
+        self.assertIn('incomplete_final_native_history', result['coverage']['gaps'])
+        self.assertIsNone(result['total'])
 
 
 if __name__ == '__main__':

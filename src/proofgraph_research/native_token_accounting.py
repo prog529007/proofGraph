@@ -170,7 +170,7 @@ class NativeTokenLedger:
         if self.path.stat().st_size > 32 * 1024 * 1024:
             raise ValueError('accounting database exceeds its storage limit')
         paths = self.files()
-        read_bytes, pending = 0, 0
+        read_bytes, advanced, pending = 0, 0, 0
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             cursor = db.execute("SELECT value FROM meta WHERE key='cursor'").fetchone()
@@ -184,6 +184,7 @@ class NativeTokenLedger:
                 identity = f'{before.st_dev}:{before.st_ino}'
                 saved = db.execute('SELECT identity,offset,discarding,session FROM files WHERE path=?', (str(path),)).fetchone()
                 offset, discarding = (saved[1], bool(saved[2])) if saved else (0, False)
+                old_offset = offset
                 if saved and saved[0] == identity and before.st_size == offset:
                     continue
                 row = db.execute('SELECT data FROM sessions WHERE id=?', (sid,)).fetchone()
@@ -227,6 +228,7 @@ class NativeTokenLedger:
                         offset = stream.tell()
                         self.consume(db, session, line)
                     pending += max(0, os.fstat(stream.fileno()).st_size - offset)
+                advanced += offset - old_offset
                 db.execute('INSERT OR REPLACE INTO sessions VALUES (?,?)', (sid, json.dumps(session)))
                 db.execute('INSERT OR REPLACE INTO files VALUES (?,?,?,?,?)', (str(path), identity, offset, int(discarding), sid))
             if last_read is not None:
@@ -235,7 +237,7 @@ class NativeTokenLedger:
             if indexed - {str(p) for p, _ in paths}:
                 self.gap(db, 'native_history_disappeared')
             db.execute("INSERT OR REPLACE INTO meta VALUES ('poll',?)", (json.dumps({
-                'updated_utc': utc(), 'bytes_read': read_bytes, 'pending_bytes': pending,
+                'updated_utc': utc(), 'bytes_read': read_bytes, 'bytes_advanced': advanced, 'pending_bytes': pending,
                 'cpu_seconds': time.process_time() - cpu, 'wall_seconds': time.monotonic() - started}),))
         result = self.summary()
         if export:
@@ -251,7 +253,7 @@ class NativeTokenLedger:
             result = self.poll(export=False)
             if result['collector']['pending_bytes'] == 0:
                 break
-            if result['collector']['bytes_read'] == 0 or time.monotonic() > deadline:
+            if result['collector']['bytes_advanced'] == 0 or time.monotonic() > deadline:
                 raise ValueError('could not establish a complete pre-launch baseline')
         with self.connect() as db:
             if db.execute('SELECT COUNT(*) FROM gaps').fetchone()[0]:
@@ -344,7 +346,11 @@ def main(argv=None):
                 active = state in ('active', 'activating', 'deactivating', 'reloading')
                 if not active:
                     result = ledger.poll()
-                    if not result['collector']['pending_bytes']:
+                    if not result['collector']['pending_bytes'] or not result['collector']['bytes_advanced']:
+                        if result['collector']['pending_bytes']:
+                            with ledger.connect() as db:
+                                ledger.gap(db, 'incomplete_final_native_history')
+                            ledger.publish(ledger.summary())
                         if args.final_checkpoint:
                             result = subprocess.run([
                                 sys.executable, str(Path(__file__).with_name('research_checkpoints.py')),
@@ -353,6 +359,7 @@ def main(argv=None):
                                 time.sleep(args.interval_seconds)
                                 continue
                         return 0
+                    continue  # Drain the final backlog under the service's resource caps.
             time.sleep(args.interval_seconds)
 
 
