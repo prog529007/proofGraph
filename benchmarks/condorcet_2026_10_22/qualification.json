@@ -1,0 +1,102 @@
+{
+  "passed": true,
+  "revision": "a4d78f2174e3318959d7cf712f5b34189358e765",
+  "hours": 12,
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "receipts": {
+    "adaptive": {
+      "regression-final.json": {
+        "exit_code": 0,
+        "elapsed_seconds": 63.05453705787659,
+        "revision": "a4d78f2174e3318959d7cf712f5b34189358e765"
+      },
+      "native-preflight.json": {
+        "exit_code": 0,
+        "elapsed_seconds": 7.86424708366394,
+        "revision": "a4d78f2174e3318959d7cf712f5b34189358e765"
+      },
+      "adaptive-prepared.json": {
+        "prepared_utc": "2026-10-22T08:55:00.199833+00:00",
+        "seed": "/srv/proofgraph/experiments/condorcet-continuation-20261022/seed",
+        "hours": 12,
+        "operator_synthesis_included": false
+      }
+    },
+    "baselines": {
+      "overlay-check.json": {
+        "passed": true,
+        "workers": [
+          {
+            "worker": 0,
+            "private_write_isolated": true
+          },
+          {
+            "worker": 1,
+            "private_write_isolated": true
+          },
+          {
+            "worker": 2,
+            "private_write_isolated": true
+          },
+          {
+            "worker": 3,
+            "private_write_isolated": true
+          },
+          {
+            "worker": 4,
+            "private_write_isolated": true
+          },
+          {
+            "worker": 5,
+            "private_write_isolated": true
+          },
+          {
+            "worker": 6,
+            "private_write_isolated": true
+          },
+          {
+            "worker": 7,
+            "private_write_isolated": true
+          }
+        ],
+        "source_report_unchanged": true,
+        "serial_private_write_isolated": true
+      },
+      "resource-boundary-check.json": {
+        "passed": true,
+        "no_campaign_clock_started": true,
+        "checks": [
+          {
+            "arm": "serial",
+            "exit_code": 0,
+            "result": "{\"old_workspace_read_only\": true, \"uid\": 1001}\n",
+            "error": ""
+          },
+          {
+            "arm": "shared",
+            "exit_code": 0,
+            "result": "{\"old_workspace_read_only\": true, \"uid\": 1002}\n",
+            "error": ""
+          }
+        ]
+      },
+      "shared-prepared.json": {
+        "prepared_utc": "2026-10-22T08:55:00.111382+00:00",
+        "source": "/srv/shared-codex/condorcet-v2-20261021",
+        "root": "/srv/shared-codex/condorcet-continuation-20261022",
+        "workspace_storage": "overlay with unchanged source as lower layer",
+        "threads": 8,
+        "hours": 12
+      },
+      "serial-prepared.json": {
+        "prepared_utc": "2026-10-22T08:55:00.115969+00:00",
+        "source": "/srv/vanilla-codex/pgcontrol/condorcet-v2-20261021",
+        "root": "/srv/vanilla-codex/pgcontrol/condorcet-continuation-20261022",
+        "workspace_storage": "overlay with unchanged source as lower layer",
+        "threads": 1,
+        "hours": 12
+      }
+    }
+  }
+}
