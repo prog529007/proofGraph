@@ -978,6 +978,11 @@ class AdaptiveCodexWorkerBoundaryTests(unittest.TestCase):
         self.assertIn("raw/attempts/001/events.jsonl", retained)
         self.assertIn("raw/attempts/001/stderr.bin", retained)
         retry_summary = json.loads(retained["raw/retry-summary.json"].payload)
+        accounting = json.loads(retained['raw/token-accounting.json'].payload)
+        inputs = accounting['measurements']['input_tokens']
+        self.assertIsNone(inputs['total'])
+        self.assertEqual(inputs['known_subtotal'], 11)
+        self.assertEqual((inputs['measured_groups'], inputs['expected_groups']), (1, 2))
         self.assertEqual(retry_summary["attempts"], 2)
         self.assertEqual(retry_summary["cause"], "provider_model_capacity")
         self.assertEqual(retry_summary["model"], "synthetic-codex")

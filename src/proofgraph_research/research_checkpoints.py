@@ -467,6 +467,25 @@ class CheckpointCollector:
         start = _run_start_ms(manifest.get("launch", {}), manifest.get("control_status", {}))
         if start is not None:
             manifest["elapsed_ms"] = max(0, started_ms - start)
+        native = self.root / 'accounting/native-tokens.json'
+        if native.exists():
+            try:
+                accounting = _read_json(native, self.limits.max_file_bytes)
+                if accounting.get('profile') != 'proofgraph.native-token-accounting/1':
+                    raise ValueError('unsupported native accounting profile')
+                updated = dt.datetime.fromisoformat(accounting['updated_utc']).timestamp()
+                age = max(0, started_ms / 1000 - updated)
+                manifest['native_usage'] = accounting
+                manifest['native_usage_age_seconds'] = age
+                if age > 180:
+                    self._omit('native_usage_stale')
+                health = self.root / 'accounting/health.json'
+                if health.exists():
+                    manifest['native_usage_health'] = _read_json(health, 4096)
+                    if manifest['native_usage_health'].get('status') != 'captured':
+                        self._omit('native_usage_reader_failed')
+            except (OSError, ValueError, KeyError, TypeError):
+                self._omit('native_usage_unavailable')
         try:
             journal = self._journal()
             manifest["journal"] = {key: value for key, value in journal.items() if key != "records"}
@@ -519,6 +538,18 @@ class CheckpointCollector:
             known = [row["telemetry"][key] for row in records if row["telemetry"].get(key) is not None]
             lines.append(f"- {key}: {sum(known) if known else 'unknown'} ({len(known)}/{len(records)} retained records measured)")
         lines.extend(["", "Token subsets are included in their input/output totals. These are not complete invocation or dollar-cost totals.", ""])
+        native = manifest.get('native_usage')
+        if native:
+            coverage = native['coverage']
+            lines.extend(['## Native response accounting', '',
+                          f"Observed: {native['updated_utc']}. Age at capture: {manifest['native_usage_age_seconds']:.1f} seconds.",
+                          'Counters cover this phase, after subtracting its recorded native-thread offsets.', ''])
+            for key, value in native['known_subtotal'].items():
+                lines.append(f'- {key}: {value} reported')
+            lines.extend(['', f"Complete total: {coverage['complete']}.",
+                          f"Active turns: {coverage['active_turns']}. Turns with unreported usage: {coverage['turns_with_unreported_usage']}.",
+                          f"Unread history bytes: {native['collector']['pending_bytes']}. Reader gaps: {coverage['gaps']}.",
+                          'Failed or unfinished turns retain their reported counts. Unreported usage is not zero.', ''])
         for row in manifest.get("nodes", ()):
             label = "new result" if row.get("packet_digest") and row["node_digest"] not in previous else row["status"]
             lines.extend([f"## {row['kind']}: {label}", "", str(row.get("objective") or ""), ""])
@@ -599,7 +630,7 @@ class CheckpointProcess:
                 pass
 
 
-def _watch(collector, interval, *, parent_stdin=False):
+def _watch(collector, interval, *, parent_stdin=False, until_unit=None):
     collector.interval_seconds = interval
     start = time.time()
     launch = collector.root / "launch.json"
@@ -629,6 +660,15 @@ def _watch(collector, interval, *, parent_stdin=False):
                         final = _read_json(path).get("status") in TERMINAL_STATES
                     except (OSError, ValueError):
                         pass
+            if until_unit:
+                # A baseline's supervisor can recover a transient interrupted
+                # status. Its service lifetime defines the final boundary.
+                result = subprocess.run(['systemctl', 'is-active', until_unit],
+                                        check=False, capture_output=True, text=True, timeout=10)
+                state = result.stdout.strip()
+                if state not in ('active', 'activating', 'deactivating', 'reloading', 'inactive', 'failed', 'unknown'):
+                    raise RuntimeError('could not read supervisor service state')
+                final = state in ('inactive', 'failed', 'unknown')
         if final or time.time() >= next_due:
             try:
                 collector.capture(reason="final" if final else "interval", scheduled_at_unix_ms=int(next_due * 1000) if not final else None)
@@ -658,6 +698,7 @@ def main(argv: Sequence[str] | None = None):
     parser.add_argument("--max-capture-seconds", type=float, default=30)
     parser.add_argument("--free-space-reserve-mib", type=int, default=512)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--until-unit", help="keep observing while this supervisor service is active")
     parser.add_argument("--parent-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not math.isfinite(args.interval_seconds) or args.interval_seconds <= 0:
@@ -675,7 +716,7 @@ def main(argv: Sequence[str] | None = None):
     if args.once:
         print(collector.capture(reason="manual"))
     else:
-        _watch(collector, args.interval_seconds, parent_stdin=args.parent_stdin)
+        _watch(collector, args.interval_seconds, parent_stdin=args.parent_stdin, until_unit=args.until_unit)
     return 0
 
 

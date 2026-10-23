@@ -686,6 +686,9 @@ class CodexWorkerTests(unittest.TestCase):
         self.assertEqual(result.telemetry.tool_calls, 1)
         self.assertEqual(result.telemetry.network_requests, 0)
         self.assertEqual(result.telemetry.input_tokens, 17)
+        accounting = json.loads(retained['raw/token-accounting.json'].payload)
+        self.assertEqual(accounting['measurements']['input_tokens']['total'], 17)
+        self.assertEqual(accounting['measurements']['input_tokens']['known_subtotal'], 17)
         self.assertIsNone(result.scratch_directory)
 
     def test_progress_callback_reports_live_events_without_affecting_result(self) -> None:

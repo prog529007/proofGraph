@@ -432,6 +432,45 @@ are not recovered by this local implementation. Remote worker-host collectors
 can retain their local drafts separately, but there is no automatic remote
 checkpoint transport or merged global snapshot yet.
 
+#### Usage accounting for interrupted Codex turns
+
+Workers retain `raw/token-accounting.json` with known token subtotals even when
+an interrupted attempt makes the exact total unavailable. Pooled Codex workers
+also retain native response histories in their private login homes. Each node
+still starts a fresh conversation.
+
+The optional passive reader collects counters from those histories without model
+calls. Use Codex homes dedicated to this run, including for standalone baselines.
+Initialize before research starts to subtract prior usage. Keep its private state
+outside the fresh run root, which must remain empty until the launcher creates it:
+
+```sh
+PYTHONPATH=src python3 -B -m proofgraph_research.native_token_accounting \
+  --state-dir /private/usage-state/run-001 --run-root /absolute/run-root \
+  --codex-home /private/codex-pool/slot-01 --initialize
+
+PYTHONPATH=src python3 -B -m proofgraph_research.native_token_accounting \
+  --state-dir /private/usage-state/run-001 --run-root /absolute/run-root \
+  --codex-home /private/codex-pool/slot-01 --interval-seconds 60
+```
+
+Repeat `--codex-home` for every worker home. The reader persists offsets and
+counters in one SQLite transaction, so restarting it does not double-count usage.
+It reads at most 8 MiB per poll and limits its database to 32 MiB. The reader
+exports counters and coverage to `accounting/native-tokens.json`, which hourly
+checkpoints include. Missing usage stays unknown rather than becoming zero.
+
+On Linux, add `--until-unit RUN.service --launch-receipt /private/launch.json
+--final-checkpoint` to drain remaining counters and capture a final checkpoint
+after the supervisor service stops. Create that receipt only after launching the
+service. The checkpoint watcher also accepts `--until-unit RUN.service` to keep
+observing through transient supervisor interruptions. Apply low-priority CPU and
+memory limits to these observer services independently of the researchers.
+
+This reader does not recover usage the client never reported, and cannot
+reconstruct native histories discarded by earlier ephemeral sessions. Account
+quota monitoring and research pause/resume are separate mechanisms.
+
 `settled` means the research frontier finished; inspect its mathematical results.
 `finalized` means the deadline consolidation phase finished (possibly with a
 partial evidence inventory); it does **not** mean the conjecture was proved.

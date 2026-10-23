@@ -175,6 +175,12 @@ class AuthPoolWorkerTests(unittest.TestCase):
         with self.assertRaises(CodexWorkerConfigurationError):
             self.worker._leased_auth_home()
 
+    def test_leased_home_retains_private_native_usage_history_without_resuming(self):
+        argv = self.worker._codex_argv(self.fixture.root / 'workspace')
+        self.assertNotIn('--ephemeral', argv)
+        self.assertNotIn('resume', argv)
+        self.assertIn('--ignore-user-config', argv)
+
     def test_worker_registers_all_pool_accounts_before_any_can_trigger_wrapup(self):
         from proofgraph_research.usage_limits import UsageMonitor, codex_usage_observation
         monitor = UsageMonitor()
