@@ -6,6 +6,7 @@ parses mathematical claims, creates nodes, or assembles a synthetic agent contex
 The only follow-ups are fixed continue/write-up messages in the same native thread.
 """
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import hashlib
@@ -288,9 +289,35 @@ def cgroup_sample():
         return {"utc": utc(time.time()), "unavailable": True}
 
 
+@contextmanager
+def run_lock(root):
+    """Only one supervisor may own this clock and its native conversations."""
+    with (root / ".supervisor.lock").open("a") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("another supervisor already owns this run") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def resume_state(state):
+    """Record an interruption without erasing its history or moving the clock."""
+    state.setdefault("supervisor_restarts", []).append({
+        "resumed_utc": utc(time.time()), "previous_status": state["status"],
+        "previous_updated_utc": state.get("updated_utc"),
+        "operator_signal": state.pop("operator_signal", None),
+    })
+    state["status"] = "running"
+    state.pop("finished_utc", None)
+
+
 class Run:
     def __init__(self, root, hours, writeup_minutes, executable, model,
-                 research_network="open", closed_access=None):
+                 research_network="open", closed_access=None, *, resume=False,
+                 fixed_clock=None):
         validate_duration(hours, writeup_minutes)
         self.root = root.resolve()
         self.workspace = self.root / "workspace"
@@ -310,7 +337,7 @@ class Run:
             prepared = json.loads(preparation.read_text())
             if prepared.get("research_network", "open") != research_network:
                 raise ValueError("research network differs from the prepared problem profile")
-            if closed_access and any(
+            if (closed_access or resume) and any(
                 file_sha256(self.root / name) != prepared[key]
                 for name, key in (("problem.txt", "problem_sha256"),
                                   ("research-prompt.txt", "prompt_template_sha256"))
@@ -324,8 +351,20 @@ class Run:
         self.workspace.mkdir(exist_ok=True)
         self.duration = hours * 3600
         self.writeup_seconds = writeup_minutes * 60
-        if (self.logs / "status.json").exists():
+        status_path = self.logs / "status.json"
+        if status_path.exists() and not resume:
             raise RuntimeError("This run already started; do not silently reset its clock")
+        if resume and closed_access:
+            raise ValueError("supervisor resume currently supports open research runs only")
+        configuration = {
+            "hours": hours, "writeup_minutes": writeup_minutes, "model": model,
+            "research_network": research_network, "reasoning_effort": "xhigh",
+            "executable": str(Path(self.executable).resolve()),
+            "codex_home": os.environ.get("CODEX_HOME"),
+            "input_hashes": {name: file_sha256(self.root / name)
+                             for name in ("problem.txt", "research-prompt.txt")
+                             if (self.root / name).is_file()},
+        }
         access_receipt = None
         if closed_access:
             closed_access.prepare()
@@ -333,7 +372,8 @@ class Run:
         self.start = time.time()
         self.deadline = self.start + self.duration
         self.writeup = self.deadline - self.writeup_seconds
-        self.monotonic_deadline = time.monotonic() + self.duration
+        if fixed_clock is not None:
+            self.start, self.deadline, self.writeup = fixed_clock
         self.stop_requested = False
         self.last_flush = 0
         self.current = None
@@ -345,9 +385,59 @@ class Run:
             "usage_reports": [], "unparsed_event_lines": 0,
             "framework_imports": False, "native_conversation_resume": True,
             "research_network": research_network, "closed_access": access_receipt,
+            "resume_configuration": configuration,
         }
+        self.already_finished = False
+        if status_path.exists():
+            saved = json.loads(status_path.read_text())
+            if saved.get("resume_configuration") != configuration:
+                raise ValueError("resume configuration/input differs from the original run")
+            self.start, self.deadline, self.writeup = (
+                dt.datetime.fromisoformat(saved[key]).timestamp()
+                for key in ("started_utc", "deadline_utc", "writeup_utc"))
+            if fixed_clock is not None and any(
+                utc(value) != saved[key] for value, key in zip(fixed_clock,
+                    ("started_utc", "deadline_utc", "writeup_utc"))
+            ):
+                raise ValueError("resumed researcher must keep the original team clock")
+            self.state = saved
+            self.already_finished = saved["status"] in ("completed", "deadline_reached", "failed")
+            if not self.already_finished:
+                self.recover_events()
+                resume_state(self.state)
+        self.monotonic_deadline = time.monotonic() + max(0, self.deadline - time.time())
         signal.signal(signal.SIGTERM, self.request_stop)
         signal.signal(signal.SIGINT, self.request_stop)
+        self.flush(True)
+
+    def recover_events(self):
+        """Replay durable JSONL, including events not flushed before SIGKILL."""
+        for invocation in self.state["invocations"]:
+            if "finished_utc" not in invocation and invocation.get("pid"):
+                try:
+                    os.kill(invocation["pid"], 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise ValueError("prior native process may still be alive; stop the entire service before resuming")
+        self.state.update(tool_events=0, web_search_events=0, usage_reports=[], unparsed_event_lines=0)
+        self._recovering_events = True
+        try:
+            for invocation in self.state["invocations"]:
+                self.current = invocation
+                path = self.logs / f'{invocation["number"]:04d}-{invocation["phase"]}.events.jsonl'
+                if path.exists():
+                    with path.open("rb") as stream:
+                        for line in stream:
+                            self.event(line)
+                if "finished_utc" not in invocation:
+                    invocation.update(finished_utc=utc(time.time()), exit_code=None,
+                                      interruption="supervisor_restart")
+            if self.state["invocations"] and not self.state["thread_id"]:
+                raise ValueError("cannot safely resume: no durable native conversation ID")
+        finally:
+            self._recovering_events = False
+            self.current = None
 
     def request_stop(self, signum, frame):
         self.stop_requested = True
@@ -394,7 +484,10 @@ class Run:
                 self.state["tool_events"] += 1
             if item.get("type") == "web_search":
                 self.state["web_search_events"] += 1
-        self.state["last_event_utc"] = utc(time.time())
+        if not getattr(self, "_recovering_events", False):
+            self.state["last_event_utc"] = utc(time.time())
+        if kind in ("thread.started", "turn.completed") and not getattr(self, "_recovering_events", False):
+            self.flush(True)
 
     def invoke(self, prompt, phase):
         number = len(self.state["invocations"]) + 1
@@ -477,9 +570,16 @@ class Run:
         return invocation
 
     def run(self):
+        if self.already_finished:
+            return int(self.state["status"] == "failed")
         template = (self.root / "research-prompt.txt").read_text()
         prompt = template.replace("{{START_UTC}}", utc(self.start)).replace("{{DEADLINE_UTC}}", utc(self.deadline)).replace("{{WRITEUP_UTC}}", utc(self.writeup))
         (self.workspace / "research-request.txt").write_text(prompt)
+        if self.state["thread_id"]:
+            prompt = (f"Resume the original research in this same conversation and workspace after a supervisor "
+                      f"interruption. The original deadline remains {utc(self.deadline)}; write-up starts "
+                      f"at {utc(self.writeup)}. Review your saved work and continue from it. "
+                      "Do not delegate to other AI researchers.")
         errors = 0
         phase = "research"
         while self.remaining() > 0 and not self.stop_requested:
@@ -526,7 +626,7 @@ class Run:
                           mathematical_correctness_certified=False)
         self.flush(True)
         print(json.dumps({key: self.state[key] for key in ("status", "thread_id", "finished_utc", "final_report_present")}), flush=True)
-        return 1 if self.state["status"] == "failed" else 0
+        return 75 if self.state["status"] == "interrupted" else int(self.state["status"] == "failed")
 
 
 def main(argv=None):
@@ -536,6 +636,8 @@ def main(argv=None):
                         help="prepare a fresh root from this common UTF-8 problem file")
     parser.add_argument("--prepare-only", action="store_true",
                         help="with --problem, save the brief without starting a clock or calling Codex")
+    parser.add_argument("--resume", action="store_true",
+                        help="allow supervisor restart with the same native session and original deadline")
     parser.add_argument("--hours", type=float, required=True)
     parser.add_argument("--writeup-minutes", type=float, default=60)
     parser.add_argument("--codex", default=shutil.which("codex") or "codex")
@@ -567,12 +669,13 @@ def main(argv=None):
                                          args.read_only_path, args.command_search_path)
         elif args.codex_home or args.bubblewrap or args.read_only_path or args.command_search_path:
             parser.error("closed sandbox options require --research-network disabled")
-        run = Run(args.root, args.hours, args.writeup_minutes, args.codex, args.model,
-                  args.research_network, closed_access)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     try:
-        return run.run()
+        with run_lock(args.root):
+            run = Run(args.root, args.hours, args.writeup_minutes, args.codex, args.model,
+                      args.research_network, closed_access, resume=args.resume)
+            return run.run()
     finally:
         if closed_access:
             closed_access.close()

@@ -160,7 +160,7 @@ For new comparisons, follow the [benchmark runbook](docs/BENCHMARKS.md): eight
 adaptive researchers versus one vanilla Codex conversation, Sol/xhigh, a shared
 problem brief and a fixed deadline including reporting. It includes existing
 problem briefs, explicit resource settings and commands for both arms.
-The `benchmark-ready-2026-10-21-v2` tag pins this mainline checkpoint; no development
+The `benchmark-ready-2026-10-23` tag pins this mainline checkpoint; no development
 branch or source patch is needed. The older
 [general-discovery suite](benchmarks/general_discovery_2026_10_06/README.md)
 retains its historical Astra/single-stream settings. Neither condition is an

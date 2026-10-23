@@ -1,0 +1,55 @@
+The Manickam-Miklos-Singhi conjecture
+
+Let n and k be positive integers with n >= 4k. Let x_1,...,x_n be real
+numbers, repetitions allowed, with sum_i x_i >= 0. The conjecture asserts
+that at least binomial(n-1,k-1) of the k-element subsets A of {1,...,n}
+satisfy sum_{i in A} x_i >= 0. Subsets are of positions: equal values at
+different positions remain distinct. Zero sums count as nonnegative.
+
+TARGET: prove or disprove this conjecture, or make rigorous, substantively
+useful progress towards it. This is the general statement, not a prescribed
+finite numerical instance or an instruction to use a particular method.
+Choose your own mathematical and computational approach. Useful partial
+results can include new parameter ranges or classes, structural reductions,
+exact obstruction certificates, or a precisely formulated intermediate theorem
+that reduces the remaining problem. Explain the connection to the target.
+
+The conjecture is still explicitly stated in the May 2026 paper below.
+Hartke and Stolee established a stronger form for k <= 7 using a finite
+branch-and-cut approach. That is background, not new progress in this run.
+The k=8 frontier is a possible direction, not a required restriction or a
+promise of tractable exhaustive computation. Check the current literature
+and any claimed resolutions rather than treating an unreviewed claim as fact.
+
+Common starting references, available equally to all methods:
+- Hartke and Stolee, A Branch-and-Cut Strategy for the Manickam-Miklos-Singhi
+  Conjecture: https://arxiv.org/abs/1302.3636
+- Dzavoronok, The Manickam-Miklos-Singhi Property in Graphs and Hypergraphs
+  (2026): https://arxiv.org/abs/2605.22708
+- Pokrovskiy, A linear bound on the Manickam-Miklos-Singhi conjecture:
+  https://arxiv.org/abs/1308.2176
+Problem selection/status reviewed on 2026-10-23. No prior ProofGraph findings
+are provided to any method.
+
+Research internet, literature, shell, Python, compiled programs, SAT/SMT,
+Lean, numerical and exact mathematical tools are allowed. Cite prior work
+actually used. Separate published results, independently checked new claims,
+finite experimental evidence, and unresolved conjectures. Do not imply that
+open internet removes possible training-data exposure.
+
+Preserve precise statements, proof dependencies and reproducible artifacts
+throughout research. For a claimed counterexample, provide rational values
+or another exact representation, an exact total-sum check and the exact
+nonnegative-subset count. For a computational proof, state the entire search
+domain, reductions and coverage argument and supply independently replayable
+certificates or a justified exact checker. A floating-point infeasibility
+status, sampling, an uncompleted search or a bound on a restricted family
+does not prove the original universally quantified claim. Auxiliary
+conditions must remain explicit in all conclusions.
+
+Use the final checking/write-up period within the overall deadline to produce
+a self-contained final report containing the strongest results, complete
+hypotheses and proofs, literature comparisons, reproduction commands,
+evidence paths and any gaps. Prioritize a coherent, checkable mathematical
+package over counts of conjectures, lemmas, searches or nodes. A partial
+result with an honest scope is preferable to an unsupported complete proof.

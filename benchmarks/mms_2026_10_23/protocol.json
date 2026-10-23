@@ -1,0 +1,31 @@
+{
+  "experiment_id": "mms-8v8v1-24h-20261023",
+  "predeclared_on": "2026-10-23",
+  "problem": "problem.txt",
+  "selection_rationale": "A fresh general extremal-combinatorics conjecture with a published finite branch-and-cut route, exact linear-certificate opportunities and independent structural directions. It permits useful partial theorems without requiring the whole conjecture to fall in one day. Search growth at k=8 remains a substantial risk, not a promise of success.",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "research_network": "open",
+  "hours_per_arm": 24,
+  "synthesis_or_writeup_minutes": 90,
+  "arms": {
+    "adaptive": {"researchers": 8, "host_vcpus": 16, "host_ram_gib": 64, "worker_pool_ram_gib": 52, "coordinator_ram_gib": 6, "node_ram_gib": 6.5, "node_wall_time_minutes": 60, "adaptive_node_cap": null, "adaptive_depth_cap": null},
+    "shared_notebook": {"researchers": 8, "host_vcpus": 16, "host_ram_gib": 64, "pool_ram_gib": 52, "fixed_team": true, "framework_research_imports": false, "shared_report_editor": "researcher-00"},
+    "solo": {"researchers": 1, "shares_host_with": "shared_notebook", "cpu_quota_cores": 4, "ram_gib": 8, "framework_research_imports": false}
+  },
+  "tool_threads_per_researcher": 2,
+  "previous_results_imported": false,
+  "fresh_native_conversations": true,
+  "independent_authentication_grants": 17,
+  "distinct_inference_accounts": false,
+  "equal_token_budgets": false,
+  "shared_host_contention_is_a_confound": true,
+  "cross_arm_findings_access": false,
+  "model_or_account_substitution": false,
+  "supervisor_restart_policy": "Preserve original absolute deadlines, native conversations, usage and all logs. Count outage time against the allocation. Do not automatically reopen terminal failures or silently reset a clock.",
+  "host_maintenance": "Defer automatic upgrades for this bounded window, restore afterward, use whole-cgroup shutdown on service restarts, and qualify recovery with nonresearch fault-injection canaries before launch.",
+  "observability": "Hourly passive checkpoints, ten-minute compact off-host health mirrors, full evidence on persistent host disks and final export before compute shutdown.",
+  "evaluation": ["Full-target closure with independently reviewed proof/counterexample", "Strongest correct new partial theorem and its actual scope", "Independent exact verification and reproduction success", "Self-contained final package and unresolved dependencies", "Time to first useful verified result", "Inference usage and CPU/RAM usage", "Failure/outage time and effective researcher-hours"],
+  "selection_sources": ["https://arxiv.org/abs/1302.3636", "https://arxiv.org/html/2605.22708v2", "https://arxiv.org/abs/2606.30486"],
+  "launch_receipt": "Actual commit hashes, input hashes, start/deadline timestamps and host allocations are recorded separately at launch. This file does not assert that a run has started."
+}

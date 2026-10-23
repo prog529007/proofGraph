@@ -11,14 +11,15 @@ mix those experimental conditions.
 
 Install the [worker prerequisites](RUNNING_PROOFGRAPH.md) first. Use a clean
 checkout, keep its revision fixed throughout the run, and keep results and
-credentials outside it. The `benchmark-ready-2026-10-21-v2` tag pins the mainline
+credentials outside it. The `benchmark-ready-2026-10-23` tag pins the mainline
 checkpoint containing campaign memory, live findings, proof-gap scheduling,
 rolling theorem packages, deadline consolidation, dispatch and quota fixes,
 passive hourly checkpoints, closed Linux serial controls, and the optional
-fixed shared-notebook control. Earlier benchmarks retain their original tags.
+fixed shared-notebook control, and deadline-preserving open-control supervisor
+recovery. Earlier benchmarks retain their original tags.
 
 ```sh
-git switch --detach benchmark-ready-2026-10-21-v2
+git switch --detach benchmark-ready-2026-10-23
 git status --porcelain
 git rev-parse HEAD
 make check-benchmarks
@@ -34,6 +35,8 @@ as a new condition; do not modify a campaign's installed source in place.
 Choose one common UTF-8 problem file and supply identical bytes to both arms.
 Available starting briefs include:
 
+- [Manickam–Miklós–Singhi](../benchmarks/mms_2026_10_23/problem.txt)
+  and its [eight-versus-eight-versus-one protocol](../benchmarks/mms_2026_10_23/protocol.json).
 - [Large Steiner systems](../benchmarks/steiner_systems_2026_10_21/problem.txt)
   and its [current full-quota eight-versus-eight protocol](../benchmarks/steiner_systems_2026_10_21/max_quota.md)
   ([earlier pilot records](../benchmarks/steiner_systems_2026_10_21/README.md)).
@@ -197,6 +200,35 @@ It refuses to reset an existing started run, does not silently change thread,
 model or account, and records failures. It does not inherit ProofGraph's quota
 forecast or accumulators. A provider outage can still interrupt either arm.
 
+For **open-network** runs, add `--resume` to the initial supervisor command
+when using a service manager. The flag permits an interrupted supervisor to
+reload its saved clock and resume the same native conversation; it never grants
+another allocation. Use the exact same root, hours, model, login paths and
+write-up reserve on restart. Input/configuration changes are rejected. Logs and
+usage are retained, and completed/expired runs do not launch more inference.
+This is supervisor recovery, not a new research arm or a seeded continuation.
+Closed controls currently support native conversational continuation but not
+this supervisor-restart flag. Pre-2026-10-23 runs lack the resume configuration
+receipt and cannot be silently upgraded into restartable runs.
+
+On Linux, use `Restart=on-failure`, `RestartSec=15`, `KillMode=control-group`
+and `TimeoutStopSec=120` on the service; bound repeated startup failures with
+`StartLimitIntervalSec=600` and `StartLimitBurst=5`. Stop the **whole service**
+before manual recovery so no old native process survives. An interrupted
+supervisor exits 75; genuine model failures remain recorded as failures, not
+new-thread substitutions. A transient `systemd-run` unit does not survive host
+reboot: recovery after reboot requires recreating the same command with
+`--resume`. Neither case resets the absolute deadline.
+
+Freeze host maintenance as well as source code. Ubuntu unattended upgrades can
+ask `needrestart` to restart a live research service. Complete any active
+package upgrade before the benchmark, temporarily stop the `apt-daily.timer`
+and `apt-daily-upgrade.timer` timers and runtime-mask their corresponding
+services, and arrange an automatic, bounded restoration after the campaign.
+Do not kill an active package transaction or permanently disable security
+updates. Test a service stop/restart with a nonresearch canary before launching;
+check session IDs, unchanged deadlines, append-only logs and all worker slots.
+
 ### Fixed shared-notebook team control
 
 `tools/run_shared_codex_control.py` is a separate, explicitly labelled control:
@@ -219,7 +251,8 @@ Run with the same root, hours, write-up reserve and model, omitting `--problem`
 and `--prepare-only`. Supply `--codex /absolute/native/codex`, one distinct
 `--codex-home /private/login` per researcher and `--tool-threads 2`. Each home
 must have its own independently authenticated grant, never copies of one grant.
-The helper refuses duplicate grants and already-started roots. It gives every
+The helper refuses duplicate grants and already-started roots unless the
+explicit open-network `--resume` flag is supplied as described above. It gives every
 researcher the same absolute deadline, retains native resume and event logs,
 and keeps other researchers running if one fails. Failures remain visible.
 

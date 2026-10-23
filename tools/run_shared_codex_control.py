@@ -83,18 +83,19 @@ def prepare(root, problem, count):
 
 
 class TeamResearcher(vanilla.Run):
-    def __init__(self, root, index, count, deadline, writeup_minutes, codex, model):
-        remaining_hours = (deadline - time.time()) / 3600
+    def __init__(self, root, index, count, deadline, writeup_minutes, codex, model,
+                 *, resume=False, hours=None, started=None):
+        started = time.time() if started is None else started
+        hours = (deadline - started) / 3600 if hours is None else hours
         super().__init__(root / 'workers' / f'researcher-{index:02d}',
-                         remaining_hours, writeup_minutes, codex, model)
+                         hours, writeup_minutes, codex, model, resume=resume,
+                         fixed_clock=(started, deadline, deadline - writeup_minutes * 60))
         self.team_root, self.index, self.count = root, index, count
         # One exact wall-clock cutoff for the entire team, including synthesis.
-        self.deadline = deadline
-        self.writeup = deadline - writeup_minutes * 60
-        self.monotonic_deadline = time.monotonic() + max(0, deadline - time.time())
         self.state.update(kind='shared_notebook_codex_researcher', researcher=index,
-                          team_size=count, deadline_utc=vanilla.utc(deadline),
+                          team_size=count, deadline_utc=vanilla.utc(self.deadline),
                           writeup_utc=vanilla.utc(self.writeup))
+        self.flush(True)
 
     def invoke(self, prompt, phase):
         prompt = prompt.replace('Do not delegate to other AI researchers.',
@@ -103,6 +104,11 @@ class TeamResearcher(vanilla.Run):
 
 
 def run_team(args):
+    with vanilla.run_lock(args.root.resolve()):
+        return _run_team(args)
+
+
+def _run_team(args):
     root = args.root.resolve()
     prepared = json.loads((root / 'preparation.json').read_text())
     count = prepared['researchers']
@@ -130,8 +136,15 @@ def run_team(args):
             raise ValueError('duplicate rotating authentication grant')
         fingerprints.add(digest)
     status_path = root / 'logs' / 'status.json'
-    if status_path.exists():
+    if status_path.exists() and not args.resume:
         raise ValueError('team already started; never reset its deadline')
+    if vanilla.file_sha256(root / 'problem.txt') != prepared['problem_sha256']:
+        raise ValueError('prepared team problem was changed')
+    configuration = {'hours': args.hours, 'writeup_minutes': args.writeup_minutes,
+        'model': args.model, 'researchers': count, 'codex': args.codex,
+        'codex_homes': [str(p.resolve()) for p in args.codex_home],
+        'worker_users': args.worker_user, 'tool_threads': args.tool_threads,
+        'problem_sha256': prepared['problem_sha256']}
     start = time.time()
     deadline = start + args.hours * 3600
     state = {**prepared, 'kind': 'shared_notebook_codex_control', 'status': 'running',
@@ -139,13 +152,29 @@ def run_team(args):
         'started_utc': vanilla.utc(start), 'deadline_utc': vanilla.utc(deadline),
         'writeup_utc': vanilla.utc(deadline - args.writeup_minutes * 60),
         'model': args.model, 'reasoning_effort': 'xhigh',
+        'resume_configuration': configuration,
         'workers': {}, 'mathematical_correctness_certified': False}
+    if status_path.exists():
+        state = json.loads(status_path.read_text())
+        if state.get('resume_configuration') != configuration:
+            raise ValueError('resume configuration differs from the original team')
+        if state['status'] in ('completed', 'deadline_reached', 'failed'):
+            return int(state['status'] == 'failed')
+        start = vanilla.dt.datetime.fromisoformat(state['started_utc']).timestamp()
+        deadline = vanilla.dt.datetime.fromisoformat(state['deadline_utc']).timestamp()
+        vanilla.resume_state(state)
+    if time.time() >= deadline:
+        state.update(status='deadline_reached', finished_utc=vanilla.utc(time.time()),
+                     final_report_present=(root / 'workspace' / 'final-report.md').is_file())
+        vanilla.atomic_json(status_path, state)
+        return 0
     # Preparation has made no calls; it is not a runtime inference counter.
     state.pop('model_calls', None)
     vanilla.atomic_json(status_path, state)
     stopped = []
     def request_stop(signum, frame):
         stopped.append(signum)
+        state['operator_signal'] = signum
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
     processes, streams = [], []
@@ -155,7 +184,10 @@ def run_team(args):
             command = [sys.executable, str(Path(__file__).resolve()), '--root', str(root),
                 '--hours', str(args.hours), '--writeup-minutes', str(args.writeup_minutes),
                 '--model', args.model, '--codex', args.codex,
-                '--worker-index', str(index), '--deadline', str(deadline)]
+                '--worker-index', str(index), '--deadline', str(deadline),
+                '--started', str(start)]
+            if args.resume:
+                command.append('--resume')
             environment = {'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
                 'LANG': 'C.UTF-8', 'CODEX_HOME': str(home),
                 'HOME': str(home.parent), 'OMP_NUM_THREADS': str(args.tool_threads),
@@ -165,7 +197,7 @@ def run_team(args):
                 account = pwd.getpwnam(args.worker_user[index])
                 environment['HOME'] = account.pw_dir
                 command = [runuser, '-u', account.pw_name, '--', *command]
-            stream = (root / 'logs' / f'researcher-{index:02d}.supervisor.log').open('xb')
+            stream = (root / 'logs' / f'researcher-{index:02d}.supervisor.log').open('ab' if args.resume else 'xb')
             streams.append(stream)
             processes.append(subprocess.Popen(command, env=environment, stdout=stream,
                                               stderr=subprocess.STDOUT, start_new_session=True))
@@ -211,7 +243,7 @@ def run_team(args):
                  failure_reason=supervisor_error,
                  final_report_present=(root / 'workspace' / 'final-report.md').is_file())
     vanilla.atomic_json(status_path, state)
-    return int(bool(failed or supervisor_error))
+    return 75 if stopped else int(bool(failed or supervisor_error))
 
 
 def main(argv=None):
@@ -219,6 +251,8 @@ def main(argv=None):
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--problem', type=Path)
     parser.add_argument('--prepare-only', action='store_true')
+    parser.add_argument('--resume', action='store_true',
+                        help='allow supervisor restart without resetting sessions or deadlines')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--hours', required=True, type=float)
     parser.add_argument('--writeup-minutes', type=float, default=90)
@@ -229,6 +263,7 @@ def main(argv=None):
     parser.add_argument('--tool-threads', type=int, default=2)
     parser.add_argument('--worker-index', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--deadline', type=float, help=argparse.SUPPRESS)
+    parser.add_argument('--started', type=float, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     args.root = args.root.resolve()
     vanilla.validate_duration(args.hours, args.writeup_minutes)
@@ -242,8 +277,11 @@ def main(argv=None):
         count = json.loads((args.root / 'preparation.json').read_text())['researchers']
         if args.deadline is None or not 0 <= args.worker_index < count:
             parser.error('worker requires a valid index and common deadline')
-        return TeamResearcher(args.root, args.worker_index, count, args.deadline,
-                              args.writeup_minutes, args.codex, args.model).run()
+        worker = args.root / 'workers' / f'researcher-{args.worker_index:02d}'
+        with vanilla.run_lock(worker):
+            return TeamResearcher(args.root, args.worker_index, count, args.deadline,
+                                  args.writeup_minutes, args.codex, args.model,
+                                  resume=args.resume, hours=args.hours, started=args.started).run()
     return run_team(args)
 
 
