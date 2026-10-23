@@ -1,0 +1,50 @@
+{
+  "experiment_id": "mms-8v8v1-24h-20261023",
+  "source_commit": "bae75af5c31e2a0515acb476859894d0702520e4",
+  "source_tag": "benchmark-ready-2026-10-23",
+  "problem_sha256": "3997a9e4e11271344addd111c4b4e74eab4e472110c474a8ac8ae9e383d5aa54",
+  "protocol": "protocol.json",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "research_network": "open",
+  "adaptive": {
+    "researcher_slots": 8,
+    "started_utc": "2026-10-23T04:29:53.733Z",
+    "research_cutoff_utc": "2026-10-24T02:59:53.733Z",
+    "deadline_utc": "2026-10-24T04:29:53.733Z"
+  },
+  "shared_notebook": {
+    "researchers": 8,
+    "started_utc": "2026-10-23T04:29:45Z",
+    "writeup_utc": "2026-10-24T02:59:45Z",
+    "deadline_utc": "2026-10-24T04:29:45Z"
+  },
+  "solo": {
+    "researchers": 1,
+    "started_utc": "2026-10-23T04:29:45Z",
+    "writeup_utc": "2026-10-24T02:59:45Z",
+    "deadline_utc": "2026-10-24T04:29:45Z",
+    "colocated_with_shared_notebook": true
+  },
+  "hosts": {
+    "existing_servers_reused": 2,
+    "vcpus_per_host": 16,
+    "ram_gib_per_host": 64,
+    "total_vcpus": 32,
+    "total_ram_gib": 128
+  },
+  "prelaunch_qualification": {
+    "offline_benchmark_tests_passed": 188,
+    "live_authentication_probes_passed": 17,
+    "control_service_restart_canaries_passed": true,
+    "control_whole_cgroup_sigkill_canaries_passed": true,
+    "original_deadlines_native_threads_and_logs_preserved": true,
+    "prior_problem_results_not_imported": true,
+    "cross_arm_workspace_isolation_checked": true
+  },
+  "initial_health_utc": "2026-10-23T04:31:08Z",
+  "initial_health": "All three services running with zero restarts; all nine control sessions producing tools/search events; adaptive bootstrap node actively researching. Eight adaptive slots are the concurrency ceiling, not a claim that all eight are occupied before adaptive branching.",
+  "scheduled_archive_and_compute_stop_utc": "2026-10-24T05:01:45Z",
+  "remote_disks_retained": true,
+  "outcomes": "Pending. Successful launch is not a mathematical result or evidence of superiority."
+}
