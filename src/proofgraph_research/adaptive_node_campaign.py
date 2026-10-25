@@ -94,7 +94,7 @@ from .campaign import ResearchCampaignResult
 from .network_portability import NetworkCheckpointHandoff
 from .codex_executor import CODEX_RUN_OBSERVATION_MEDIA_TYPE
 from .distributed_campaign_fleet import DistributedCampaignSlot
-from .discovery_memory import MAX_ARCHIVE_BYTES, MemoryBundle, memory_bundle
+from .discovery_memory import MAX_ARCHIVE_BYTES, MemoryBundle, memory_bundle, packet_record
 from .journal import (
     ResearchCampaignSpec,
     ResearchInitialGraph,
@@ -960,6 +960,7 @@ class AdaptiveCodexNodeCampaignFactory:
         self.memory_archive_bytes = memory_archive_bytes
         self.checker = AdaptiveResearchPacketChecker(
             expected_worker_identity_digest=self.worker_identity_digest,
+            discovery_store=self.store,
             implementation_identity_digest=(
                 self.checker_implementation_identity_digest
             ),
@@ -1446,6 +1447,8 @@ class AdaptiveCodexNodeCampaignFactory:
             )
 
         result_digests: list[str] = []
+        prerequisite_sources = []
+        source_nodes = {item.node_digest: item for item in state.materialized_nodes}
         for prerequisite_node in sorted(
             {*node.parent_node_digests, *node.dependency_node_digests}
         ):
@@ -1474,7 +1477,8 @@ class AdaptiveCodexNodeCampaignFactory:
                 source_node_digest=prerequisite_node,
                 result_digest=terminal.terminal_digest,
             )
-            for output in self._prerequisite_auxiliary_outputs(terminal):
+            auxiliary = self._prerequisite_auxiliary_outputs(terminal)
+            for output in auxiliary:
                 add(
                     semantic_role="prerequisite_auxiliary_output",
                     relation="result",
@@ -1483,6 +1487,18 @@ class AdaptiveCodexNodeCampaignFactory:
                     source_node_digest=prerequisite_node,
                     result_digest=terminal.terminal_digest,
                 )
+            if memory is not None and terminal.checked_packet_digest is not None:
+                record = packet_record(source_nodes[prerequisite_node], terminal, self.research_journal)
+                transferred = {output.payload_digest for output in auxiliary}
+                prerequisite_sources.append({"node_digest": prerequisite_node,
+                    "artifacts": [{"digest": artifact["digest"], "path": artifact.get("path")}
+                                  for artifact in record["artifacts"] if artifact["digest"] in transferred]})
+
+        if prerequisite_sources:
+            add(semantic_role="prerequisite_evidence_index", relation="reference", media_type="application/json",
+                payload=canonical_json_bytes({"profile": "proofgraph.discovery-prerequisite-evidence/1",
+                    "exploration_digest": node.exploration_digest, "node_digest": node.node_digest,
+                    "nodes": prerequisite_sources}))
 
         manifest = AdaptiveGraphContextManifest(
             node_digest=node.node_digest,

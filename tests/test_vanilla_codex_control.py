@@ -249,6 +249,87 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         self.assertEqual(access.auth.stat().st_mode & 0o777, 0o600)
         access.close()
 
+    def test_closed_supervisor_resume_preserves_thread_clock_and_rotated_grant(self):
+        root, native, access = self.closed_fixture()
+        run = clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+
+        def fake_namespace(command):
+            command = [str(self.executable), *command[1:]]
+            output_index = command.index('--output-last-message') + 1
+            command[output_index] = str(root / 'logs' / Path(command[output_index]).name)
+            return command
+
+        with patch.object(access, 'wrap', side_effect=fake_namespace):
+            self.assertEqual(run.invoke('Test only.', 'research')['exit_code'], 0)
+        original = {key: run.state[key] for key in ('thread_id', 'started_utc', 'writeup_utc', 'deadline_utc')}
+        run.state['status'] = 'interrupted'
+        run.flush(True)
+        rotated = '{"synthetic":"rotated-during-first-supervisor"}'
+        (access.state_directory / 'auth.json').write_text(rotated)
+        access.close()
+        restored_access = clock.ClosedAccess(root, native, access.auth.parent, self.executable,
+            access.read_only_paths, access.command_search_paths, resume=True)
+        self.addCleanup(restored_access.close)
+        restored = clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', restored_access, resume=True)
+        self.assertEqual({key: restored.state[key] for key in original}, original)
+        with patch.object(restored_access, 'wrap', side_effect=fake_namespace):
+            self.assertEqual(restored.invoke('Continue the same test.', 'research')['exit_code'], 0)
+        self.assertEqual(restored.state['thread_id'], 'same-native-thread')
+        self.assertEqual(len(restored.state['invocations']), 2)
+        self.assertEqual(len(restored.state['supervisor_restarts']), 1)
+        self.assertEqual((restored_access.state_directory / 'auth.json').read_text(), rotated)
+        self.assertEqual(access.auth.read_text(), rotated)
+
+    def test_closed_resume_rejects_changed_runtime_before_leasing_authentication(self):
+        root, native, access = self.closed_fixture()
+        run = clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        run.state['status'] = 'interrupted'
+        run.flush(True)
+        access.close()
+        native.write_bytes(b'\x7fELF-changed-native-runtime')
+        restored = clock.ClosedAccess(root, native, access.auth.parent, self.executable,
+            access.read_only_paths, access.command_search_paths, resume=True)
+        with self.assertRaisesRegex(ValueError, 'configuration'):
+            clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', restored, resume=True)
+        self.assertIsNone(restored._auth_lock)
+
+    def test_closed_resume_rejects_external_grant_change_and_releases_lock(self):
+        root, native, access = self.closed_fixture()
+        run = clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)
+        run.state['status'] = 'interrupted'
+        run.flush(True)
+        access.close()
+        access.auth.write_text('{"synthetic":"externally-replaced"}')
+        restored = clock.ClosedAccess(root, native, access.auth.parent, self.executable,
+            access.read_only_paths, access.command_search_paths, resume=True)
+        with self.assertRaisesRegex(ValueError, 'outside its exclusive'):
+            clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', restored, resume=True)
+        self.assertIsNone(restored._auth_lock)
+
+    def test_closed_shared_mount_is_exact_and_does_not_expose_other_workers(self):
+        _, native, original = self.closed_fixture()
+        team = self.root / 'team'
+        shared = team / 'workspace'
+        worker = team / 'workers/researcher-00'
+        shared.mkdir(parents=True)
+        worker.mkdir(parents=True)
+        access = clock.ClosedAccess(worker, native, original.auth.parent, self.executable,
+            original.read_only_paths, original.command_search_paths, shared_workspace=shared)
+        triples = list(zip(access.wrap([str(native)]), access.wrap([str(native)])[1:],
+                           access.wrap([str(native)])[2:]))
+        self.assertIn(('--bind', str(shared), '/shared'), triples)
+        policy = tomllib.loads('policy=' + access.configuration()['permissions.closed_research.filesystem'])['policy']
+        self.assertEqual(policy['/shared'], 'write')
+        self.assertEqual(policy['/workspace'], 'write')
+        self.assertNotIn(str(team), policy)
+        sibling = team / 'workers/researcher-01'
+        sibling.mkdir()
+        with self.assertRaisesRegex(ValueError, 'overlaps private'):
+            clock.ClosedAccess(worker, native, original.auth.parent, self.executable,
+                [sibling], [sibling], shared_workspace=shared)
+        with self.assertRaisesRegex(ValueError, 'dedicated sibling notebook'):
+            clock.ClosedAccess(worker, native, original.auth.parent, self.executable,
+                original.read_only_paths, original.command_search_paths, shared_workspace=team)
     def test_closed_stops_if_forbidden_hosted_tool_appears(self):
         root, native, access = self.closed_fixture()
         run = clock.Run(root, 6, 36, str(native), 'gpt-6.1-sol', 'disabled', access)

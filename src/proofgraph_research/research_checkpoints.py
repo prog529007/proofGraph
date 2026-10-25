@@ -70,6 +70,49 @@ def _json_bytes(value):
     return (json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
 
 
+def _fit_manifest(manifest, maximum):
+    """Keep an observable checkpoint when the campaign outgrows inline prose.
+
+    The original packets and journal remain in the run store. Mark every
+    reduction explicitly; a checkpoint never becomes the only proof copy.
+    """
+    payload = _json_bytes(manifest)
+    if len(payload) <= maximum:
+        return payload
+    nodes = manifest.get("nodes", [])
+    if nodes:
+        for row in nodes:
+            for field in ("objective", "summary"):
+                value = row.get(field)
+                if isinstance(value, str) and len(value) > 512:
+                    row[field] = value[:512] + " [checkpoint excerpt; exact packet retained in run store]"
+            for field in ("progress_claims", "blockers"):
+                if row.get(field):
+                    row[field] = []
+        manifest["omissions"]["node_prose_compacted_for_metadata"] = len(nodes)
+        manifest["complete"] = False
+    payload = _json_bytes(manifest)
+    paths = (("drafts",), ("journal", "record_ids"), ("log_positions",),
+             ("usage", "records"), ("nodes",))
+    for path in paths:
+        parent = manifest
+        for key in path[:-1]:
+            parent = parent.get(key, {})
+        rows = parent.get(path[-1])
+        if not isinstance(rows, list):
+            continue
+        while rows and len(payload) > maximum:
+            count = max(1, len(rows) // 2)
+            del rows[:count]
+            key = "metadata_entries_omitted:" + ".".join(path)
+            manifest["omissions"][key] = manifest["omissions"].get(key, 0) + count
+            manifest["complete"] = False
+            payload = _json_bytes(manifest)
+    if len(payload) > maximum:
+        raise CaptureLimitReached("manifest_size_limit")
+    return payload
+
+
 def _atomic(path, payload):
     descriptor, temporary = tempfile.mkstemp(prefix=".capture-", dir=path.parent)
     try:
@@ -487,9 +530,7 @@ class CheckpointCollector:
         identifier = f"{started_ms}-{time.monotonic_ns()}"
         directory = self.directory / identifier
         self._mkdir(directory)
-        payload = _json_bytes(manifest)
-        if len(payload) > self.limits.max_metadata_bytes:
-            raise CaptureLimitReached("manifest_size_limit")
+        payload = _fit_manifest(manifest, self.limits.max_metadata_bytes)
         self._write(directory / "manifest.json", payload)
         self._write(directory / "report.md", self._report(manifest))
         self._write(self.directory / "latest.json", _json_bytes({"checkpoint": identifier,

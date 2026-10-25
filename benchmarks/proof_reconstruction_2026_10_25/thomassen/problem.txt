@@ -1,0 +1,59 @@
+Closed-resource proof reconstruction: five-list-coloring of planar graphs
+
+Use the accompanying common-background.txt as the shared background and
+information-access contract. This is a solved theorem, not an open problem.
+
+A finite undirected simple graph is planar if it admits a plane embedding
+with no edge crossings. For every vertex v, a list L(v) is a finite set of
+allowed colors. A proper list vertex coloring chooses c(v) in L(v), with
+c(u) != c(v) whenever uv is an edge. Color names may be arbitrary integers;
+lists at different vertices need not agree or have a common intersection.
+
+TARGET: prove that every finite undirected simple planar graph is
+5-choosable: every assignment of lists of size at least five permits a
+proper list vertex coloring. Reconstruct the full theorem commonly called
+Thomassen's five-choosability theorem. Include disconnected graphs,
+isolated vertices, bridges and articulation vertices. Do not replace
+arbitrary lists by a common palette, assume 2-connectivity or a triangular
+outer face without proving the required reductions.
+
+Required package:
+1. A complete self-contained mathematical proof using the shared allowed
+   background. State and prove every stronger precoloring or extension
+   lemma actually used, preserving all list-size and boundary hypotheses.
+   A proof of the ordinary five-color theorem alone does not prove the
+   target. Importing a known planar list-coloring theorem is insufficient.
+2. An executable construction for every allowed input. Establish its
+   correctness, termination and a polynomial running-time bound in the
+   explicit input size. Explain any embedding or graph transformation used
+   and how the output is transferred back to the original graph and lists.
+   A heuristic or exhaustive search without such a bound is insufficient
+   for this item.
+3. A Python 3 program named solve.py, reading exactly one JSON object:
+
+   {"n": N, "edges": [[u,v],...], "lists": [[color,...],...],
+    "rotation": [[neighbor,...],...]}
+
+   Vertices are 0,...,N-1, with N possibly zero. The graph has no loops or
+   repeated edges. Lists are aligned with vertices, contain distinct integer
+   colors and each have size at least five. The supplied rotation array
+   lists each vertex's neighbors in cyclic order from a valid plane
+   embedding; isolated vertices have empty neighbor lists. Different
+   connected components are embedded separately. The solver may use this
+   representation instead of computing an embedding. The output is exactly
+
+   {"colors": [c_0,c_1,...,c_(N-1)]}
+
+   with one allowed color per vertex, no edge having equal endpoint colors.
+   Diagnostics go to stderr.
+4. A separate finite checker, deterministic tests and a readable final
+   report reconciling the proof and actual algorithm. Include all small
+   cases, disconnected components, cut vertices, bridges and nonidentical
+   lists. Explain invariants for any boundary modification, contraction or
+   recursive splitting rather than relying only on random tests. Preserve
+   invocation commands and dependencies. Finite checks do not establish
+   correctness on every planar graph.
+
+You may use the theorem's conventional name to describe the target and may
+acknowledge remembered mathematical ideas. No target solution or literature
+proof is supplied. Keep research inside the closed-resource boundary.

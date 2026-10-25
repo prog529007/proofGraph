@@ -670,6 +670,7 @@ class FencedBrokerService:
         coordinator_epoch: int,
         *,
         allow_completed: bool = False,
+        reference_only: bool = False,
     ):
         # A recovered shared broker may retain the same lease across terms.
         # The serving coordinator is still fenced for every operation, and
@@ -680,7 +681,10 @@ class FencedBrokerService:
             and not self._resume_prior_term_leases
         ):
             raise CoordinatorFenceLost("worker lease belongs to another epoch")
-        return self._broker.resume_lease(
+        resume = self._broker.resume_lease
+        if reference_only:
+            resume = getattr(self._broker, "resume_lease_reference", resume)
+        return resume(
             credential.consumer_id,
             credential.generation,
             credential.lease_token,
@@ -696,7 +700,7 @@ class FencedBrokerService:
     ) -> bytes:
         digest = _digest(payload_digest, "payload_digest")
         with self._fence.lease_guard() as epoch:
-            lease = self._resume(credential, epoch.epoch)
+            lease = self._resume(credential, epoch.epoch, reference_only=True)
             if not lease.consumer_id.startswith(
                 f"{principal.principal_id}:"
             ) or not principal.permits(
@@ -705,11 +709,18 @@ class FencedBrokerService:
             ):
                 raise DistributedHTTPError(403, "capability_not_authorized")
             if digest in lease.work.input_blob_digests:
-                payload = self._objects.get(digest)
-                if type(payload) is not bytes or sha256_digest(payload) != digest:
-                    raise DistributedHTTPError(500, "object_integrity_failure")
-                return payload
-        raise DistributedHTTPError(404, "input_not_in_lease")
+                authorized = True
+            else:
+                authorized = False
+        if not authorized:
+            raise DistributedHTTPError(404, "input_not_in_lease")
+        # Immutable object reads must not queue every worker's heartbeat.
+        payload = self._objects.get(digest)
+        if type(payload) is not bytes or sha256_digest(payload) != digest:
+            raise DistributedHTTPError(500, "object_integrity_failure")
+        with self._fence.lease_guard() as epoch:
+            self._resume(credential, epoch.epoch, reference_only=True)
+        return payload
 
     def heartbeat(
         self,
@@ -717,7 +728,7 @@ class FencedBrokerService:
         credential: DistributedLeaseCredential,
     ) -> int:
         with self._fence.lease_guard() as epoch:
-            lease = self._resume(credential, epoch.epoch)
+            lease = self._resume(credential, epoch.epoch, reference_only=True)
             if not lease.consumer_id.startswith(
                 f"{principal.principal_id}:"
             ) or not principal.permits(
@@ -732,13 +743,21 @@ class FencedBrokerService:
         if type(after) is not int or not 0 <= after <= 1000000:
             raise DistributedHTTPError(400, "invalid_discovery_cursor")
         with self._fence.lease_guard() as epoch:
-            lease = self._resume(credential, epoch.epoch)
+            lease = self._resume(credential, epoch.epoch, reference_only=True)
             if not lease.consumer_id.startswith(f"{principal.principal_id}:") or not principal.permits(
                     lease.work.worker_identity_digest, lease.work.checker_identity_digest):
                 raise DistributedHTTPError(403, "capability_not_authorized")
             if self._discovery_updates is None:
                 return {"profile": UPDATE_PROFILE, "cursor": after, "available": False}
-            return self._discovery_updates(lease.action.envelope, after)
+            envelope = lease.action.envelope
+        # A discovery snapshot can replay a large DAG and package certificates.
+        # It is advisory, so never hold the common lease lock while building it.
+        # The callback reads the same append-only journals/CAS it used before;
+        # revalidation below fences a takeover or stale generation mid-build.
+        response = self._discovery_updates(envelope, after)
+        with self._fence.lease_guard() as epoch:
+            self._resume(credential, epoch.epoch, reference_only=True)
+        return response
 
     def complete(
         self,
@@ -751,6 +770,7 @@ class FencedBrokerService:
                 credential,
                 epoch.epoch,
                 allow_completed=True,
+                reference_only=True,
             )
             if not lease.consumer_id.startswith(
                 f"{principal.principal_id}:"
@@ -759,16 +779,18 @@ class FencedBrokerService:
                 lease.work.checker_identity_digest,
             ):
                 raise DistributedHTTPError(403, "capability_not_authorized")
-            work_bundle = WorkBundle.bind(
-                lease.work,
-                lease.action,
-                self._resolved_inputs(lease),
-            )
-            completion_bundle = CompletionBundle.from_bytes(
-                completion_payload,
-                work_bundle,
-            )
-            attempt = completion_bundle.checked_attempt(work_bundle)
+            epoch_number = epoch.epoch
+        # Full input validation and decoding are bounded, but potentially much
+        # slower than a heartbeat when the evidence corpus grows. Keep them
+        # outside the shared lease lock and revalidate before any mutation.
+        lease = self._resume(credential, epoch_number, allow_completed=True)
+        work_bundle = WorkBundle.bind(
+            lease.work, lease.action, self._resolved_inputs(lease),
+        )
+        completion_bundle = CompletionBundle.from_bytes(completion_payload, work_bundle)
+        attempt = completion_bundle.checked_attempt(work_bundle)
+        with self._fence.lease_guard() as epoch:
+            self._resume(credential, epoch.epoch, allow_completed=True, reference_only=True)
             completion = self._broker.complete(lease, attempt)
             if completion != completion_bundle.completion:
                 raise DistributedHTTPError(409, "completion_receipt_mismatch")
@@ -792,6 +814,7 @@ class FencedBrokerService:
                 credential,
                 epoch.epoch,
                 allow_completed=True,
+                reference_only=True,
             )
             if not lease.consumer_id.startswith(
                 f"{principal.principal_id}:"

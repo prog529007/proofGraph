@@ -1,0 +1,49 @@
+Shared background contract for both closed-resource reconstruction tasks
+
+All methods receive identical copies of this file and their task statement.
+They retain full model reasoning, shell, Python, compilers, SAT/SMT, Lean and
+installed general mathematical tools. Model-service connectivity remains
+available. Published proofs of the target and live research browsing are
+not available. The host enforces the information boundary for hosted search
+and command-line networking; the task wording is not the enforcement layer.
+
+This is PROOF RECONSTRUCTION, not independent rediscovery. Restricting live
+information does not erase mathematical knowledge in the model's training.
+State any remembered source attribution honestly. Do not infer novelty from
+the closed setting.
+
+Allowed background lemmas, in addition to elementary finite mathematics:
+1. Mathematical induction, elementary set/cardinality reasoning, and basic
+   finite graph definitions, including paths, cycles, components and degree.
+2. Hall's theorem: a finite bipartite graph with parts X,Y has a matching
+   saturating X iff |N(S)| >= |S| for every S subset X.
+3. Euler's formula: a connected graph embedded in the sphere without edge
+   crossings has |V|-|E|+|F|=2, with the usual facial boundary conventions.
+4. The Jordan curve theorem for a simple closed curve in a plane embedding.
+5. A correct general planarity/embedding routine may be used as an algorithmic
+   primitive. An input rotation system is also supplied to the planar task;
+   proving the implementation of a general embedding algorithm is not part
+   of that mathematical reconstruction.
+
+Every other specialized lemma needed for the reconstruction must be stated
+precisely and proved or reduced to these allowed facts. In particular, a
+target theorem, an equivalent reformulation, or an installed library proof
+of the target cannot substitute for reconstructing the argument. Do not
+invoke a stronger list-coloring theorem as a black box.
+
+Within the common clock, produce a readable proof and a matching executable
+construction. Establish correctness, termination and a complexity bound.
+Finite successful tests and an unbounded backtracking search alone do not
+establish a polynomial universal construction. Formalization is welcome,
+but closing substantive proof and algorithm gaps takes priority over
+formalizing routine facts.
+
+Preserve the first complete candidate and its completion time as soon as
+possible, then improve/check it. Use the final 60-minute write-up period
+within the nine-hour total deadline to reconcile all findings into a usable
+proof-and-algorithm package, including exact imported lemmas, dependencies,
+reproduction commands, independent finite checks and unresolved gaps.
+
+Do not inspect another arm's workspace, prior campaign artifacts, operator
+files, hidden evaluation inputs, or outside solutions. The evaluator's
+source references and held-out cases are not part of the supplied pack.

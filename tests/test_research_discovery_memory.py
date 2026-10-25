@@ -19,7 +19,7 @@ from proofgraph_research.adaptive_packet import (
 from proofgraph_research.adaptive_runtime import AdaptiveExpansionPolicy
 from proofgraph_research.campaign import ResearchCampaignRunner
 from proofgraph_research.codex_executor import CodexCliResearchExecutor
-from proofgraph_research.codex_worker import CodexWorkerResult, CodexWorkerTelemetry
+from proofgraph_research.codex_worker import CodexRetainedArtifact, CodexWorkerResult, CodexWorkerTelemetry
 from proofgraph_research.discovery_memory import (
     CONVERGENCE_PROFILE, NOTEBOOK_PROFILE, campaign_records, memory_bundle, task_signals, validate_notebook,
 )
@@ -129,6 +129,72 @@ class DiscoveryMemoryTests(unittest.TestCase):
         self.assertEqual(original.slot.campaign_digest, rebuilt.slot.campaign_digest)
         self.assertNotIn(b.node_digest, rebuilt.execution_binding.allowed_dependency_node_digests)
         self.assertNotIn(c.node_digest, rebuilt.execution_binding.allowed_dependency_node_digests)
+
+    def test_trimmed_proof_records_remain_addressable_for_exact_dependency_handoff(self):
+        a, b = self.fork()
+        (c,), _, _ = self.complete(a, (self.intent("c"),))
+        certificate = b"Older sibling's indispensable certificate."
+        self.complete(b, proof=certificate, retained=(CodexRetainedArtifact.capture(
+            "outputs/theorem.md", "research_report", "text/markdown", certificate),))
+        with patch("proofgraph_research.discovery_memory.MAX_INDEX_BYTES", 4096):
+            self.activate()
+            material = self.material(c)
+            bundle = memory_bundle(self.state(), c, self.f.research_journal)
+        index = json.loads(bundle.index)
+        self.assertNotIn(b.node_digest, {row["node_digest"] for row in index["nodes"]})
+        self.assertIn(b.node_digest, {row["node_digest"] for row in index["source_catalog"]})
+        self.assertIn(b.node_digest, material.execution_binding.allowed_dependency_node_digests)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, payload in (("tool.py", bundle.helper), ("index.json", bundle.index), ("archive.zip", bundle.archive)):
+                (root / name).write_bytes(payload)
+            command = [sys.executable, str(root / "tool.py"), str(root / "index.json"), str(root / "archive.zip")]
+            search = subprocess.run([*command, "search", b.node_digest], capture_output=True, check=True)
+            self.assertIn(b.node_digest.encode(), search.stdout)
+            unavailable = subprocess.run([*command, "materialize", b.node_digest, str(root / "source")], capture_output=True)
+            self.assertIn(b"existing_dependency_node_digests", unavailable.stderr)
+        (joined,), _, outcome = self.complete(c, (self.intent("recover", dependencies=(b.node_digest,)),))
+        self.assertEqual(outcome.disposition.value, "progress")
+        self.activate()
+        recovered = self.material(joined)
+        self.assertTrue(any(ctx.payload_digest == sha256_digest(b"Older sibling's indispensable certificate.")
+                            and ctx.semantic_role == "prerequisite_auxiliary_output"
+                            for ctx in recovered.context_manifest.contexts))
+        by_role = {ctx.semantic_role: ctx for ctx in recovered.context_manifest.contexts}
+        index_digest = by_role["prerequisite_evidence_index"].payload_digest
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "control").mkdir()
+            (root / "inputs").mkdir()
+            context_records = []
+            for digest in recovered.action.envelope.context_digests:
+                payload = self.f.store.get(digest)
+                path = "inputs/" + digest[7:] + ".bin"
+                (root / path).write_bytes(payload)
+                context_records.append({"digest": digest, "path": path, "size_bytes": len(payload)})
+            (root / "control/request.json").write_bytes(canonical_json_bytes({"contexts": context_records}))
+            tool = root / "memory.py"
+            tool.write_bytes(bundle.helper)
+            command = [sys.executable, str(tool), "inputs", "inputs/" + index_digest[7:] + ".bin", b.node_digest]
+            subprocess.run([*command, str(root / "source")], cwd=root, capture_output=True, check=True)
+            self.assertEqual((root / "source/outputs/theorem.md").read_bytes(), certificate)
+            (root / ("inputs/" + sha256_digest(certificate)[7:] + ".bin")).write_bytes(b"changed")
+            corrupted = subprocess.run([*command, str(root / "corrupt")], cwd=root, capture_output=True)
+            self.assertNotEqual(corrupted.returncode, 0)
+            self.assertIn(b"identity changed", corrupted.stderr)
+            self.assertFalse((root / "corrupt").exists())
+
+    def test_coordination_overview_exposes_running_objectives_and_reported_blockers(self):
+        a, b = self.fork()
+        (c,), _, _ = self.complete(a, (self.intent("c"),), status=AdaptivePacketStatus.BLOCKED)
+        bundle = memory_bundle(self.state(), c, self.f.research_journal)
+        overview = json.loads(bundle.index)["coordination_overview"]
+        self.assertEqual(overview["active_nodes"], 1)
+        self.assertEqual(overview["active_work"][0]["node_digest"], b.node_digest)
+        self.assertEqual(overview["completed_sources"], 2)
+        self.assertEqual(overview["recent_blockers"][0]["source_node"], a.node_digest)
+        self.assertEqual(overview["recent_blockers"][0]["blockers"][0]["code"], "gap")
+        self.assertEqual(overview["authority_effect"], "none")
 
     def test_smaller_network_archive_bound_keeps_exact_missing_blob_references(self):
         a, b = self.fork()

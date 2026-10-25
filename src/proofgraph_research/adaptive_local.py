@@ -1768,14 +1768,9 @@ class AdaptiveLocalRuntime:
                     diagnostic = "run_wall_time_exhausted"
                     self._stop.set()
                     break
-                # A retained dead letter is already fatal for this process
-                # lifetime.  Do not enter a growing-DAG repair replay before
-                # reporting it, especially during an operator resume.
-                if self.broker.counts.dead_letter:
-                    status = "failed"
-                    diagnostic = "broker_dead_letter"
-                    self._stop.set()
-                    break
+                # The fleet records exhausted deliveries as failed attempts
+                # in their owning child campaign. Retained dead letters are
+                # evidence, not a reason to abort unrelated research/synthesis.
                 if self._start_usage_wrapup() == "stop":
                     status = "interrupted"
                     diagnostic = ("resource_pressure" if self._resource_wrapup
@@ -1804,11 +1799,6 @@ class AdaptiveLocalRuntime:
                         and (self.deadline_campaign is None or self.deadline_campaign.new_research_admission_open())
                     ),
                 )
-                if self.broker.counts.dead_letter:
-                    status = "failed"
-                    diagnostic = "broker_dead_letter"
-                    self._stop.set()
-                    break
                 if self._settled():
                     if self.deadline_campaign is not None:
                         self.deadline_campaign.tick(early=True)
@@ -1881,9 +1871,6 @@ class AdaptiveLocalRuntime:
                 if self._worker_errors:
                     status = "failed"
                     diagnostic = type(self._worker_errors[0]).__name__
-                elif postflight_dead_letters:
-                    status = "failed"
-                    diagnostic = "broker_dead_letter"
                 elif postflight_failed_nodes:
                     failure_detail = (
                         "adaptive_node_failures:"
@@ -1899,6 +1886,9 @@ class AdaptiveLocalRuntime:
                     else:
                         status = "failed"
                         diagnostic = failure_detail
+                if postflight_dead_letters:
+                    detail = f"broker_dead_letters:{postflight_dead_letters}"
+                    diagnostic = f"{diagnostic};{detail}" if diagnostic else detail
             self._write_status(status, diagnostic=diagnostic)
             state = postflight_state
             return AdaptiveLocalRunResult(

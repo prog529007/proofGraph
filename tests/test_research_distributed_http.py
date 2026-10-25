@@ -322,6 +322,101 @@ class DistributedHTTPTests(unittest.TestCase):
             thread.join(timeout=2)
         self.assertFalse(thread.is_alive())
 
+    def test_slow_discovery_snapshot_does_not_block_live_heartbeats(self) -> None:
+        """Advisory evidence packing must not hold the common lease lock."""
+        from proofgraph_research.discovery_updates import UPDATE_PROFILE
+        grant = self.client.claim(
+            "worker-slow-evidence",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        self.assertIsNotNone(grant)
+        assert grant is not None
+        entered, release = threading.Event(), threading.Event()
+
+        def slow_update(envelope, after):
+            self.assertEqual(envelope, grant.work_bundle.node_envelope)
+            entered.set()
+            self.assertTrue(release.wait(5), "snapshot test did not release builder")
+            return {"profile": UPDATE_PROFILE, "cursor": after, "available": True}
+
+        self.server.service._discovery_updates = slow_update
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            update = pool.submit(self.client.discovery_updates, grant, 0)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.fixture.clock.value = grant.lease_expires_ns - 1
+                heartbeat = pool.submit(self.client.heartbeat, grant)
+                renewed = heartbeat.result(timeout=2)
+                self.assertGreater(renewed.lease_expires_ns, grant.lease_expires_ns)
+                # Keep the original generation alive past its initial expiry,
+                # although the evidence builder is deliberately still blocked.
+                self.fixture.clock.value = grant.lease_expires_ns + 1
+                self.assertEqual(self.fixture.broker.state(self.fixture.work.work_digest).status, "leased")
+            finally:
+                release.set()
+            self.assertTrue(update.result(timeout=2)["available"])
+        self.assertEqual(self.fixture.broker.counts.dead_letter, 0)
+
+    def test_discovery_snapshot_rechecks_lease_after_slow_build(self) -> None:
+        """An advisory response cannot escape after its generation expires."""
+        grant = self.client.claim(
+            "worker-stale-evidence",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        assert grant is not None
+
+        def expire_during_build(envelope, after):
+            self.fixture.clock.value = grant.lease_expires_ns
+            return {"profile": "proofgraph.discovery-update/1", "cursor": after, "available": True}
+
+        self.server.service._discovery_updates = expire_during_build
+        with self.assertRaises(DistributedHTTPError) as stale:
+            self.client.discovery_updates(grant, 0)
+        self.assertEqual(stale.exception.reason_code, "lease_lost")
+
+    def test_heartbeat_does_not_read_research_payloads(self) -> None:
+        grant = self.client.claim(
+            "worker-large-corpus",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        assert grant is not None
+        self.fixture.clock.value = grant.lease_expires_ns - 1
+        with patch.object(self.fixture.broker, "_ordinary_inputs", side_effect=AssertionError("heartbeat reread the corpus")):
+            renewed = self.client.heartbeat(grant)
+        self.assertGreater(renewed.lease_expires_ns, grant.lease_expires_ns)
+
+    def test_slow_completion_input_validation_does_not_block_heartbeat(self) -> None:
+        grant = self.client.claim(
+            "worker-slow-completion",
+            self.fixture.action.binding.worker_identity_digest,
+            self.fixture.action.binding.checker_identity_digest,
+        )
+        assert grant is not None
+        completion = CompletionBundle.bind(grant.work_bundle, self.fixture._attempt(grant.work_bundle.action))
+        entered, release = threading.Event(), threading.Event()
+        resolve = self.server.service._resolved_inputs
+
+        def slow_inputs(lease):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return resolve(lease)
+
+        with patch.object(self.server.service, "_resolved_inputs", side_effect=slow_inputs):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending = pool.submit(self.client.complete, grant, completion)
+                try:
+                    self.assertTrue(entered.wait(2))
+                    self.fixture.clock.value = grant.lease_expires_ns - 1
+                    renewed = pool.submit(self.client.heartbeat, grant).result(timeout=2)
+                    self.assertGreater(renewed.lease_expires_ns, grant.lease_expires_ns)
+                    self.fixture.clock.value = grant.lease_expires_ns + 1
+                finally:
+                    release.set()
+                self.assertEqual(pending.result(timeout=2), completion.completion.completion_digest)
+
     def test_authenticated_claim_inputs_heartbeat_and_idempotent_completion(self) -> None:
         with self.assertRaises(DistributedHTTPError) as unauthorized:
             DistributedHTTPClient(self.client.base_url, "B" * 64).claim(

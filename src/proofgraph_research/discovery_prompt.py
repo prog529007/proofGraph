@@ -22,7 +22,7 @@ def discovery_runtime_guide(inputs, request, node_digest):
     selected = {}
     memory_roles = {"campaign_memory", "campaign_memory_archive", "campaign_memory_tool"}
     package_roles = {"proof_package_index", "proof_package_archive", "proof_package_tool"}
-    wanted = {"packet_emitter", "consolidation_brief", *memory_roles, *package_roles}
+    wanted = {"packet_emitter", "consolidation_brief", "prerequisite_evidence_index", *memory_roles, *package_roles}
     for item in manifest.contexts:
         if item.semantic_role in wanted:
             if item.semantic_role in selected or item.payload_digest not in paths:
@@ -55,8 +55,15 @@ def discovery_runtime_guide(inputs, request, node_digest):
         "Search memory: python3 " + " ".join(selected[key] for key in
             ("campaign_memory_tool", "campaign_memory", "campaign_memory_archive")) + " search <keywords>\n"
         "Use the same helper arguments with get <digest> work/<new-file> for exact artifacts.\n"
-        "Use plan to see the shared proof targets and exact obligation IDs.\n"
+        "Use plan for shared proof targets and overview for active work, progress and recent blockers. "
+        "Search also covers a compact catalog of earlier sources whose full records did not fit. "
+        "If needed evidence is omitted, propose a focused successor naming its source in "
+        "existing_dependency_node_digests to receive the exact outputs; do not repeat the discovery.\n"
         )
+        if "prerequisite_evidence_index" in selected:
+            guide += ("Restore a direct prerequisite's submitted files even when the memory ZIP omitted them: "
+                f"python3 {selected['campaign_memory_tool']} inputs {selected['prerequisite_evidence_index']} "
+                "<source-node> work/<new-directory>. This reads exact bound input blobs and preserves source filenames.\n")
         from .discovery_updates import UPDATE_PROVIDER
         if UPDATE_PROVIDER.get() is not None and "consolidation_brief" not in selected:
             guide += (
@@ -65,14 +72,17 @@ def discovery_runtime_guide(inputs, request, node_digest):
                 "Check at natural milestones (roughly every 5-10 minutes), before expensive searches, and "
                 "before relying on a disputed premise. Do not repeatedly poll while thinking. The host refreshes "
                 "the inbox about once a minute; absence of updates or channel failure is not a research blocker.\n"
-                "The same helper supports inbox plan, inbox claim <version>, inbox search <words>, and "
-                "inbox get <digest> work/<new-file>. Read exact evidence before relying on an update. "
+                "The same helper supports inbox plan, inbox overview, inbox claim <version>, inbox search <words>, "
+                "inbox get <digest> work/<new-file>, and inbox materialize <source-node> work/<new-directory>. "
+                "Read exact evidence before relying on an update. "
                 "Record its index digest and exact claim version in theorem-progress.md; notebook depends_on, "
                 "review targets and gap addresses may reference delivered versions. The runner records delivery, "
                 "not whether you read it. These remain worker-reported findings, never certification. "
                 "Do not change context_input_digests or put inbox digests in related_input_digests. "
-                "Newly seen node IDs do not expand allowed_dependency_node_digests; a normal successor "
-                "will get fresh memory. Do not edit campaign-updates/.\n")
+                "A successor may name source nodes from these delivered indexes in "
+                "existing_dependency_node_digests; the runner checks that delivery before accepting them. "
+                "This allows evidence handoff without changing the current action's inputs. "
+                "Do not edit campaign-updates/.\n")
     guide += (
         f"Submit: python3 {selected['packet_emitter']} --workspace . "
         "--draft work/adaptive-packet-draft.json --output outputs/adaptive-packet.json --complete-manifest\n"
@@ -180,6 +190,11 @@ execution binding, not only your ancestors. Cite the memory index's input digest
 in related_input_digests and identify the exact source node/claim version in prose.
 Do not put nested archive digests into packet related_input_digests (only top-level
 input digests are valid there). Memory is optional knowledge, not a mandated route.
+The compact source catalog keeps completed sources addressable even when their
+full records are omitted. Use the helper's overview command to see active parallel
+work and recent blockers before proposing duplicate work. A missing artifact is a
+transport obligation: name its exact source as a successor dependency to receive
+the submitted bytes, instead of commissioning the same mathematical search again.
 
 Maintain a usable theorem-progress.md as a declared auxiliary output, updated
 throughout your work: precise hypotheses and strongest conclusions, proof text

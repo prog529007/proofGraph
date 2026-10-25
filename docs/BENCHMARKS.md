@@ -16,7 +16,9 @@ checkpoint containing campaign memory, live findings, proof-gap scheduling,
 rolling theorem packages, deadline consolidation, dispatch and quota fixes,
 passive hourly checkpoints, closed Linux serial controls, and the optional
 fixed shared-notebook control, and deadline-preserving open-control supervisor
-recovery. Earlier benchmarks retain their original tags.
+recovery. The October 25 condition additionally supports closed shared-notebook
+teams, closed supervisor recovery and optional per-researcher memory scopes;
+freeze a new revision for those changes. Earlier benchmarks retain their original tags.
 
 ```sh
 git switch --detach benchmark-ready-2026-10-23
@@ -35,6 +37,8 @@ as a new condition; do not modify a campaign's installed source in place.
 Choose one common UTF-8 problem file and supply identical bytes to both arms.
 Available starting briefs include:
 
+- [Antimagic trees](../benchmarks/antimagic_trees_2026_10_25/problem.txt)
+  and its [eight-versus-eight-versus-one protocol](../benchmarks/antimagic_trees_2026_10_25/protocol.json).
 - [Manickam–Miklós–Singhi](../benchmarks/mms_2026_10_23/problem.txt)
   and its [eight-versus-eight-versus-one protocol](../benchmarks/mms_2026_10_23/protocol.json).
 - [Large Steiner systems](../benchmarks/steiner_systems_2026_10_21/problem.txt)
@@ -200,15 +204,17 @@ It refuses to reset an existing started run, does not silently change thread,
 model or account, and records failures. It does not inherit ProofGraph's quota
 forecast or accumulators. A provider outage can still interrupt either arm.
 
-For **open-network** runs, add `--resume` to the initial supervisor command
+For open or closed-resource runs, add `--resume` to the initial supervisor command
 when using a service manager. The flag permits an interrupted supervisor to
 reload its saved clock and resume the same native conversation; it never grants
 another allocation. Use the exact same root, hours, model, login paths and
 write-up reserve on restart. Input/configuration changes are rejected. Logs and
 usage are retained, and completed/expired runs do not launch more inference.
 This is supervisor recovery, not a new research arm or a seeded continuation.
-Closed controls currently support native conversational continuation but not
-this supervisor-restart flag. Pre-2026-10-23 runs lack the resume configuration
+Closed recovery additionally checks the unchanged access/runtime receipt and
+leases its source login exclusively while retaining the same private native
+state. A changed external grant is rejected rather than silently overwriting
+a newer conversation grant. Pre-2026-10-23 runs lack the resume configuration
 receipt and cannot be silently upgraded into restartable runs.
 
 On Linux, use `Restart=on-failure`, `RestartSec=15`, `KillMode=control-group`
@@ -236,8 +242,8 @@ N ordinary continuing Codex conversations share a notebook, with no ProofGraph
 research imports, nodes, task generation or dependency scheduler. Each has a
 private conversation/build directory. They may plan and coordinate freely in
 shared files. Researcher 00 also edits the final report, within its existing
-allowance; there is no extra synthesis researcher. This mode currently supports
-**open** research networking only. Do not label it a closed-resource control.
+allowance; there is no extra synthesis researcher. The default profile is open;
+the explicitly configured Linux closed profile is described below.
 
 Prepare on a dedicated control host without starting the clock:
 
@@ -252,17 +258,42 @@ and `--prepare-only`. Supply `--codex /absolute/native/codex`, one distinct
 `--codex-home /private/login` per researcher and `--tool-threads 2`. Each home
 must have its own independently authenticated grant, never copies of one grant.
 The helper refuses duplicate grants and already-started roots unless the
-explicit open-network `--resume` flag is supplied as described above. It gives every
+explicit `--resume` flag is supplied as described above. It gives every
 researcher the same absolute deadline, retains native resume and event logs,
 and keeps other researchers running if one fails. Failures remain visible.
 
-On a dedicated Linux host, place the whole supervisor and all descendants in
-one CPU/RAM-limited systemd service. For stronger user separation, a root
+On a dedicated Linux host, the default execution can use one CPU/RAM-limited
+systemd service. For stronger user separation, a root
 operator can repeat `--worker-user USER` in the same order as the login homes.
 Give each account ownership of its `workers/researcher-NN/` tree and its own
 private login; share only `workspace/` through a writable common group. The
 parent directories and `preparation.json` must be readable/traversable by those
 accounts. Do not grant them access to operator credentials or another arm.
+
+To contain a memory-heavy calculation within one researcher's allowance, use
+an explicit worker slice and independent scopes. For example, start a fresh
+dedicated `proofgraph-team-workers.slice`, set its aggregate `MemoryMax=52G`
+and allowed CPUs using `systemctl set-property --runtime`, then add:
+
+```sh
+--worker-systemd-slice proofgraph-team-workers.slice \
+--worker-memory-mib 6144 --worker-memory-high-mib 5120 \
+--worker-unit-prefix proofgraph-example-team
+```
+
+These opt-in flags require a Linux root operator and systemd. Each researcher
+gets a distinct scope, namespace-bound to this run, with 6 GiB `MemoryMax`,
+5 GiB `MemoryHigh`, and `OOMPolicy=continue` (`memory.oom.group=0`). A tool's
+OOM does not request termination of all teammates. Keep the small supervisor
+outside the worker slice and leave host/solo headroom. Worker scopes inherit
+the chosen slice's CPU and aggregate memory ceilings; the supervisor's own
+service limits do not automatically constrain those separate scopes. Whole-run
+shutdown also stops the recorded worker scopes before any supervisor recovery.
+Default portable/macOS execution does not invoke systemd.
+Record resource use from the worker scopes and each worker's resource logs as
+well as the small supervisor. Its service CPU/RAM counters alone no longer
+represent aggregate team consumption; `workers.*.resource_unit` identifies
+the current scope in the team status receipt.
 
 `workspace/final-report.md` is the team report. `logs/status.json` summarizes
 the fixed team; each worker retains its own detailed logs. The passive
@@ -276,11 +307,18 @@ resource envelope, all observed inference usage, and any asymmetric allocation.
 
 ### Closed proof reconstruction
 
-The standalone control now accepts `--research-network disabled`, matching the
+Both standalone and shared-notebook controls accept `--research-network disabled`, matching the
 adaptive launcher's profile name. Its default remains `open`. This Linux mode
 requires a native Codex binary, Bubblewrap and explicit read-only runtime paths.
 It runs the stock Codex conversation with a private persistent state directory,
 so native resume still works. It imports no ProofGraph research orchestration.
+The prepared [Galvin](../benchmarks/proof_reconstruction_2026_10_25/galvin/problem.txt)
+and [Thomassen](../benchmarks/proof_reconstruction_2026_10_25/thomassen/problem.txt)
+tasks use nine-hour caps with a 60-minute write-up reserve. Give every arm the
+same [background contract](../benchmarks/proof_reconstruction_2026_10_25/common-background.txt).
+Keep `EVALUATOR_SOURCES.json`, reference proofs and hidden tests outside the
+researcher-visible pack. Closed information access does not erase model training
+knowledge; describe the result as proof reconstruction.
 
 Prepare the common problem without a model call or a running clock:
 
@@ -304,8 +342,9 @@ Launch using `--research-network disabled` again, omitting `--problem` and
   plugins and skills are not copied.
   This must be an exclusive, idle login. The helper leases it and returns any
   refreshed grant on normal exit; never run another client from the source
-  home concurrently. After an unclean process kill, retain and inspect private
-  `codex-state/` before reusing the source login; it may hold the newer grant.
+  home concurrently. After an unclean kill, `--resume` preserves the private
+  `codex-state/` and checks its exclusive source-grant history; retain that
+  state until the original run has finished.
 - `--bubblewrap /absolute/bwrap`: the actual executable used on this host.
 - Repeated `--read-only-path /absolute/path` for the identical frozen tools,
   compiler libraries, Lean runtime, common documentation and the client's
@@ -325,6 +364,17 @@ are disabled separately. The trusted Codex client retains model transport.
 These settings follow the [official permissions reference](https://learn.chatgpt.com/docs/permissions).
 There is no sandbox bypass in this mode. Preparation/run profile mismatches,
 modified prepared inputs and existing conversation state are rejected.
+Existing state is allowed only with the explicit matching `--resume` receipt.
+
+For a closed shared-notebook team, pass `--research-network disabled` during
+both `--prepare-only` and execution, plus the same Bubblewrap/runtime arguments.
+Repeat one distinct `--codex-home` and (when used) `--worker-user` per researcher.
+The host's dedicated team `workspace/` is mounted as `/shared`; each researcher
+also has its private `/workspace`. The command permissions grant write access
+only to those locations and do not expose teammates' private native state,
+logs or credentials. Prompts use `/shared`, so host-private paths are not
+mistaken for missing files. Closed supervisor recovery preserves the common
+absolute clock, each native conversation and the exact shared-mount profile.
 
 The status receipt records the access settings, client/helper hashes and runtime
 paths. It marks Linux live qualification as required. These declarations and

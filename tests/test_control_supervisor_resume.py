@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,7 +63,7 @@ while True: time.sleep(0.05)
         self.addCleanup(stop)
         return process
 
-    def restart_case(self, team):
+    def restart_case(self, team, resources=False):
         root = self.base / 'run'
         homes = []
         if team:
@@ -79,6 +80,10 @@ while True: time.sleep(0.05)
         script = TOOLS / ('run_shared_codex_control.py' if team else 'run_vanilla_codex_control.py')
         args = [script, '--root', root, '--hours', '0.05', '--writeup-minutes', '0.5',
                 '--model', 'gpt-6.1-sol', '--codex', self.codex, '--resume', *homes]
+        if resources:
+            args += ['--worker-systemd-slice', 'proofgraph-control-unit-test.slice',
+                     '--worker-memory-mib', '128', '--worker-memory-high-mib', '96',
+                     '--worker-unit-prefix', 'proofgraph-control-unit-test']
         first = self.spawn(args)
         originals = [self.wait_state(p, lambda s: bool(s.get('thread_id'))) for p in paths]
         team_clock = json.loads((root / 'logs/status.json').read_text())['deadline_utc']
@@ -104,6 +109,17 @@ while True: time.sleep(0.05)
 
     def test_team_sigterm_restart_keeps_all_threads_and_common_clock(self):
         self.restart_case(True)
+
+    @unittest.skipUnless(sys.platform == 'linux' and os.geteuid() == 0 and shutil.which('systemd-run'),
+                         'real worker scope recovery requires Linux root and systemd')
+    def test_team_memory_scopes_resume_each_thread_without_moving_clock(self):
+        probe = subprocess.run(['systemd-run', '--scope', '--quiet', '--collect',
+            '--unit', f'proofgraph-control-probe-{os.getpid()}-{time.time_ns()}',
+            '--property', 'MemoryMax=128M', '--property', 'OOMPolicy=continue',
+            '--', '/bin/true'], capture_output=True)
+        if probe.returncode:
+            self.skipTest('the systemd manager is unavailable')
+        self.restart_case(True, resources=True)
 
     def prepared_run(self):
         root = self.base / 'run'
@@ -160,6 +176,82 @@ while True: time.sleep(0.05)
         run.flush(True)
         with self.assertRaisesRegex(ValueError, 'still be alive'):
             vanilla.Run(root, 24, 90, str(self.codex), 'gpt-6.1-sol', resume=True)
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('bwrap') and shutil.which('cc'),
+                         'closed process recovery requires Linux, Bubblewrap and a C compiler')
+    def test_closed_supervisor_sigkill_recovers_native_state_with_real_namespace(self):
+        # A static fake native client exercises the real namespace and process
+        # lifecycle without authenticating or consuming inference. Network denial
+        # of mathematical commands is qualified separately with the stock client.
+        probe = subprocess.run(['bwrap', '--unshare-all', '--share-net', '--ro-bind', '/', '/',
+                                '--', '/bin/true'], capture_output=True)
+        if probe.returncode:
+            self.skipTest('Bubblewrap namespaces are unavailable in this environment')
+        temporary = tempfile.TemporaryDirectory(prefix='.closed-native-recovery-', dir=Path.home())
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        source = self.base / 'native-canary.c'
+        source.write_text(r'''
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static void finish(int sig) { (void)sig; _exit(0); }
+int main(int argc,char **argv) {
+  while (getchar()!=EOF) {}
+  for(int i=1;i+1<argc;i++) {
+    if(!strcmp(argv[i],"resume") && strcmp(argv[i+1],"closed-native-canary")) return 2;
+    if(!strcmp(argv[i],"--output-last-message")) {
+      FILE *f=fopen(argv[i+1],"w");if(!f)return 3;fputs("canary",f);fclose(f);
+    }
+  }
+  signal(SIGINT,finish);signal(SIGTERM,finish);
+  puts("{\"type\":\"thread.started\",\"thread_id\":\"closed-native-canary\"}");
+  puts("{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\"}}");
+  fflush(stdout);for(;;)pause();
+}
+''')
+        native = self.base / 'native-canary'
+        compiled = subprocess.run(['cc', '-static', '-O2', str(source), '-o', str(native)], capture_output=True)
+        if compiled.returncode:
+            self.skipTest('a static C runtime is unavailable')
+        shutil.copy2(native, native.with_name('codex-code-mode-host'))
+        tools = self.base / 'declared-runtime'
+        tools.mkdir()
+        home = self.base / 'closed-source-auth'
+        home.mkdir()
+        (home / 'auth.json').write_text('{"tokens":{"refresh_token":"synthetic-only"}}')
+        root = self.base / 'closed-run'
+        vanilla.prepare_problem(root, self.problem, 'disabled')
+        path = root / 'logs/status.json'
+        args = [TOOLS / 'run_vanilla_codex_control.py', '--root', root,
+                '--hours', '0.05', '--writeup-minutes', '0.5', '--model', 'gpt-6.1-sol',
+                '--codex', native, '--research-network', 'disabled', '--codex-home', home,
+                '--bubblewrap', shutil.which('bwrap'), '--read-only-path', tools,
+                '--command-search-path', tools, '--resume']
+        first = self.spawn(args)
+        original = self.wait_state(path, lambda s: bool(s.get('thread_id')))
+        first.kill()
+        self.assertEqual(first.wait(timeout=10), -signal.SIGKILL)
+        old_pid = original['invocations'][0]['pid']
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            try:
+                os.kill(old_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(.05)
+        second = self.spawn(args)
+        restored = self.wait_state(path, lambda s: len(s.get('invocations', [])) >= 2)
+        for key in ('thread_id', 'started_utc', 'writeup_utc', 'deadline_utc'):
+            self.assertEqual(original[key], restored[key])
+        self.assertEqual(restored['invocations'][0]['interruption'], 'supervisor_restart')
+        self.assertEqual(restored['closed_access']['hosted_search'], 'disabled')
+        self.assertEqual(restored['closed_access']['model_transport'], 'enabled')
+        self.assertEqual(len(restored['supervisor_restarts']), 1)
+        second.terminate()
+        self.assertEqual(second.wait(timeout=15), 75)
 
 
 if __name__ == '__main__':

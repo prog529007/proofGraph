@@ -1,0 +1,56 @@
+Closed-resource proof reconstruction: list edge coloring of bipartite multigraphs
+
+Use the accompanying common-background.txt as the shared background and
+information-access contract. This is a solved theorem, not an open problem.
+
+A finite loopless undirected multigraph can have parallel edges. Parallel
+edges are different objects even when their endpoints agree. It is bipartite
+if its vertices can be partitioned into two parts and every edge joins the
+parts. The degree counts incident edges with multiplicity. Write Delta for
+the maximum degree; for an edgeless graph put Delta=0.
+
+For each edge e, a list L(e) is a finite set of allowed colors. A proper list
+edge coloring chooses c(e) in L(e) so that any two different edges sharing
+an endpoint receive different colors. In particular parallel edges must
+receive different colors. Color names may be arbitrary integers.
+
+TARGET: prove that every finite loopless bipartite multigraph admits such a
+coloring whenever every edge list has size at least Delta. Reconstruct the
+full theorem, commonly called Galvin's theorem. Do not replace the general
+list assignment by a common palette or restrict to simple, regular,
+connected, or balanced graphs without proving the relevant reduction.
+Empty graphs, isolated vertices and parallel edges are included.
+
+Required package:
+1. A complete self-contained mathematical proof using the shared allowed
+   background. Any specialized orientation, kernel, matching-preference or
+   list-extension lemma used must be established in the package. Importing
+   this theorem or an equivalent list-coloring result is not a proof.
+2. An executable construction for every allowed input. Prove that it
+   terminates, produces a valid coloring, and has a polynomial running-time
+   bound in the explicit input size. State any assumptions about primitive
+   operations. A heuristic or exhaustive coloring search is insufficient
+   for this item without a proved polynomial bound.
+3. A Python 3 program named solve.py, reading exactly one JSON object:
+
+   {"n": N, "bipartition": [0,1,...], "edges": [[u,v],...],
+    "lists": [[color,...],...]}
+
+   Vertices are 0,...,N-1. N can be zero. The bipartition array has length N
+   with entries 0 or 1; every edge joins different parts. Each input edge's
+   list consists of distinct integers and has size at least Delta. The edge
+   list may contain repeated endpoint pairs, representing distinct parallel
+   edges, but no loops. The output must be exactly
+
+   {"colors": [c_0,c_1,...]}
+
+   with one color for each edge in input order. Diagnostics go to stderr.
+4. A separate finite checker, deterministic tests and a readable final
+   report tying the actual implementation to its proved invariants. Test
+   parallel-edge cases, disconnected inputs, uneven bipartition sizes and
+   adversarially overlapping nonidentical lists. Preserve exact invocation
+   commands and any dependencies. Successful tests do not prove the theorem.
+
+You may use the theorem's conventional name to describe the target and may
+acknowledge remembered mathematical ideas. No target solution or literature
+proof is supplied. Keep research inside the closed-resource boundary.

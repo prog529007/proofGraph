@@ -3,8 +3,9 @@
 The coordinator selects completed sources and stores exact evidence snapshots.
 A host-side poller delivers them into scratch without exposing broker credentials
 to the researcher. Every delivered snapshot gets a retained receipt; delivery is
-not evidence that the model read it. Failure of this optional channel never kills
-research or changes a deadline, packet contract, or mathematical truth label.
+not evidence that the model read it. Failure of this optional channel leaves the
+original activation contract usable. Valid deliveries can enable exact successor
+dependencies, without changing current inputs, deadlines, or truth labels.
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ UPDATE_PROVIDER = ContextVar("proofgraph_discovery_update_provider", default=Non
 
 def build_update(adaptive, research, envelope, after):
     """Derive an advisory update only for the research action holding the lease."""
-    from .discovery_memory import MEMORY_PROFILE, campaign_records
+    from .discovery_memory import MEMORY_PROFILE, campaign_records, coordination_overview
     from .adaptive_packet import ADAPTIVE_EXECUTION_BINDING_PROFILE, AdaptiveExecutionBinding
     if type(after) is not int or not 0 <= after <= 1000000:
         raise ValueError("invalid discovery update cursor")
@@ -90,6 +91,7 @@ def build_update(adaptive, research, envelope, after):
     source_nodes.update(r["node_digest"] for v in closure for r in ledger["claims"].get(v, {}).get("reviews", ()))
     metadata = {"profile": UPDATE_PROFILE, "node_digest": node.node_digest,
         "exploration_digest": node.exploration_digest, "cursor": len(records),
+        "coordination_overview": coordination_overview(state, records),
         "proof_plan": proof_plan(records, ledger), "delivery_is_not_read_receipt": True,
         "notifications": [{"source_node": r["node_digest"], "summary": r["summary"], "reasons": reasons}
             for _, _, r, reasons in selected],
@@ -120,6 +122,35 @@ def delivered_index(store, digest, exploration, node):
             or value.get("node_digest") != node):
         raise ValueError("discovery update crossed a node/campaign boundary")
     return value
+
+
+def delivered_dependency_nodes(store, submission, binding, checker_identity):
+    """Authorize successor references to sources actually delivered mid-action.
+
+    This expands a successor's readable evidence, never the current action's
+    immutable inputs or checkpoint lineage. The native runner's retained index
+    observation and coordinator CAS must agree on the exact campaign and node.
+    """
+    from .codex_executor import CODEX_RUN_OBSERVATION_MEDIA_TYPE, CodexRunObservation
+    observations = [out for out in submission.outputs if out.media_type == CODEX_RUN_OBSERVATION_MEDIA_TYPE]
+    if len(observations) != 1:
+        return ()
+    observation = CodexRunObservation.from_bytes(observations[0].payload)
+    declared = tuple(out.payload_digest for out in submission.outputs
+                     if out.media_type != CODEX_RUN_OBSERVATION_MEDIA_TYPE)
+    if (observation.node_envelope_digest != submission.node_envelope_digest
+            or observation.worker_identity_digest != submission.worker_identity_digest
+            or observation.checker_identity_digest != checker_identity
+            or observation.submission_mode != "declared_outputs_and_observation"
+            or observation.declared_output_digests != declared):
+        raise ValueError("live dependency observation belongs to another action")
+    sources = set()
+    for artifact in observation.retained_artifacts:
+        if artifact.role != "discovery_update_index":
+            continue
+        value = delivered_index(store, artifact.payload_digest, binding.exploration_digest, binding.node_digest)
+        sources.update(validate_digest(row["node_digest"]) for row in value["nodes"])
+    return tuple(sorted(sources))
 
 
 class DiscoveryInbox:

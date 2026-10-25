@@ -85,6 +85,44 @@ class DeadlineCampaignTests(unittest.TestCase):
             self.assertEqual(findings["proof_package"]["status"], "exact_evidence_exported")
             self.assertTrue((self.run_root / "synthesis/proof-package/evidence.zip").is_file())
 
+    def test_exhausted_research_child_still_reaches_deadline_synthesis(self):
+        builder = local_tests._FakeComponentBuilder(self.toolchain)
+        with open_adaptive_local_runtime(self.config(), builder) as runtime:
+            runtime.fleet.max_deliveries = 1
+            original_claim = runtime.broker.claim
+            original_clock = runtime.broker._clock_ns
+            clock_offset = [0]
+            exhausted = []
+            runtime.broker._clock_ns = lambda: original_clock() + clock_offset[0]
+
+            def lose_one_child(*args, **kwargs):
+                lease = original_claim(*args, **kwargs)
+                if (lease is not None and not exhausted
+                        and lease.work.campaign_digest != runtime.root_campaign_digest):
+                    exhausted.append(lease.work.work_digest)
+                    # Model a real worker disappearance after receiving a
+                    # grant; keep the campaign/write-up clock unchanged.
+                    clock_offset[0] += runtime.broker._lease_duration_ns + 1
+                return lease
+
+            with patch.object(runtime.broker, "claim", side_effect=lose_one_child), patch.object(runtime, "close"):
+                result = runtime.run(install_signal_handlers=False)
+            self.assertEqual(len(exhausted), 1)
+            self.assertEqual(result.status, "finalized")
+            self.assertTrue(runtime.deadline_campaign.done)
+            # Only the successful root has a checked research packet to
+            # accumulate; the failed child remains explicitly in the dossier.
+            self.assertEqual(len(runtime.deadline_campaign.state["accumulators"]), 1)
+            self.assertEqual(len(runtime.deadline_campaign.state["synthesis"]), 1)
+            source = runtime.adaptive_journal.resume(runtime.manifest.exploration_digest)
+            self.assertEqual(len(source.node_terminals), 2)
+            self.assertEqual(sum(t.disposition == "failed" for t in source.node_terminals), 1)
+            self.assertEqual(runtime.broker.state(exhausted[0]).status, "dead_letter")
+            status = json.loads((self.run_root / "status.json").read_bytes())
+            self.assertIn("adaptive_node_failures:1:", status["diagnostic"])
+            self.assertIn("broker_dead_letters:1", status["diagnostic"])
+            self.assertTrue((self.run_root / "synthesis/findings.json").is_file())
+
     def test_single_stream_stops_continuations_and_uses_one_worker_for_wrapup(self):
         config = self.config(research_mode="single-stream", worker_count=1,
                              max_concurrent_nodes=1, max_nodes=None, max_depth=None)

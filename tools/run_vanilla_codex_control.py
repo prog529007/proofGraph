@@ -34,6 +34,7 @@ DISABLED_HOSTED_FEATURES = (
 STATE_MOUNT = "/proofgraph-state"
 LOG_MOUNT = "/control-logs"
 RUNTIME_MOUNT = "/proofgraph-runtime"
+SHARED_MOUNT = "/shared"
 SANDBOX_EXECUTABLE = RUNTIME_MOUNT + "/codex-linux-sandbox"
 
 
@@ -58,7 +59,7 @@ class ClosedAccess:
     """
 
     def __init__(self, root, executable, codex_home, bubblewrap, read_only_paths,
-                 command_search_paths):
+                 command_search_paths, *, shared_workspace=None, resume=False):
         if sys.platform != "linux":
             raise ValueError("closed control access requires Linux and Bubblewrap")
         self.root = root.resolve()
@@ -80,9 +81,22 @@ class ClosedAccess:
         self.read_only_paths = tuple(sorted(set(path.absolute() for path in read_only_paths)))
         if not self.read_only_paths:
             raise ValueError("closed access requires explicit --read-only-path runtimes")
+        self.shared_workspace = None
+        if shared_workspace is not None:
+            shared_workspace = Path(shared_workspace).absolute()
+            expected = self.root.parent.parent / "workspace"
+            if (self.root.parent.name != "workers" or shared_workspace != expected
+                    or shared_workspace.is_symlink() or not shared_workspace.is_dir()
+                    or shared_workspace.resolve(strict=True) != expected):
+                raise ValueError("closed shared access requires the team's dedicated sibling notebook")
+            self.shared_workspace = shared_workspace
         private = (self.root, codex_home.resolve(strict=True), self.executable, self.code_mode_host,
                    Path("/proc"), Path("/dev"), Path("/tmp"), Path("/workspace"),
-                   Path(STATE_MOUNT), Path(LOG_MOUNT), Path(RUNTIME_MOUNT))
+                   Path(STATE_MOUNT), Path(LOG_MOUNT), Path(RUNTIME_MOUNT), Path(SHARED_MOUNT))
+        if self.shared_workspace is not None:
+            if any(overlaps(self.shared_workspace, denied) for denied in private):
+                raise ValueError("shared notebook overlaps private or reserved storage")
+            private += (self.shared_workspace, self.root.parent)
         for path in self.read_only_paths:
             if any(overlaps(path, denied) for denied in private):
                 raise ValueError(f"read-only path overlaps private or reserved storage: {path}")
@@ -102,9 +116,11 @@ class ClosedAccess:
         ):
             raise ValueError("command search paths must be directories inside declared runtimes")
         self.state_directory = self.root / "codex-state"
+        self.profile_path = self.root / "closed-access.json"
+        self.resume = resume
         self._auth_lock = None
         self._source_auth_digest = None
-        if self.state_directory.exists():
+        if self.state_directory.exists() and not resume:
             raise ValueError("closed access requires fresh native conversation state")
 
     def prepare(self):
@@ -115,13 +131,34 @@ class ClosedAccess:
             self._auth_lock.close()
             self._auth_lock = None
             raise ValueError('this Codex login is already leased by a closed control') from None
-        self._source_auth_digest = file_sha256(self.auth)
-        self.state_directory.mkdir(mode=0o700)
-        # Copy only authentication, never the operator's config, MCPs or skills.
-        with self.auth.open("rb") as source, (self.state_directory / "auth.json").open("xb") as target:
-            os.fchmod(target.fileno(), 0o600)
-            shutil.copyfileobj(source, target)
-        (self.state_directory / "home").mkdir(mode=0o700)
+        try:
+            self._source_auth_digest = file_sha256(self.auth)
+            profile = {"access": self.receipt(), "source_auth_path": str(self.auth)}
+            if self.state_directory.exists():
+                if not self.resume or self.state_directory.is_symlink():
+                    raise ValueError("cannot resume an unsafe closed native-state directory")
+                saved = json.loads(self.profile_path.read_text())
+                if any(saved.get(key) != value for key, value in profile.items()):
+                    raise ValueError("closed access configuration/runtime differs from the original run")
+                current = self.state_directory / "auth.json"
+                if current.is_symlink() or not current.is_file():
+                    raise ValueError("closed native state has no regular authentication file")
+                if self._source_auth_digest not in (saved["source_auth_sha256"], file_sha256(current)):
+                    raise ValueError("authentication source changed outside its exclusive closed lease")
+            else:
+                self.state_directory.mkdir(mode=0o700)
+                # Copy only authentication, never the operator's config, MCPs or skills.
+                with self.auth.open("rb") as source, (self.state_directory / "auth.json").open("xb") as target:
+                    os.fchmod(target.fileno(), 0o600)
+                    shutil.copyfileobj(source, target)
+                (self.state_directory / "home").mkdir(mode=0o700)
+            profile["source_auth_sha256"] = self._source_auth_digest
+            atomic_json(self.profile_path, profile)
+            self.profile_path.chmod(0o600)
+        except BaseException:
+            self._auth_lock.close()
+            self._auth_lock = None
+            raise
         for name in ("home", "tmp"):
             (self.root / "workspace" / name).mkdir(mode=0o700, exist_ok=True)
 
@@ -134,7 +171,7 @@ class ClosedAccess:
             if current.is_file() and not current.is_symlink():
                 if file_sha256(self.auth) != self._source_auth_digest:
                     raise RuntimeError('source authentication changed during exclusive lease; retain private state')
-                temporary = self.auth.with_name('.closed-control-auth.tmp')
+                temporary = self.auth.with_name(f'.closed-control-auth.{os.getpid()}.{time.time_ns()}.tmp')
                 with temporary.open('xb') as stream:
                     os.fchmod(stream.fileno(), 0o600)
                     stream.write(current.read_bytes())
@@ -147,6 +184,8 @@ class ClosedAccess:
         filesystem = {":minimal": "read", "/proc": "deny", STATE_MOUNT: "deny",
                       LOG_MOUNT: "deny", RUNTIME_MOUNT: "deny", "/workspace": "write"}
         filesystem.update({str(path): "read" for path in self.read_only_paths})
+        if self.shared_workspace is not None:
+            filesystem[SHARED_MOUNT] = "write"
         policy = "{" + ",".join(f"{json.dumps(key)}={json.dumps(value)}"
                                   for key, value in filesystem.items()) + "}"
         return {
@@ -180,6 +219,8 @@ class ClosedAccess:
                  "--bind", str(self.state_directory), STATE_MOUNT,
                  "--bind", str(self.root / "logs"), LOG_MOUNT,
                  "--bind", str(self.root / "workspace"), "/workspace"]
+        if self.shared_workspace is not None:
+            argv += ["--bind", str(self.shared_workspace), SHARED_MOUNT]
         for key, value in {"CODEX_HOME": STATE_MOUNT, "HOME": STATE_MOUNT + "/home",
                            "PATH": ":".join(map(str, self.command_search_paths)),
                            "TMPDIR": "/tmp", "LANG": "C.UTF-8"}.items():
@@ -194,6 +235,8 @@ class ClosedAccess:
                 "bubblewrap_sha256": file_sha256(self.bubblewrap),
                 "read_only_paths": list(map(str, self.read_only_paths)),
                 "command_search_paths": list(map(str, self.command_search_paths)),
+                "shared_workspace": str(self.shared_workspace) if self.shared_workspace else None,
+                "shared_mount": SHARED_MOUNT if self.shared_workspace else None,
                 "linux_live_qualification": "required"}
 
 
@@ -354,8 +397,6 @@ class Run:
         status_path = self.logs / "status.json"
         if status_path.exists() and not resume:
             raise RuntimeError("This run already started; do not silently reset its clock")
-        if resume and closed_access:
-            raise ValueError("supervisor resume currently supports open research runs only")
         configuration = {
             "hours": hours, "writeup_minutes": writeup_minutes, "model": model,
             "research_network": research_network, "reasoning_effort": "xhigh",
@@ -367,6 +408,13 @@ class Run:
         }
         access_receipt = None
         if closed_access:
+            configuration["closed_access"] = closed_access.receipt()
+        saved = json.loads(status_path.read_text()) if status_path.exists() else None
+        if saved is not None and saved.get("resume_configuration") != configuration:
+            raise ValueError("resume configuration/input differs from the original run")
+        if closed_access:
+            if closed_access.state_directory.exists() and saved is None:
+                raise ValueError("cannot resume closed native state without its original clock")
             closed_access.prepare()
             access_receipt = closed_access.receipt()
         self.start = time.time()
@@ -388,10 +436,7 @@ class Run:
             "resume_configuration": configuration,
         }
         self.already_finished = False
-        if status_path.exists():
-            saved = json.loads(status_path.read_text())
-            if saved.get("resume_configuration") != configuration:
-                raise ValueError("resume configuration/input differs from the original run")
+        if saved is not None:
             self.start, self.deadline, self.writeup = (
                 dt.datetime.fromisoformat(saved[key]).timestamp()
                 for key in ("started_utc", "deadline_utc", "writeup_utc"))
@@ -666,7 +711,7 @@ def main(argv=None):
             if args.codex_home is None or args.bubblewrap is None:
                 parser.error("--research-network disabled requires --codex-home and --bubblewrap")
             closed_access = ClosedAccess(args.root, args.codex, args.codex_home, args.bubblewrap,
-                                         args.read_only_path, args.command_search_path)
+                                         args.read_only_path, args.command_search_path, resume=args.resume)
         elif args.codex_home or args.bubblewrap or args.read_only_path or args.command_search_path:
             parser.error("closed sandbox options require --research-network disabled")
     except (OSError, ValueError) as exc:

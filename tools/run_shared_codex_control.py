@@ -3,7 +3,7 @@
 
 No ProofGraph imports, task generation, dependency routing or mathematical
 evaluation. This supervisor supplies a clock and logs, not a research plan.
-The team decides how to collaborate using files. Open research networking only.
+The team decides how to collaborate using files. Open and closed-resource profiles.
 """
 import argparse
 import hashlib
@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import signal
 import subprocess
@@ -20,8 +21,8 @@ import time
 import run_vanilla_codex_control as vanilla
 
 
-def team_brief(root, index, count):
-    shared = root / 'workspace'
+def team_brief(root, index, count, research_network='open'):
+    shared = Path(vanilla.SHARED_MOUNT) if research_network == 'disabled' else root / 'workspace'
     return (
         f'You are researcher-{index:02d}, one of exactly {count} ordinary Codex '
         'researchers working concurrently on the same problem. '
@@ -46,12 +47,15 @@ def team_brief(root, index, count):
            'During the write-up reserve, finalize your contribution and review '
            'the shared report. Researcher-00 is the final editor. ')
         + 'Also save your own final-report.md in your private workspace. '
-        'Internet, shell, mathematical tools and full reasoning are available. '
-        'Do not use ProofGraph or create a proof graph.\n\n'
+        + ('Internet, shell, mathematical tools and full reasoning are available. '
+           if research_network == 'open' else
+           'Shell, mathematical tools and full reasoning remain available. Research '
+           'internet and hosted search are disabled; use the supplied local background. ')
+        + 'Do not use ProofGraph or create a proof graph.\n\n'
     )
 
 
-def prepare(root, problem, count):
+def prepare(root, problem, count, research_network='open'):
     if not 2 <= count <= 32:
         raise ValueError('team size must be between 2 and 32')
     payload = problem.read_bytes()
@@ -63,8 +67,8 @@ def prepare(root, problem, count):
     (root / 'problem.txt').write_bytes(payload)
     for index in range(count):
         worker = root / 'workers' / f'researcher-{index:02d}'
-        receipt = vanilla.prepare_problem(worker, problem)
-        prompt = (team_brief(root, index, count)
+        receipt = vanilla.prepare_problem(worker, problem, research_network)
+        prompt = (team_brief(root, index, count, research_network)
             + 'Start: {{START_UTC}}. Final deadline: {{DEADLINE_UTC}}. '
             'Reserve the period from {{WRITEUP_UTC}} for checking and writing up. '
             'Separate established literature, finite evidence, complete proofs '
@@ -76,7 +80,7 @@ def prepare(root, problem, count):
         (root / 'workspace' / f'researcher-{index:02d}').mkdir()
     receipt = {'kind': 'shared_notebook_control_preparation', 'researchers': count,
         'problem_sha256': hashlib.sha256(payload).hexdigest(),
-        'research_network': 'open', 'framework_imports': False,
+        'research_network': research_network, 'framework_imports': False,
         'model_calls': 0, 'clock_started': False}
     vanilla.atomic_json(root / 'preparation.json', receipt)
     return receipt
@@ -84,13 +88,14 @@ def prepare(root, problem, count):
 
 class TeamResearcher(vanilla.Run):
     def __init__(self, root, index, count, deadline, writeup_minutes, codex, model,
-                 *, resume=False, hours=None, started=None):
+                 *, resume=False, hours=None, started=None, research_network='open', closed_access=None):
         started = time.time() if started is None else started
         hours = (deadline - started) / 3600 if hours is None else hours
         super().__init__(root / 'workers' / f'researcher-{index:02d}',
-                         hours, writeup_minutes, codex, model, resume=resume,
+                         hours, writeup_minutes, codex, model, research_network, closed_access, resume=resume,
                          fixed_clock=(started, deadline, deadline - writeup_minutes * 60))
         self.team_root, self.index, self.count = root, index, count
+        self.research_network = research_network
         # One exact wall-clock cutoff for the entire team, including synthesis.
         self.state.update(kind='shared_notebook_codex_researcher', researcher=index,
                           team_size=count, deadline_utc=vanilla.utc(self.deadline),
@@ -100,7 +105,56 @@ class TeamResearcher(vanilla.Run):
     def invoke(self, prompt, phase):
         prompt = prompt.replace('Do not delegate to other AI researchers.',
                                 'Coordinate only with your existing fixed team.')
-        return super().invoke(team_brief(self.team_root, self.index, self.count) + prompt, phase)
+        return super().invoke(team_brief(self.team_root, self.index, self.count, self.research_network) + prompt, phase)
+
+
+def worker_resource_configuration(args, root):
+    """Opt-in cgroup v2 isolation; leave portable/default execution unchanged."""
+    fields = ('worker_systemd_slice', 'worker_memory_mib', 'worker_memory_high_mib', 'worker_unit_prefix')
+    values = {name: getattr(args, name, None) for name in fields}
+    if not any(value is not None for value in values.values()):
+        return None
+    if sys.platform != 'linux' or os.geteuid() != 0:
+        raise ValueError('worker systemd memory isolation requires a Linux root operator')
+    if not values['worker_systemd_slice'] or values['worker_memory_mib'] is None:
+        raise ValueError('worker memory isolation requires --worker-systemd-slice and --worker-memory-mib')
+    name = values['worker_systemd_slice']
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.slice', name):
+        raise ValueError('invalid worker systemd slice name')
+    maximum, high = values['worker_memory_mib'], values['worker_memory_high_mib']
+    if maximum <= 0 or (high is not None and not 0 < high <= maximum):
+        raise ValueError('worker memory high must be positive and no larger than its maximum')
+    prefix = values['worker_unit_prefix'] or 'proofgraph-control'
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', prefix):
+        raise ValueError('invalid worker unit prefix')
+    for executable in ('systemd-run', 'systemctl'):
+        if shutil.which(executable) is None:
+            raise ValueError('worker memory isolation requires ' + executable)
+    return {'slice': name, 'memory_mib': maximum, 'memory_high_mib': high,
+            'prefix': prefix, 'run_namespace': hashlib.sha256(str(root).encode()).hexdigest()[:12]}
+
+
+def scope_command(command, resources, index):
+    if resources is None:
+        return command, None
+    unit = f"{resources['prefix']}-{resources['run_namespace']}-r{index:02d}-{time.time_ns()}.scope"
+    argv = ['systemd-run', '--scope', '--quiet', '--collect', '--unit', unit,
+            '--slice', resources['slice'], '--property', f"MemoryMax={resources['memory_mib']}M",
+            # systemd's scope OOM policy controls memory.oom.group. The literal
+            # MemoryOOMGroup= property is not accepted by systemd-run.
+            '--property', 'OOMPolicy=continue']
+    if resources['memory_high_mib'] is not None:
+        argv += ['--property', f"MemoryHigh={resources['memory_high_mib']}M"]
+    return [*argv, '--', *command], unit
+
+
+def stop_scope(unit):
+    if unit is not None:
+        # Scope descendants may have their own process groups. Stop exactly this
+        # run/researcher's cgroup, including native command children, before resume.
+        subprocess.run(['systemctl', 'stop', unit], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=45, check=False)
 
 
 def run_team(args):
@@ -112,6 +166,14 @@ def _run_team(args):
     root = args.root.resolve()
     prepared = json.loads((root / 'preparation.json').read_text())
     count = prepared['researchers']
+    if prepared.get('research_network', 'open') != args.research_network:
+        raise ValueError('research network differs from the prepared team profile')
+    resources = worker_resource_configuration(args, root)
+    if args.research_network == 'disabled':
+        if args.bubblewrap is None or not args.read_only_path or not args.command_search_path:
+            raise ValueError('closed team requires Bubblewrap and explicit mathematical runtimes')
+    elif args.bubblewrap or args.read_only_path or args.command_search_path:
+        raise ValueError('closed sandbox options require --research-network disabled')
     if len(args.codex_home) != count or len(set(map(str, args.codex_home))) != count:
         raise ValueError('supply one distinct independently authenticated --codex-home per researcher')
     if args.worker_user and (len(args.worker_user) != count or len(set(args.worker_user)) != count):
@@ -145,6 +207,13 @@ def _run_team(args):
         'codex_homes': [str(p.resolve()) for p in args.codex_home],
         'worker_users': args.worker_user, 'tool_threads': args.tool_threads,
         'problem_sha256': prepared['problem_sha256']}
+    if args.research_network == 'disabled':
+        configuration['closed_access'] = {'research_network': args.research_network,
+            'bubblewrap': str(args.bubblewrap.resolve()),
+            'read_only_paths': sorted(str(p.absolute()) for p in args.read_only_path),
+            'command_search_paths': [str(p.absolute()) for p in args.command_search_path]}
+    if resources is not None:
+        configuration['worker_resources'] = resources
     start = time.time()
     deadline = start + args.hours * 3600
     state = {**prepared, 'kind': 'shared_notebook_codex_control', 'status': 'running',
@@ -177,7 +246,7 @@ def _run_team(args):
         state['operator_signal'] = signum
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
-    processes, streams = [], []
+    processes, streams, units = [], [], []
     supervisor_error = None
     try:
         for index, home in enumerate(args.codex_home):
@@ -188,6 +257,12 @@ def _run_team(args):
                 '--started', str(start)]
             if args.resume:
                 command.append('--resume')
+            if args.research_network == 'disabled':
+                command += ['--research-network', 'disabled', '--bubblewrap', str(args.bubblewrap)]
+                for flag, paths in (('--read-only-path', args.read_only_path),
+                                    ('--command-search-path', args.command_search_path)):
+                    for path in paths:
+                        command += [flag, str(path)]
             environment = {'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
                 'LANG': 'C.UTF-8', 'CODEX_HOME': str(home),
                 'HOME': str(home.parent), 'OMP_NUM_THREADS': str(args.tool_threads),
@@ -197,6 +272,8 @@ def _run_team(args):
                 account = pwd.getpwnam(args.worker_user[index])
                 environment['HOME'] = account.pw_dir
                 command = [runuser, '-u', account.pw_name, '--', *command]
+            command, unit = scope_command(command, resources, index)
+            units.append(unit)
             stream = (root / 'logs' / f'researcher-{index:02d}.supervisor.log').open('ab' if args.resume else 'xb')
             streams.append(stream)
             processes.append(subprocess.Popen(command, env=environment, stdout=stream,
@@ -213,6 +290,7 @@ def _run_team(args):
                 except (OSError, ValueError):
                     rows[str(index)] = {'status': 'starting'}
                 rows[str(index)]['exit_code'] = process.poll()
+                rows[str(index)]['resource_unit'] = units[index]
             state.update(workers=rows, updated_utc=vanilla.utc(time.time()),
                          remaining_seconds=max(0, int(deadline - time.time())))
             vanilla.atomic_json(status_path, state)
@@ -234,6 +312,8 @@ def _run_team(args):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+        for unit in units:
+            stop_scope(unit)
         for stream in streams:
             stream.close()
     failed = [i for i, p in enumerate(processes) if p.returncode != 0]
@@ -261,6 +341,14 @@ def main(argv=None):
     parser.add_argument('--codex-home', type=Path, action='append', default=[])
     parser.add_argument('--worker-user', action='append', default=[])
     parser.add_argument('--tool-threads', type=int, default=2)
+    parser.add_argument('--research-network', choices=('open', 'disabled'), default='open')
+    parser.add_argument('--bubblewrap', type=Path)
+    parser.add_argument('--read-only-path', type=Path, action='append', default=[])
+    parser.add_argument('--command-search-path', type=Path, action='append', default=[])
+    parser.add_argument('--worker-systemd-slice')
+    parser.add_argument('--worker-memory-mib', type=int)
+    parser.add_argument('--worker-memory-high-mib', type=int)
+    parser.add_argument('--worker-unit-prefix')
     parser.add_argument('--worker-index', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--deadline', type=float, help=argparse.SUPPRESS)
     parser.add_argument('--started', type=float, help=argparse.SUPPRESS)
@@ -270,7 +358,7 @@ def main(argv=None):
     if args.prepare_only:
         if args.problem is None:
             parser.error('--prepare-only requires --problem')
-        print(json.dumps(prepare(args.root, args.problem, args.workers)))
+        print(json.dumps(prepare(args.root, args.problem, args.workers, args.research_network)))
         return 0
     if args.worker_index is not None:
         os.umask(0o007)
@@ -278,10 +366,22 @@ def main(argv=None):
         if args.deadline is None or not 0 <= args.worker_index < count:
             parser.error('worker requires a valid index and common deadline')
         worker = args.root / 'workers' / f'researcher-{args.worker_index:02d}'
-        with vanilla.run_lock(worker):
-            return TeamResearcher(args.root, args.worker_index, count, args.deadline,
-                                  args.writeup_minutes, args.codex, args.model,
-                                  resume=args.resume, hours=args.hours, started=args.started).run()
+        closed_access = None
+        try:
+            with vanilla.run_lock(worker):
+                if args.research_network == 'disabled':
+                    if not args.bubblewrap or not os.environ.get('CODEX_HOME'):
+                        parser.error('closed researcher requires Bubblewrap and its private Codex home')
+                    closed_access = vanilla.ClosedAccess(worker, args.codex, Path(os.environ['CODEX_HOME']),
+                        args.bubblewrap, args.read_only_path, args.command_search_path,
+                        shared_workspace=args.root / 'workspace', resume=args.resume)
+                return TeamResearcher(args.root, args.worker_index, count, args.deadline,
+                    args.writeup_minutes, args.codex, args.model, resume=args.resume,
+                    hours=args.hours, started=args.started, research_network=args.research_network,
+                    closed_access=closed_access).run()
+        finally:
+            if closed_access:
+                closed_access.close()
     return run_team(args)
 
 

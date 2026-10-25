@@ -118,6 +118,87 @@ def _fleet_worker(
 
 
 class DistributedCampaignFleetTests(unittest.TestCase):
+    def test_exhausted_delivery_fails_only_its_child_and_preserves_other_work(self) -> None:
+        fixture = broker_fixtures.ExperimentalSQLiteBrokerTests(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        ledger = SQLiteLedger(fixture.root / "exhausted-fleet.sqlite3")
+        self.addCleanup(ledger.close)
+        journal = ResearchJournal(ledger, fixture.store)
+        runner = ResearchCampaignRunner(journal, broker_fixtures.UnusedAttemptExecutor())
+        fence = CoordinatorFence.acquire(fixture.root / "exhausted-fence")
+        self.addCleanup(fence.close)
+        coordinator = FencedDistributedResearchCoordinator(
+            ExperimentalDistributedResearchCoordinator(runner, fixture.broker), fence,
+        )
+        adapter = broker_fixtures.DurableFixtureAdapter()
+        slots = []
+        for index in range(2):
+            initial = ResearchInitialGraph(
+                root_question_digest=broker_fixtures.digest(f"exhausted-question-{index}"),
+                artifacts=(), claims=(), edges=(), assessments=(), opaque_observation_digests=(),
+            ).with_digest()
+            spec = ResearchCampaignSpec(
+                root_question_digest=initial.root_question_digest,
+                initial_state_digest=initial.initial_state_digest,
+                initial_frontier_digest=initial.initial_state_digest,
+                adapter_id=adapter.adapter_id,
+                limits=ResearchCampaignLimits(max_steps=2, max_failures=1,
+                    max_wall_time_ms=10000, max_total_output_bytes=100000),
+            ).with_digest()
+            action = fixture._action(frontier_digest=initial.initial_state_digest, include_new_inputs=True)
+            inputs = tuple(sorted((fixture.target.payload_digest, fixture.context.payload_digest)))
+            decision = ResearchStepDecision(
+                campaign_digest=spec.campaign_digest, ordinal=0,
+                frontier_digest=initial.initial_state_digest,
+                coordinator_derivation_identity_digest=adapter.coordinator_derivation_identity_digest,
+                candidate_action_digests=(action.binding.action_digest,),
+                selected_action_digest=action.binding.action_digest,
+                selected_envelope_digest=action.envelope.payload_digest,
+                input_blob_digests=inputs, new_input_blob_digests=inputs,
+            ).with_digest()
+            journal.persist_initial_graph(initial)
+            journal.append_campaign(spec)
+            journal.persist_proposed_action(action)
+            journal.append_decision(decision)
+            slots.append(DistributedCampaignSlot(spec=spec, initial_graph=initial, adapter=adapter))
+        fleet = ExperimentalDistributedCampaignFleet(coordinator, tuple(slots), max_deliveries=1)
+        self.assertEqual(len(fleet.tick().published), 2)
+        route = (fixture.action.binding.worker_identity_digest, fixture.action.binding.checker_identity_digest)
+        expired = fixture.broker.claim("lost-worker", *route)
+        assert expired is not None
+        fixture.clock.value = expired.lease_expires_ns
+        self.assertEqual(fixture.broker.counts.dead_letter, 1)
+
+        after_loss = fleet.tick()
+        self.assertEqual(len(after_loss.terminal_results), 1)
+        self.assertEqual(len(after_loss.published), 1)
+        failed = journal.resume(expired.work.campaign_digest)
+        self.assertEqual(failed.failed_steps, 1)
+        self.assertIsNotNone(failed.campaign_terminal)
+        step = failed.step_terminals[0]
+        attempt = journal.load_checked_attempt(action_digest=step.action_digest,
+            submission_digest=step.submission_digest, telemetry_digest=step.telemetry_digest,
+            check_result_digest=step.check_result_digest)
+        self.assertIsNone(attempt.submission)
+        self.assertEqual(attempt.telemetry.outcome, "failed")
+        self.assertEqual(attempt.telemetry.measurement_state, "unmeasured_external_import")
+        self.assertIsNone(attempt.telemetry.wall_time_ms)
+        self.assertIn("broker_delivery_exhausted", attempt.telemetry.diagnostic)
+
+        survivor = fixture.broker.claim("healthy-worker", *route)
+        assert survivor is not None
+        self.assertNotEqual(survivor.work.campaign_digest, expired.work.campaign_digest)
+        fixture.broker.complete(survivor, fixture._attempt(survivor.action))
+        settled = fleet.tick()
+        self.assertEqual(len(settled.terminal_results), 2)
+        self.assertEqual(fixture.broker.counts.acknowledged, 1)
+        self.assertEqual(fixture.broker.counts.dead_letter, 1)
+        # Restart/reconciliation reuses the original failed step, rather than
+        # inventing another delivery or consuming another failure budget.
+        self.assertEqual(len(fleet.tick().terminal_results), 2)
+        self.assertEqual(journal.resume(expired.work.campaign_digest).failed_steps, 1)
+
     def test_three_campaigns_hold_simultaneous_leases_and_advance_fairly(self) -> None:
         fixture = broker_fixtures.ExperimentalSQLiteBrokerTests(methodName="runTest")
         fixture.setUp()

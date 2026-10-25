@@ -926,6 +926,7 @@ class AdaptiveResearchPacket:
         *,
         execution_binding: AdaptiveExecutionBinding,
         envelope: ResearchNodeEnvelope,
+        delivered_dependency_node_digests: tuple[str, ...] = (),
     ) -> None:
         """Check coordinator-owned bindings without materializing any intent."""
 
@@ -957,6 +958,8 @@ class AdaptiveResearchPacket:
         allowed = set(
             execution_binding.allowed_dependency_node_digests
         )
+        for digest in delivered_dependency_node_digests:
+            allowed.add(_digest(digest, "delivered source node"))
         for intent in self.successor_intents:
             if not set(intent.existing_dependency_node_digests).issubset(allowed):
                 _fail("successor intent names a non-existing dependency node")
@@ -1030,7 +1033,9 @@ class AdaptiveResearchPacketChecker:
         *,
         expected_worker_identity_digest: str,
         implementation_identity_digest: str,
+        discovery_store=None,
     ) -> None:
+        self.discovery_store = discovery_store
         self.expected_worker_identity_digest = _digest(
             expected_worker_identity_digest,
             "checker expected_worker_identity_digest",
@@ -1132,9 +1137,17 @@ class AdaptiveResearchPacketChecker:
                 "adaptive-packet-schema-invalid",
             )
         try:
+            delivered = ()
+            requested = {digest for intent in packet.successor_intents
+                         for digest in intent.existing_dependency_node_digests}
+            if self.discovery_store is not None and requested - set(execution_binding.allowed_dependency_node_digests):
+                from .discovery_updates import delivered_dependency_nodes
+                delivered = delivered_dependency_nodes(self.discovery_store, submission,
+                    execution_binding, self.checker_identity_digest)
             packet.require_bindings(
                 execution_binding=execution_binding,
                 envelope=envelope,
+                delivered_dependency_node_digests=delivered,
             )
         except Exception:
             return _outcome(

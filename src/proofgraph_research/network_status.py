@@ -33,8 +33,6 @@ def campaign_observation(adaptive, broker, control, steering, *, now_ms, deadlin
     deferred = {item.node_digest for item in steering.node_views if item.deferred}
     if not ready:
         status, reason = "recovering", "coordinator_recovery_pending"
-    elif counts["dead_letter"]:
-        status, reason = "blocked", "broker_dead_letter"
     elif quiescent:
         if budget_reasons:
             status, reason = "budget_exhausted", "exploration_budget_exhausted"
@@ -51,6 +49,10 @@ def campaign_observation(adaptive, broker, control, steering, *, now_ms, deadlin
         status, reason = "paused", "operator_paused_or_deferred_frontier"
     elif counts["pending"]:
         status, reason = "waiting", "awaiting_eligible_worker_claim"
+    elif counts["dead_letter"]:
+        # Retained delivery failures do not suppress healthy branches or a
+        # successfully recovered frontier. Only stranded work is blocked here.
+        status, reason = "blocked", "broker_dead_letter"
     else:
         status, reason = "running", "frontier_scheduling_pending"
     return {

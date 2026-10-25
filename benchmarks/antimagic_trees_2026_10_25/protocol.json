@@ -1,0 +1,39 @@
+{
+  "experiment_id": "antimagic-trees-8v8v1-24h-20261025",
+  "predeclared_on": "2026-10-25",
+  "problem": "problem.txt",
+  "selection_rationale": "A fresh general tree-labeling conjecture, with simple exact finite witnesses and room for independent constructive, structural, algebraic and obstruction directions. The whole-tree theorem is the target; no finite family is prescribed. Small-instance labeling ease does not imply a universal construction is easy.",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "research_network": "open",
+  "hours_per_arm": 24,
+  "synthesis_or_writeup_minutes": 90,
+  "arms": {
+    "adaptive": {"researchers": 8, "adaptive_node_cap": null, "adaptive_depth_cap": null},
+    "shared_notebook": {"researchers": 8, "fixed_team": true, "framework_research_imports": false, "shared_report_editor": "researcher-00"},
+    "solo": {"researchers": 1, "framework_research_imports": false}
+  },
+  "same_problem_bytes_all_arms": true,
+  "same_starting_references_all_arms": true,
+  "previous_results_imported": false,
+  "fresh_native_conversations": true,
+  "cross_arm_findings_access": false,
+  "equal_token_budgets": false,
+  "evaluation": [
+    "Independently assessed complete proof or exact counterexample",
+    "Strongest correct new partial theorem and its actual scope",
+    "Finite witness checks and computational coverage separately",
+    "Complete executable construction with correctness and termination argument",
+    "Final proof-package coherence, exact dependencies and replay success",
+    "Time to first complete candidate, measured model usage and local resources",
+    "Failures, outage duration and effective researcher-hours"
+  ],
+  "finite_witness_checker": "check_submission.py",
+  "status_sources": [
+    "https://arxiv.org/abs/1905.06595",
+    "https://arxiv.org/abs/2608.23881",
+    "https://arxiv.org/abs/2610.22783"
+  ],
+  "status_qualification": "No general resolution was found in the 2026-10-25 primary-source search. The recent local-antimagic leaf counterexamples concern a different conjecture. This is a dated openness assessment, not a proof of absence of a solution.",
+  "launch_receipt": "Commit/input hashes, concrete CPU/RAM allocations and clock timestamps must be frozen separately before dispatch. This protocol does not assert that research has started."
+}

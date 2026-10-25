@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import re
@@ -157,8 +157,13 @@ def _random_token() -> bytes:
 
 
 @dataclass(frozen=True, slots=True)
-class ExperimentalResearchLease:
-    """Opaque lease capability plus the exact immutable worker request."""
+class ExperimentalResearchLeaseReference:
+    """Authenticated immutable lease metadata, without research payload bytes.
+
+    Heartbeats and advisory traffic only need the durable credential and route.
+    Reading every certificate again while renewing a lease makes renewal time
+    grow with the research corpus and can itself cause healthy work to expire.
+    """
 
     consumer_id: str
     generation: int
@@ -166,7 +171,6 @@ class ExperimentalResearchLease:
     lease_expires_ns: int
     work: ResearchWorkOrder
     action: ProposedResearchAction
-    input_blobs: tuple[tuple[str, bytes], ...]
 
     def __post_init__(self) -> None:
         _consumer_id(self.consumer_id)
@@ -178,6 +182,16 @@ class ExperimentalResearchLease:
         if type(self.action) is not ProposedResearchAction:
             raise ExperimentalBrokerError("lease action has wrong type")
         self.work.require_for_action(self.action)
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentalResearchLease(ExperimentalResearchLeaseReference):
+    """Opaque lease capability plus the exact immutable worker request."""
+
+    input_blobs: tuple[tuple[str, bytes], ...]
+
+    def __post_init__(self) -> None:
+        ExperimentalResearchLeaseReference.__post_init__(self)
         if type(self.input_blobs) is not tuple:
             raise ExperimentalBrokerError("lease inputs must be an exact tuple")
         actual: list[str] = []
@@ -983,11 +997,11 @@ class ExperimentalSQLiteResearchBroker:
             )
 
     def heartbeat(
-        self, lease: ExperimentalResearchLease
-    ) -> ExperimentalResearchLease:
+        self, lease: ExperimentalResearchLease | ExperimentalResearchLeaseReference
+    ) -> ExperimentalResearchLease | ExperimentalResearchLeaseReference:
         """Extend one still-current lease without changing its generation."""
 
-        if type(lease) is not ExperimentalResearchLease:
+        if type(lease) not in (ExperimentalResearchLease, ExperimentalResearchLeaseReference):
             raise ExperimentalBrokerError("heartbeat lease has wrong type")
         lease.__post_init__()
         expired = False
@@ -1018,15 +1032,7 @@ class ExperimentalSQLiteResearchBroker:
         if expired:
             raise ExperimentalBrokerLeaseLost("lease expired before heartbeat")
         assert expires is not None
-        return ExperimentalResearchLease(
-            lease.consumer_id,
-            lease.generation,
-            lease.lease_token,
-            expires,
-            lease.work,
-            lease.action,
-            lease.input_blobs,
-        )
+        return replace(lease, lease_expires_ns=expires)
 
     def resume_lease(
         self,
@@ -1046,6 +1052,42 @@ class ExperimentalSQLiteResearchBroker:
         object used by ``heartbeat`` and ``complete``.
         """
 
+        lease = self._resume_lease(
+            consumer_id, generation, lease_token, work_digest,
+            allow_completed=allow_completed, resolve_inputs=True,
+        )
+        assert type(lease) is ExperimentalResearchLease
+        return lease
+
+    def resume_lease_reference(
+        self,
+        consumer_id: str,
+        generation: int,
+        lease_token: str,
+        work_digest: str,
+        *,
+        allow_completed: bool = False,
+    ) -> ExperimentalResearchLeaseReference:
+        """Authenticate current durable metadata without opening any CAS blob.
+
+        This grants no input/execution or completion authority: those paths
+        still reconstruct their full payload-bound request independently.
+        """
+        return self._resume_lease(
+            consumer_id, generation, lease_token, work_digest,
+            allow_completed=allow_completed, resolve_inputs=False,
+        )
+
+    def _resume_lease(
+        self,
+        consumer_id: str,
+        generation: int,
+        lease_token: str,
+        work_digest: str,
+        *,
+        allow_completed: bool,
+        resolve_inputs: bool,
+    ) -> ExperimentalResearchLease | ExperimentalResearchLeaseReference:
         consumer = _consumer_id(consumer_id)
         current_generation = _bounded_positive(generation, "lease generation")
         _decode_lease_token(lease_token)
@@ -1053,7 +1095,7 @@ class ExperimentalSQLiteResearchBroker:
         if type(allow_completed) is not bool:
             raise ExperimentalBrokerError("allow_completed must be an exact bool")
         expired = False
-        lease: ExperimentalResearchLease | None = None
+        lease: ExperimentalResearchLease | ExperimentalResearchLeaseReference | None = None
         with self._transaction() as connection:
             now = self._now()
             row = self._row_for_work(connection, work_id)
@@ -1070,20 +1112,33 @@ class ExperimentalSQLiteResearchBroker:
                         "work is not held by this lease"
                     )
                 work, action = self._pair_from_row(row)
-                inputs = self._ordinary_inputs(work.input_blob_digests)
-                lease = ExperimentalResearchLease(
+                fields = (
                     consumer,
                     current_generation,
                     lease_token,
                     int(row["lease_expires_ns"]),
                     work,
                     action,
-                    inputs,
                 )
+                lease = ExperimentalResearchLeaseReference(*fields)
                 self._require_current_lease(row, lease, completed=completed)
         if expired:
             raise ExperimentalBrokerLeaseLost("lease expired before reconstruction")
         assert lease is not None
+        if resolve_inputs:
+            # Opening certificates is neither a lease mutation nor a reason to
+            # hold SQLite's write lock. Recheck the exact capability after I/O
+            # so expiration/takeover during resolution still rejects it.
+            full = ExperimentalResearchLease(
+                lease.consumer_id, lease.generation, lease.lease_token,
+                lease.lease_expires_ns, lease.work, lease.action,
+                self._ordinary_inputs(lease.work.input_blob_digests),
+            )
+            self._resume_lease(
+                consumer, current_generation, lease_token, work_id,
+                allow_completed=allow_completed, resolve_inputs=False,
+            )
+            return full
         return lease
 
     def complete(
@@ -1542,7 +1597,7 @@ class ExperimentalSQLiteResearchBroker:
     def _require_current_lease(
         self,
         row: sqlite3.Row,
-        lease: ExperimentalResearchLease,
+        lease: ExperimentalResearchLease | ExperimentalResearchLeaseReference,
         *,
         completed: bool = False,
     ) -> None:
@@ -1810,5 +1865,6 @@ __all__ = [
     "ExperimentalBrokerResult",
     "ExperimentalBrokerWorkState",
     "ExperimentalResearchLease",
+    "ExperimentalResearchLeaseReference",
     "ExperimentalSQLiteResearchBroker",
 ]

@@ -321,6 +321,31 @@ def _execution_binding(
     return binding
 
 
+def _delivered_dependencies(workspace: Path, binding: dict[str, Any]) -> set[str]:
+    """Read exact live source references; the checker verifies runner receipts."""
+    directory = workspace / "campaign-updates"
+    path = directory / "manifest.json"
+    if not path.exists():
+        return set()
+    manifest, _ = _load_object(_within(workspace, path, "inbox manifest"),
+                              label="inbox manifest", maximum_bytes=128 * 1024, require_canonical=True)
+    if (manifest.get("profile") != "proofgraph.discovery-update-receipt/1"
+            or any(manifest.get(key) != binding[key] for key in ("node_digest", "exploration_digest"))):
+        _fail("inbox manifest belongs to another node/campaign")
+    sources = set()
+    for item in _array(manifest.get("deliveries"), "inbox deliveries", 64):
+        digest = _digest(item.get("index_digest"), "inbox index digest")
+        index_path = _within(workspace, directory / (digest[7:] + ".json"), "inbox index")
+        index, payload = _load_object(index_path, label="inbox index", maximum_bytes=1024 * 1024,
+                                      require_canonical=True)
+        if (_sha256(payload) != digest or index.get("profile") != "proofgraph.discovery-update/1"
+                or any(index.get(key) != binding[key] for key in ("node_digest", "exploration_digest"))):
+            _fail("inbox index identity differs")
+        for row in _array(index.get("nodes"), "inbox source nodes", 32):
+            sources.add(_digest(row.get("node_digest"), "inbox source node"))
+    return sources
+
+
 def _validate_draft(
     draft: dict[str, Any],
     *,
@@ -589,7 +614,7 @@ def build_packet_from_workspace(
     _validate_draft(
         draft,
         exact_inputs={target_digest, *context_digests},
-        allowed_dependencies=set(binding["allowed_dependency_node_digests"]),
+        allowed_dependencies=set(binding["allowed_dependency_node_digests"]) | _delivered_dependencies(workspace, binding),
     )
 
     packet = {

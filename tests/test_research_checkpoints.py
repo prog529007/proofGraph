@@ -103,6 +103,25 @@ class CheckpointTests(unittest.TestCase):
         _, fourth = self.snapshot(reopened)
         self.assertEqual(fourth["collector"]["new_blob_bytes"], 0)
 
+    def test_large_campaign_keeps_checkpoint_and_exact_packet_references(self):
+        digest = self.result()
+        original_packet = self.store.get(digest)
+        node = {"node_digest": self.node, "packet_digest": digest,
+                "kind": "verify", "status": "progress", "objective": "a" * 50000,
+                "summary": "b" * 50000,
+                "progress_claims": [{"statement": "c" * 50000}]}
+        collector = self.collector(max_metadata_bytes=16384)
+        with patch.object(collector, "_submitted", return_value=[dict(node) for _ in range(20)]):
+            directory, record = self.snapshot(collector, reason="final")
+        self.assertLessEqual((directory / "manifest.json").stat().st_size, 16384)
+        self.assertFalse(record["complete"])
+        self.assertIn("node_prose_compacted_for_metadata", record["omissions"])
+        self.assertTrue(record["nodes"])
+        self.assertTrue(all(row["packet_digest"] == digest for row in record["nodes"]))
+        self.assertEqual(self.store.get(digest), original_packet)
+        self.assertIn("Exact packet in original run store", (directory / "report.md").read_text())
+        self.assertEqual(json.loads((self.root / "checkpoints/latest.json").read_text())["checkpoint"], directory.name)
+
     def test_records_running_worker_objectives_and_captures_its_saved_draft(self):
         self.record("AdaptiveNodeSpec", {"exploration_digest": self.exploration, "node_digest": self.node,
             "kind": "verify", "objective": "Check the missing premise"})

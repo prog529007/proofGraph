@@ -66,6 +66,17 @@ class NetworkStatusTests(unittest.TestCase):
         value = self.observe(nodes=nodes, terminals=(*terminals, terminal("working")))
         self.assertEqual(value["status"], "blocked")
 
+    def test_retained_dead_letter_does_not_hide_healthy_or_recovered_work(self):
+        nodes = [node("root"), node("failed", ("root",)), node("working", ("root",))]
+        terminals = (terminal("root"), terminal("failed", "failed"))
+        self.assertEqual(self.observe(nodes=nodes, terminals=terminals,
+            dead_letter=1, leased=1)["status"], "running")
+        self.assertEqual(self.observe(nodes=nodes, terminals=terminals,
+            dead_letter=1, pending=1)["status"], "waiting")
+        recovered = [node("root"), node("retry", ("root",))]
+        self.assertEqual(self.observe(nodes=recovered, dead_letter=1,
+            terminals=(terminal("root", "failed"), terminal("retry")))["status"], "settled")
+
     def test_complete_research_frontier_never_claims_theorem_closure(self):
         value = self.observe(terminals=(terminal("root"),))
         self.assertEqual(value["status"], "settled")

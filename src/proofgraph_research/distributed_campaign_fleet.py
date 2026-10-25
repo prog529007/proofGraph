@@ -204,6 +204,15 @@ class ExperimentalDistributedCampaignFleet:
                 max_deliveries=self.max_deliveries,
                 admission_open=admission_open,
             )
+            if (type(result) is ResearchWorkOrder
+                    and self.coordinator.record_exhausted_work(result, slot.adapter)):
+                # An exhausted task closes/advances its own campaign. Other
+                # research campaigns keep running and retain final synthesis.
+                result = self.coordinator.advance_and_reconcile(
+                    slot.spec, slot.initial_graph, slot.adapter,
+                    max_deliveries=self.max_deliveries,
+                    admission_open=admission_open,
+                )
             if type(result) is ResearchCampaignResult:
                 terminal.append(result)
             elif type(result) is ResearchWorkOrder:

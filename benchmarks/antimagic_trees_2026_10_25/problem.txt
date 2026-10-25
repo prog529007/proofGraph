@@ -1,0 +1,67 @@
+The antimagic tree conjecture
+
+A tree is a finite undirected simple connected acyclic graph. For a tree T
+with m edges, an antimagic labeling is a bijection
+
+    f: E(T) -> {1,...,m}
+
+such that the incident-label sums
+
+    w(v) = sum_{e incident to v} f(e)
+
+are pairwise distinct over ALL vertices v of T. Labels and sums are ordinary
+integers; distinctness is not only between adjacent vertices and is not
+modulo the number of vertices. The one-vertex tree is allowed and its empty
+labeling works. K2, the tree with a single edge, is the necessary exception.
+
+TARGET: prove or disprove that every tree other than K2 is antimagic, or make
+rigorous, substantively useful progress toward this general statement. There
+is no prescribed degree, order, diameter, or family restriction. Choose your
+own structural, algebraic, constructive, or computational approach. A new
+infinite family, extension theorem, reduction, or exact obstruction can be
+useful partial progress when its connection to the target is explained.
+
+Common starting references, available equally to every method:
+- Hartsfield and Ringel introduced the antimagic conjecture. The tree case
+  is a longstanding special case, not a new conjecture posed for this run.
+- Chang, Liang, Pan and Zhu, Trees whose even-degree vertices induce a path
+  are antimagic: https://arxiv.org/abs/1905.06595
+- Meng, Trees of odd order with at most two vertices of degree two are
+  edge-graceful (2026): https://arxiv.org/abs/2608.23881
+- Brondani and Franca, Counterexamples to the local antimagic leaf conjecture
+  (2026): https://arxiv.org/abs/2610.22783
+Selection/status reviewed on 2026-10-25. The last reference concerns a
+DIFFERENT local-antimagic chromatic-number conjecture. Its counterexamples
+do not refute the antimagic tree conjecture above. Edge-gracefulness,
+graceful labeling, local antimagic labeling, and antimagic labeling must not
+be substituted for one another without a proved implication.
+
+Research internet, literature, shell, Python, compiled programs, SAT/SMT,
+Lean and exact mathematical tools are allowed. Cite prior work actually
+used and check current claims instead of treating a preprint as an accepted
+resolution. No previous ProofGraph findings are supplied to any method.
+
+Preserve exact hypotheses, proof dependencies, constructions and programs
+throughout research. Finite labelings are experimental evidence for the
+universal conjecture, even if millions of trees are checked. A counterexample
+requires a particular valid tree and a complete exact nonexistence argument
+for all bijections, with a checked encoding/certificate when computation is
+used. Heuristic failure, a timeout, or a failure of one proposed construction
+does not establish nonexistence of an antimagic labeling.
+
+For executable finite witnesses, use JSON
+
+    {"n": N, "edges": [[u,v],...], "labels": [l_0,l_1,...]}
+
+with vertices 0,...,N-1 and labels aligned with the input edge order. The
+independent supplied checker validates tree structure, bijectivity and every
+vertex sum. It certifies only the submitted finite witness; it does not
+certify a general proof, search coverage, or historical novelty.
+
+Use the final checking/write-up period inside the overall deadline to
+produce a self-contained report containing the strongest results, precise
+scope, complete arguments, literature comparison, executable constructions,
+reproduction commands and remaining gaps. Prioritize a coherent proof
+package that another researcher can inspect and reproduce. Preserve the
+first complete candidate and its completion time, then improve it. Do not
+equate accepted packets, graph nodes or repeated reviews with new theorems.

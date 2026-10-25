@@ -7,6 +7,7 @@ No embedding equivalence, cross-campaign lookup, or implicit certification.
 """
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 import json
@@ -252,7 +253,42 @@ class MemoryBundle:
 
     @property
     def nodes(self):
-        return tuple(sorted(row["node_digest"] for row in json.loads(self.index)["nodes"]))
+        value = json.loads(self.index)
+        return tuple(sorted({row["node_digest"] for key in ("nodes", "source_catalog")
+                             for row in value.get(key, ())}))
+
+
+def source_catalog(records, *, max_nodes=MAX_MEMORY_NODES, focus_nodes=()):
+    """Keep source identities addressable even when full proof records are cut.
+
+    The compact rows advertise only already completed campaign sources. They
+    carry no theorem verdict and no substitute for omitted artifact bytes.
+    """
+    focus = set(focus_nodes)
+    selected = sorted(records, key=lambda row: row["node_digest"] in focus)[-max_nodes:]
+    return [{"node_digest": row["node_digest"], "kind": row["kind"],
+             "objective": row["objective"][:256], "summary": row["summary"][:320],
+             "evidence_access": "request_exact_dependency_if_not_bundled"}
+            for row in selected]
+
+
+def coordination_overview(state, records):
+    """Small campaign-wide context for research and integration decisions."""
+    nodes = {node.node_digest: node for node in state.materialized_nodes}
+    active = [nodes[key] for key in state.active_node_digests if key in nodes]
+    recent_blockers = [{"source_node": row["node_digest"],
+                        "blockers": [{"code": b["code"], "description": b["description"][:512]}
+                                     for b in row.get("blockers", ())[:3]]}
+                       for row in records[-16:] if row.get("blockers")]
+    return {"profile": "proofgraph.discovery-coordination-overview/1", "authority_effect": "none",
+            "materialized_nodes": len(nodes), "completed_sources": len(records),
+            "terminal_nodes": len(state.node_terminals), "active_nodes": len(active),
+            "pending_proposals": len(state.pending_proposals),
+            "active_by_kind": dict(Counter(node.kind.value for node in active)),
+            "active_work": [{"node_digest": node.node_digest, "kind": node.kind.value,
+                             "objective": node.objective[:512]} for node in active[:16]],
+            "recent_blockers": recent_blockers[-8:],
+            "note": "Operational and worker-reported context; counts and support labels do not certify mathematics."}
 
 
 def memory_bundle(state, node, journal, *, max_archive_bytes=MAX_ARCHIVE_BYTES):
@@ -280,13 +316,17 @@ def memory_bundle(state, node, journal, *, max_archive_bytes=MAX_ARCHIVE_BYTES):
         raise ValueError("activated discovery node lost its pinned memory snapshot")
     records = campaign_records(state, journal)
     total = len(records)
+    catalog = source_catalog(records, focus_nodes=(*node.parent_node_digests, *node.dependency_node_digests))
     bundle = bundle_records(records, store, metadata={"profile": MEMORY_PROFILE,
         "node_digest": node.node_digest, "exploration_digest": state.spec.exploration_digest,
-        "proof_plan": proof_plan(records)},
+        "proof_plan": proof_plan(records), "source_catalog": catalog,
+        "coordination_overview": coordination_overview(state, records)},
         max_archive_bytes=max_archive_bytes, max_index_bytes=MAX_INDEX_BYTES, max_nodes=MAX_MEMORY_NODES,
+        selected_nodes={row["node_digest"] for row in catalog},
         focus_nodes=(*node.parent_node_digests, *node.dependency_node_digests))
     value = json.loads(bundle.index)
-    value["coverage"].update(checked_sources=total, omitted_sources=total - len(value["nodes"]))
+    value["coverage"].update(checked_sources=total, omitted_sources=total - len(value["nodes"]),
+                             catalog_sources=len(catalog), omitted_catalog_sources=total - len(catalog))
     return MemoryBundle(canonical_json_bytes(value), bundle.archive, bundle.helper)
 
 

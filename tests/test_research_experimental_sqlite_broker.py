@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from proofgraph.canonical import sha256_digest
 from proofgraph.ledger import SQLiteLedger
@@ -397,6 +398,70 @@ class ExperimentalSQLiteBrokerTests(unittest.TestCase):
         target_path.unlink()
         self.store.put(self.target.payload, expected_id=self.target.payload_digest)
         self.assertEqual(self._claim("restored-input").generation, 1)
+
+    def test_reference_renewal_authenticates_without_reloading_inputs(self) -> None:
+        self._publish()
+        lease = self._claim()
+        self.clock.value += 4
+        with patch.object(self.store, "get", side_effect=KeyError("unavailable corpus")):
+            reference = self.broker.resume_lease_reference(
+                lease.consumer_id, lease.generation, lease.lease_token,
+                lease.work.work_digest,
+            )
+            renewed = self.broker.heartbeat(reference)
+            self.assertEqual(renewed.lease_expires_ns, self.clock.value + 10)
+            # Full execution/completion material still fails closed when its
+            # payloads cannot be validated. Renewal is not an execution proof.
+            with self.assertRaises(ExperimentalBrokerIntegrityError):
+                self.broker.resume_lease(
+                    lease.consumer_id, lease.generation, lease.lease_token,
+                    lease.work.work_digest,
+                )
+        with self.assertRaises(ExperimentalBrokerLeaseLost):
+            self.broker.resume_lease_reference(
+                lease.consumer_id, lease.generation, (b"x" * 32).hex(),
+                lease.work.work_digest,
+            )
+        with self.assertRaises(ExperimentalBrokerLeaseLost):
+            self.broker.resume_lease_reference(
+                lease.consumer_id, lease.generation + 1, lease.lease_token,
+                lease.work.work_digest,
+            )
+        self.clock.value = renewed.lease_expires_ns
+        with self.assertRaises(ExperimentalBrokerLeaseLost):
+            self.broker.resume_lease_reference(
+                lease.consumer_id, lease.generation, lease.lease_token,
+                lease.work.work_digest,
+            )
+
+    def test_slow_full_lease_resolution_releases_broker_write_lock(self) -> None:
+        self._publish()
+        lease = self._claim()
+        reference = self.broker.resume_lease_reference(
+            lease.consumer_id, lease.generation, lease.lease_token, lease.work.work_digest,
+        )
+        entered, release = threading.Event(), threading.Event()
+        ordinary = self.broker._ordinary_inputs
+
+        def slow_inputs(digests):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return ordinary(digests)
+
+        with patch.object(self.broker, "_ordinary_inputs", side_effect=slow_inputs):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending = pool.submit(self.broker.resume_lease, lease.consumer_id,
+                    lease.generation, lease.lease_token, lease.work.work_digest)
+                try:
+                    self.assertTrue(entered.wait(2))
+                    self.clock.value = lease.lease_expires_ns - 1
+                    renewed = pool.submit(self.broker.heartbeat, reference).result(timeout=2)
+                    self.assertGreater(renewed.lease_expires_ns, lease.lease_expires_ns)
+                    self.clock.value = lease.lease_expires_ns + 1
+                finally:
+                    release.set()
+                resolved = pending.result(timeout=2)
+        self.assertEqual(resolved.input_blobs, lease.input_blobs)
 
     def test_expiry_redelivers_then_dead_letters_at_delivery_limit(self) -> None:
         self._publish(max_deliveries=2)

@@ -24,14 +24,16 @@ import time
 from typing import Callable, Iterator, Protocol, runtime_checkable
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
+from proofgraph.research import ResearchNodeTelemetry
 
 from ._experimental_distributed_runtime import (
     ExperimentalCoordinatorImport,
     ExperimentalDistributedResearchCoordinator,
 )
 from .campaign import ResearchCampaignResult
-from .distributed_contract import ResearchWorkOrder
+from .distributed_contract import ResearchWorkOrder, work_order_for_open_decision
 from .journal import ResearchCampaignSpec, ResearchInitialGraph
+from .models import CheckedResearchAttempt
 from .protocols import ResearchDomainAdapter
 
 
@@ -484,6 +486,45 @@ class FencedDistributedResearchCoordinator:
                 adapter,
                 work_digest,
             )
+
+    def record_exhausted_work(
+        self,
+        work: ResearchWorkOrder,
+        adapter: ResearchDomainAdapter,
+    ) -> bool:
+        """Record an exhausted delivery as this child's failed attempt only.
+
+        The dead letter remains in the broker as operational evidence. No
+        worker result, measurement, or mathematical progress is invented, and
+        this path never reopens an expired capability or schedules a retry.
+        The normal campaign failure budget decides whether the child closes.
+        """
+        with self.fence.guard():
+            broker = self.coordinator.broker
+            state = broker.state(work.work_digest)
+            if (state.status != "dead_letter"
+                    or state.dead_letter_reason != "lease_expired_after_max_deliveries"):
+                return False
+            expected, action = work_order_for_open_decision(
+                self.coordinator.runner.journal, work.campaign_digest, adapter=adapter,
+            )
+            if expected != work:
+                raise DistributedRuntimeError("exhausted work differs from the open decision")
+            telemetry = ResearchNodeTelemetry(
+                node_envelope_digest=action.envelope.payload_digest,
+                worker_identity_digest=action.binding.worker_identity_digest,
+                outcome="failed", submission_digest=None,
+                diagnostic=(f"broker_delivery_exhausted:{work.work_digest}:"
+                            f"{state.delivery_count}; no worker completion or execution measurements received"),
+                measurement_state="unmeasured_external_import",
+                wall_time_ms=None, peak_memory_bytes=None,
+                tool_calls=None, network_requests=None,
+            )
+            self.coordinator.runner.accept_checked_attempt(
+                work.campaign_digest, adapter,
+                CheckedResearchAttempt(action, None, telemetry, None),
+            )
+            return True
 
 
 __all__ = [

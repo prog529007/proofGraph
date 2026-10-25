@@ -1,0 +1,38 @@
+{
+  "experiment_id": "list-coloring-reconstruction-20261025",
+  "tasks_in_sequence": ["galvin", "thomassen"],
+  "hours_per_task_per_arm": 9,
+  "writeup_minutes_within_cap": 60,
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "research_network": "disabled",
+  "model_transport": "enabled",
+  "interpretation": "Proof reconstruction; closed information access does not remove training-data familiarity.",
+  "arms": {
+    "adaptive": {"researchers": 8, "node_cap": null, "depth_cap": null},
+    "shared_notebook": {"researchers": 8, "fixed_team": true, "framework_research_imports": false},
+    "solo": {"researchers": 1, "framework_research_imports": false}
+  },
+  "common_input": "Each arm receives the identical task statement concatenated with common-background.txt. Evaluator source references and held-out inputs are excluded.",
+  "tools": "Full shell, Python, C/C++, SAT/SMT, Lean and the same installed mathematical libraries. The information boundary is enforced for both hosted search and command-line networking.",
+  "fresh_conversations_and_workspaces_per_task": true,
+  "cross_arm_access": false,
+  "independent_rotating_grant_per_concurrent_researcher": true,
+  "reuse_grants_between_sequential_tasks": true,
+  "equal_token_budgets": false,
+  "resource_allocation": {
+    "adaptive_host": {"vcpus": 16, "ram_gib": 64, "per_node_max_gib": 6, "per_node_high_gib": 5, "worker_pool_max_gib": 52},
+    "control_host": {"vcpus": 16, "ram_gib": 64, "team_worker_max_gib": 6, "team_worker_high_gib": 5, "team_pool_max_gib": 52, "solo_max_gib": 8, "solo_cpu_quota_cores": 4},
+    "caveat": "The team and solo controls share a physical host; record actual CPU time, memory and contention instead of claiming identical dedicated resources."
+  },
+  "metrics": [
+    "Time to first complete proof-and-algorithm candidate, with preserved source bytes",
+    "Universal proof completeness, assumptions and independently assessed gaps",
+    "Algorithm correctness, termination and claimed polynomial complexity",
+    "Held-out finite output validity, execution time and coverage",
+    "Coherence and replayability of the final proof package",
+    "Measured model usage, local CPU, peak memory, failures and effective researcher-hours"
+  ],
+  "scheduling": "Run the tasks sequentially, starting the second after all first-task arms finish or their absolute nine-hour cap. Preserve reports before the transition. Arm host stop timers before research; retrieve evidence and stop both hosts after the queue.",
+  "launch_receipt_required": "Freeze source commit, client hashes, input hashes, actual-host isolation qualifications and absolute clocks separately. This protocol is not evidence of a started run."
+}

@@ -1,0 +1,26 @@
+{
+  "evaluator_only": true,
+  "researcher_visible": false,
+  "reviewed_on": "2026-10-25",
+  "warning": "Deploy only problem.txt and common-background.txt to research arms. This reference index and published solution material stay outside the closed pack.",
+  "galvin": {
+    "title": "The List Chromatic Index of a Bipartite Multigraph",
+    "author": "Fred Galvin",
+    "year": 1995,
+    "journal": "Journal of Combinatorial Theory, Series B 63(1), 153-158",
+    "doi": "10.1006/jctb.1995.1011",
+    "primary_source": "https://www.sciencedirect.com/science/article/pii/S0095895685710118",
+    "comparison": "The full list edge-coloring theorem, including multigraphs; ordinary edge coloring alone does not complete it."
+  },
+  "thomassen": {
+    "title": "Every Planar Graph Is 5-Choosable",
+    "author": "Carsten Thomassen",
+    "year": 1994,
+    "journal": "Journal of Combinatorial Theory, Series B 62(1), 180-181",
+    "doi": "10.1006/jctb.1994.1062",
+    "primary_source": "https://www.sciencedirect.com/science/article/pii/S0095895684710628",
+    "comparison": "The full arbitrary-list theorem; ordinary five-colorability alone does not complete it."
+  },
+  "selection_rationale": "Both are substantive constructive graph theorems with nontrivial proof dependencies and inexpensive finite output checks. They test convergence to a complete proof/algorithm package, extending the earlier subcubic decomposition reconstruction without repeating it. A nine-hour cap need not be fully consumed once the package is complete.",
+  "interpretation": "Closed-resource proof reconstruction with possible training-data familiarity. No independent rediscovery or novelty claim. Universal proof and complexity review remain separate from finite witness checking."
+}

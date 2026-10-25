@@ -152,6 +152,76 @@ class DiscoveryCollaborationTests(unittest.TestCase):
         final = next(r for r in load_records(snapshot, self.f.store) if r["node_digest"] == b.node_digest)
         self.assertEqual(final["claims"][0]["depends_on"], [target])
 
+    def test_live_delivered_source_can_become_a_successor_dependency(self):
+        a, b = self.m.fork()
+        before = self.m.material(b)
+        self.m.complete(a, proof=b"Fresh cross-branch exact certificate.",
+                        notebook=self.note(b"Fresh cross-branch exact certificate."))
+        response = self.update(b)
+        payload = base64.b64decode(response["index_base64"])
+        self.assertNotIn(a.node_digest, before.execution_binding.allowed_dependency_node_digests)
+        retained = (CodexRetainedArtifact.capture("runner/discovery/snapshot.json", "discovery_update_index",
+                                                "application/json", payload),)
+        (successor,), _, outcome = self.m.complete(b, (self.m.intent("integrate", dependencies=(a.node_digest,)),),
+                                                  retained=retained)
+        self.assertEqual(outcome.disposition.value, "progress")
+        self.assertEqual(before.action, self.m.material(b).action)
+        self.m.activate()
+        material = self.m.material(successor)
+        self.assertIn(a.node_digest, material.execution_binding.allowed_dependency_node_digests)
+        self.assertTrue(any(ctx.payload_digest == sha256_digest(b"Fresh cross-branch exact certificate.")
+                            and ctx.semantic_role == "prerequisite_auxiliary_output"
+                            for ctx in material.context_manifest.contexts))
+
+    def test_unseen_live_source_is_rejected_as_a_successor_dependency(self):
+        a, b = self.m.fork()
+        self.m.complete(a, proof=b"Fresh but undelivered certificate.")
+        children, _, outcome = self.m.complete(b, (self.m.intent("unseen", dependencies=(a.node_digest,)),))
+        self.assertEqual(outcome.disposition.value, "failed")
+        self.assertEqual(children, [])
+
+    def test_cross_node_delivery_cannot_authorize_a_successor_dependency(self):
+        a, b = self.m.fork()
+        self.m.complete(a, proof=b"Different source's certificate.")
+        response = self.update(b)
+        wrong = json.loads(base64.b64decode(response["index_base64"]))
+        wrong["node_digest"] = a.node_digest
+        payload = canonical_json_bytes(wrong)
+        self.f.store.put(payload)
+        retained = (CodexRetainedArtifact.capture("runner/discovery/snapshot.json", "discovery_update_index",
+                                                "application/json", payload),)
+        children, _, outcome = self.m.complete(b, (self.m.intent("wrong_scope", dependencies=(a.node_digest,)),),
+                                               retained=retained)
+        self.assertEqual(outcome.disposition.value, "failed")
+        self.assertEqual(children, [])
+
+    def test_inbox_materializes_new_source_outputs_and_shows_global_overview(self):
+        a, b = self.m.fork()
+        self.m.complete(a, proof=b"Exact materialized proof.", notebook=self.note(b"Exact materialized proof."))
+        response = self.update(b)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            inbox = DiscoveryInbox(root, lambda _: response, b.exploration_digest, b.node_digest)
+            inbox.poll_once()
+            from proofgraph_research.adaptive_packet_emitter import _delivered_dependencies, PacketEmitterError
+            binding = self.m.material(b).execution_binding.to_dict()
+            self.assertIn(a.node_digest, _delivered_dependencies(root, binding))
+            helper = root / "memory.py"
+            helper.write_bytes(memory_bundle(self.m.state(), b, self.f.research_journal).helper)
+            command = [sys.executable, str(helper), "inbox"]
+            overview = subprocess.run([*command, "overview"], cwd=root, capture_output=True, check=True)
+            self.assertEqual(json.loads(overview.stdout)["completed_sources"], 2)
+            destination = root / "source"
+            subprocess.run([*command, "materialize", a.node_digest, str(destination)],
+                           cwd=root, capture_output=True, check=True)
+            self.assertTrue(any(path.read_bytes() == b"Exact materialized proof."
+                                for path in destination.rglob("*") if path.is_file()))
+            inbox.close()
+            index_path = root / "campaign-updates" / (response["index_digest"][7:] + ".json")
+            index_path.write_bytes(index_path.read_bytes() + b" ")
+            with self.assertRaises(PacketEmitterError):
+                _delivered_dependencies(root, binding)
+
     def test_unseen_or_cross_node_updates_cannot_smuggle_dependencies(self):
         a, b = self.m.fork()
         self.m.complete(a, proof=b"sibling", notebook=self.note(b"sibling"))
@@ -324,7 +394,7 @@ class DiscoveryCollaborationTests(unittest.TestCase):
         try:
             guide = discovery_runtime_guide(inputs, request, self.f.root_node.node_digest)
             self.assertIn("CAMPAIGN FINDINGS INBOX", guide)
-            self.assertIn("do not expand allowed_dependency_node_digests", guide)
+            self.assertIn("runner checks that delivery", guide)
             # Existing consolidation compaction preserves its no-new-research
             # guide; it never discovers a live inbox without memory contexts.
             self.assertEqual(discovery_runtime_guide({}, request, self.f.root_node.node_digest), "")
