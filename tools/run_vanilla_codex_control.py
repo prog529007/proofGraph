@@ -183,6 +183,9 @@ class ClosedAccess:
     def configuration(self):
         filesystem = {":minimal": "read", "/proc": "deny", STATE_MOUNT: "deny",
                       LOG_MOUNT: "deny", RUNTIME_MOUNT: "deny", "/workspace": "write"}
+        # Native bootstrap re-executes the client inside its command sandbox.
+        # Relocated /opt clients are outside :minimal; expose only exact files.
+        filesystem.update({str(self.executable): "read", SANDBOX_EXECUTABLE: "read"})
         filesystem.update({str(path): "read" for path in self.read_only_paths})
         if self.shared_workspace is not None:
             filesystem[SHARED_MOUNT] = "write"
@@ -196,9 +199,11 @@ class ClosedAccess:
             "orchestrator.skills.enabled": "false", "skills.bundled.enabled": "false",
             "skills.include_instructions": "false", "web_search": '"disabled"',
             "shell_environment_policy.inherit": '"none"',
-            "shell_environment_policy.set.PATH": json.dumps(":".join(map(str, self.command_search_paths))),
+            "shell_environment_policy.set.PATH": json.dumps(":".join((RUNTIME_MOUNT, *map(str, self.command_search_paths)))),
             "shell_environment_policy.set.HOME": '"/workspace/home"',
             "shell_environment_policy.set.TMPDIR": '"/workspace/tmp"',
+            **{f"shell_environment_policy.set.{name}": '"2"'
+               for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")},
             **{f"features.{name}": "false" for name in DISABLED_HOSTED_FEATURES},
         }
 
@@ -222,8 +227,9 @@ class ClosedAccess:
         if self.shared_workspace is not None:
             argv += ["--bind", str(self.shared_workspace), SHARED_MOUNT]
         for key, value in {"CODEX_HOME": STATE_MOUNT, "HOME": STATE_MOUNT + "/home",
-                           "PATH": ":".join(map(str, self.command_search_paths)),
-                           "TMPDIR": "/tmp", "LANG": "C.UTF-8"}.items():
+                           "PATH": ":".join((RUNTIME_MOUNT, *map(str, self.command_search_paths))),
+                           "TMPDIR": "/tmp", "LANG": "C.UTF-8",
+                           "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}.items():
             argv += ["--setenv", key, value]
         return argv + ["--chdir", "/workspace", "--", *command]
 
@@ -237,6 +243,8 @@ class ClosedAccess:
                 "command_search_paths": list(map(str, self.command_search_paths)),
                 "shared_workspace": str(self.shared_workspace) if self.shared_workspace else None,
                 "shared_mount": SHARED_MOUNT if self.shared_workspace else None,
+                "native_sandbox_alias": SANDBOX_EXECUTABLE,
+                "proc_metadata": "sandbox-local metadata may remain readable; qualify private state/log root aliases",
                 "linux_live_qualification": "required"}
 
 

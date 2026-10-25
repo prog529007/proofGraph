@@ -194,6 +194,8 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
             for feature in clock.DISABLED_HOSTED_FEATURES:
                 self.assertFalse(configs['features'][feature])
         self.assertEqual(run.state['closed_access']['linux_live_qualification'], 'required')
+        self.assertIn('may remain readable', run.state['closed_access']['proc_metadata'])
+        self.assertEqual(run.state['closed_access']['native_sandbox_alias'], clock.SANDBOX_EXECUTABLE)
 
     def test_closed_namespace_mounts_only_declared_inputs_and_private_state(self):
         root, native, access = self.closed_fixture()
@@ -211,6 +213,15 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         policy = tomllib.loads('policy=' + access.configuration()['permissions.closed_research.filesystem'])['policy']
         for denied in ('/proc', clock.STATE_MOUNT, clock.LOG_MOUNT, clock.RUNTIME_MOUNT):
             self.assertEqual(policy[denied], 'deny')
+        self.assertEqual(policy[str(native)], 'read')
+        self.assertEqual(policy[clock.SANDBOX_EXECUTABLE], 'read')
+        command_path = json.loads(access.configuration()['shell_environment_policy.set.PATH'])
+        self.assertEqual(command_path.split(':')[0], clock.RUNTIME_MOUNT)
+        path_index = next(index for index, item in enumerate(argv) if item == 'PATH')
+        self.assertEqual(argv[path_index + 1], command_path)
+        for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
+            self.assertEqual(json.loads(access.configuration()['shell_environment_policy.set.' + name]), '2')
+            self.assertEqual(argv[argv.index(name) + 1], '2')
         self.assertEqual(policy['/workspace'], 'write')
 
     def test_closed_rejects_broad_or_private_mounts_and_symlink_aliases(self):

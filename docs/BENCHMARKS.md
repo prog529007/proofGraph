@@ -346,6 +346,9 @@ Launch using `--research-network disabled` again, omitting `--problem` and
   `codex-state/` and checks its exclusive source-grant history; retain that
   state until the original run has finished.
 - `--bubblewrap /absolute/bwrap`: the actual executable used on this host.
+  Qualify it as the non-administrative execution user. On Ubuntu hosts with
+  AppArmor user-namespace restrictions, the installed `/usr/bin/bwrap` may
+  work while an otherwise equivalent private client-bundled binary does not.
 - Repeated `--read-only-path /absolute/path` for the identical frozen tools,
   compiler libraries, Lean runtime, common documentation and the client's
   required dynamic libraries, CA certificates and resolver files. Include
@@ -358,9 +361,11 @@ Launch using `--research-network disabled` again, omitting `--problem` and
 
 The outer filesystem namespace contains only those inputs, this workspace,
 private native conversation state and private control logs. The command
-permissions deny native state, logs and `/proc`, disable command networking,
+permissions deny native state and logs, disable command networking,
 and give write access to `/workspace`. Hosted search and research connectors
 are disabled separately. The trusted Codex client retains model transport.
+The native client and its sandbox bootstrap alias are mounted read-only as
+individual files; the surrounding private runtime directory stays denied.
 These settings follow the [official permissions reference](https://learn.chatgpt.com/docs/permissions).
 There is no sandbox bypass in this mode. Preparation/run profile mismatches,
 modified prepared inputs and existing conversation state are rejected.
@@ -381,6 +386,13 @@ paths. It marks Linux live qualification as required. These declarations and
 the local unit tests do not establish that a particular VM enforces them.
 Retain the same separate non-administrative execution users and arm resource
 limits as above. Audit the frozen runtime contents before scoring.
+The configured `/proc` denial does not guarantee that every sandbox-local
+metadata file is hidden: the stock native client can expose files such as
+`/proc/self/status` in its unprivileged command sandbox. Record that visibility
+without collecting their contents. The closed-resource invariant requires
+private credentials and logs to remain inaccessible, including through
+`/proc/{1,self}/root` aliases and any available descriptor aliases; it does
+not require all sandbox-local process metadata to be hidden.
 
 ### Combined Linux validation before merging
 
@@ -395,8 +407,12 @@ Use the first planned VM, without starting a six-hour theorem campaign:
    access from each arm's actual model-launched commands. Test Python sockets,
    curl, DNS, public HTTP(S), loopback and a spawned subprocess. These must fail.
    Check native tool events for absence of hosted search and research MCP calls.
-   Probe dummy credential/reference/other-arm sentinel files and `/proc` reads
-   without using real secrets as test payloads. Those reads must fail.
+   Probe dummy credential/reference/other-arm sentinel files, their
+   `/proc/{1,self}/root` aliases and any available descriptor aliases without
+   using real secrets as test payloads. Those reads must fail. Record only
+   open-permission booleans for sandbox-local `/proc` metadata. Run this
+   qualification under the actual execution UID and service restrictions,
+   including `NoNewPrivileges` when enabled.
 3. Set adaptive `--checkpoint-interval-seconds 60` for this short test. Attach
    `proofgraph-checkpoints --run-root /absolute/closed-control-001
    --interval-seconds 60` from outside the serial research namespace. Save a
