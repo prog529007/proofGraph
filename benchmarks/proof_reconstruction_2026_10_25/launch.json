@@ -1,0 +1,122 @@
+{
+  "profile": "proofgraph.closed-batch-launch/1",
+  "observed_utc": "2026-10-25T11:26:45.325719+00:00",
+  "current": {
+    "profile": "proofgraph.benchmark-launch/1",
+    "observed_utc": "2026-10-25T11:26:45.325719+00:00",
+    "job": "galvin-9h",
+    "source_commit": "f33a4f76b33695956d4a71ff1982e9f8d356d626",
+    "source_dirty": false,
+    "common_input_sha256": "628c896fe6f2ed8196a1efe057efc4644da33c5c70b9e4eb1f5c23534ca4fab4",
+    "configuration": {
+      "id": "galvin-9h",
+      "account": "closed",
+      "network": "disabled",
+      "hours": 9,
+      "writeup_minutes": 60,
+      "ui_port": 8840,
+      "source_commit": "f33a4f76b33695956d4a71ff1982e9f8d356d626",
+      "problem_sha256": "628c896fe6f2ed8196a1efe057efc4644da33c5c70b9e4eb1f5c23534ca4fab4",
+      "problem_source": "benchmarks/proof_reconstruction_2026_10_25/galvin/problem.txt",
+      "model": "gpt-6.1-sol",
+      "reasoning_effort": "xhigh",
+      "workers": 8,
+      "node_wall_time_ms": 3600000,
+      "node_memory_bytes": 6442450944,
+      "node_memory_high_bytes": 5368709120,
+      "worker_pool_memory_gib": 52,
+      "adaptive_coordinator_memory_gib": 8,
+      "solo_memory_gib": 8,
+      "solo_cpu_quota": "400%",
+      "control_colocation_disclosed": true
+    },
+    "arms": {
+      "adaptive": {
+        "status": "running",
+        "started_utc": "2026-10-25T11:16:24.305000+00:00",
+        "deadline_utc": "2026-10-25T20:16:24.305000+00:00",
+        "service": "pg-galvin-9h-adaptive.service",
+        "service_restarts_at_observation": 0,
+        "materialized_nodes": 1,
+        "terminal_nodes": 0
+      },
+      "team": {
+        "status": "running",
+        "started_utc": "2026-10-25T11:16:12+00:00",
+        "deadline_utc": "2026-10-25T20:16:12+00:00",
+        "service": "pg-galvin-9h-team.service",
+        "service_restarts_at_observation": 0,
+        "tool_events_at_observation": [
+          44,
+          39,
+          41,
+          34,
+          49,
+          45,
+          45,
+          35
+        ]
+      },
+      "solo": {
+        "status": "running",
+        "started_utc": "2026-10-25T11:16:12+00:00",
+        "deadline_utc": "2026-10-25T20:16:12+00:00",
+        "service": "pg-galvin-9h-solo.service",
+        "service_restarts_at_observation": 0,
+        "tool_events_at_observation": 11
+      }
+    },
+    "native_client": {
+      "version": "0.160.0",
+      "sha256": "12eb3e81114588aca3b7998f4f19e8997b056aca08e57a7ca7c8a3ec8c652aad"
+    },
+    "qualified_independent_grants": 17,
+    "ui_loopback_port": 8840,
+    "ui_http_status_at_observation": 200,
+    "startup_diagnostics": [],
+    "safety_cutoff_prearmed": true,
+    "evidence_originals_retained": true,
+    "mathematical_results_reviewed": false,
+    "mathematical_correctness_certified": false,
+    "scored_mathematical_results": null
+  },
+  "queued": [
+    {
+      "job": "thomassen-9h",
+      "status": "prepared; not started",
+      "source_commit": "f33a4f76b33695956d4a71ff1982e9f8d356d626",
+      "hours_per_arm": 9
+    },
+    {
+      "job": "matek-galvin-9h",
+      "status": "durably queued after both core tasks; target-host model-free qualification and upstream dry-run passed; live transport canary pending until grants released",
+      "protocol": "matek_protocol.json",
+      "hours": 9
+    }
+  ],
+  "closed_native_live_isolation_passed": true,
+  "closed_isolation_receipt_sha256": "a9ecb3139c62df0bf546702ddd0058daa8ffae539bbbad5c532dc4f8ff655973",
+  "process_metadata_caveat": "Sandbox-local process metadata may remain visible; private credentials/logs and their process-root aliases denied.",
+  "closed_information_access_does_not_remove_training_familiarity": true,
+  "scored_mathematical_results": null,
+  "queue_record_updated_utc": "2026-10-25T11:32:43.272785+00:00",
+  "queue_implementation_sha256": {
+    "run_queue.py": "64df0ec04a24b32df0f20c3967c495bd5cabba6329034f2772b7089717bb45d0",
+    "matek_queue.py": "3f7082d6213a78a7e6249db92f3b9232b4f2ee6a76883eafb0407c5d9b3761ef"
+  },
+  "matek_readiness": "matek_readiness.json",
+  "heldout_evaluation": {
+    "ready": true,
+    "operator_only": true,
+    "case_counts": {
+      "galvin": 66,
+      "thomassen": 66
+    },
+    "total_cases": 132,
+    "manifest_sha256": "00e33669174908cb96c4660164fd93e6b44dc411dcd463ef0ea182ba1a6abd0c",
+    "submitted_candidates_executed": 0,
+    "researcher_uploads": 0,
+    "model_calls": 0,
+    "interpretation": "Strict finite coloring tests after each arm finishes; universal proof and polynomial complexity require separate mathematical review."
+  }
+}

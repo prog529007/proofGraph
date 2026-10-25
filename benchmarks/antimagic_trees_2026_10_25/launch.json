@@ -1,0 +1,87 @@
+{
+  "profile": "proofgraph.benchmark-launch/1",
+  "observed_utc": "2026-10-25T11:26:45.325719+00:00",
+  "job": "antimagic-24h",
+  "source_commit": "9465d55228659532735e8adecb0ccd16aa3cfe34",
+  "source_dirty": false,
+  "common_input_sha256": "e986a551c56ffe2a257f0b9c246adb8e78d2d18556f8a33088fec456d110d186",
+  "configuration": {
+    "id": "antimagic-24h",
+    "account": "open",
+    "network": "open",
+    "hours": 24,
+    "writeup_minutes": 90,
+    "ui_port": 8830,
+    "source_commit": "9465d55228659532735e8adecb0ccd16aa3cfe34",
+    "problem_sha256": "e986a551c56ffe2a257f0b9c246adb8e78d2d18556f8a33088fec456d110d186",
+    "problem_source": "benchmarks/antimagic_trees_2026_10_25/problem.txt",
+    "model": "gpt-6.1-sol",
+    "reasoning_effort": "xhigh",
+    "workers": 8,
+    "node_wall_time_ms": 3600000,
+    "node_memory_bytes": 6442450944,
+    "node_memory_high_bytes": 5368709120,
+    "worker_pool_memory_gib": 52,
+    "adaptive_coordinator_memory_gib": 8,
+    "solo_memory_gib": 8,
+    "solo_cpu_quota": "400%",
+    "control_colocation_disclosed": true
+  },
+  "arms": {
+    "adaptive": {
+      "status": "running",
+      "started_utc": "2026-10-25T10:58:20.032000+00:00",
+      "deadline_utc": "2026-10-26T10:58:20.032000+00:00",
+      "service": "pg-antimagic-24h-adaptive.service",
+      "service_restarts_at_observation": 0,
+      "materialized_nodes": 6,
+      "terminal_nodes": 1
+    },
+    "team": {
+      "status": "running",
+      "started_utc": "2026-10-25T10:50:42+00:00",
+      "deadline_utc": "2026-10-26T10:50:42+00:00",
+      "service": "pg-antimagic-24h-team.service",
+      "service_restarts_at_observation": 0,
+      "tool_events_at_observation": [
+        52,
+        87,
+        77,
+        74,
+        66,
+        92,
+        86,
+        69
+      ]
+    },
+    "solo": {
+      "status": "running",
+      "started_utc": "2026-10-25T10:50:42+00:00",
+      "deadline_utc": "2026-10-26T10:50:42+00:00",
+      "service": "pg-antimagic-24h-solo.service",
+      "service_restarts_at_observation": 0,
+      "tool_events_at_observation": 68
+    }
+  },
+  "native_client": {
+    "version": "0.160.0",
+    "sha256": "12eb3e81114588aca3b7998f4f19e8997b056aca08e57a7ca7c8a3ec8c652aad"
+  },
+  "qualified_independent_grants": 17,
+  "ui_loopback_port": 8830,
+  "ui_http_status_at_observation": 200,
+  "startup_diagnostics": [
+    {
+      "observed_unix_s": 1792925891.077955,
+      "arm": "adaptive",
+      "cause": "Operator runtime publication changed immutable Lean launcher directory modes; restored exact0555 modes before any adaptive campaign/model call",
+      "problem_delivered_to_adaptive_before_repair": false,
+      "retry_command_exit_code": 0
+    }
+  ],
+  "safety_cutoff_prearmed": true,
+  "evidence_originals_retained": true,
+  "mathematical_results_reviewed": false,
+  "mathematical_correctness_certified": false,
+  "scored_mathematical_results": null
+}

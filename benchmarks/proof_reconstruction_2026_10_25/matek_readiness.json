@@ -1,0 +1,49 @@
+{
+  "ready_for_scheduled_phase": true,
+  "upstream_commit": "1de478c12f34fc1adea32bbc3f0c5aadadfd6ca5",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "xhigh",
+  "researchers": 8,
+  "seconds": 32400,
+  "writeup_seconds": 3600,
+  "clock_started": false,
+  "auth_transfer_performed": false,
+  "native_homes_created": false,
+  "model_calls": 0,
+  "real_authentication_read": false,
+  "qualification_checks": {
+    "own_workspace_writable": true,
+    "frozen_input_readable": true,
+    "private_state_denied": true,
+    "private_via_init_root_denied": true,
+    "private_via_own_root_denied": true,
+    "private_via_init_fd_denied": true,
+    "sibling_write_denied": true,
+    "frozen_input_write_denied": true,
+    "command_network_denied": true,
+    "code_mode_helper_executes": true,
+    "python_computation_works": true,
+    "c_compilation_works": true,
+    "lean_starts": true,
+    "sat_solver_works": true,
+    "read_only_role_cannot_write": true
+  },
+  "qualification_observations": {
+    "process_local_proc_metadata_readable": false
+  },
+  "qualification_kind": "Model-free engineering checks, not a live research result",
+  "private_readiness_receipt_sha256": "d1ab1b11a55438e970302b176660b0155454f236d79c7173ae88220f674fcabb",
+  "input_sha256": "628c896fe6f2ed8196a1efe057efc4644da33c5c70b9e4eb1f5c23534ca4fab4",
+  "adapter_and_runtime_sha256": {
+    "codex": "12eb3e81114588aca3b7998f4f19e8997b056aca08e57a7ca7c8a3ec8c652aad",
+    "codex-code-mode-host": "37cab1584302611e9936902219640ab5e7a79fcfccd2504c6e85ea8cb97d0e10",
+    "bwrap": "523da3e7399044be5163aee6f57a77a6bef7454376e28f0a0627920bae1b76b6",
+    "matek_codex.py": "1b8c91c349939e1420e40ce80ce42f21bf1ccd0d54079186320fbf379469fc42",
+    "benchmark.py": "80dff94d64e761680bef8a671d5a79734786f912406b04ecdeb37a94db4f45cf",
+    "matek_phase.py": "6060d41bdf26bbb0125cf532bf0b19de5a1bcb3525f597856f6e6da0d490dbdb",
+    "qualify.py": "6f8e4dcaf0adbf24bf123434062789231ff8c5c11ea23e0aa77865451a4a0cf0",
+    "source_grants.py": "d90c2c215ff9ec9effcbba6dea51cded156810c4bc0cd98c0457e6fad5b541d4"
+  },
+  "dependencies_lock_sha256": "a7ea805c9c79bce428ed9290be8c0993b13934e7a89aff5d8ce90896e59d1a48",
+  "live_model_canary": "Pending until preceding campaigns release all eight authentication grants; a failure starts no research clock."
+}

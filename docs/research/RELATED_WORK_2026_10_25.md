@@ -84,8 +84,8 @@ The intended commands, from a fresh private Git project with the same problem, a
 ```sh
 matek init
 matek doctor
-matek run problem.md --research-only --flat --num-first-level-agents 8 --max-concurrent-agents 8 --time-limit-minutes 1440 --dry-run
-matek run problem.md --research-only --flat --num-first-level-agents 8 --max-concurrent-agents 8 --time-limit-minutes 1440
+matek run problem.md --research-only --flat --num-first-level-agents 8 --max-concurrent-agents 8 --time-limit-minutes 540 --no-web-search --dry-run
+matek run problem.md --research-only --flat --num-first-level-agents 8 --max-concurrent-agents 8 --time-limit-minutes 540 --no-web-search
 ```
 
 Confirm the installed CLI's resolved settings and do a short live canary before
@@ -98,6 +98,25 @@ For closed-resource comparisons its `--no-web-search` disables hosted search and
 identifier HTTP lookups, but is not proof that shell networking is blocked. Use
 the same externally qualified information boundary as other arms while preserving
 model connectivity. Never call a prompt-only restriction a matched closed run.
+
+An operator adapter has now been prepared outside the frozen framework source for
+an additional nine-hour Galvin reconstruction arm after the two core closed tasks.
+It retains upstream MATEK's graph, scheduler and audits; adds an absolute external
+clock, procedural deadline notices and per-call 6 GiB/5 GiB memory scopes; and leases
+eight independent saved logins. Only authentication transfers into fresh native
+homes, with rotated grants returned under exclusive source leases. Earlier
+ProofGraph conversations, configuration and memory do not transfer. The native
+client's legacy sandbox setting is translated to a named closed filesystem/network
+profile, with hosted search also disabled. This transport/access/deadline adaptation
+must be named when reporting the comparator.
+
+On the actual target host, a model-free qualification of that wrapper passed fifteen
+checks, including private-state isolation, command-network denial, C compilation,
+Python, Lean, SAT and read-only coordinator boundaries. An upstream dry-run resolves
+flat eight and `gpt-6.1-sol`/`xhigh` for every role. Preparation is not a completed
+MATEK experiment: its model-and-shell canary and mathematical run start only after
+the preceding campaigns release their authentication grants and compute resources.
+No competitive or mathematical result is claimed from these engineering checks.
 
 ## Selected next problems
 

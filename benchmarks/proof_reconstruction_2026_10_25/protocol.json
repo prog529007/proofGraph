@@ -33,6 +33,6 @@
     "Coherence and replayability of the final proof package",
     "Measured model usage, local CPU, peak memory, failures and effective researcher-hours"
   ],
-  "scheduling": "Run the tasks sequentially, starting the second after all first-task arms finish or their absolute nine-hour cap. Preserve reports before the transition. Arm host stop timers before research; retrieve evidence and stop both hosts after the queue.",
+  "scheduling": "Run the tasks sequentially, starting the second after all first-task arms finish or their absolute nine-hour cap. Preserve reports before the transition. Arm host stop timers before research. After both three-arm tasks, archive their evidence and stop the control host; the adaptive host is reserved for the separately declared nine-hour MATEK Galvin phase in matek_protocol.json, then stopped after evidence capture.",
   "launch_receipt_required": "Freeze source commit, client hashes, input hashes, actual-host isolation qualifications and absolute clocks separately. This protocol is not evidence of a started run."
 }
