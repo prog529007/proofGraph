@@ -371,6 +371,32 @@ class AdaptiveCompilerRuntimeTests(unittest.TestCase):
             )
         self.assertIn("libmvec.so.1", [item["name"] for item in identities])
 
+    def test_x86_nested_canary_supports_a_relocated_private_codex(self) -> None:
+        runtime = mock.Mock(architecture="x86_64")
+        shell = mock.Mock()
+        shell.name, shell.executable_path = "shell", Path("/runtime/bin/sh")
+        toolchain = mock.Mock(command_search_paths=(Path("/runtime/bin"),), tools=(shell,))
+        permission_key = f"permissions.{compiler_runtime.CODEX_BUBBLEWRAP_PERMISSION_PROFILE}.filesystem"
+        config = mock.Mock(effective_config=((permission_key, '"read-only"'),))
+        codex = Path("/opt/private-client/bin/codex")
+        worker = mock.Mock()
+        worker.build_argv.return_value = ("outer-sandbox", codex.as_posix())
+        with (
+            mock.patch.object(compiler_runtime, "CodexFilesystemIsolation") as isolation,
+            mock.patch.object(compiler_runtime, "adaptive_codex_worker_config", return_value=config),
+            mock.patch.object(compiler_runtime, "CodexCliResearchWorker", return_value=worker),
+            mock.patch.object(compiler_runtime.subprocess, "run", return_value=mock.Mock(
+                returncode=0, stdout=b"c:42\ncxx:7\n", stderr=b"")) as run,
+        ):
+            compiler_runtime.verify_nested_standard_c_cxx_runtime(runtime=runtime,
+                codex_executable=codex, bubblewrap_executable=Path("/runtime/bin/bwrap"),
+                codex_home=Path("/private/auth"), toolchain=toolchain,
+                isolation_read_only_paths=(Path("/runtime"), codex.parent))
+        self.assertIs(isolation.call_args.kwargs["bind_codex_runtime_executable"], True)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[1:3], (codex.as_posix(), "sandbox"))
+        self.assertNotIn("exec", argv)
+
     def test_aarch64_nested_canary_checks_python_lean_lake_and_private_auth(self) -> None:
         runtime = mock.Mock()
         runtime.architecture = "aarch64"

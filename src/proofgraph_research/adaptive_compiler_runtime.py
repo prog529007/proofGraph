@@ -1301,9 +1301,9 @@ int main() {
                 bubblewrap_executable=bubblewrap_executable,
                 read_only_paths=isolation_read_only_paths,
                 codex_home=codex_home,
-                bind_codex_runtime_executable=(
-                    not claude and runtime.architecture == "aarch64"
-                ),
+                # Match the live worker, including private x86_64 installations
+                # outside the inner sandbox's default minimal runtime paths.
+                bind_codex_runtime_executable=not claude,
                 model_client=model_client,
             )
             config = adaptive_codex_worker_config(

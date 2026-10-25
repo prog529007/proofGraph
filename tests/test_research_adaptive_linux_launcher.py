@@ -234,7 +234,7 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
             )
             self.assertEqual(codex.parent, client_root)
 
-    def test_live_builder_binds_codex_runtime_executable_only_for_aarch64(self) -> None:
+    def test_live_builder_binds_codex_runtime_executable_on_both_linux_architectures(self) -> None:
         class IsolationCaptured(RuntimeError):
             pass
 
@@ -257,7 +257,7 @@ class AdaptiveLinuxLauncherTests(unittest.TestCase):
         )
 
         for architecture, expected_bind in (
-            ("x86_64", False),
+            ("x86_64", True),
             ("aarch64", True),
         ):
             with (

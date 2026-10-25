@@ -951,10 +951,9 @@ class AdaptiveLocalLiveComponentBuilder:
             read_only_paths=self.isolation_read_only_paths,
             codex_home=self.codex_home,
             auth_pool=self.codex_auth_pool,
-            bind_codex_runtime_executable=(
-                model_client == CODEX_CLIENT
-                and self.standard_c_cxx_runtime.architecture == "aarch64"
-            ),
+            # Relocated clients need the exact executable in the inner policy
+            # on x86_64 too; the default minimal runtime need not include /opt.
+            bind_codex_runtime_executable=model_client == CODEX_CLIENT,
             model_client=model_client,
         )
         if self.research_network not in {"open", "disabled"}:
