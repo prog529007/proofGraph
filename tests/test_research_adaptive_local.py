@@ -743,6 +743,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         parser = _parser()
         base = ("--run-root", self.run_root.as_posix())
         defaults = parser.parse_args(base)
+        self.assertFalse(defaults.allow_codex_credits)
         self.assertEqual(defaults.node_wall_time_ms, 5_400_000)
         self.assertEqual(defaults.node_tool_calls, 512)
         self.assertEqual(defaults.node_search_events, 128)
@@ -949,6 +950,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             "3145728",
             "--run-wall-time-ms",
             "700000000",
+            "--allow-codex-credits",
         )
         with (
             patch(
@@ -968,6 +970,7 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
         self.assertEqual(config.node_search_events, 160)
         self.assertEqual(config.node_output_bytes, 3 * 1024 * 1024)
         self.assertEqual(config.run_wall_time_ms, 700_000_000)
+        self.assertTrue(config.allow_codex_credits)
         rendered = output.getvalue()
         self.assertIn("Operator principal: adaptive-local-operator", rendered)
         self.assertIn(
@@ -1035,6 +1038,13 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
                     self.assertIn("Python, Lean, CaDiCaL", instruction)
                     self.assertIn("packet_emitter", instruction)
                     self.assertEqual(node.requested_budget, config.node_budget)
+
+    def test_explicit_credit_permission_reaches_runtime_usage_snapshot(self) -> None:
+        config = replace(self.config(resume=False), allow_codex_credits=True)
+        with open_adaptive_local_runtime(config, _FakeComponentBuilder(self.toolchain)) as runtime:
+            self.assertTrue(runtime.usage_monitor.snapshot()["allow_codex_credits"])
+        with self.assertRaisesRegex(AdaptiveLocalLaunchError, "allow_codex_credits must be boolean"):
+            replace(config, allow_codex_credits=1)
 
     def test_expandable_root_keeps_adaptive_successor_instructions(self) -> None:
         with open_adaptive_local_runtime(

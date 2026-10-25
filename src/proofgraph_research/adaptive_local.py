@@ -438,6 +438,7 @@ class AdaptiveLocalLaunchConfig:
     maximum_deliveries: int = 3
     checkpoint_interval_seconds: float = 3600
     checkpoint_max_storage_mib: int = 64
+    allow_codex_credits: bool = False
 
     def __post_init__(self) -> None:
         if type(self.run_root) is not type(Path()) or not self.run_root.is_absolute():
@@ -453,6 +454,8 @@ class AdaptiveLocalLaunchConfig:
             raise AdaptiveLocalLaunchError("problem_path must be a Path or None")
         if type(self.resume) is not bool:
             raise AdaptiveLocalLaunchError("resume must be boolean")
+        if type(self.allow_codex_credits) is not bool:
+            raise AdaptiveLocalLaunchError("allow_codex_credits must be boolean")
         if (isinstance(self.checkpoint_interval_seconds, bool)
                 or not isinstance(self.checkpoint_interval_seconds, (int, float))
                 or not math.isfinite(self.checkpoint_interval_seconds)
@@ -2099,7 +2102,7 @@ def open_adaptive_local_runtime(
             deadline_plan = None
         run_deadline = AdaptiveRunDeadline(deadline_unix_ms)
         # Shared by every worker of this process and the run loop below.
-        usage_monitor = UsageMonitor(reserve_horizon_ms=(
+        usage_monitor = UsageMonitor(allow_codex_credits=config.allow_codex_credits, reserve_horizon_ms=(
             0 if deadline_plan is None else deadline_plan["deadline_unix_ms"] - deadline_plan["research_cutoff_unix_ms"]
         ))
         components = component_builder(
@@ -3009,6 +3012,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="absolute outer deadline; may shorten, never extend the run window")
     parser.add_argument("--synthesis-reserve-ms", type=_nonnegative_int,
                         help="reserved handoff/synthesis window; default auto, 0 disables")
+    parser.add_argument("--allow-codex-credits", action="store_true",
+                        help="explicitly allow confirmed available Codex credits to bridge included usage limits")
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--codex-auth-pool", type=Path,
@@ -3080,6 +3085,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_wall_time_ms=args.run_wall_time_ms,
             deadline_unix_ms=args.deadline_unix_ms,
             synthesis_reserve_ms=args.synthesis_reserve_ms,
+            allow_codex_credits=args.allow_codex_credits,
             checkpoint_interval_seconds=args.checkpoint_interval_seconds,
             checkpoint_max_storage_mib=args.checkpoint_max_storage_mib,
             ui_port=args.ui_port,

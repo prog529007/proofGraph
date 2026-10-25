@@ -40,6 +40,79 @@ CODEX_RATE_LIMITS = {
 
 
 class UsageObservationTests(unittest.TestCase):
+    def codex_with_credits(self, credits, **overrides):
+        return {**CODEX_RATE_LIMITS, **overrides, "rateLimits": {
+            **CODEX_RATE_LIMITS["rateLimits"], "secondary": {"usedPercent": 100},
+            "credits": credits}}
+
+    def test_confirmed_credits_bridge_exhausted_included_window_only_with_opt_in(self):
+        observation = codex_usage_observation(self.codex_with_credits({
+            "hasCredits": True, "unlimited": False, "balance": "123.4560000"}), "codex:a")
+        self.assertEqual(observation.remaining_fraction, 0.0)
+        self.assertTrue(observation.credits_available)
+        self.assertEqual(observation.credits_balance, "123.4560000")
+        ordinary = UsageMonitor()
+        ordinary.observe(observation)
+        self.assertTrue(ordinary.low())
+        permitted = UsageMonitor(allow_codex_credits=True)
+        permitted.observe(observation)
+        self.assertFalse(permitted.low())
+        snapshot = permitted.snapshot()
+        self.assertTrue(snapshot["allow_codex_credits"])
+        self.assertEqual(snapshot["accounts"][0]["remaining_fraction"], 0.0)
+        self.assertEqual(snapshot["quota_groups"]["codex:a"]["reason"], "codex_credits_available")
+        json.dumps(snapshot)
+
+    def test_unknown_invalid_zero_or_unconfirmed_credits_do_not_bypass_reserve(self):
+        values = [None, {}, {"hasCredits": True}, {"hasCredits": True, "balance": "0"},
+                  {"hasCredits": True, "balance": "-1"}, {"hasCredits": True, "balance": "NaN"},
+                  {"hasCredits": True, "balance": "Infinity"}, {"hasCredits": True, "balance": "invalid"},
+                  {"hasCredits": True, "balance": True}, {"hasCredits": True, "balance": 57000},
+                  {"hasCredits": False, "balance": "57000"}, {"balance": "57000"},
+                  {"hasCredits": False, "unlimited": True}]
+        for credits in values:
+            with self.subTest(credits=credits):
+                observation = codex_usage_observation(self.codex_with_credits(credits), "codex:a")
+                self.assertFalse(observation.credits_available)
+                monitor = UsageMonitor(allow_codex_credits=True)
+                monitor.observe(observation)
+                self.assertTrue(monitor.low())
+
+    def test_confirmed_unlimited_credit_access_needs_no_numeric_balance(self):
+        observation = codex_usage_observation(self.codex_with_credits({
+            "hasCredits": True, "unlimited": True, "balance": None}), "codex:a")
+        self.assertTrue(observation.credits_available)
+        self.assertTrue(observation.credits_unlimited)
+        monitor = UsageMonitor(allow_codex_credits=True)
+        monitor.observe(observation)
+        self.assertFalse(monitor.low())
+
+    def test_provider_and_spend_control_denials_override_credit_permission(self):
+        credits = {"hasCredits": True, "balance": "57000"}
+        denied = self.codex_with_credits(credits, ordinaryUsageAllowed=False)
+        limited = self.codex_with_credits(credits)
+        limited["rateLimits"]["rateLimitReachedType"] = "credits"
+        spend_limited = self.codex_with_credits(credits)
+        spend_limited["rateLimits"]["spendControlReached"] = True
+        for result in (denied, limited, spend_limited):
+            monitor = UsageMonitor(allow_codex_credits=True)
+            monitor.observe(codex_usage_observation(result, "codex:a"))
+            self.assertTrue(monitor.low())
+            self.assertEqual(monitor.snapshot()["quota_groups"]["codex:a"]["reason"], "provider_exhausted")
+
+    def test_credit_confirmation_survives_long_node_until_new_zero_balance(self):
+        observation = codex_usage_observation(self.codex_with_credits({
+            "hasCredits": True, "balance": "57000"}), "codex:a")
+        monitor = UsageMonitor(allow_codex_credits=True)
+        monitor.observe(observation)
+        self.assertFalse(monitor.low())
+        with patch("proofgraph_research.usage_limits.time.time_ns", return_value=(
+                observation.observed_at_unix_ms + 600001) * 1000000):
+            self.assertFalse(monitor.low())
+        monitor.observe(replace(observation, observed_at_unix_ms=observation.observed_at_unix_ms + 1,
+                                credits_available=False, credits_balance="0"))
+        self.assertTrue(monitor.low())
+
     def test_the_most_used_window_binds_for_both_clients(self) -> None:
         claude = claude_usage_observation(CLAUDE_RATE_LIMIT_EVENT, "claude:a")
         self.assertAlmostEqual(claude.remaining_fraction, 0.39)

@@ -445,6 +445,21 @@ not an assumed model cost. Deadline consolidation stays inside the original
 allocation. An editor can finish before the final clock expires. Check
 `deadline_synthesis.editorial_complete` separately from mathematical success.
 
+For an explicitly credit-funded adaptive campaign, add `--allow-codex-credits`.
+The default remains the included-usage reserve above. With this option, a confirmed
+positive Codex credit balance (or confirmed unlimited credit access) lets research
+continue through low included usage; a later zero balance or provider denial
+restores the stop behavior. The usage snapshot records this policy and keeps the
+included percentage visible. The flag changes ProofGraph's proactive governor;
+it does not buy credits or override account spend controls. Native controls retain
+their account's own billing behavior independently of this governor.
+
+Freeze this choice with the source revision and disclose credit-funded inference
+in comparisons. An older frozen campaign cannot accept a code upgrade through
+ordinary resume. Preserve it and start a separately labeled seeded continuation
+when changing the implementation, retaining the original overall deadline if
+the continuation belongs to that time-capped comparison.
+
 Keep the **whole run store and large-evidence receipts**, not just the portable
 ZIP: bounded handoffs can omit bulk certificate bytes even when all declared
 small artifacts are present. Missing bytes are not a proof. Use

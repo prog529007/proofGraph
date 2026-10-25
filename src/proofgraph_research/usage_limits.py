@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,9 @@ class UsageObservation:
     resets_at_unix_s: int | None
     windows: tuple[tuple[str, float, int | None], ...]
     observed_at_unix_ms: int
+    credits_available: bool = False
+    credits_balance: str | None = None
+    credits_unlimited: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -69,11 +73,16 @@ class UsageObservation:
                 for name, used, resets in self.windows
             ],
             "observed_at_unix_ms": self.observed_at_unix_ms,
+            "credits_available": self.credits_available,
+            "credits_balance": self.credits_balance,
+            "credits_unlimited": self.credits_unlimited,
         }
 
 
 def _observation(account: str, windows: list[tuple[str, float, int | None]],
-                 exhausted: bool) -> UsageObservation | None:
+                 exhausted: bool, *, credits_available: bool = False,
+                 credits_balance: str | None = None,
+                 credits_unlimited: bool = False) -> UsageObservation | None:
     if not windows and not exhausted:
         return None
     used = max((item[1] for item in windows), default=1.0)
@@ -82,7 +91,9 @@ def _observation(account: str, windows: list[tuple[str, float, int | None]],
     remaining = 0.0 if exhausted else max(0.0, min(1.0, 1.0 - used))
     return UsageObservation(account=account, remaining_fraction=remaining, exhausted=exhausted,
                             resets_at_unix_s=resets, windows=tuple(sorted(windows)),
-                            observed_at_unix_ms=time.time_ns() // 1_000_000)
+                            observed_at_unix_ms=time.time_ns() // 1_000_000,
+                            credits_available=credits_available, credits_balance=credits_balance,
+                            credits_unlimited=credits_unlimited)
 
 
 def _unix_seconds(value: object) -> int | None:
@@ -129,8 +140,27 @@ def codex_usage_observation(result: object, account: str) -> UsageObservation | 
         if type(used) in (int, float) and 0 <= used:
             windows.append((name, float(min(used, 100)) / 100, _unix_seconds(window.get("resetsAt"))))
     exhausted = (result.get("ordinaryUsageAllowed") is False
-                 or limits.get("rateLimitReachedType") is not None)
-    return _observation(account, windows, exhausted)
+                 or limits.get("rateLimitReachedType") is not None
+                 or limits.get("spendControlReached") is True)
+    credits = limits.get("credits")
+    balance = None
+    positive_balance = False
+    unlimited = False
+    if type(credits) is dict:
+        raw_balance = credits.get("balance")
+        if type(raw_balance) is str:
+            try:
+                numeric_balance = Decimal(raw_balance)
+                if numeric_balance.is_finite() and numeric_balance >= 0:
+                    balance = raw_balance
+                    positive_balance = numeric_balance > 0
+            except InvalidOperation:
+                pass
+        unlimited = credits.get("unlimited") is True
+    available = (type(credits) is dict and credits.get("hasCredits") is True
+                 and (positive_balance or unlimited))
+    return _observation(account, windows, exhausted, credits_available=available,
+                        credits_balance=balance, credits_unlimited=unlimited)
 
 
 def read_codex_rate_limits(executable: Path, codex_home: Path, *,
@@ -211,13 +241,17 @@ def read_codex_rate_limits(executable: Path, codex_home: Path, *,
 class UsageMonitor:
     """Thread-safe latest usage per account, shared by workers and runtime."""
 
-    def __init__(self, threshold: float = USAGE_WRAPUP_REMAINING_FRACTION, *, reserve_horizon_ms: int = 0) -> None:
+    def __init__(self, threshold: float = USAGE_WRAPUP_REMAINING_FRACTION, *,
+                 reserve_horizon_ms: int = 0, allow_codex_credits: bool = False) -> None:
         if type(threshold) is not float or not 0 < threshold < 1:
             raise ValueError("usage wrap-up threshold must be a fraction in (0, 1)")
         self.threshold = threshold
         if type(reserve_horizon_ms) is not int or reserve_horizon_ms < 0:
             raise ValueError("usage reserve horizon must be nonnegative")
         self.reserve_horizon_ms = reserve_horizon_ms
+        if type(allow_codex_credits) is not bool:
+            raise ValueError("Codex credit permission must be boolean")
+        self.allow_codex_credits = allow_codex_credits
         self._lock = threading.Lock()
         self._latest: dict[str, UsageObservation] = {}
         self._reads: dict[str, float] = {}
@@ -321,11 +355,21 @@ class UsageMonitor:
         # observations lose their forecast; a passed reset needs a new read.
         reserve = max(self.threshold, min(USAGE_MAX_PROJECTED_RESERVE_FRACTION,
                                           burn * self.reserve_horizon_ms))
-        low = not reset_passed and (observation.exhausted or observation.remaining_fraction < reserve)
+        # Credits may bridge included-window exhaustion only with explicit
+        # operator permission and a positive provider observation. Reads happen
+        # only at invocation boundaries, so do not expire confirmation while a
+        # long node is running. A later read replaces it; an actual provider or
+        # spend-control rejection always wins.
+        credits_active = (self.allow_codex_credits and observation.credits_available
+                          and not observation.exhausted and not reset_passed)
+        low = not reset_passed and (observation.exhausted or (not credits_active
+                                   and observation.remaining_fraction < reserve))
         if reset_passed:
             reason = "awaiting_post_reset_observation"
         elif observation.exhausted:
             reason = "provider_exhausted"
+        elif credits_active:
+            reason = "codex_credits_available"
         elif observation.remaining_fraction < self.threshold:
             reason = "below_base_reserve"
         elif low:
@@ -337,6 +381,8 @@ class UsageMonitor:
             "effective_reserve_fraction": reserve,
             "observation_age_ms": age,
             "projection_active": projection_active,
+            "credits_available": observation.credits_available,
+            "credits_active": credits_active,
             "low": low,
             "reason": reason,
         }
@@ -360,6 +406,7 @@ class UsageMonitor:
             now = time.time_ns() // 1_000_000
             return {
                 "threshold_remaining_fraction": self.threshold,
+                "allow_codex_credits": self.allow_codex_credits,
                 "maximum_reserve_fraction": max(self.threshold, USAGE_MAX_PROJECTED_RESERVE_FRACTION),
                 "reserve_horizon_ms": self.reserve_horizon_ms,
                 "burn_window_ms": USAGE_BURN_WINDOW_MS,
