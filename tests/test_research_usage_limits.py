@@ -78,6 +78,31 @@ class UsageObservationTests(unittest.TestCase):
                 monitor.observe(observation)
                 self.assertTrue(monitor.low())
 
+    def test_paid_usage_survives_actual_included_exhaustion_response(self):
+        result = self.codex_with_credits(
+            {"hasCredits": True, "unlimited": False, "balance": "456.75"},
+            ordinaryUsageAllowed=False)
+        result["rateLimits"].update(rateLimitReachedType="rate_limit_reached",
+                                    spendControlReached=False)
+        observation = codex_usage_observation(result, "codex:a")
+        self.assertEqual(observation.remaining_fraction, 0.0)
+        self.assertFalse(observation.exhausted)
+        ordinary = UsageMonitor()
+        ordinary.observe(observation)
+        self.assertTrue(ordinary.low())
+        permitted = UsageMonitor(allow_codex_credits=True)
+        permitted.observe(observation)
+        self.assertFalse(permitted.low())
+        self.assertEqual(permitted.snapshot()["quota_groups"]["codex:a"]["reason"],
+                         "codex_credits_available")
+        for change in ({"spendControlReached": True},
+                       {"rateLimitReachedType": "credits"},
+                       {"rateLimitReachedType": "unknown_denial"},
+                       {"credits": {"hasCredits": False, "balance": "0"}}):
+            rejected = {**result, "rateLimits": {**result["rateLimits"], **change}}
+            permitted.observe(codex_usage_observation(rejected, "codex:a"))
+            self.assertTrue(permitted.low())
+
     def test_confirmed_unlimited_credit_access_needs_no_numeric_balance(self):
         observation = codex_usage_observation(self.codex_with_credits({
             "hasCredits": True, "unlimited": True, "balance": None}), "codex:a")

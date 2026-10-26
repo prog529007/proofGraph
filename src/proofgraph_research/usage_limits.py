@@ -159,6 +159,13 @@ def codex_usage_observation(result: object, account: str) -> UsageObservation | 
         unlimited = credits.get("unlimited") is True
     available = (type(credits) is dict and credits.get("hasCredits") is True
                  and (positive_balance or unlimited))
+    # The app-server reports the INCLUDED allowance as unavailable even while
+    # native Codex successfully spends the same account's available credits.
+    # Preserve its 100% usage window; this is not a paid-usage rejection. The
+    # monitor still requires explicit credit permission before bridging it.
+    if (available and limits.get("rateLimitReachedType") == "rate_limit_reached"
+            and limits.get("spendControlReached") is False):
+        exhausted = False
     return _observation(account, windows, exhausted, credits_available=available,
                         credits_balance=balance, credits_unlimited=unlimited)
 

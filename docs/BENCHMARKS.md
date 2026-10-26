@@ -453,6 +453,10 @@ restores the stop behavior. The usage snapshot records this policy and keeps the
 included percentage visible. The flag changes ProofGraph's proactive governor;
 it does not buy credits or override account spend controls. Native controls retain
 their account's own billing behavior independently of this governor.
+Codex may report `ordinaryUsageAllowed=false` and `rate_limit_reached` after
+included usage reaches 100% while paid requests continue successfully. Confirmed
+available credits with `spendControlReached=false` permit that specific transition;
+credit exhaustion, spend controls and unrecognized denials still stop research.
 
 Freeze this choice with the source revision and disclose credit-funded inference
 in comparisons. An older frozen campaign cannot accept a code upgrade through
