@@ -1,9 +1,9 @@
-# From discoveries to a usable proof package
+# Proof packages
 
-A later researcher needs the actual statement, its assumptions, and the files
-behind it. ProofGraph keeps these together during exploration and includes
-available evidence in the final dossier. A checker or mathematical review can
-then assess the same version the researcher used.
+A dependency should identify the statement, hypotheses, and files a researcher
+used. ProofGraph records that relationship during exploration and carries it
+into the final dossier. Reviewers can retrieve the same proof version and
+trace the arguments that depend on it.
 
 ## During exploration
 
@@ -39,14 +39,12 @@ reviews can still be reused by method, but disputed derivations are not demoted
 as “already reviewed.” Gap-closing tasks affecting dependent claims receive a
 priority bonus within the existing work-conserving research lanes.
 
-The memory helper supports `claims` for a compact overview and `claim <version>`
-for a claim's transitive dependencies and recorded limitations. Search and exact
-artifact retrieval remain available. Rolling integration asks workers to select
-a root-relevant result, read its actual premises, and write a coherent argument
-or propose precise repairs. It does not require every small lemma to receive an
-independent review.
+Use `claims` in the memory helper for an overview and `claim <version>` to
+follow a claim's dependencies and open gaps. Integration workers read the
+premises behind a result and try to assemble the argument or identify the
+next repair. Reviews are most valuable for claims that other branches rely on.
 
-## Earlier collaboration and an active proof plan
+## Shared proof plan
 
 New adaptive campaigns with more than one slot ask the initial researcher to
 publish substantive scoping findings and 3–5 actionable branches in roughly

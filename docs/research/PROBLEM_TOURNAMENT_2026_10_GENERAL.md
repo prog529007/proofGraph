@@ -104,7 +104,7 @@ the actual optima, not just a bad cover.
   adaptive lost a pilot on that scored target.
 
 Before paid discovery, complete the
-[reliability qualification](../PROOF_EXPERIMENTS.md#2026-10-06-long-run-reliability-changes),
+[reliability qualification](../PROOF_EXPERIMENTS.md#long-native-trials),
 freeze the new source and common literature, and arrange independent review of
 general claims. The [general-discovery package](../../benchmarks/general_discovery_2026_10_06/README.md)
 now includes tested finite-witness checkers and executable paired plans pinned

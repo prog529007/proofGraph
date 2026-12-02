@@ -1,15 +1,15 @@
 # ProofGraph
 
-ProofGraph coordinates coding agents working on a mathematical problem. Give it
-an exact question, relevant background, and a budget. Researchers try proofs,
-run computations, search for counterexamples, and propose what to investigate
-next. The current focus is finite and parameterized graph theory.
+ProofGraph runs coding agents on a shared mathematical question. Each session
+records what it found and proposes a next step. The coordinator builds a graph
+of those steps, gives new sessions the evidence they depend on, and keeps the
+original work available for inspection. The current focus is finite and
+parameterized graph theory.
 
-A proof attempt might uncover a promising lemma with a missing hypothesis.
-ProofGraph can run a critic and a counterexample search in parallel, then give a
-repair node the draft and both results. The graph grows as researchers learn
-what needs to be proved. Each handoff carries the files and assumptions the next
-researcher needs to continue.
+Suppose one session finds a useful lemma whose proof needs an extra hypothesis.
+A second session can look for a counterexample while a third tests the proposed
+hypothesis. A follow-up receives the original proof and both results, along with
+the files needed to continue.
 
 ## Run a campaign
 
@@ -23,16 +23,27 @@ researcher needs to continue.
    a shared PostgreSQL coordinator and independently enrolled Linux or Mac
    workers.
 
-The browser explorer shows the graph, saved work, and worker activity. Open
-`http://127.0.0.1:8785/` for the example launches. The runbooks cover remote access,
-scheduling controls, deadlines, and resuming an interrupted campaign.
+Open `http://127.0.0.1:8785/` during the example campaign to see the graph,
+saved evidence, and worker activity. The runbooks cover remote access,
+deadlines, and resuming an interrupted campaign.
+
+To try the experiment harness without a model account, run the finite
+graceful-labeling example from a checkout with Python 3.14.
+
+```sh
+PYTHONPATH=src python3 -B tools/run_proof_experiment_demo.py runtime/proof-experiment-demo
+```
+
+The harness saves two search trials and their checker verdicts. See the
+[offline calibration guide](docs/PROOF_EXPERIMENTS.md#run-the-offline-calibration)
+to inspect and replay them.
 
 ## How the research fits together
 
-- **Researchers propose work.** A node runs a full coding-agent session with a
-  defined time and resource budget. Workers can write proofs, run Python and
-  native programs, use Lean and SAT solvers, and consult the literature in
-  ordinary discovery runs. The coordinator starts ready nodes as workers free up.
+- **Researchers propose work.** A node runs a native Codex or Claude Code
+  session with a time and resource budget. Researchers can write proofs, run
+  Python or native programs, use Lean and SAT solvers, and consult the
+  literature. The coordinator starts ready nodes as workers free up.
 - **Results carry forward.** Successors receive particular versions of earlier
   results and can restore a saved workspace. Campaign memory also lets researchers
   find relevant work from other branches. Objections and revisions stay attached

@@ -1,249 +1,100 @@
 # Development checks
 
-Use Python 3.14 or newer and install from a Git checkout. `make doctor` reports
-which platform and tool profiles are available. Choose the checks that cover
-your changes, and use `make check` for the full default suite.
+Use Python 3.14 or newer in a Git checkout with history. Run `make doctor` to
+see which tool and platform profiles are available. Most checks run offline
+with deterministic workers.
+
+| Command | What it exercises |
+| --- | --- |
+| `make check-portable` | Research and evidence tests, frozen round scripts, and Lean project declarations |
+| `make check-benchmarks` | Benchmark inputs, control runners, memory, proof packages, usage limits, and deadlines |
+| `make check-package-entry-points` | Build a wheel from tracked package sources, install it in a fresh environment, and run each declared command's help |
+| `make check-network-runtime` | Shared state with real PostgreSQL, enrollment, worker placement, and coordinator recovery |
+| `make check-browser` | The installed Chromium build and the journal-backed explorer |
+| `make check` | Default test discovery, source compilation, and calibration registry |
+
+Run portable checks as an ordinary user. Some verifier tests need a checkout
+and temporary directory whose ancestors are owned by root or the test user
+and are protected from group or world writes. Keep the original Git objects
+available for historical tests. `check-portable` creates a private test
+directory under `TMPDIR` if it is set, or under the checkout. Install `pip`
+for wheel checks.
+
+`make check-local` runs the package and portable checks and adds native checks
+on macOS. On Linux, `sudo make check-local` selects the native adaptive lane.
+Set `PROOFGRAPH_NETWORK_TEST_DSN_FILE` to include the PostgreSQL lane in the
+ordinary-user invocation.
+
+## Workers and the explorer
+
+| Command | Host requirements and coverage |
+| --- | --- |
+| `make check-adaptive` | Linux sandbox profile, adaptive journal, worker boundaries, and offline campaign tests |
+| `make check-adaptive-linux-x86_64` or `make check-adaptive-linux-arm64` | Matching native architecture, Bubblewrap, read/write/network restrictions, and C/C++ compilation |
+| `make check-darwin-portable` | Native Darwin ARM64 or Intel, with portable imports and doctor checks |
+| `make check-adaptive-darwin` | Native macOS campaign regressions, including the actual client command boundary where the fixtures require it |
+| `make check-linux` | x86-64 Linux with Landlock, seccomp, resource limits, and a working Bubblewrap namespace |
+
+Set `PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1` and run the matching Linux adaptive
+lane as root to require cgroup accounting, resource ceilings, and descendant
+cleanup tests. For live Codex or Claude Code and Lean preflight, use the
+[worker setup instructions](RUNNING_PROOFGRAPH.md#size-the-worker-and-preflight).
+The [ARM64 workflow](platforms/ADAPTIVE_LINUX_ARM64.md) covers the nested
+client sandbox. On Ubuntu hosts that restrict unprivileged namespaces, use the
+distribution's Bubblewrap AppArmor profile.
+
+Install the pinned browser dependencies and their browser with the same Python
+environment you use for tests.
+
+```sh
+python -m pip install -e '.[browser-tests]'
+python -m playwright install chromium
+make check-browser
+```
+
+For PostgreSQL, install `.[network-runtime]` and supply a private connection
+file for a dedicated test database. The network gate requires real integration
+tests to run and rejects skipped tests. The
+[workflow](../.github/workflows/network-runtime.yml) shows a loopback database
+setup for this lane.
+
+## Lean and problem adapters
+
+- `make check-lean` materializes the reviewed spider fixtures, builds the
+  checked-in Lake projects with the toolchain in `lean-toolchain`, and runs the
+  Lean-focused tests.
+- `make check-lean-linux` exercises launchers that require both Lean and
+  Bubblewrap. The role runtime uses the canonical compiler named by
+  `PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER` or the selected production default.
+- `make check-cubic3dc-solver` adds the optional exact solver and its Lean
+  integration. Install `.[cubic3dc-solver]` to get the pinned numerical packages.
+- `make calibration-registry` and `make check-frozen-rounds` check the retained
+  calibration packages and materializers. Use the
+  [calibration guide](reference/CALIBRATION_INTEGRITY.md) to reproduce their
+  original conditions.
+
+The current generators and historical locked packages can have different
+identities. `PROOFGRAPH_CHECK_HISTORICAL_C5_GENERATOR=1` opts into checks that
+expect the original C5 generator on its historical revision.
+
+## Independent verifier checks
+
+Use the [verifier operator guides](verification/README.md) for exact platform
+requirements, evidence formats, and qualification commands. The
+[framework workflow](../.github/workflows/framework-hardening.yml) records
+the hosted setup for each lane.
 
 | Command | Coverage |
 | --- | --- |
-| `make check-benchmarks` | Offline problem checkers, control helpers, memory, proof packages, quotas, and deadlines |
-| `make check-package-entry-points` | Wheel build and installation, command help, and supported verifier entry points |
-| `make check-portable` | Portable research and evidence tests, frozen round scripts, and Lean declarations |
-| `make check-network-runtime` | Real PostgreSQL, worker enrollment, placement, and coordinator recovery |
+| `make check-historical-runtime-linux` | V1 Landlock/seccomp runtime and historical replay boundaries |
+| `make check-linux-v2-experimental` or `make check-linux-v2-arm64-experimental` | Architecture-specific V2 kernel probes and verifier smoke tests |
+| `make check-linux-v2-live-qualification` | Live V2 execution, pinned `strace` discovery, archive export, and semantic replay |
+| `make check-darwin-seatbelt-experimental` | Native Seatbelt probes and shadow executor tests |
+| `make check-darwin-v2-experimental` | Architecture-specific native V2 checks with the selected Xcode Python runtime |
+| `make check-macos-verifier-vm-runner` | Swift runner, host lifecycle, and VM protocol tests using fixture guests |
 
-Run `make check-portable` as an ordinary user from a user-owned checkout whose
-parent directories are trusted and lack group/world write permissions. Keep
-Git history available for replay tests. The target creates its private fixture
-root below `TMPDIR`, if set, or the checkout. Use a trusted location with
-enough free space for test outputs, including checkpoints. Root-owned native
-Linux tests use a separate lane. The [verification guides](verification/README.md)
-explain the custody and deployment checks exercised by the portable suite.
-
-The package test needs `pip` and Git. It builds a wheel from a source copy and
-checks commands in a fresh environment. Specialist verifier runbooks specify
-isolated `python -I -m ...` startup for reviewed deployments.
-
-## Platform and specialist checks
-
-- `make check-darwin-portable` requires a native Darwin ARM64 or x86-64
-  process, rejects indeterminate/Rosetta-translated execution, and runs the
-  focused Darwin/doctor regression suite. It verifies portable development
-  capability only and never invokes Linux sandbox syscalls.
-- `make check-darwin-seatbelt-experimental` runs the real native-Darwin
-  Seatbelt capability probe and focused shadow-executor suite. It requires the
-  filesystem/network/process/signal observations and CPU/descriptor
-  `setrlimit` probes to pass, then runs adversarial launcher, timeout, capture,
-  output-quota, prepopulation, and executable-drift tests. It also requires the
-  version-2 report to remain authority-ineligible, non-production-equivalent,
-  and without an exact memory ceiling. The CPU/descriptor probe fields establish
-  that limits can be installed; they are not yet over-limit qualification tests.
-- `make check-darwin-v2-experimental` requires native Darwin, the selected exact
-  Xcode runtime fixture, and the architecture-specific V2 boundary. It runs the
-  live capability/qualification integration, including exact retained controls
-  for environment, staged-input immutability, stream/file/open-file ceilings,
-  CPU and memory exhaustion, wall timeout, and IPv4/Unix external-connect
-  denial, plus typed runtime-closure,
-  request/preflight, exact six-member manifest-last publication, strict replay,
-  manifest-bound deployment-review, authority, bootstrap, and runtime tests.
-  Each Darwin architecture job packages the exact live publication in a
-  mode-preserving, replay-checked tar transport and retains it for 14 days;
-  success and retention cannot supply external reviewer facts or create
-  authority.
-- `tools/proofgraph_doctor.py --require linux-x86-64-verifier-runtime` is a strict
-  **runtime-prerequisite** profile: it requires Linux x86-64 execution, rejects
-  known qemu-user indicators, and requires the sandbox probes plus production
-  Lean/compiler layout. It does not detect or reject an ordinary native-x86
-  container, and its execution-mode result explicitly says that it is not host
-  attestation. Passing it proves runtime prerequisites, not a qualified
-  deployment.
-- `make check-adaptive` requires the Linux sandbox profile, compiles the
-  adaptive sources and tests, checks the adaptive UI JavaScript syntax, and
-  runs the focused exploration, packet, child-campaign, worker, distributed,
-  archive, observer/UI, runtime, deadline, containment, and end-to-end suite.
-  Its live-builder coverage also enforces current RAM/swap admission using a
-  test allocation of 2 GiB per node plus a 1 GiB host reserve. These smaller
-  test values do not change the ordinary campaign's default resource envelope.
-- `make check-browser` requires the pinned Playwright package and its Chromium
-  binary, then drives the real observer-backed UI in a headless browser.
-- `make check-linux` requires x86-64 Linux, Landlock, seccomp, resource limits,
-  and an operational Bubblewrap namespace before running isolation tests. The
-  doctor executes a bounded namespace probe; finding the binary alone is not
-  sufficient.
-- `make check-adaptive-linux-arm64` and `make check-adaptive-linux-x86_64`
-  exercise explicit native adaptive profiles, real C/C++ compilation, and
-  Bubblewrap read/write/network deny boundaries plus adaptive regressions.
-  The matching architecture and namespace prerequisites are mandatory. Set
-  `PROOFGRAPH_REQUIRE_ADAPTIVE_SYSTEMD=1` as root to require real scope limit,
-  accounting, and descendant checks; the native CI jobs do so on both
-  architectures. These gates do not call a model or exercise Codex's inner
-  policy. See [ARM64 worker preflight](platforms/ADAPTIVE_LINUX_ARM64.md) for the separate
-  actual Codex/Lean nested gate and VM requirements.
-- `make check-linux-v2-experimental` is a strict gate for the additive,
-  authority-ineligible Linux executor-successor candidate. It requires a
-  Linux x86-64 process, rejects known qemu-user indicators, and requires
-  Landlock ABI 6, descriptor execution, and the required libseccomp surface.
-  ABI 6 is substantive: the launcher requests both abstract-UNIX-socket and
-  signal domain scopes. A Landlock-only adversarial probe (before any seccomp
-  filter) must reject connecting to an external abstract socket and signaling
-  the unsandboxed parent while still permitting a same-domain thread. The
-  combined kernel-boundary probe verifies installation and selected filesystem
-  read/write, metadata-mutation, network, IPC, process, signal, credential, and
-  architecture controls; the same module separately regression-tests startup,
-  policy validation, timeout, bounded capture, cleanup, and output harvesting.
-  The explicit native-probe gate also runs the Linux-only descriptor and clean
-  trace-handoff regressions. Those tests are skipped by the generic portable
-  lane and are mandatory in both native Linux V2 lanes.
-  Those latter tests do not by themselves qualify every declared resource
-  limit under over-limit load. Unlike the portable invocation of the module,
-  this target fails if the host cannot run the kernel-boundary probe. Passing
-  also requires the reviewed Linux guest PID1 C source to pass native
-  `-Wall -Wextra -Werror` syntax checking and runs focused in-process
-  qualification/runtime harness smoke tests. Those harness tests create no
-  durable verifier approval or authenticated state enablement. The C check does not build
-  the locked static-musl artifact or boot an image. Passing is regression
-  evidence and qualification input, not authority or host attestation.
-- `make check-linux-v2-arm64-experimental` applies the same fail-closed native
-  probe, PID1 source-check, and focused harness-smoke requirements to the
-  distinct AArch64 executor/backend identity on a native ARM64 Linux host.
-- `make check-linux-v2-live-qualification` is the stricter authority-inert
-  integration lane used by both native Linux architectures. It discovers the
-  fixed Python runtime surface with `strace` 6.6 or newer; the Make prerequisite
-  parses the PATH-selected `strace --version`, and the capture operator
-  independently executes a bounded `--version` probe through the exact pinned
-  tracer descriptor before target launch. It then constructs a real exact
-  `LocalExecutorV2` backend, runs the accepted/rejected/malformed operational
-  corpus and timeout control, persists and rereads the candidate, reconstructs
-  the executor from that record, runs the complete fixed baseline probe suite,
-  exports the qualification archive, imports it independently from retained
-  bytes, semantically replays the exact fixed direct and structural evidence,
-  and reviews the resulting report. Its initial candidate-construction helper
-  uses `strace -f` over `open`/`openat`/`openat2`, fails on truncated or
-  unresolved successful paths, and turns the observed regular files into the
-  candidate's declared runtime surface. After candidate persistence, the
-  separate canonical discovery producer uses `strace -ff -yy` and a validated
-  descriptor-clean handoff. It retains the complete raw bootstrap and target
-  streams, derives open observations only from the target boundary onward,
-  retains `chdir`/`fchdir` context and unresolved observations, and writes a
-  third authority-inert record. CI sets
-  `PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY` to an existing,
-  empty, mode-private absolute directory and retains the candidate,
-  qualification archive, and canonical trace record. A bare local `make`
-  invocation leaves them in its temporary directory and removes them at test
-  cleanup. Runtime tracing is liveness discovery rather than proof of closure
-  completeness, so the retained trace record fixes
-  `closure_completeness=not-established` and cannot satisfy the separate
-  closure-review input. This target creates no `ReviewedVerifierDeploymentV4`,
-  `VerifierApprovalV3`, authority-state change, or host attestation.
-
-  Retain the three live-Linux outputs explicitly with a fresh empty directory:
-
-  ```sh
-  install -d -m 0700 /secure/evidence/linux-v2-live-run-0001
-  PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY=/secure/evidence/linux-v2-live-run-0001 \
-    make check-linux-v2-live-qualification
-  ```
-
-- `make check-macos-verifier-vm-runner` requires native Darwin, compiles debug
-  and release Swift runners with complete strict-concurrency checking, and
-  exercises the portable image, PID1 source-identity/lifecycle, protocol,
-  host-adapter cleanup, lifecycle-tier, authority-bridge, qualification, and
-  qualification-archive contracts. It also exercises the authority-inert
-  manifest-last qualification producer and the manifest-bound
-  deployment-review handoff with the live VM execution seam mocked. Its
-  fake-runner cases cover timeout and
-  residual process/scratch cleanup. Start/connect/late-connect/guest-crash and
-  response-corruption paths remain portable code/regression review or optional
-  fault-image exercises; this target never labels them live. The Linux-only
-  PID1 C source is compiler-checked in the Linux lanes, not with Darwin headers.
-  This target does not boot or qualify a guest image.
-- `make check-lean` stages the reviewed portable universal-spider fixtures,
-  requires the exact elan toolchain in `lean-toolchain`, builds every checked-in
-  Lake project, and runs the Lean-focused Python tests. The Linux launcher tests
-  require a canonical compiler path in
-  `PROOFGRAPH_LEAN_ROLE_RUNTIME_COMPILER`; CI resolves the runner's compiler to
-  its final non-symlink path. The compiler must be owned by the current user or
-  root and must not be group- or world-writable. That exact executable and its
-  bytes remain bound into each launcher manifest. CI also stages the exact
-  production `/root/.elan` toolchain tree and `/usr/local/bin` Elan shims before
-  running components whose identities require that reviewed filesystem layout.
-- `make check-lean-linux` exercises launch construction that jointly requires
-  the pinned Lean toolchain and an operational Linux/Bubblewrap sandbox.
-- `make check-cubic3dc-solver` requires both the Linux sandbox and pinned Lean
-  profiles, then exercises the optional deterministic Cubic3DC finder and its
-  research/Lean integration with the exact NumPy and SciPy dependency pins.
-
-Install the optional browser lane with:
-
-```sh
-python3 -m pip install -e '.[browser-tests]'
-python3 -m playwright install chromium
-```
-
-Install the optional Cubic3DC solver lane with:
-
-```sh
-python3 -m pip install -e '.[cubic3dc-solver]'
-```
-
-`make check-local` combines the checks for this machine. As an ordinary user it
-runs the package and portable checks, plus native Darwin checks on macOS. On
-Linux, `sudo make check-local` runs the native adaptive tests under systemd.
-Set `PROOFGRAPH_NETWORK_TEST_DSN_FILE` to a file for a dedicated test database
-to include the PostgreSQL lane. The job definitions in `.github/workflows`
-record the corresponding hosted setup.
-
-The GitHub workflow runs portable, native Darwin ARM64, native Darwin Intel,
-Chromium, historical Linux-isolation, experimental Linux V2 x86-64 and ARM64,
-pinned-Lean, combined Lean/Linux, and Cubic3DC-solver jobs separately. The Mac
-jobs use the explicit
-`macos-15`/ARM64 and `macos-15-intel`/x86-64 labels and assert the reported
-machine architecture before invoking the Darwin portable gate. The doctor exits
-nonzero when a requested profile is missing; it does not silently downgrade a
-required lane to skipped tests.
-
-Portable and Darwin jobs create and preflight an explicit current-user-owned,
-mode-0700 temporary root whose complete ancestor chain has a trusted owner and
-no group/world write access. The native Linux V2 jobs additionally copy
-setup-python's runtime out of the hosted runner's writable `/opt` tool cache
-into a root-owned, non-group/world-writable tree below `/usr/local`, select
-that tree on `PATH` and `LD_LIBRARY_PATH`, and preflight the active executable
-and mapped `libpython`. The preflight report labels these objects as
-authority-inert CI regression fixtures. They prevent hosted-runner layout from
-weakening the verifier checks; they are not a frozen toolchain, host
-attestation, deployment review, or production qualification.
-
-The Darwin lanes establish native portable capability, exercise the unchanged
-authority-ineligible shadow executor, run the separate native Darwin V2
-baseline manifest-last qualification, review, and authority-integration
-regressions, and compile/test the Mac-hosted Linux VM control plane plus its
-producer/reviewer evidence boundaries. They do not change or wrap the locked
-core executor, supply a live externally supported native Darwin deployment
-review or approval, boot the locked guest artifact,
-exercise a physical
-laptop's lifecycle, or certify any deployment. “Appliance” is not a ProofGraph
-role or authority term; neither an ordinary Docker/Colima container nor these
-runtime checks review or approve a Mac-hosted Linux verifier VM. See
-[`CROSS_PLATFORM_VERIFICATION.md`](verification/CROSS_PLATFORM_VERIFICATION.md).
-
-No green development lane is a production approval for native Darwin, native
-Linux V2, or Mac-hosted Linux VM. Each exact live deployment still needs its
-retained qualification, external deployment review, owner approval, and
-authenticated authority-state enablement.
-
-The reconciled performance line's pinned-Lean lane runs all Ramsey wire, semantic, CNF,
-canonicalization-differential, coverage, and boundary tests. It deliberately
-does not run the historical C5 "lock remains current" assertion: performance
-successors rotate the inputs used by a fresh lock, while branch policy forbids
-rewriting that approved historical package. CI instead pins and checks all eight
-generated historical package files byte-for-byte. Default test discovery records
-the four current-generator assertions as explicit skips while continuing to run
-their unrelated boundary checks. On a compatible historical baseline they can
-be enabled with
-`PROOFGRAPH_CHECK_HISTORICAL_C5_GENERATOR=1`; it is expected to fail on this
-successor branch and must never be used as a reason to relock the package.
-
-Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor. The CI
-lane installs Ubuntu's signed `apparmor-profiles` package and loads its
-`bwrap-userns-restrict` profile. This grants Bubblewrap the namespace setup it
-needs while stripping capabilities from sandbox children. Do not make the
-lane pass by globally disabling `kernel.apparmor_restrict_unprivileged_userns`.
+To retain Linux V2 qualification test outputs, set
+`PROOFGRAPH_LINUX_V2_LIVE_QUALIFICATION_OUTPUT_DIRECTORY` to an existing empty,
+private absolute directory. The test saves the candidate, qualification
+archive, and runtime trace record. Deployment decisions use the separate
+review, owner-approval, and authority processes in the operator guides.

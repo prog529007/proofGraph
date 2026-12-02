@@ -16,7 +16,7 @@ The [October 6 prospective discovery selection](research/PROBLEM_TOURNAMENT_2026
 specifies the next general conjectures and a smaller wall-clock case-study design.
 It does not replace the fixed-model-budget claims below. Truncated Stahl/Wegner
 trials are development evidence, not clean successes for this protocol; follow the
-[new qualification gate](PROOF_EXPERIMENTS.md#2026-10-06-long-run-reliability-changes)
+[new qualification gate](PROOF_EXPERIMENTS.md#long-native-trials)
 before freezing their successors.
 
 The primary question is whether structured, checked research memory and adaptive

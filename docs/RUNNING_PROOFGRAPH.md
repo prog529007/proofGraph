@@ -1,13 +1,14 @@
 # Running ProofGraph
 
-Use this guide to install ProofGraph and run adaptive research on one Linux or
-macOS machine. For workers on several machines, install the same revision and
-continue with the [networked campaign guide](NETWORK_CAMPAIGNS.md).
+Start with a single worker to confirm that the client, sandbox, and
+mathematical tools work together. Use the
+[networked campaign guide](NETWORK_CAMPAIGNS.md) to connect workers on
+several machines.
 
 ## Install the checkout
 
-Use Python 3.14 or newer. Install from the same source revision on each
-participating host.
+Use Python 3.14 or newer. For a campaign spanning several hosts, install the
+same source revision on each host.
 
 ```sh
 git clone https://github.com/prog529007/proofGraph.git
@@ -20,11 +21,10 @@ python -m pip install -e .
 proofgraph-adaptive --help
 ```
 
-For a networked campaign, install the PostgreSQL and certificate dependencies on
-each host with `python -m pip install -e '.[network-runtime]'`. Check the installed
-command with `proofgraph-network --help`. Activate the environment in each
-terminal or invoke the commands from its `bin/` directory. The explorer runs in
-an ordinary browser. Playwright is used by browser tests.
+Use `python -m pip install -e '.[network-runtime]'` on each host for a
+networked campaign. Activate the environment in each terminal or run the
+commands from its `bin/` directory. The explorer works in an ordinary
+browser.
 
 Keep the source, tool versions, and identity-bearing options fixed for the
 lifetime of a campaign. Paths can differ across network workers. Qualify each
@@ -256,11 +256,11 @@ proofgraph-adaptive \
   --run-wall-time-ms 86400000 --ui-port 8785
 ```
 
-This runs for up to 24 hours and allows 90 minutes per node. For a short live
-calibration, choose a known answer and set a smaller campaign duration and node
-ceiling. Ten minutes per node (`--node-wall-time-ms 600000`) gives the session
-room to exercise research and handoff. See [Deadlines and account usage](#deadlines-and-account-usage)
-for the reserved write-up time.
+This example allows 24 hours for the campaign and 90 minutes per node. For a
+first run, use a known problem and shorten the campaign and node budgets.
+`--node-wall-time-ms 600000` gives a node ten minutes to use its tools and
+submit a handoff. See [deadlines and account usage](#deadlines-and-account-usage)
+for how the campaign reserves reporting time.
 
 Save the exact command and `git rev-parse HEAD` with the run. An SSH disconnect
 should not own the campaign lifetime: start a persistent `tmux` session first
@@ -419,7 +419,7 @@ concurrent leases, memory snapshots, cross-branch references, a join, and saved
 known answers. The [October 13 qualification record](../benchmarks/general_discovery_2026_10_06/QUALIFICATION.md#eight-worker-convergence-update-october-13)
 describes the partial live qualification and the separate corrected replays.
 
-See [proof collaboration](PROOF_PACKAGES.md#earlier-collaboration-and-an-active-proof-plan)
+See [the shared proof plan](PROOF_PACKAGES.md#shared-proof-plan)
 for the scoping, memory, and proof-gap mechanisms this exercises. For comparison
 settings and evidence retention, use the [benchmark guide](BENCHMARKS.md).
 

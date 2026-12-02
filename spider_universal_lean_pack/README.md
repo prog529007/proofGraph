@@ -546,7 +546,7 @@ created in round nine.
 
 The third round-nine node retains the independently reviewed authority-inert
 report
-[`topfive_refresh_exhaustion.md`](../runtime/spider_universal_round10/topfive_refresh_exhaustion.md).
+[`topfive_refresh_exhaustion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round10/topfive_refresh_exhaustion.md).
 It is frozen at 18,069 bytes with SHA-256
 `sha256:072fe4d8113dee5edd7b83981473005060f45a63fa773ceaee0a1e50eb1fe48c`.
 It proves at paper level that a sorted profile is the length image of one
@@ -582,7 +582,7 @@ topfive_zipper_j_formalization.md
 ```
 
 The files are respectively 28,276, 4,468, and 8,722 bytes; the report is
-[`topfive_zipper_j_formalization.md`](../runtime/spider_universal_round11/topfive_zipper_j_formalization.md).
+[`topfive_zipper_j_formalization.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round11/topfive_zipper_j_formalization.md).
 The Lean theorem does not formalize the retained report's J containment,
 separations, non-refresh result, or census. That paper-level census partitions
 the 980 post-`K` profiles in `R` with `M <= 30` into 759 arithmetic
@@ -604,7 +604,7 @@ L_n = (2,2,3,3,n),  n >= 4.
 ```
 
 The 12,268-byte paper report
-[`topfive_terminal_boundary_long_tail.md`](../runtime/spider_universal_round11/topfive_terminal_boundary_long_tail.md),
+[`topfive_terminal_boundary_long_tail.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round11/topfive_terminal_boundary_long_tail.md),
 SHA-256
 `sha256:5588a075450ab3a794d9acb3a67365491af18eeced33be72a804f4aa6854e6ba`,
 supplies fifteen finite certificates for `4<=n<=18` and a fixed
@@ -617,7 +617,7 @@ the exact hub-zero conclusion for every `n>=4`. The reviewed outputs are
 (4,512 bytes, SHA-256
 `sha256:83d998c85091e3ac64d191cf98e9c26655a0258f415813d6a7b4b5cae376c232`),
 and
-[`terminal_boundary_long_tail_formalization.md`](../runtime/spider_universal_round12/terminal_boundary_long_tail_formalization.md)
+[`terminal_boundary_long_tail_formalization.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round12/terminal_boundary_long_tail_formalization.md)
 (5,844 bytes, SHA-256
 `sha256:ce19977b72eb8f36fb29cb363594d51246ac8d99af32fc25498a650a48b32c29`).
 The symbolic large branch is intentionally only hub-zero, not a
@@ -629,7 +629,7 @@ the whole terminal boundary, prove `FiveArmHubZeroPremise`, or close the
 universal root. The same round retains the following reviewed results.
 
 The 17,934-byte paper report
-[`topfive_terminal_j_alpha_forest.md`](../runtime/spider_universal_round12/topfive_terminal_j_alpha_forest.md),
+[`topfive_terminal_j_alpha_forest.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round12/topfive_terminal_j_alpha_forest.md),
 SHA-256
 `sha256:abe797ec5258ef644730670900d5d72577f3a366cc73e73da4c0a233eabb6687`,
 extracts the exact `LLHHL` mixed carrier at `J_0`. Every finite word over raw
@@ -644,12 +644,12 @@ and
 (8,548 bytes, SHA-256
 `sha256:1919dfcaad9358d7b2e151095668dd6067f83c4b1bdddfb24a0dc8bac29e35e1`).
 The 8,403-byte
-[`topfive_terminal_j_alpha_forest_formalization.md`](../runtime/spider_universal_round13/topfive_terminal_j_alpha_forest_formalization.md)
+[`topfive_terminal_j_alpha_forest_formalization.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round13/topfive_terminal_j_alpha_forest_formalization.md)
 has SHA-256
 `sha256:895b6a48bc8eccfacd70a8893c84552091e90c58ef5f055837dd8c1f29e490f9`.
 
 The 20,800-byte paper report
-[`terminal_a0_inverse_and_threshold_bases.md`](../runtime/spider_universal_round13/terminal_a0_inverse_and_threshold_bases.md),
+[`terminal_a0_inverse_and_threshold_bases.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round13/terminal_a0_inverse_and_threshold_bases.md),
 SHA-256
 `sha256:df6f68077ab300c6f7a6e5ec9118bb8ff7bf0a403bde0ee989e733da23fb000e`,
 gives the exact unique-minimum-seam inverse and sorted recognizer for a fixed
@@ -662,7 +662,7 @@ residual profiles, 117 in the old union, 25 new hits, and 141,902 remaining;
 neither those bases nor the bounded census close the stratum.
 
 The 19,493-byte paper report
-[`terminal_a0a1a2_three_complete.md`](../runtime/spider_universal_round13/terminal_a0a1a2_three_complete.md),
+[`terminal_a0a1a2_three_complete.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round13/terminal_a0a1a2_three_complete.md),
 SHA-256
 `sha256:919af479b07d5154c6daa8350dfbdd0c293b1863caf240e4c49a4e5159ed04ec`,
 proves hub-zero gracefulness for all `S(3,3,3,d,n)` with `3<=d<=n` using 71
@@ -761,7 +761,7 @@ The symbolic large branch proves hub-zero gracefulness, not TopFive.
 
 The independently reviewed 24,808-byte recenter report is now round twelve's
 single retained authority-inert output:
-[`hub_zero_recenter_transformations.md`](../runtime/spider_universal_round17/hub_zero_recenter_transformations.md),
+[`hub_zero_recenter_transformations.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round17/hub_zero_recenter_transformations.md),
 `sha256:7b9a8afe43578210da4069d644dc8c91b8002512c85f1888dd65d61514a3568a`.
 It proves the flexible-root forest iff, cyclic crossing-spectrum iff, and
 unit-multiplier paired-wrap iff. In the exact HKR amalgamation, positive
@@ -786,7 +786,7 @@ the report. The retained typed frontier remains `R \ (F ∪ E ∪ G ∪ H)`.
 
 These newer results remain authority-inert and are not round-twelve
 ProofGraph outputs. The 11,678-byte paper report
-[`shifted_equal_spider_amalgamation.md`](../runtime/spider_universal_round18/shifted_equal_spider_amalgamation.md),
+[`shifted_equal_spider_amalgamation.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round18/shifted_equal_spider_amalgamation.md),
 `sha256:40f2111588d564b1dd2734f361306535dc238e8b36c04696094612d28aaa0708`,
 proves the arbitrary-`r` shifted/gapped block from the published endpoint-path
 theorem and the alpha-gap splice from a hub-zero alpha carrier. Its paper
@@ -800,7 +800,7 @@ the 3,632-byte
 [`ShiftedThreeEqualAmalgamationAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedThreeEqualAmalgamationAudit.lean),
 `sha256:059679a3f5d5612498e402b0df3ecd9184f6c94a6761beea867dc0d581a7d19d`;
 and the 6,341-byte
-[`shifted_three_equal_lean_formalization.md`](../runtime/spider_universal_round18/shifted_three_equal_lean_formalization.md),
+[`shifted_three_equal_lean_formalization.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round18/shifted_three_equal_lean_formalization.md),
 `sha256:30a2bfe6d3afaf30e4a987261a5800ae212a38d6b1b44c26549ed718d8b2ab91`.
 Lean proves the generic three-equal block from a supplied endpoint witness,
 the two-arm alpha-carrier splice, and every `S(3,3,n,n,n)` for `n>=3`. It
@@ -808,7 +808,7 @@ does not formalize arbitrary `r`, the source endpoint/alpha theorems, every
 `S(a,b,n,n,n)`, or `FiveArmHubZeroPremise`.
 
 The 10,754-byte
-[`three_arm_alpha_cone.md`](../runtime/spider_universal_round19/three_arm_alpha_cone.md),
+[`three_arm_alpha_cone.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round19/three_arm_alpha_cone.md),
 `sha256:35eb8bc608b1c1fb9a982f7249c261c917946fb4a51efb809de64c8a68f3a36b`,
 proves the paper-level sorted `S(a,b,c,N,N)` cone. With
 `k=floor(a/2)+floor(b/2)`, its alternatives are `(a,b)!=(2,2)`, `c>2*k`,
@@ -816,7 +816,7 @@ proves the paper-level sorted `S(a,b,c,N,N)` cone. With
 covered. It is not a characterization or a Lean theorem for the complement.
 
 The 11,751-byte
-[`iterated_alpha_outer_cone.md`](../runtime/spider_universal_round20/iterated_alpha_outer_cone.md),
+[`iterated_alpha_outer_cone.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round20/iterated_alpha_outer_cone.md),
 `sha256:505246f773dc10aef50ab9fb57bd90fea0ab72b91d66614b770d72eb27d672c5`,
 proves a genuinely full-dimensional paper cone for sorted
 `2<=a<=b<=c<=d<=e`. Let
@@ -828,7 +828,7 @@ Shan--Zhong comparison asserts no containment: the sufficient cones are
 incomparable, and their exclusions are not nonexistence results.
 
 The independently reviewed 10,486-byte round-21 paper report
-[`balanced_walecki_signed_splice_strip.md`](../runtime/spider_universal_round21/balanced_walecki_signed_splice_strip.md),
+[`balanced_walecki_signed_splice_strip.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round21/balanced_walecki_signed_splice_strip.md),
 `sha256:c5933cd1421e20fa24d9685696bb9d8cf23d94a51be4261bb0da7ab82a5b4e2a`,
 proves the hub-zero graceful strip `S(a,b,c,c,c+t)` for
 `2<=a<=b<=c`, `(a,b)!=(2,2)`,
@@ -844,12 +844,12 @@ node, revises no typed frontier, and covers neither arbitrary `d>c`, the
 remaining balanced profiles, nor the excluded endpoint.
 
 Rounds 22 and 23 add the paper-level six-block route. The 11,461-byte
-[`shifted_three_arm_six_block_packing.md`](../runtime/spider_universal_round22/shifted_three_arm_six_block_packing.md),
+[`shifted_three_arm_six_block_packing.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round22/shifted_three_arm_six_block_packing.md),
 `sha256:7907d2b12cd0e992afbaab0879c69434000ef259466e56f298e7b578bfe2202c`,
 is a generic conditional shifted-three-arm packing theorem with exact LOW/HIGH
 label and difference bands. Its corrected five-arm corollary is the
 10,323-byte
-[`alpha_gap_six_block_five_arm_corollary.md`](../runtime/spider_universal_round23/alpha_gap_six_block_five_arm_corollary.md),
+[`alpha_gap_six_block_five_arm_corollary.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round23/alpha_gap_six_block_five_arm_corollary.md),
 `sha256:58d32150734833f30b9f6cce522adfc8ba16d0a59b94915f85f3ea64012450de`.
 These are sufficient constructions, not endpoint-witness existence theorems,
 universal characterizations, or Lean results.
@@ -862,19 +862,19 @@ the 6,300-byte
 [`ShiftedThreeArmSixBlockPackingAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedThreeArmSixBlockPackingAudit.lean),
 `sha256:fd8d65505c44f6b001b55d8f6e97b75f179f3a2f3fdb09f00ff2870738c73d51`;
 and the 8,808-byte
-[`shifted_three_arm_six_block_lean_formalization.md`](../runtime/spider_universal_round24/shifted_three_arm_six_block_lean_formalization.md),
+[`shifted_three_arm_six_block_lean_formalization.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round24/shifted_three_arm_six_block_lean_formalization.md),
 `sha256:c5d17680fd8ab8f999cb378087c0ff0e7bc78114b7e78b1987efd3d60a13a6be`.
 Lean constructs `ShiftedThreeArmBlock` from three `EndpointAlphaPathWitness`
 values plus the two packing hypotheses. It does not prove those witnesses or
 the LOW/HIGH bands exist, nor any five-arm or universal theorem.
 
 The 12,585-byte round-25 report
-[`shifted_three_arm_long_tail_cone.md`](../runtime/spider_universal_round25/shifted_three_arm_long_tail_cone.md),
+[`shifted_three_arm_long_tail_cone.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round25/shifted_three_arm_long_tail_cone.md),
 `sha256:d52559429a245ca1f4fec0d7cb535e394b2b45f9ba119c525dd69d5357679764`,
 proves a shifted-alpha long-tail recurrence. Under its canonical five-arm
 split, its coverage is contained in the round-20 outer cone, so it adds no new
 five-arm profile. The 10,628-byte round-26 paper
-[`shifted_22e_start_two_three_completion.md`](../runtime/spider_universal_round26/shifted_22e_start_two_three_completion.md),
+[`shifted_22e_start_two_three_completion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round26/shifted_22e_start_two_three_completion.md),
 `sha256:ffec9f69b2c9a0042967e823a5e99aa4ab9dea810ac349cfbefd9d8a7e2ce4dc`,
 proves the shifted `S(2,2,e)` block at starts 2 and 3 for every `e>=2`.
 
@@ -886,7 +886,7 @@ completion. The 34,193-byte
 [`ShiftedTwoTwoCompletionAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedTwoTwoCompletionAudit.lean),
 `sha256:4a18c8c41159b5f0af9fbf4048d087d7319e61de07c7a2ba765242f45cfe8b89`;
 and corrected 9,569-byte
-[`shifted_22e_lean_formalization.md`](../runtime/spider_universal_round27/shifted_22e_lean_formalization.md),
+[`shifted_22e_lean_formalization.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round27/shifted_22e_lean_formalization.md),
 `sha256:5d5298797bb563e083e2e2426363abe702b73fab238304266586138f4bafa06d`,
 prove start 2 unconditionally; start 3 still assumes
 `EndpointNineGracefulPathFamily` (or the stronger interior-endpoint family).
@@ -898,7 +898,7 @@ Round 28 closes exactly that dependency. The 14,651-byte
 [`EndpointNineFamilyAudit.lean`](lean/ProofGraphSpiderUniversal/EndpointNineFamilyAudit.lean),
 `sha256:0f52d5ef00dba129208a449441697c36659687e5ffc3e70e19c061ad8d48afa7`;
 and corrected 7,257-byte
-[`endpoint_nine_lean_formalization.md`](../runtime/spider_universal_round28/endpoint_nine_lean_formalization.md),
+[`endpoint_nine_lean_formalization.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round28/endpoint_nine_lean_formalization.md),
 `sha256:bf3a5481709d84320183dff5f5f7ce0220a1c55378d1a1cdc16789dd3efb97a0`,
 prove `endpointNineGracefulPathFamily_closed` and hence unconditional start 3.
 This is dependency closure for the round-26 family; rounds 26 and 28 add no
@@ -912,7 +912,7 @@ the 16,748-byte
 [`ShiftedThreeThreeCompletionAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedThreeThreeCompletionAudit.lean),
 `sha256:d7d90eaf164d5e028fa31e9c6711ba80cd84dd1f7a10610ad324122e3a9e54de`;
 and 10,191-byte
-[`shifted_333_start_three_completion.md`](../runtime/spider_universal_round29/shifted_333_start_three_completion.md),
+[`shifted_333_start_three_completion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round29/shifted_333_start_three_completion.md),
 `sha256:1ff2b54e54b320a83081cabd884c140c5917d2272a2ab641631c86a756f3ab02`.
 It proves `shiftedThreeThree_startThree_all` and
 `twoThreeThreeThree_hubZero_all`, closing `S(2,3,3,3,e)` for every `e>=3`.
@@ -923,7 +923,7 @@ The round-30 set is the 8,455-byte
 [`ShiftedThreeFourCompletionAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedThreeFourCompletionAudit.lean),
 `sha256:0ca683b3d30d10ff12f226a300504581e4d3df1038f173eb7468e495374aaa9b`;
 and 11,633-byte
-[`shifted_34e_start_three_completion.md`](../runtime/spider_universal_round30/shifted_34e_start_three_completion.md),
+[`shifted_34e_start_three_completion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round30/shifted_34e_start_three_completion.md),
 `sha256:7b1a951f86b9f17c6baecde2364579b928f4aaf295052b353218061294d27d71`.
 It proves `shiftedThreeFour_startThree_all` and
 `twoThreeThreeFour_hubZero_all`, closing `S(2,3,3,4,e)` for every `e>=4`.
@@ -936,7 +936,7 @@ the 6,672-byte
 [`ShiftedTwoTwoThreeFiveCompletionAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedTwoTwoThreeFiveCompletionAudit.lean),
 `sha256:0354e22c765a412c367c6044aab7190b46b2f430acadd09bc8e7ddf47a42a00b`;
 and the 12,111-byte
-[`shifted_2235e_start_four_completion.md`](../runtime/spider_universal_round31/shifted_2235e_start_four_completion.md),
+[`shifted_2235e_start_four_completion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round31/shifted_2235e_start_four_completion.md),
 `sha256:dd5ff471c588af88903a607d165f75e186e21c5e685cf7d86358d12b73c887e4`.
 The proof combines 29 finite blocks for `5<=e<=33` with a seam-13,
 endpoint-12 tail for `e>=34`; `shiftedTwoTwo_startFour_all` and
@@ -960,7 +960,7 @@ pivot. Round 32 is bound to the 18,130-byte
 [`ShiftedTwoTwoStartFiveCompletionAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedTwoTwoStartFiveCompletionAudit.lean),
 `sha256:5b886aefdb529b7a3147abad42cea55f8e73c1a5d0a1deaa9c08819bfb55d0b3`;
 and 12,850-byte
-[`shifted_22ab_e_start_five_completion.md`](../runtime/spider_universal_round32/shifted_22ab_e_start_five_completion.md),
+[`shifted_22ab_e_start_five_completion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round32/shifted_22ab_e_start_five_completion.md),
 `sha256:82ae6fc301528499ef8d4d8ca1291d10048336a6c334e3e1d9331414ed3f9bd1`.
 It closes the endpoint-sixteen family for `n>=17`, shifted `(2,2,e)` at start
 five for `e>=5`, and exactly the hub-zero rays `S(2,2,3,6,e)` for `e>=6`,
@@ -980,7 +980,7 @@ Round 33 is bound to the 6,453-byte
 [`ShiftedFourFourCompletionAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedFourFourCompletionAudit.lean),
 `sha256:7af9b1c62aa5f8a8b172afb5926b4587341813804db1bf5bb3f00134e20e1b1b`;
 and 11,441-byte
-[`shifted_35_44_start_three_completion.md`](../runtime/spider_universal_round33/shifted_35_44_start_three_completion.md),
+[`shifted_35_44_start_three_completion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round33/shifted_35_44_start_three_completion.md),
 `sha256:369c70e62b04f12f26f1c9c807864b95c524e9cf5b606d05a29dcc98d8f4fc97`.
 It proves shifted `(3,5,e)` for `e>=5` and `(4,4,e)` for `e>=4` at start
 three, giving exactly `S(2,3,3,5,e)` and `S(2,3,4,4,e)` on those domains.
@@ -992,7 +992,7 @@ Round 34 is bound to the 14,123-byte
 [`ShiftedThreeSixFourFiveCompletionAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedThreeSixFourFiveCompletionAudit.lean),
 `sha256:699650d12596d34836115264fb56c0a9ae307536ebe385b9a9a29ebdd739ca3e`;
 and 11,789-byte
-[`shifted_36_45_start_three_completion.md`](../runtime/spider_universal_round34/shifted_36_45_start_three_completion.md),
+[`shifted_36_45_start_three_completion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round34/shifted_36_45_start_three_completion.md),
 `sha256:43c926a2c5efae9f1565e869f8fc8402c1a34ec69f1ce94c5001783d1a456b6c`.
 It proves shifted `(3,6,e)` for `e>=6` and `(4,5,e)` for `e>=5` at start
 three, giving exactly `S(2,3,3,6,e)` for `e>=6` and the nonredundant rays
@@ -1018,7 +1018,7 @@ Round 35 is bound to the 10,380-byte
 [`ShiftedTwoSixAlternatingCompletionAudit.lean`](lean/ProofGraphSpiderUniversal/ShiftedTwoSixAlternatingCompletionAudit.lean),
 `sha256:7435585f5860507963f21be7f1a887c5c98b9496dbd06b041668be0679723117`;
 and 18,802-byte
-[`shifted_start_four_residual_completion.md`](../runtime/spider_universal_round35/shifted_start_four_residual_completion.md),
+[`shifted_start_four_residual_completion.md`](../problems/spider_six_arm_universal_campaign/fixtures/v1/runtime/spider_universal_round35/shifted_start_four_residual_completion.md),
 `sha256:f63afb03fe2cbf64e235b2d7a1e48cb7485459fd7b857f2e8159967be8fc10ed`.
 It proves shifted `(4,5,e)` for `e>=5`, `(4,4,e)` for `e>=4`, and `(2,6,e)`
 for `e>=6` at start four. The bridges give exactly `S(2,4,4,5,e)` and

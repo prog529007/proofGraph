@@ -164,7 +164,7 @@ known reproduction and unsubstantiated claims. Report actual time, model usage,
 failures and missing synthesis. This batch is valuable development evidence,
 not yet the headline superiority result for a paper.
 
-The [reliability changes and launch checks](../PROOF_EXPERIMENTS.md#2026-10-06-long-run-reliability-changes)
+The [reliability changes and launch checks](../PROOF_EXPERIMENTS.md#long-native-trials)
 target the observed mechanisms: task/thread exhaustion, evidence retention,
 output-manifest overflow, early serial termination after timeout, deadline
 drain and mutable SQLite sidecars. Tests and small live qualification reduce

@@ -6,15 +6,26 @@ proposals into runnable work and preserves the history of what each node used.
 
 ## Adaptive discovery and causal handoff
 
+A campaign alternates between agent work and deterministic scheduling.
+
+```mermaid
+flowchart LR
+    Brief[Problem brief] --> Node[Research node]
+    Node --> Packet[Packet and saved files]
+    Packet --> Scheduler[Coordinator]
+    Scheduler --> Successor[Ready successor]
+    Successor --> Node
+    Packet --> Report[Deadline report and evidence]
+```
+
 A node is a bounded investigation. It runs a native Codex or Claude Code session
 with the problem, required predecessor results, working files, tools, and
 remaining time. Ordinary discovery enables web research and command networking.
 The declared model and resource allowances stay fixed for the campaign.
 
-A researcher returns a packet describing the findings, evidence, and proposed
-next tasks. The deterministic scheduler checks dependencies, duplicates,
-budgets, and attempt identities. It starts ready work when a worker is free.
-A proposal can open an independent branch or wait for several earlier results.
+A packet records findings, evidence, and proposed next tasks. The scheduler
+checks dependencies, duplicates, budgets, and attempt identities. A proposal
+can open an independent branch or wait for several earlier results.
 
 Each handoff names the exact results its successor receives. A continuation can
 restore a workspace checkpoint with the scripts and proofs behind a finding. A
@@ -66,9 +77,14 @@ for the notebook fields, shared proof plans, and inbox limits.
 | Large computational certificates | Optional bounded local transport | Standard packets and checkpoints |
 
 One coordinator owns scheduling and journal writes. Workers lease tasks, run
-local tools, and keep completions in durable outboxes until the coordinator has
-imported them. A lease can expire and allow another attempt. The coordinator
-records separate attempts and imports a repeated delivery idempotently.
+local tools, and keep completions in durable outboxes until the coordinator
+imports them. After a lease expires, a task can be attempted again. The
+coordinator records attempts separately and recognizes repeated deliveries.
+
+The network store retains journal and broker state as SQLite images in
+PostgreSQL. A transaction opens private copies and commits them along with
+new objects under the current coordinator lease. It reuses validated images
+whose bytes and journal files show no change.
 
 Network workers can use approved platform and model profiles. Checkpoints move
 between profiles only under approved directional portability rules. A fresh

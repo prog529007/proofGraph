@@ -1,14 +1,14 @@
 # Run a networked discovery campaign
 
-This guide runs one coordinator with independently enrolled Linux or macOS
-workers. PostgreSQL retains campaign evidence and scheduling state; workers
-keep private credentials, caches, and outboxes. The coordinator needs no Codex
-or mathematical tools and can share a worker host if resources allow.
+Run a coordinator that schedules work for independently enrolled Linux or
+macOS workers. PostgreSQL retains the journal, object store, and scheduling
+state. Each worker keeps its credentials, cache, and pending uploads locally.
+Install the model client and mathematical tools on the workers. The coordinator
+can share one of those machines.
 
-The example uses two worker hosts, one worker process per host, and a 24-hour
-campaign. The current network bounds are 100 nodes, eight concurrent nodes,
-eight approved execution profiles, and 24 hours. These are research-runtime
-limits; this setup does not provide database HA or production-scale throughput.
+The example uses two worker hosts with one process each. A networked campaign
+has a 24-hour clock and can schedule up to 100 nodes, eight concurrently,
+across as many as eight approved execution profiles.
 
 ## 1. Install the same revision on every machine
 
