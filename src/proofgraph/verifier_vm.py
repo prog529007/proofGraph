@@ -81,6 +81,7 @@ _MAX_VM_JSON_DEPTH: Final = 64
 _MAX_VM_JSON_ITEMS: Final = 2_000_000
 _MIN_VM_JSON_INTEGER: Final = -(1 << 63)
 _MAX_VM_JSON_INTEGER: Final = (1 << 63) - 1
+_MAX_VM_JSON_UNSIGNED_INTEGER: Final = (1 << 64) - 1
 _MAX_VM_JSON_FLOAT_TOKEN_BYTES: Final = 64
 _MAX_VM_JSON_FLOAT_MAGNITUDE: Final = 1_000_000_000_000.0
 
@@ -270,6 +271,7 @@ def _decode_bounded_canonical_json_object(
     maximum_bytes: int,
     maximum_items: int = _MAX_VM_JSON_ITEMS,
     allow_finite_floats: bool = False,
+    allow_unsigned_integers: bool = False,
 ) -> dict[str, object]:
     """Decode one exact canonical object under pre- and post-decode bounds.
 
@@ -279,6 +281,7 @@ def _decode_bounded_canonical_json_object(
     decoder rejects duplicate keys, over-wide integers, non-finite constants,
     and (except for the guest response's wall-time field) float tokens.  A
     final traversal and canonical re-encoding make the accepted bytes exact.
+    Host configurations can opt into unsigned 64-bit filesystem identities.
     """
 
     if type(payload) is not bytes:
@@ -294,6 +297,9 @@ def _decode_bounded_canonical_json_object(
         raise ValueError("maximum_items must be a positive integer")
     if type(allow_finite_floats) is not bool:
         raise ValueError("allow_finite_floats must be an exact boolean")
+    if type(allow_unsigned_integers) is not bool:
+        raise ValueError("allow_unsigned_integers must be an exact boolean")
+    maximum_integer = _MAX_VM_JSON_UNSIGNED_INTEGER if allow_unsigned_integers else _MAX_VM_JSON_INTEGER
 
     depth = 0
     structural_items = 0
@@ -340,7 +346,7 @@ def _decode_bounded_canonical_json_object(
         if len(token) > 20:
             raise ValueError("VM JSON integer token exceeds its bound")
         value = int(token)
-        if not _MIN_VM_JSON_INTEGER <= value <= _MAX_VM_JSON_INTEGER:
+        if not _MIN_VM_JSON_INTEGER <= value <= maximum_integer:
             raise ValueError("VM JSON integer exceeds its bound")
         return value
 
@@ -409,7 +415,7 @@ def _decode_bounded_canonical_json_object(
             ):
                 raise SchemaValidationError(f"{label} payload contains an invalid float")
         elif type(value) is int:
-            if not _MIN_VM_JSON_INTEGER <= value <= _MAX_VM_JSON_INTEGER:
+            if not _MIN_VM_JSON_INTEGER <= value <= maximum_integer:
                 raise SchemaValidationError(
                     f"{label} payload contains an out-of-range integer"
                 )

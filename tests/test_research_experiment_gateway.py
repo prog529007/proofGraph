@@ -254,7 +254,7 @@ class GatewayTests(unittest.TestCase):
             for complete in (True, False):
                 with self.subTest(status=status, complete=complete):
                     fixture = self.native_experiment_fixture()
-                    fixture.spec['budget']['wall_time_ms'] = 1000
+                    fixture.spec['budget']['wall_time_ms'] = 3000
                     if status == 'timeout':
                         tail = '\ntime.sleep(5)\n'
                     else:

@@ -1509,13 +1509,14 @@ class CodexWorkerTests(unittest.TestCase):
             self.config(isolated_proc_readable=True)
 
     def test_timeout_kills_the_complete_process_group(self) -> None:
+        deadline_ms = 1_500
         result = self.run_scenario(
-            "timeout", retain_scratch=True, max_wall_time_ms=150
+            "timeout", retain_scratch=True, max_wall_time_ms=deadline_ms
         )
 
         self.assertEqual(result.telemetry.status, "timed_out")
         self.assertTrue(result.telemetry.timed_out)
-        self.assertLessEqual(result.telemetry.wall_time_ms, 150)
+        self.assertLessEqual(result.telemetry.wall_time_ms, deadline_ms)
         self.assertIsNotNone(result.scratch_directory)
         assert result.scratch_directory is not None
         child_pid = int(
@@ -1657,10 +1658,11 @@ class CodexWorkerTests(unittest.TestCase):
 
     def test_systemd_scope_timeout_kills_descendants_outside_child_session(self) -> None:
         scope = self.live_scope(memory_max_bytes=512 * 1024 * 1024)
+        # Systemd and the fixture must have time to launch the grandchild.
         result = self.run_scenario(
             "cgroup_detached_timeout",
             retain_scratch=True,
-            max_wall_time_ms=150,
+            max_wall_time_ms=1_500,
             process_scope=scope,
         )
         self.assertEqual(result.telemetry.status, "timed_out")

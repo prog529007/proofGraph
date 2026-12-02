@@ -2311,6 +2311,7 @@ def review_mac_hosted_linux_vm_qualification_bundle_v2(
                 label="retained qualification identity",
                 maximum_bytes=_MAX_QUALIFICATION_RECORD_JSON_BYTES,
                 maximum_items=_MAX_QUALIFICATION_RECORD_JSON_ITEMS,
+                allow_unsigned_integers=identity_digest == report.deployment_configuration_digest,
             )
         except SchemaValidationError as exc:
             raise MacHostedLinuxVMQualificationV2Error(
@@ -2948,6 +2949,7 @@ def run_mac_hosted_linux_vm_qualification_v2(
             label="live host configuration",
             maximum_bytes=_MAX_QUALIFICATION_RECORD_JSON_BYTES,
             maximum_items=_MAX_QUALIFICATION_RECORD_JSON_ITEMS,
+            allow_unsigned_integers=True,
         )
     except SchemaValidationError as exc:
         raise MacHostedLinuxVMQualificationV2Error(
