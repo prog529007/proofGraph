@@ -24,7 +24,6 @@ from proofgraph.canonical import (
     SchemaValidationError,
     canonical_json_bytes,
     sha256_digest,
-    validate_digest,
 )
 from proofgraph.errors import IntegrityError
 from proofgraph.ledger import CanonicalRecord, SQLiteLedger
@@ -32,6 +31,8 @@ from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY
 
 from ._schema_cache import resolve_strict_model_annotations
+from ._validation import require_digest as _digest
+from ._validation import require_optional_digest as _optional_digest
 
 
 ADAPTIVE_EXPLORATION_SPEC_RECORD_KIND = "AdaptiveExplorationSpec"
@@ -118,20 +119,6 @@ class AdaptiveNodeTerminalDisposition(str, Enum):
 
 def _fail(message: str) -> None:
     raise SchemaValidationError(message)
-
-
-def _digest(value: object, label: str, *, draft: bool = False) -> str:
-    if draft and value == "":
-        return ""
-    try:
-        return validate_digest(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError) as exc:
-        raise SchemaValidationError(f"{label} must be a canonical digest") from exc
-
-
-def _optional_digest(value: object, label: str) -> None:
-    if value is not None:
-        _digest(value, label)
 
 
 def _bounded_int(

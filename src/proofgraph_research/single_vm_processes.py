@@ -22,7 +22,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import socket
 import stat
 import subprocess
 import time
@@ -39,6 +38,7 @@ from .single_vm_launch import (
     PINNED_WORKER_COUNT,
     PinnedSingleVMLaunchError,
     PreparedPinnedSingleVMLaunch,
+    _port_available,
     cpu_affinity_for_single_vm_role,
 )
 
@@ -519,18 +519,6 @@ class PinnedSingleVMProcessSupervisor:
             }
         ) + b"\n"
         _append_owner_file(self.lifecycle_path, payload)
-
-
-def _port_available(host: str, port: int) -> bool:
-    candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
-        candidate.bind((host, port))
-        return True
-    except OSError:
-        return False
-    finally:
-        candidate.close()
 
 
 def _owner_directory(path: Path, *, create_if_missing: bool) -> None:

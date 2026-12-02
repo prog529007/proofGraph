@@ -33,11 +33,12 @@ from proofgraph.canonical import (
     SCHEMA_VERSION,
     SchemaValidationError,
     canonical_json_bytes,
-    validate_digest,
 )
 from proofgraph.ledger import SQLiteLedger
 from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY, ResearchOutputBlob
+
+from ._validation import require_digest as _digest
 
 
 TOURNAMENT_DOSSIER_PROFILE = "proofgraph.research.problem-dossier/1"
@@ -113,15 +114,6 @@ class TournamentMatchStatus(str, Enum):
 
 def _fail(message: str) -> None:
     raise SchemaValidationError(message)
-
-
-def _digest(value: object, label: str, *, draft: bool = False) -> str:
-    if draft and value == "":
-        return ""
-    try:
-        return validate_digest(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError) as exc:
-        raise SchemaValidationError(f"{label} must be a canonical digest") from exc
 
 
 def _token(value: object, label: str) -> str:

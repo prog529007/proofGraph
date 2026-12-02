@@ -1,85 +1,61 @@
 # Choosing and describing a problem
 
-The adaptive launcher accepts a UTF-8 text file. It does not require a new
-domain package before research can begin. State the mathematical problem,
-definitions, existing knowledge, and useful evidence clearly; the worker
-protocol already supplies the packet format, tools, budgets, and successor
-instructions.
+A UTF-8 brief is enough to start adaptive research. State the mathematical
+question, its definitions and known results, and which partial outcomes would
+help. The worker protocol supplies the tools, budgets, and packet format.
 
-Copy [the problem template](../problems/research_problem_template.txt) to a new
-file and replace its sections. For a network campaign keep the file below
-256 KiB; local campaigns accept up to 8 MiB. Give URLs and concise extracts
-instead of pasting entire archives. Workers can research online by default.
+Copy the [brief template](../problems/research_problem_template.txt) and fill in
+its sections. Networked briefs are limited to 256 KiB and local briefs to 8 MiB.
+Link to relevant sources and include the excerpts needed to start. Ordinary
+discovery allows literature research during the run.
 
 ## Selecting a target
 
-The [October general-problem report](research/PROBLEM_TOURNAMENT_2026_10_GENERAL.md)
-is the latest supplied candidate inventory. It is a dated selection aid, not a
-proof of openness or a calibrated probability of success. Its companion JSON
-and earlier report were not supplied with this copy. The next
-prospective suite is [general discovery](../benchmarks/general_discovery_2026_10_06/README.md):
-Fan–Raspaud, linear arboricity and general Tuza. The historical
-[Stahl instance](../benchmarks/stahl_k4_2026_10_03/README.md) retains its original
-statement, starting sources and acceptance routes. In the original report's
-finite Stahl threshold, read `4^k (n - 2k)`,
-not `4 k (n - 2k)`; the frozen benchmark supplies the corrected source context.
+For a first calibration, use a small known problem with a checkable answer,
+such as constructing and validating a graph coloring. For discovery, choose a
+question with several plausible routes and intermediate results that other
+researchers can check. A reduction lemma, a counterexample to a strategy, or a
+formalized building block can move the problem forward.
 
-The [August 29 tournament](research/PROBLEM_TOURNAMENT_2026_08_29.md) ranked 18 graph-theory
-problems using decomposition, certificate checking, finite parameterization,
-formalization, and useful partial progress. Total coloring at maximum degree
-six and Tuza at maximum degree eight were essentially tied at the top.
-That ranking is historical evidence about fit, not a probability of solving
-either problem or a current certification of openness.
+The [benchmark catalog](../benchmarks/README.md) has prepared briefs. The
+[October problem report](research/PROBLEM_TOURNAMENT_2026_10_GENERAL.md) and
+[earlier graph-theory tournament](research/PROBLEM_TOURNAMENT_2026_08_29.md)
+record how candidate problems were compared. Refresh the exact target against
+current primary literature. Record the search date and distinguish proof claims
+from independently assessed results. The catalog includes known calibrations
+and research targets whose status can change.
 
-Before spending a campaign, check the exact target against current primary
-literature. Record the search date and distinguish a claimed proof from an
-independently assessed result. Some repository targets are calibrations or
-were later overtaken by proof claims; a directory under `problems/` does not
-automatically identify an open problem.
+## Preparing a brief
 
-For a first operational check, choose a small **known** problem with an exact
-answer, such as producing and independently checking a cycle or coloring
-certificate. Label it calibration. Then choose an open target with small
-checkable intermediate objects and several plausible routes. Useful outcomes
-include a reduction lemma, an obstruction to a proposed strategy, a verified
-finite case, or a formalized known lemma needed by a new argument.
+- State all quantifiers and conventions. For a graph problem, specify graph
+  simplicity, degree restrictions, and whether the target concerns one order,
+  a finite range, or the whole family.
+- List useful background and what has already been checked. Identify the source
+  of any previous computations or proof files and their remaining assumptions.
+- Ask for evidence a successor can use, such as a script and its input, an
+  explicit construction, or a lemma with its exact hypotheses. Leave room for
+  researchers to propose their own proof, search, and criticism tasks.
 
-## What makes discovery productive
+Save working files under the node's `work/` directory and include consequential
+results in its packet. Workspace checkpoints can carry those files into a
+continuation. Across worker profiles, the approved portability contract governs
+checkpoint reuse. Other successors can read the submitted evidence in a fresh
+workspace. See [architecture](ARCHITECTURE.md#adaptive-discovery-and-causal-handoff).
 
-Give the exact global target and a useful starting slice, without requiring
-every node to follow a prewritten proof plan. Ask for scripts and certificates
-that a successor can rerun, precise unresolved obligations, and explicit
-reasons for abandoning an approach. Let the agent propose proof, search,
-computation, critic, formalization, continuation, or synthesis successors.
-
-Keep durable work under the node's `work/` directory and maintain the progress
-notes and packet draft requested by its protocol. Temporary files and an
-unreturned final answer are poor handoffs. Continuations restore checked
-workspace inventories; different worker profiles need an explicit portable
-checkpoint contract or start with retained evidence in a fresh workspace.
-
-Research packet acceptance means the framework can safely read and route that
-packet. It does not independently establish every mathematical sentence inside
-it. For important claims, ask for separate checker scripts, exact witnesses,
-or Lean proofs. The certification kernel and the
-[comparison checkers](PROOF_EXPERIMENTS.md) provide stronger claim-specific
-validation, with explicit trust boundaries.
-
-Use the UI to inspect whether successors consume predecessor evidence, whether
-critical branches get checked, and whether joins address the root's remaining
-obligations. Node counts alone do not measure mathematical progress.
+Use the explorer to see which results feed later work and where the argument
+still has gaps. For a consequential claim, check the original witness, argument,
+or Lean proof. See [proof packages](PROOF_PACKAGES.md).
 
 ## Examples and continuations
 
-- [Tuza degree-eight input](../problems/adaptive_tuza_delta8_v1_2026_09_13/problem.txt)
-  illustrates definitions, literature context, certificate semantics, and
-  multiple possible directions. Its dated openness assessment must be refreshed.
+- [Tuza degree-eight brief](../problems/adaptive_tuza_delta8_v1_2026_09_13/problem.txt)
+  gives exact definitions, certificate requirements, and several starting routes.
 - [Hajós V9 continuation](../problems/adaptive_hajos_delta6_v9_2026_09_03/README.md)
-  illustrates reuse with source provenance and separate labels for accepted
-  packets and unaccepted recovery material.
-- [The experiment demo](PROOF_EXPERIMENTS.md#run-the-offline-calibration) checks
-  finite graceful-labeling witnesses without model credentials.
+  shows how a new run can cite earlier packets and identify recovery material
+  whose claims are still unchecked.
+- [Offline experiment calibration](PROOF_EXPERIMENTS.md#run-the-offline-calibration)
+  checks finite graceful-labeling witnesses without model credentials.
 
-A generic theorem-book/continuation importer is still future work. An expired
-campaign's deadline cannot be reset. Retain its source, state, and evidence,
-and use a new problem file with explicit provenance for a fresh continuation.
+To continue after the deadline, start a fresh campaign and give it a brief with
+the prior results and their provenance. Keep the earlier campaign available for
+checking the exact evidence it supplied.

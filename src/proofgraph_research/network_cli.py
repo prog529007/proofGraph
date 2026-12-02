@@ -1,4 +1,4 @@
-"""Explicit owner and worker commands for the experimental network runtime."""
+"""Set up a shared coordinator, enroll workers, and inspect network campaigns."""
 
 from __future__ import annotations
 

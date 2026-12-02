@@ -1,86 +1,30 @@
 # Development checks
 
-The complete default `make check` target remains available. Mainline also has
-explicit focused lanes so a missing platform prerequisite cannot be mistaken
-for a passing test:
+Use Python 3.14 or newer and install from a Git checkout. `make doctor` reports
+which platform and tool profiles are available. Choose the checks that cover
+your changes, and use `make check` for the full default suite.
 
-Python 3.14 is the lowest qualified composed runtime. Compatibility fixes in
-individual modules do not establish a lower supported Python version for the
-complete research and verification stack. The declared floor matches the
-qualified runtime and the version exercised by every CI lane. An exact
-verifier deployment still binds one specific reviewed interpreter and runtime
-rather than trusting the open-ended package lower-bound declaration.
+| Command | Coverage |
+| --- | --- |
+| `make check-benchmarks` | Offline problem checkers, control helpers, memory, proof packages, quotas, and deadlines |
+| `make check-package-entry-points` | Wheel build and installation, command help, and supported verifier entry points |
+| `make check-portable` | Portable research and evidence tests, frozen round scripts, and Lean declarations |
+| `make check-network-runtime` | Real PostgreSQL, worker enrollment, placement, and coordinator recovery |
 
-- `make doctor` reports all detected profiles as JSON without requiring them.
-- `make check-python-version` checks the package-wide Python 3.14 floor.
-- `make check-benchmarks` runs the current problem/checker, vanilla-control,
-  discovery-memory/collaboration, proof-package, quota and deadline regressions.
-  It calls no model and starts no campaign. It does not replace actual-host
-  native preflight, live qualification or the broader platform suites.
-- `make check-verifier-v2-python-version` checks the Python 3.14 reference floor
-  used by the live Linux and native-Darwin V2 qualification targets.
-- `make check-package-entry-points` builds a wheel in a disposable directory,
-  from a staged copy of the tracked and intended untracked source, installs it
-  into a fresh virtual environment, runs `--help` through the core command and
-  the adaptive, network, and experiment CLIs plus all seven installed
-  verifier/operator aliases, exercises all four installed
-  native-Darwin operator subcommands and its deployment-review subcommand help
-  surfaces, and confirms that retired deployment-review aliases were not
-  installed. The dedicated CI job catches
-  packaging and `pyproject.toml` drift that `PYTHONPATH=src` tests cannot see
-  without leaving wheel-build products in the checkout. This is a packaging
-  smoke test; generated console wrappers do not provide the isolated `python
-  -I -m ...` startup required by the production operator runbooks.
-- `make check-portable` verifies frozen round scripts and Lean declarations,
-  compiles Python sources, and runs the platform-independent research suite.
-  CI runs this lane at the package and reference-verifier floor, Python 3.14.
-  Run it as an ordinary non-root user: verifier custody tests deliberately
-  require matching non-root real/effective UIDs, and root can write files whose
-  mode bits deny writes to the test owner. Running this lane as root therefore
-  produces credential and nonwritable-runtime failures unrelated to campaign
-  discovery. Use a user-owned checkout with no group/world-writable ancestors;
-  a checkout beneath `/tmp` fails that ancestry requirement even if its own
-  directory is private. Root-owned Linux adaptive/systemd checks below are a
-  separate lane with different privilege requirements.
-  Keep the Git history available: the frozen-source regressions read pinned
-  historical commits with `git show`; a source archive or shallow clone missing
-  those commits cannot run the complete lane.
-  The target creates a fresh mode-0700 fixture root beneath an explicitly
-  supplied `TMPDIR`, or beneath the canonical checkout when `TMPDIR` is
-  absent. It never defaults verifier fixtures to `/tmp`; the verifier's normal
-  parent-chain checks still reject an unsafe caller-supplied parent or unsafe
-  checkout ancestry.
-  Frozen v1 calibration coverage is byte-historical: it checks the complete
-  five-package inventories and payloads, the exact locker and standalone
-  replay-verifier sources, and the recorded verifier executor authorities
-  without importing or re-running those host-bound lockers with today's
-  framework. This preserves the old records on Linux and macOS without
-  pretending either host can regenerate a historical execution identity.
-  The suite includes the current experimental V2 verifier unit boundary:
-  authority/environment records, native-executor models, Linux and Mac-hosted
-  Linux runtime and qualification harnesses, durable qualification archives,
-  bounded trace-only Linux runtime discovery, manifest-last Mac qualification
-  publication and manifest-bound review handoff, journal-gated durable
-  execution-evidence reopen, VM
-  image/PID1/protocol/runner contracts, reproduction V3, and closure V2.
-  It also composes and executes the authority-inert generated-GF(2) V2 canary
-  corpus on the portable host: five workflows, five commands, and 15 cases
-  covering primary/independent statement and solution validation plus exact
-  dependency audit across accepted, ordinary-rejected, and malformed paths.
-  The audit tests require independent recomputation of the retained
-  `DependencyClosure` from its digest-valid root `Claim` and supporting
-  `EvidenceEdge`; a merely self-consistent substituted closure is not enough.
-  The suite exercises the authority-inert Darwin configuration author,
-  materialized reproduction V3 launcher, its exact isolated-shebang
-  interpreter execute binding, and the exact
-  logical-runner-to-physical-executable mapping, the successor review
-  manifest/corpus cross-pairing boundary, and the fail-closed native-Darwin
-  candidate bridge. A non-Darwin host must refuse to attach the native-Darwin
-  ARM64 target name. These portable tests do not constitute live candidate
-  capture or production qualification.
-  It also exercises the native-Darwin deployment-review CLI's portable private
-  file-custody boundary, exact external-evidence byte handoff, path
-  disjointness, mutation detection, and exclusive authority-inert output.
+Run `make check-portable` as an ordinary user from a user-owned checkout whose
+parent directories are trusted and lack group/world write permissions. Keep
+Git history available for replay tests. The target creates its private fixture
+root below `TMPDIR`, if set, or the checkout. Use a trusted location with
+enough free space for test outputs, including checkpoints. Root-owned native
+Linux tests use a separate lane. The [verification guides](verification/README.md)
+explain the custody and deployment checks exercised by the portable suite.
+
+The package test needs `pip` and Git. It builds a wheel from a source copy and
+checks commands in a fresh environment. Specialist verifier runbooks specify
+isolated `python -I -m ...` startup for reviewed deployments.
+
+## Platform and specialist checks
+
 - `make check-darwin-portable` requires a native Darwin ARM64 or x86-64
   process, rejects indeterminate/Rosetta-translated execution, and runs the
   focused Darwin/doctor regression suite. It verifies portable development
@@ -241,17 +185,12 @@ Install the optional Cubic3DC solver lane with:
 python3 -m pip install -e '.[cubic3dc-solver]'
 ```
 
-GitHub Actions is disabled for this repository, so these checks run on the
-developers' machines. `make check-local` runs the hosted lanes that apply to the
-current machine. As an ordinary user it runs the package entry points and the
-portable gate, plus the Darwin portable gate and native adaptive campaign tests
-on macOS; several portable tests refuse to run as root, as on the hosted
-runners. On Linux, `sudo make check-local` then runs the native Linux adaptive
-tests, which need root and a system systemd manager. The package entry-point
-check needs a git checkout and `pip`. It runs the PostgreSQL network lane when
-`PROOFGRAPH_NETWORK_TEST_DSN_FILE` names a test database. The
-workflow files remain in `.github/workflows` as the reference for each lane and
-can be re-enabled with `gh workflow enable`.
+`make check-local` combines the checks for this machine. As an ordinary user it
+runs the package and portable checks, plus native Darwin checks on macOS. On
+Linux, `sudo make check-local` runs the native adaptive tests under systemd.
+Set `PROOFGRAPH_NETWORK_TEST_DSN_FILE` to a file for a dedicated test database
+to include the PostgreSQL lane. The job definitions in `.github/workflows`
+record the corresponding hosted setup.
 
 The GitHub workflow runs portable, native Darwin ARM64, native Darwin Intel,
 Chromium, historical Linux-isolation, experimental Linux V2 x86-64 and ARM64,

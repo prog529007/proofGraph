@@ -1,92 +1,68 @@
-# Running a benchmark from mainline
+# Run a ProofGraph benchmark
 
-Use this guide for the current **adaptive ProofGraph versus vanilla Codex**
-comparison. No source edits or private operator scripts are required. Machine
-paths, resource allocations, sign-ins and the chosen problem are configuration.
-The older [general-discovery plan builder](../benchmarks/general_discovery_2026_10_06/README.md)
-uses a **ProofGraph single-stream control**, not this vanilla control. Do not
-mix those experimental conditions.
+Use this guide to compare adaptive ProofGraph with a persistent Codex session
+or a fixed team sharing a notebook. The examples use the same problem, native
+mathematical tools, model, and time cap. For an earlier run, start from its
+recorded condition in the [benchmark catalog](../benchmarks/README.md).
 
 ## Freeze the condition
 
-Install the [worker prerequisites](RUNNING_PROOFGRAPH.md) first. Use a clean
-checkout, keep its revision fixed throughout the run, and keep results and
-credentials outside it. The `benchmark-ready-2026-10-23` tag pins the mainline
-checkpoint containing campaign memory, live findings, proof-gap scheduling,
-rolling theorem packages, deadline consolidation, dispatch and quota fixes,
-passive hourly checkpoints, closed Linux serial controls, and the optional
-fixed shared-notebook control, and deadline-preserving open-control supervisor
-recovery. The October 25 condition additionally supports closed shared-notebook
-teams, closed supervisor recovery and optional per-researcher memory scopes;
-freeze a new revision for those changes. Earlier benchmarks retain their original tags.
+Install [the worker prerequisites](RUNNING_PROOFGRAPH.md). Select the tested
+commit for the comparison and use it on every host. From an up-to-date `main`
+checkout, record and detach at that commit before preparing a fresh run.
 
 ```sh
-git switch --detach benchmark-ready-2026-10-23
 git status --porcelain
+git switch --detach "$(git rev-parse HEAD)"
 git rev-parse HEAD
 make check-benchmarks
 ```
 
-The status output should be empty. `make check-benchmarks` runs offline tests;
-it makes no model calls and launches no cloud resources. Installation and native
-preflight remain necessary on the actual benchmark host. Full platform and
-network checks are described in [DEVELOPMENT_CHECKS.md](DEVELOPMENT_CHECKS.md).
-After an intentional framework change, use a new commit and label the next run
-as a new condition; do not modify a campaign's installed source in place.
+Start with an empty status output. The test command runs offline. Qualify the
+native tools and account on the actual benchmark host before launching. The
+[development guide](DEVELOPMENT_CHECKS.md) describes the full test lanes.
 
-Choose one common UTF-8 problem file and supply identical bytes to both arms.
-Available starting briefs include:
+For replay, use the original commit or tag and recorded settings. For example,
+`benchmark-ready-2026-10-23` includes open-control supervisor recovery. Later
+conditions added closed shared-notebook controls, closed supervisor recovery,
+per-researcher memory scopes, and the Codex credit policy. Use a revision that
+contains the features required by your protocol. Keep the source and
+configuration fixed for each run and preserve its original absolute deadline.
 
-- [Antimagic trees](../benchmarks/antimagic_trees_2026_10_25/problem.txt)
-  and its [eight-versus-eight-versus-one protocol](../benchmarks/antimagic_trees_2026_10_25/protocol.json).
-- [Manickam–Miklós–Singhi](../benchmarks/mms_2026_10_23/problem.txt)
-  and its [eight-versus-eight-versus-one protocol](../benchmarks/mms_2026_10_23/protocol.json).
-- [Large Steiner systems](../benchmarks/steiner_systems_2026_10_21/problem.txt)
-  and its [current full-quota eight-versus-eight protocol](../benchmarks/steiner_systems_2026_10_21/max_quota.md)
-  ([earlier pilot records](../benchmarks/steiner_systems_2026_10_21/README.md)).
-- [Erdős–Gyárfás](../benchmarks/erdos_gyarfas_2026_10_15/problem.txt)
-  and its [run-history notes](../benchmarks/erdos_gyarfas_2026_10_15/README.md).
-- [Book Ramsey](../benchmarks/book_ramsey_2026_10_14/problem.txt).
-- [Leech trees](../benchmarks/leech_trees_2026_10_14/problem.txt).
-- [Linear arboricity](../benchmarks/general_discovery_2026_10_06/linear_arboricity.txt),
-  [Fan–Raspaud](../benchmarks/general_discovery_2026_10_06/fan_raspaud.txt), or
-  [Tuza](../benchmarks/general_discovery_2026_10_06/tuza.txt).
+Choose a common UTF-8 brief from the [benchmark catalog](../benchmarks/README.md)
+or write one with the [problem guide](CHOOSING_A_PROBLEM.md). Refresh the
+literature before a fresh discovery run and supply identical brief and
+background bytes to every arm. Record seeded continuations as separate runs
+with the earlier work and its provenance identified.
 
-These are dated research briefs, not assertions about today's literature or
-unexposed evaluation tasks. Review current mathematical status before selecting
-a new benchmark. Freeze any revised brief **equally for both arms**. Do not
-supply previous discoveries to only one fresh arm; seeded continuations are
-separate experiments. Keep the original dated protocol files unchanged.
+## Comparison and resources
 
-## Current comparison and resources
+The example uses `gpt-6.1-sol` at `xhigh` with open research access. Eight
+adaptive researchers share the ProofGraph coordinator. The vanilla control is
+one ordinary Codex conversation that continues in the same native thread and
+receives fixed research and write-up reminders. The optional shared-notebook
+control runs a fixed number of such conversations with common files.
 
-Both arms use `gpt-6.1-sol` with `xhigh` reasoning, open research internet and
-the same basic native mathematical tools. The adaptive arm uses eight
-researchers. The control uses one ordinary native Codex conversation, resumed
-in the same thread with fixed continue/write-up reminders. It has no ProofGraph
-nodes, memory, packets, scheduler or synthesis agents. Its logger imports only
-the Python standard library.
-
-For a 32-vCPU Linux host with roughly 121 GiB usable RAM, the recent systems
-allocation is:
+For a 32-vCPU Linux host with about 121 GiB usable RAM, the example allocates
+resources as follows.
 
 | Allocation | CPUs | Memory ceiling |
 | --- | --- | --- |
-| Adaptive researchers | 8–27 | 80 GiB total; 10 GiB per node |
+| Adaptive researchers | 8–27 | 80 GiB total, 10 GiB per node |
 | Vanilla control | 0–7 | 24 GiB |
-| Coordinator and host headroom | 28–31 | Remaining RAM, approximately 17 GiB |
+| Coordinator and host headroom | 28–31 | Remaining RAM, about 17 GiB |
 
-These are logical CPU IDs; check the host topology before adopting this mask.
-This is an **asymmetric systems comparison**, not equal CPU, token, inference,
-or monetary cost. Record actual usage and shared-account quota. Eight separate
-sign-ins can share one account allowance; the control needs its own exclusive
-sign-in too. Never copy rotating credentials into concurrent slots.
+Check the host's logical CPU IDs before using these masks. This setup matches
+wall time and gives the adaptive arm more local compute. Record actual model
+and resource use for each method. Follow the [authentication pool setup](RUNNING_PROOFGRAPH.md#concurrent-logins-and-authentication-pools)
+and give the control an exclusive login. Several slots on one model account
+share its usage allowance.
 
 ## Adaptive arm: Linux example
 
-The following commands use Bash and a **new** run name. Set the paths and
-duration, not the framework source. Use a dedicated host and run as the root
-account owning the toolchain and adaptive authentication pool.
+Run these Bash commands on a dedicated worker host as the root account that
+owns the tools and authentication pool. Use a fresh run name and set the paths
+and duration for your comparison.
 
 ```bash
 PG_CHECKOUT="$PWD"
@@ -123,10 +99,9 @@ proofgraph-adaptive "${PG_ADAPTIVE_ARGS[@]}" --preflight-only
 
 Append explicit native executable flags from the installation guide when the
 host uses nonstandard paths. Linux ARM64 also needs `--linux-profile linux-arm64`.
-Preflight calls no model. A new host/account also needs a separately labeled
-short [live qualification](RUNNING_PROOFGRAPH.md#convergence-qualification),
-which **does** consume usage. Neither an offline pass nor a login proves model
-availability for twelve hours.
+Preflight checks the local environment without a model call. Use a separate
+short [live qualification](RUNNING_PROOFGRAPH.md#convergence-qualification)
+to exercise the selected account, model, and host together.
 
 Start the prepared adaptive command under systemd, using the activated
 environment's absolute executable:
@@ -138,13 +113,11 @@ systemd-run --unit=proofgraph-bench-example-001 --collect \
   "$(command -v proofgraph-adaptive)" "${PG_ADAPTIVE_ARGS[@]}"
 ```
 
-The coordinator service and researcher scopes are distinct: researcher scopes
-use the configured slice, so setting only the coordinator service's CPU/RAM
-properties would not allocate the researcher fleet. Do not change a shared
-slice while another campaign uses it. Save the launch command with the run.
-For 6–24 hours change `PG_HOURS` before preparation; the reporting reserve must
-fit inside the allocation. The example's explicit 90-minute reserve overrides
-the default automatic reserve. No live campaign is extended by changing a file.
+The researchers inherit the resource limits of their configured slice. The
+coordinator service has its own CPU affinity. Keep the slice limits stable
+throughout the run and save the launch command. For another duration, set
+`PG_HOURS` and choose a write-up reserve inside that allocation before launch.
+The example sets a 90-minute reserve explicitly.
 
 On macOS use the same adaptive options except Linux slice/CPU configuration,
 with resources sized to the Mac and a persistent `caffeinate`/`tmux` session.
@@ -154,15 +127,12 @@ covered in the [local runbook](RUNNING_PROOFGRAPH.md).
 
 ## Vanilla arm
 
-Run the standalone control under a **separate, non-administrative OS user** or
-on a dedicated isolated machine, with its own login and workspace. The helper
-uses Codex's approval/sandbox bypass inside that operator-provided boundary;
-**do not run it unsandboxed as root on a shared host**. It is not itself a sandbox.
-The control must not read adaptive results, authentication pools, private run
-archives or unrelated user data. Likewise, do not mount its workspace into the
-adaptive runtime. Before scoring a same-host comparison, verify those access
-boundaries using the actual execution users; open internet is allowed in both
-arms and is not a closed-knowledge guarantee.
+Run the open control as a separate, non-administrative user or on a dedicated
+isolated machine. Give it its own login and workspace. Open mode runs Codex
+without its built-in command sandbox. Containment comes from the host setup, so
+verify access with the actual execution users before sharing a host. Keep each
+arm's workspace, results, and login state private from the other arm. Use the
+closed setup below when both arms need restricted research access.
 
 Provide this user the standalone `tools/run_vanilla_codex_control.py` file,
 the identical `problem.txt`, the common native tools and a private authenticated
@@ -199,10 +169,9 @@ paths and ensure the control user's Lean/compiler/Python tools are accessible.
 Use a different systemd unit from the adaptive arm. Start both with the same
 chosen hours/reporting reserve and record the actual launch timestamps.
 
-The control's clock includes every native continuation and the final write-up.
-It refuses to reset an existing started run, does not silently change thread,
-model or account, and records failures. It does not inherit ProofGraph's quota
-forecast or accumulators. A provider outage can still interrupt either arm.
+The control's clock includes every continuation and the final write-up.
+The helper preserves the native thread and model, records failures, and uses
+the configured account's native billing behavior.
 
 For open or closed-resource runs, add `--resume` to the initial supervisor command
 when using a service manager. The flag permits an interrupted supervisor to
@@ -237,13 +206,11 @@ check session IDs, unchanged deadlines, append-only logs and all worker slots.
 
 ### Fixed shared-notebook team control
 
-`tools/run_shared_codex_control.py` is a separate, explicitly labelled control:
-N ordinary continuing Codex conversations share a notebook, with no ProofGraph
-research imports, nodes, task generation or dependency scheduler. Each has a
-private conversation/build directory. They may plan and coordinate freely in
-shared files. Researcher 00 also edits the final report, within its existing
-allowance; there is no extra synthesis researcher. The default profile is open;
-the explicitly configured Linux closed profile is described below.
+`tools/run_shared_codex_control.py` runs a fixed team of ordinary Codex
+conversations. Each researcher has a private conversation and build directory.
+The team can plan and coordinate freely through shared files. Researcher 00
+edits the final report within its own allowance. The default profile is open.
+Use the closed setup below for a restricted Linux comparison.
 
 Prepare on a dedicated control host without starting the clock:
 
@@ -302,8 +269,8 @@ without exposing those checkpoints to researchers or importing the research
 framework into their sessions. Its saved draft coverage is the shared notebook;
 archive individual workspaces and events separately too.
 
-This is not the serial control. Report the number of researchers, aggregate
-resource envelope, all observed inference usage, and any asymmetric allocation.
+Report the team size, aggregate resources, observed model use, and any
+asymmetric allocation.
 
 ### Closed proof reconstruction
 
@@ -394,9 +361,9 @@ private credentials and logs to remain inaccessible, including through
 `/proc/{1,self}/root` aliases and any available descriptor aliases; it does
 not require all sandbox-local process metadata to be hidden.
 
-### Combined Linux validation before merging
+### Qualify closed access on the benchmark host
 
-Use the first planned VM, without starting a six-hour theorem campaign:
+Run a short calibration on the intended host before starting the benchmark.
 
 1. Run both arms on a short unrelated tool-check task. Use the same pinned
    model, reasoning, tools and frozen input. Require a shell command, a Python
@@ -424,11 +391,10 @@ Use the first planned VM, without starting a six-hour theorem campaign:
    busy database and exhausted checkpoint storage. Confirm research continues.
    Check the intended 20/8/4 CPU layout and arm memory limits before scoring.
 
-Record exact source/client versions and actual probe outcomes. Merge the two
-changes only after this combined test passes. An unavailable network endpoint
-alone does not demonstrate blocking, so retain the successful outside-canary
-check alongside failed inside attempts. Shortened intervals are for validation,
-with one hour retained as the campaign default.
+Record the source and client versions, the successful outside-canary request,
+and the blocked requests from both research environments. Use the normal
+one-hour checkpoint interval for the comparison unless its protocol specifies
+another interval.
 
 ## Observe and preserve the result
 
@@ -436,44 +402,20 @@ with one hour retained as the campaign default.
   `synthesis/source-snapshot.json` and `synthesis/proof-package/` below its root.
 - Control: `logs/status.json`, prompts/events/resource logs, and
   `workspace/final-report.md` plus its original evidence.
-- UI: forward port 8810 while the adaptive service is live. See the
-  [post-shutdown explorer instructions](RUNNING_PROOFGRAPH.md#inspect-stop-and-resume)
-  to reopen retained state without restarting research.
+- Explorer: forward port 8810 during the adaptive run. After exit, read the
+  saved status and synthesis files. A networked coordinator also supports
+  [offline status](NETWORK_CAMPAIGNS.md#6-observe-stop-and-recover).
 
-The quota reserve uses a 5% floor and a capped, sustained-consumption forecast,
-not an assumed model cost. Deadline consolidation stays inside the original
-allocation. An editor can finish before the final clock expires. Check
-`deadline_synthesis.editorial_complete` separately from mathematical success.
+Record the [account usage policy](RUNNING_PROOFGRAPH.md#low-account-usage) and
+any credit-funded inference in the protocol. Use `deadline_synthesis.editorial_complete`
+to distinguish the editor's outcome from mathematical success.
 
-For an explicitly credit-funded adaptive campaign, add `--allow-codex-credits`.
-The default remains the included-usage reserve above. With this option, a confirmed
-positive Codex credit balance (or confirmed unlimited credit access) lets research
-continue through low included usage; a later zero balance or provider denial
-restores the stop behavior. The usage snapshot records this policy and keeps the
-included percentage visible. The flag changes ProofGraph's proactive governor;
-it does not buy credits or override account spend controls. Native controls retain
-their account's own billing behavior independently of this governor.
-Codex may report `ordinaryUsageAllowed=false` and `rate_limit_reached` after
-included usage reaches 100% while paid requests continue successfully. Confirmed
-available credits with `spendControlReached=false` permit that specific transition;
-credit exhaustion, spend controls and unrecognized denials still stop research.
+Keep the whole run store and large-evidence receipts so original objects remain
+available when the export omits bulk files. Review the claims with
+[proof-package inspection and replay](PROOF_PACKAGES.md#replay-and-evaluation).
+Use the relevant checker or proof to assess each result. Keep operator
+credentials and raw stores private when distributing research evidence.
 
-Freeze this choice with the source revision and disclose credit-funded inference
-in comparisons. An older frozen campaign cannot accept a code upgrade through
-ordinary resume. Preserve it and start a separately labeled seeded continuation
-when changing the implementation, retaining the original overall deadline if
-the continuation belongs to that time-capped comparison.
-
-Keep the **whole run store and large-evidence receipts**, not just the portable
-ZIP: bounded handoffs can omit bulk certificate bytes even when all declared
-small artifacts are present. Missing bytes are not a proof. Use
-[proof-package inspection/replay](PROOF_PACKAGES.md) and independently review
-the finite-to-infinite arguments, hypotheses and literature. Count useful
-results only after that review; packet counts and model confidence are not
-theorem scores. Do not publish raw stores or credentials as a public dataset.
-
-Only compare equivalent experimental conditions. A fresh twenty-hour control
-and an adaptive run with additional seeded continuation time are not a matched
-pair. Keep failed runs, fixes and follow-ups identifiable. The framework is
-ready to execute this workflow, not a guarantee of provider uptime, a complete
-proof, mathematical novelty or superiority over the control.
+Report actual time and inference use, any provider or runtime failure, and
+which runs start from earlier results. Compare runs under the conditions they
+actually used. A seeded continuation and a fresh run answer different questions.

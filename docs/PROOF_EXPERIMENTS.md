@@ -1,46 +1,14 @@
-# Comparative proof experiments
+# The proof experiment harness
 
-For a new **eight-worker adaptive versus vanilla Codex** comparison, use the
-[current benchmark runbook](BENCHMARKS.md). It pins mainline and provides
-configuration-only launch instructions for both arms. The matrix harness and
-dated protocols below are different conditions, not required private setup.
+`proofgraph-experiment` freezes a trial matrix, runs its selected producers,
+and grades their retained artifacts independently. It supports reproducible
+local comparisons, controlled library inputs, replay, and request admission.
 
-The October 14 Leech condition used [Leech trees](../benchmarks/leech_trees_2026_10_14/problem.txt):
-eight adaptive Sol/xhigh workers versus one ordinary Codex conversation, twelve
-hours each including final reporting. Its [protocol](../benchmarks/leech_trees_2026_10_14/protocol.json)
-records the asymmetric CPU/RAM allocation, updated order-18 literature and
-separate construction/partial-progress metrics. The standalone control uses
-[a clock/logger](../tools/run_vanilla_codex_control.py), native `exec resume`,
-and fixed reminders; it does not import ProofGraph or create research nodes.
-The independent [witness checker](../benchmarks/leech_trees_2026_10_14/check_submission.py)
-is not Epoch's official verifier. Run receipts, not this description, establish
-whether a particular prepared pair was actually launched or completed.
-
-The earlier general-problem suite uses the
-[October 6 general-problem selection](research/PROBLEM_TOURNAMENT_2026_10_GENERAL.md#2026-10-06-follow-up-the-next-discovery-benchmarks):
-Fan–Raspaud, linear arboricity, then general Tuza. Their
-[paired-plan builder and witness checkers](../benchmarks/general_discovery_2026_10_06/README.md)
-pin Astra/xhigh for both methods; actual-host qualification is still required. The
-[frozen Stahl benchmark](../benchmarks/stahl_k4_2026_10_03/README.md) remains an
-immutable historical protocol, not today's launch recommendation. Its truncated
-trials must not be treated as clean 24-hour comparisons or rewritten after fixes.
-
-The [paper experiment protocol](PAPER_EXPERIMENT_PROTOCOL.md) is a separate
-proposed multi-family, four-arm, hard-model-budget study. Its complete controlled
-execution has not been qualified. The calibration examples below are neither
-that study nor scored discovery results.
-
-`proofgraph-experiment` is a separate orchestration/reporting CLI. It freezes an
-experiment before executing its trial matrix and wraps existing campaign
-executables. Ordinary campaign commands and certification policies are unchanged.
-The framework supports repeatable local comparisons, optional offline process
-isolation, request admission, and library input treatments. Native model campaigns
-still require additional controls for a closed-knowledge or equal-token benchmark.
-
-Earlier total-coloring case studies, their unequal allocations, failures and
-corrections remain in the [experiment history](history/README.md#experiments).
-They do not define today's benchmark settings and should not be silently pooled
-with a new experimental condition.
+For a direct adaptive versus vanilla or shared-notebook comparison, use the
+[benchmark guide](BENCHMARKS.md). The [benchmark catalog](../benchmarks/README.md)
+links to the inputs, conditions, and reports of earlier runs. The
+[proposed paper study](PAPER_EXPERIMENT_PROTOCOL.md) describes a broader
+model-budgeted experiment that requires separate live qualification.
 
 ## Deadline-aware result consolidation
 
@@ -50,7 +18,7 @@ single-stream arms use this policy; the latter keeps one serial worker.
 The trial pins one clock before input preparation. The gateway and supervisor
 share that absolute limit, and the native launcher stops slightly earlier to
 leave bounded export headroom. Preparation, restart and synthesis do not reset
-or extend the budget. Long native trials now leave 120 seconds of launcher drain
+or extend the budget. Long native trials leave 120 seconds of launcher drain
 headroom (at most one tenth of a short allocation); the campaign also reserves up
 to 120 seconds of its wrap-up window for export. Research nodes of at least two
 minutes reserve 20% of their allowance, capped at 15 minutes, for finalization.
@@ -66,76 +34,43 @@ this policy are a new experimental condition.
 
 `editorial_complete` and `evidence_inventory_exported` are separate status facts.
 A completed phase, producer exit or checker completion is not proof success and
-does not imply an accepted editorial report. Trial receipts now include
+does not imply an accepted editorial report. Trial receipts include
 `native_campaign_outcomes` as well as the original producer status.
 
 ## 2026-10-06 long-run reliability changes
 
-Stahl's control hit the Linux 512-task ceiling; its adaptive arm exceeded the old
-4 GiB retained-evidence ceiling, largely with real proof chunks. This was not
-evidence that the VM ran out of RAM. Wegner exposed a separate failure: an editorial
-agent exited normally, but a 2,159,722-byte auxiliary ledger violated the 1 MiB
-per-file contract, invalidating its final manifest. Its four accumulator results
-survived, but the final export was only a partial evidence inventory. The adaptive
-producer also reached the outer deadline while draining. The precise blocking
-call at cutoff was not established; more headroom does not prove every possible
-shutdown stall is eliminated.
+The [Stahl and Wegner review](research/BATCH_REVIEW_2026_10_06.md) documents the
+control task limit, the adaptive evidence limit, and a final report rejected
+because an auxiliary file exceeded the per-file bound. Those are part of the
+recorded experimental outcomes. The following policies apply to later native
+adaptive and single-stream runs.
 
-The framework changes apply to native adaptive and single-stream campaigns:
+- **Resources.** Linux defaults to 2,048 tasks per node. A rejected fork or
+  thread is recorded and the kernel enforces the ceiling. Tool parallelism uses
+  `--node-tool-threads` or the value derived from CPU affinity and concurrency.
+- **Timeout renewal.** The unbounded local launcher can renew one timed-out
+  node under the same execution profile and original deadline. A second
+  consecutive timeout stops that chain. Renewal uses the last checked direct
+  predecessor checkpoint. Failed attempts remain in the history.
+- **Evidence budgets.** The relevant benchmark builders default to 32 GiB of
+  retained evidence, configurable up to 64 GiB. At 75% of the retained budget
+  or 90% of the scratch budget, the runner requests handoff. Hard limits still
+  apply when writes arrive faster than that warning can take effect.
+- **Output submission.** Check `execution_metadata.output_limits` in
+  `control/request.json`. Run the packet emitter after the last edit.
+  `--complete-manifest` can include the auxiliary files and exact bindings.
+  Split oversized reports or use the enabled large-evidence channel for
+  certificates. The runner checks all submitted files.
+- **Sealed export.** After cleanup, the harness makes a detached evidence
+  copy. It checkpoints launcher-owned SQLite databases to standalone files
+  before sealing, so analysis can read them without changing the seal. Keep
+  the private raw tree for provenance.
 
-- Linux node task default: 2,048. A rejected fork/thread is still recorded and
-  constrained by `TasksMax`, but no longer makes the supervisor kill a live agent
-  immediately. CPU-aware `--node-tool-threads` defaults reach tool shells even with
-  empty environment inheritance. Prompts request matching Lean/build parallelism.
-  Memory limits, deadlines and tool availability are not weakened.
-- An unbounded local research campaign can renew a timed-out node once, on
-  either arm, within the same original campaign deadline and resource budget.
-  A second consecutive timeout stops that chain; authentication, malformed
-  packets and other failures are not silently retried. Failed records stay
-  failed. Only the last checked direct predecessor checkpoint is restored, not
-  unsubmitted scratch from the failed attempt. Same-profile renewal is separately
-  pinned in the local coordinator policy; existing network cross-profile retry
-  policies do not implicitly acquire this permission. Finite synthesis campaigns
-  do not grow extra nodes through this rule.
-- Benchmark builders default to 32 GiB retained evidence, configurable up to 64 GiB.
-  A runner-owned warning requests existing graceful handoff at 75% retained
-  bytes/entries or 90% scratch bytes/entries. Bursts can still exceed a hard limit;
-  this is not an atomic filesystem quota.
-- Effective per-file, total and entry caps are bound in `control/request.json`
-  under `execution_metadata.output_limits`, including runner reservations. The
-  packet emitter preflights **all** output files. Invoke it after the last edit;
-  split/summarize large reports or use enabled large-evidence transport before
-  submitting. The parser independently rechecks outputs and reports the violated
-  file/size bound. Ordinary packet/JSON limits have not been inflated.
-- The emitter's `--complete-manifest` option generates the complete final JSON,
-  including auxiliary files and exact hashes/bindings, with independent runner
-  validation unchanged. Consolidation prompts ask for useful deliverables first,
-  concise source references and honest gaps, not duplicated inventories or new
-  audit programs. This addresses the bookkeeping overhead observed in the first
-  Astra qualification, whose short editorial windows timed out.
-- After producer/scope cleanup, create a detached evidence export. Checkpoint only
-  launcher-owned SQLite databases in that private copy into standalone DELETE-mode
-  files before sealing; retain the raw producer tree privately. Read-only analysis
-  no longer needs to change sealed WAL/SHM files. This prevents that failure class;
-  it does not establish which process changed Stahl's original seal. Integrity
-  failures remain fatal and now name changed paths.
-
-Qualification before the next 24-hour launch:
-
-1. Pass affected native/deadline/transport tests and the reliability regressions:
-   output preflight, >4 GiB logical evidence, storage-pressure handoff, task-limit
-   telemetry and stable SQLite export, without paid model calls.
-2. Run a short live canary for **both** arms on the actual execution host, with the
-   chosen model/toolchain/sign-ins: research -> handoff -> accumulators -> accepted
-   synthesis -> clean exit. Verify no scopes remain and repeated report/replay
-   reads preserve the evidence inventory. A model ping alone is insufficient.
-3. Check disk capacity for both arms before either starts, model availability and
-   usable account quota. Freeze the new source, instructions, actual allocations,
-   literature and grader together. Do not resume old trials under new conditions.
-
-Offline tests are not actual-host or macOS qualification. Provider failures, new
-model mistakes and unexpected resource growth remain possible; report these
-honestly rather than claiming a failure-proof benchmark.
+Before a long native comparison, check both arms on the actual host with the
+pinned client, model, and sign-ins. Exercise research through final reporting,
+verify orderly scope cleanup, and check that repeated inspection preserves
+the evidence seal. Check disk and account capacity before starting. See the
+[benchmark guide](BENCHMARKS.md) for launches and the [closed access checks](BENCHMARKS.md#qualify-closed-access-on-the-benchmark-host).
 
 ## Run the offline calibration
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "proofgraph"
 version = "0.1.0.dev0"
-description = "A deterministic evidence engine for finite and parametric mathematics"
+description = "Adaptive mathematical research campaigns and independent evidence verification"
 readme = "README.md"
 requires-python = ">=3.14"
 authors = [{ name = "ProofGraph contributors" }]

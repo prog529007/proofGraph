@@ -1208,6 +1208,8 @@ def _canonical_existing_directory(path: Path, label: str) -> None:
 
 
 def _port_available(host: str, port: int) -> bool:
+    """Check whether the pinned service can bind to this IPv4 endpoint."""
+
     candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)

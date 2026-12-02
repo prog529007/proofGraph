@@ -1,36 +1,27 @@
-# Research planning and reports
+# Research notes
 
-## Working research document
+The [working research document](RESEARCH_PLAN.md) records project questions,
+proposed experiments, and dated progress. The
+[benchmark catalog](../../benchmarks/README.md) links to specific inputs,
+protocols, and run records.
 
-[ProofGraph research](RESEARCH_PLAN.md) brings together the system description,
-provisional thesis, two main experiments, mathematical outcomes, mechanism ideas,
-paper organization and dated progress. It evolves with the research discussion.
-The thesis and mechanism selection remain provisional, and earlier proposed run
-counts are not commitments for this study.
+## Problem selection
 
-## Dated reports
+- [October general problem tournament](PROBLEM_TOURNAMENT_2026_10_GENERAL.md)
+  and its October 6 selection update.
+- [August graph-theory tournament](PROBLEM_TOURNAMENT_2026_08_29.md) with the
+  [retained evaluation material](../../problems/proofgraph_target_tournament_2026_08_29/README.md).
 
-These are dated selection and comparison reports, not automatically verified
-mathematics or continually maintained openness assessments. Use the
-[problem guide](../CHOOSING_A_PROBLEM.md) to prepare a current research brief.
+Use the [problem guide](../CHOOSING_A_PROBLEM.md) to review the current status
+of a target and prepare a brief.
 
-- [October general problem tournament](PROBLEM_TOURNAMENT_2026_10_GENERAL.md):
-  the supplied historical report plus an explicitly dated October 6 selection
-  update. Companion reports/JSON named in its historical introduction were not
-  supplied with this copy, so their scorecards are not claimed reproducible.
-- [Stahl and Wegner batch review](BATCH_REVIEW_2026_10_06.md): adaptive/control
-  mathematical findings, verification boundaries and operational confounds.
-- [Euler, Ansatz and MATEK](RELATED_WORK_2026_10_25.md): primary-source comparison,
-  pinned MATEK preparation and the October 25 benchmark choices.
-- [August graph-theory tournament](PROBLEM_TOURNAMENT_2026_08_29.md):
-  the earlier 18-problem comparison, with its retained evidence under
-  [the target tournament package](../../problems/proofgraph_target_tournament_2026_08_29/README.md).
-- [ProofAtlas comparison](PROOF_ATLAS_COMPARISON.md): capabilities and observations
-  as assessed at its recorded date, not today's product status.
+## Reviews and related work
 
-The October 25 batches are [antimagic trees](../../benchmarks/antimagic_trees_2026_10_25/README.md)
-and [closed list-coloring reconstruction](../../benchmarks/proof_reconstruction_2026_10_25/README.md).
-Their launch records distinguish live campaigns, queued tasks and model-free
-qualification. [General discovery](../../benchmarks/general_discovery_2026_10_06/README.md),
-Stahl and Wegner retain their historical conditions. Refresh openness and qualify
-the actual execution host before a new source/plan freeze.
+- [Stahl and Wegner](BATCH_REVIEW_2026_10_06.md) covers mathematical findings,
+  checkable evidence, and the failures that affected the comparisons.
+- [Leech proof-package review](PROOF_PACKAGE_QUALIFICATION_2026_10_14.md)
+  covers retained evidence and replay.
+- [Euler, Ansatz, and MATEK](RELATED_WORK_2026_10_25.md) compares the systems
+  and describes the prepared MATEK comparison.
+- [ProofAtlas](PROOF_ATLAS_COMPARISON.md) compares capabilities at the date of
+  the report.

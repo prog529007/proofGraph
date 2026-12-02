@@ -43,6 +43,8 @@ from proofgraph.research import (
 from proofgraph.storage import ContentAddressedStore
 
 from ._schema_cache import resolve_strict_model_annotations
+from ._validation import require_digest as _digest
+from ._validation import require_optional_digest as _optional_digest
 from .models import (
     CheckedResearchAttempt,
     DerivedResearchDelta,
@@ -111,20 +113,6 @@ class ResearchStopReason(str, Enum):
 
 def _fail(message: str) -> None:
     raise SchemaValidationError(message)
-
-
-def _digest(value: object, label: str, *, draft: bool = False) -> str:
-    if draft and value == "":
-        return ""
-    try:
-        return validate_digest(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError) as exc:
-        raise SchemaValidationError(f"{label} must be a canonical digest") from exc
-
-
-def _optional_digest(value: object, label: str) -> None:
-    if value is not None:
-        _digest(value, label)
 
 
 def _token(value: object, label: str) -> str:

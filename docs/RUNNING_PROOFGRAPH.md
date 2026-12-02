@@ -1,53 +1,45 @@
 # Running ProofGraph
 
-This guide runs adaptive research on one Linux or macOS machine. For separately
-enrolled workers, including a mixture of Linux and Mac hosts, continue with
-[networked campaigns](NETWORK_CAMPAIGNS.md) after installing the worker tools.
-Both paths use the same discovery graph, packet/checkpoint handling, and Codex
-research profile. The separate production-verifier approval workflow is not
-required to run research.
+Use this guide to install ProofGraph and run adaptive research on one Linux or
+macOS machine. For workers on several machines, install the same revision and
+continue with the [networked campaign guide](NETWORK_CAMPAIGNS.md).
 
 ## Install the checkout
 
-Use Python 3.14 or newer. Check `python3.14 --version` before creating the
-environment; an older distribution's `python3` is not sufficient. On every
-coordinator and worker:
+Use Python 3.14 or newer. Install from the same source revision on each
+participating host.
 
 ```sh
 git clone https://github.com/prog529007/proofGraph.git
 cd proofGraph
 git switch main
+git rev-parse HEAD
 python3.14 -m venv .venv
 . .venv/bin/activate
-python -m pip install -e '.[network-runtime]'
+python -m pip install -e .
 proofgraph-adaptive --help
-proofgraph-network --help
 ```
 
-The network extra supplies PostgreSQL and certificate clients. Local-only
-research can use `pip install -e .`. No Playwright package is needed to serve
-or view the browser explorer. Keep the environment activated in every terminal,
-or use the absolute `.venv/bin/proofgraph-adaptive` and `proofgraph-network` paths.
+For a networked campaign, install the PostgreSQL and certificate dependencies on
+each host with `python -m pip install -e '.[network-runtime]'`. Check the installed
+command with `proofgraph-network --help`. Activate the environment in each
+terminal or invoke the commands from its `bin/` directory. The explorer runs in
+an ordinary browser. Playwright is used by browser tests.
 
-For a remote worker, check out the coordinator's exact `git rev-parse HEAD`,
-then install it there. Absolute installation paths may differ between hosts;
-qualify each host separately. Once a campaign starts, keep its source, Python,
-Codex, compiler, Lean, and identity-bearing options fixed. Use a separate clone
-or detached worktree for development and upgrades.
+Keep the source, tool versions, and identity-bearing options fixed for the
+lifetime of a campaign. Paths can differ across network workers. Qualify each
+host with its actual paths and use a separate checkout to develop or upgrade.
 
 ## Install worker tools
 
 ### Linux
 
 Use a native x86-64 or ARM64 VM/host with a working **system systemd manager and
-cgroup v2**. Workers currently run as root. A generic unprivileged container
-does not supply this boundary. The Lean role runtime binds whatever native
-GCC the host provides, on both architectures. `tools/provision_linux_worker.sh`,
-run as root on a fresh Ubuntu 26.04 host (the release whose packages supply
-Python 3.14 directly), performs the whole installation below, including the
-Lean layout, the pinned clients, and the AppArmor steps; it installs no
-sign-in. Under the root account that will run the worker, install the
-distribution's native tools; for Debian/Ubuntu:
+cgroup v2**. Workers currently run as root. Use the host's native GCC on either
+architecture. On a fresh Ubuntu 26.04 host, `tools/provision_linux_worker.sh`
+installs the pinned clients, Lean layout, and AppArmor configuration. Run it
+as root, then sign in to the chosen client. For a manual setup on Debian or
+Ubuntu, install the tools under the root account that will run the worker.
 
 ```sh
 apt-get update
@@ -124,24 +116,19 @@ for the account. Credential storage and device login are documented in the
 test -r "${CODEX_HOME:-$HOME/.codex}/auth.json"
 ```
 
-Each worker needs access to the default `gpt-6.1-sol` model with extra-high
-reasoning; `--model-profile gpt-6.1-sol-high` lowers the effort, and
-`gpt-6-astra-xhigh`, `gpt-6-astra-high` or `gpt-5.6-sol-max` explicitly selects
-another supported profile. The October 6 prospective benchmark suite pins
-`gpt-6-astra-xhigh` for both arms, including accumulators and the final editor;
-this does not rewrite historical campaigns or change ordinary-launch defaults.
-Campaigns accept only the versions in `CODEX_QUALIFIED_VERSIONS` (currently
-0.153.4 and 0.160.0); use 0.160.0 for a new installation. It also avoids the
-Seatbelt-policy incompatibility of intermediate clients on macOS 13 and 14.
-`--preflight-only` can inspect another version and reports
-`codex_version_qualified: false`, but that is not permission to launch it.
-Qualifying a new client is a development change, not a reason to bypass
-preflight or edit a frozen benchmark.
-Internet access is enabled for normal discovery: model transport, hosted
-search, and research commands. `--research-network disabled` is for local
-restricted comparison experiments; do not use it for ordinary network discovery.
-Preflight uses no model calls, so a short real calibration is still the way to
-check account/model availability before committing a full day.
+The default model profile is `gpt-6.1-sol-xhigh`. Select another supported profile
+with `--model-profile`. The choices appear in `proofgraph-adaptive --help` and
+remain fixed in the saved campaign.
+
+Campaigns accept Codex CLI 0.153.4 and 0.160.0. Use 0.160.0 for a fresh setup,
+including older macOS hosts affected by intermediate versions' sandbox policy.
+`--preflight-only` can inspect other versions and reports
+`codex_version_qualified: false` for an unqualified version.
+
+Ordinary discovery enables model transport, hosted search, and networking for
+research commands. Use the [closed benchmark setup](BENCHMARKS.md#closed-proof-reconstruction)
+when restricting research access. Codex preflight makes no model calls. Run a
+short live calibration on the chosen account and model before a long campaign.
 
 ### Concurrent logins and authentication pools
 
@@ -165,17 +152,13 @@ chmod 0600 /private/proofgraph-codex-pool/slot-00/auth.json \
 
 Add `--codex-auth-pool /private/proofgraph-codex-pool` and
 `--codex-home /private/proofgraph-codex-pool/slot-00` to the saved launch command.
-Create enough independently signed-in slots for simultaneous researchers.
-The local adaptive launcher supports up to eight: set both `--workers 8` and
-`--max-concurrent 8`. For the current benchmark condition explicitly select
-`--model-profile gpt-6.1-sol-xhigh`. Size per-node memory times concurrency,
-plus the host reserve, below available RAM and the enclosing slice's limit.
-The runner leases each slot exclusively through retries and finalization;
-Codex persists its own refreshes. Do not copy one rotating refresh grant into
-several slots, share it across concurrent hosts, or print credentials. A pool
-does not establish model access or guarantee enough account allowance.
-Preflight validates the pool while idle. Network workers need separate private
-login state on each host; coordinator state contains no model credentials.
+Create one slot per simultaneous researcher. For eight local researchers, use
+`--workers 8 --max-concurrent 8`. Size the sum of their memory allowances and the
+host reserve to fit the machine and any enclosing systemd slice. The runner
+leases slots exclusively through retries and finalization, allowing Codex to
+save its refreshes. Sign in to each slot separately because copies of the same
+rotating login can leave one another unable to authenticate. Slots on one
+account share its usage allowance. Each network host uses private sign-in state.
 
 Claude profiles use `--claude-auth-pool` and independently signed-in
 `.credentials.json` files. See [the Claude client guide](CLAUDE_CODE_WORKER.md)
@@ -183,43 +166,10 @@ for its configuration-directory and file-backed-login rules.
 
 ### Claude Code as an alternative client
 
-A `claude-*` model profile drives Anthropic's Claude Code instead of Codex
-through the same worker boundary, with the same scratch tree, sandbox
-semantics, checks, and journals. Install Claude Code with its native installer
-and sign in once with `claude` (a file-backed sign-in under `~/.claude`); the
-launcher reuses that sign-in the way it reuses Codex's `auth.json`. Pass
-`--model-profile claude-opus-5-5-xhigh` (the Claude default) or another
-Claude profile. The client's version must be one the live preflight has
-qualified; a newer client is refused until it is qualified the same way.
-Linux workers additionally need `bwrap` and `socat` on the exposed command
-PATH for the client's own sandbox, which nests a second bubblewrap namespace
-inside ProofGraph's. On Ubuntu 24.04 and later that nesting is blocked by the
-AppArmor user-namespace restriction, and the stock `bwrap-userns-restrict`
-profile re-confines `bwrap` at every boot even when a permissive profile is
-installed beside it, so both steps below are needed once per host, as root:
-
-```sh
-mkdir -p /etc/apparmor.d/disable
-ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
-apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict 2>/dev/null || true
-cat > /etc/apparmor.d/bwrap <<'PROFILE'
-abi <abi/4.0>,
-include <tunables/global>
-profile bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-  include if exists <local/bwrap>
-}
-PROFILE
-apparmor_parser -r /etc/apparmor.d/bwrap
-```
-
-The Linux preflight starts a nested namespace inside the outer one and fails
-with `nested-sandbox` when either step is missing, so a freshly provisioned
-host is checked before any model call. A single-node calibration campaign has
-been qualified on a macOS host, on an Ubuntu 24.04 ARM64 VM, and on an
-Ubuntu 26.04 x86-64 VM; see
-[Claude Code as a research client](CLAUDE_CODE_WORKER.md) for the credential
-rules, options, and the qualification status on each host.
+A `claude-*` model profile selects the native Claude Code client. The research
+graph, artifact and checkpoint formats, and mathematical checks are shared.
+Follow the [Claude Code guide](CLAUDE_CODE_WORKER.md) for its pinned version,
+sign-in, Linux sandbox setup, and preflight.
 
 ### Lean and Lake
 
@@ -306,21 +256,11 @@ proofgraph-adaptive \
   --run-wall-time-ms 86400000 --ui-port 8785
 ```
 
-This allows adaptive growth until the fixed 24-hour deadline, with a
-90-minute maximum per node. For a short known-problem calibration, use a
-smaller explicit campaign/node duration and node ceiling. Such a calibration
-tests execution and handoff, not the chance of solving an open problem.
-Start with ten minutes per node (`--node-wall-time-ms 600000`) for a short live
-handoff calibration. Research nodes reserve 20% of their allowance, capped at 15 minutes,
-for the optional same-model finalizer: one minute for a five-minute node. The old
-30-second reserve was insufficient in the retained C5 calibration even after the
-computation was complete. Finalization is best effort inside the original clock,
-not a guarantee of accepted output. Run the supplied packet emitter after the
-last output edit; it checks auxiliary output sizes as well as packet bindings.
-Accumulator and final-editor nodes are already consolidating: they use their
-full remaining phase/node allowance without a second soft-timeout reporting
-invocation. The hard deadline, normal output checks and bounded provider
-retries still apply; a timed-out draft is never automatically accepted.
+This runs for up to 24 hours and allows 90 minutes per node. For a short live
+calibration, choose a known answer and set a smaller campaign duration and node
+ceiling. Ten minutes per node (`--node-wall-time-ms 600000`) gives the session
+room to exercise research and handoff. See [Deadlines and account usage](#deadlines-and-account-usage)
+for the reserved write-up time.
 
 Save the exact command and `git rev-parse HEAD` with the run. An SSH disconnect
 should not own the campaign lifetime: start a persistent `tmux` session first
@@ -337,185 +277,133 @@ Open <http://127.0.0.1:8785/>. For a remote host:
 ssh -N -L 8785:127.0.0.1:8785 YOUR_USER@YOUR_HOST
 ```
 
-The UI shows discovery nodes, evidence, dependencies, failures, activity, and
-resource/deadline state. Its operator principal is `adaptive-local-operator`;
-the launcher prints the private bearer-file path for authenticated scheduling
-controls. The browser keeps that bearer in memory. Defer/release/priority
-steering affects unactivated nodes and does not rewrite a live proof prompt.
+The explorer shows dependencies, saved evidence, worker activity, and failures.
+The launcher prints the private token-file path for the `adaptive-local-operator`
+principal. Use it to defer, release, or prioritize nodes that have yet to start.
+The browser holds the token in memory.
 
-Read the local machine-readable result at `RUN_ROOT/status.json`:
+Read `status.json` below the run root, including after the launcher exits.
 
 ```sh
 python -m json.tool "$HOME/proofgraph-runs/my-campaign-001/status.json"
 ```
 
+| Status | Meaning |
+| --- | --- |
+| `settled` | The research frontier finished. Inspect the mathematical results. |
+| `finalized` | Deadline consolidation finished and saved its report or partial evidence inventory. |
+| `budget_exhausted` | A campaign limit was reached. The CLI returns exit code 2, which systemd can report as `failed (exit-code)`. Use the diagnostic and node evidence to identify the cause. |
+
+Ctrl-C closes admission and drains existing work. To resume an interrupted
+campaign, rerun its saved command with `--resume` in place of `--problem ...`.
+Keep its source, tools, paths, and resource settings. Resume preserves the
+original absolute deadline. For expired campaigns, see [Continue or upgrade](#continue-or-upgrade).
+
 ### Passive hourly research checkpoints
 
-New local Linux/macOS runs start an independent, low-priority checkpoint process.
-The default interval is one hour, anchored to the original campaign start.
-`--checkpoint-interval-seconds 7200` selects two hours and `0` disables capture.
-`--checkpoint-max-storage-mib 16` lowers the default 64 MiB extra-storage budget.
-These observation settings may change on resume without changing the research
-allocation or prompts. Do not update an existing campaign's frozen source in place.
+Local campaigns take passive snapshots once an hour by default, timed from the
+original start. Set `--checkpoint-interval-seconds 0` to disable them or pass a
+positive interval in seconds. `--checkpoint-max-storage-mib` sets the additional
+storage budget. These observation options can change on resume.
 
-The child never calls a model, invokes a checker, signals a worker, changes
-scheduling or opens a writable research database. It reads committed records in
-a short read-only SQLite transaction, then releases that transaction before
-copying draft files. All new files stay under `RUN_ROOT/checkpoints/`.
+- `checkpoints/latest.json` points to the latest capture's `report.md` and
+  `manifest.json`, with findings, gaps, draft hashes, source references, and
+  available usage counters. `checkpoints/health.json` records skipped captures
+  and collector errors. `status.json` links both files.
+- The collector reads committed state in a short SQLite read transaction.
+  It then copies eligible small drafts from worker `work/` and `outputs/`, or
+  a standalone control's `workspace/`. It reuses unchanged drafts by hash.
+  Submitted evidence and logs stay in the original store. Preserve the whole
+  run directory alongside the snapshots.
+- Captures exclude hidden or generated directories, symlinks, and special
+  files. Each capture records its time window and detected omissions. Drafts
+  may be incomplete, and native usage counters can omit active or unretained
+  requests. Interpret the files as observed progress and check exact result
+  versions separately.
 
-Read `checkpoints/latest.json` for the newest published checkpoint directory.
-That directory contains `report.md` and `manifest.json` with reported findings,
-gaps, objectives, exact original-store evidence references, saved drafts, capture
-timestamps and available native usage counters. `checkpoints/health.json` records
-the latest collector outcome, including a skipped capture. The runner's status
-links these paths and reports collector launch failures.
-
-Submitted evidence stays in the existing run store. Small changed files under
-local worker `outputs/` and `work/`, or a standalone control's `workspace/`, are
-saved by content hash in `checkpoints/blobs/`. Unchanged drafts reuse their old
-object. Build trees, hidden directories, caches, symlinks and special files are
-excluded. Logs remain in their original locations with recorded byte positions.
-Keep the whole original run store and logs when preserving checkpoints.
-
-Defaults deliberately favor ongoing research and limited disk space:
-
-| Limit | Default |
+| Checkpoint limit | Default |
 | --- | --- |
-| Extra checkpoint storage, including metadata and allocated file blocks | 64 MiB per run |
-| New draft bytes | 4 MiB per capture |
-| Individual captured file | 1 MiB |
-| Paced draft/evidence reads | 256 KiB/s |
-| Total draft/evidence reads | 8 MiB per capture |
-| Cooperative CPU / elapsed capture budget | 1 CPU second / 30 seconds |
+| Extra storage per run | 64 MiB |
+| New drafts per capture / maximum file size | 4 MiB / 1 MiB |
+| Read rate / maximum draft and evidence reads | 256 KiB/s / 8 MiB |
+| Cooperative CPU and elapsed budget | 1 CPU second / 30 seconds |
 | Free disk space preserved | 512 MiB |
 
-Draft blobs can use at most half the total storage budget, leaving space for
-later metadata checkpoints after draft retention fills. Unchanged submitted
-packets and usage indexes reuse already inspected metadata without rereading
-their evidence files. The automatic child sleeps until the next capture or
-parent shutdown. A manually attached watcher checks for run termination at most
-once a minute.
+Drafts use at most half the storage budget so later metadata can still be
+saved. A busy collector lock or reached limit produces a skip or an omission.
+The research process continues independently and requests a final snapshot on
+shutdown. Check the final receipt before copying the run. Missed intervals stay
+missing and a terminated host cannot finish an export.
 
-Small health receipts have reserved budget and may still update below the free
-space threshold, so a skipped capture remains diagnosable without copying drafts.
-
-SQLite inventory and metadata reads are separately size/time bounded. Capture has
-some CPU and I/O overhead and is not a filesystem quota. Limits can omit evidence,
-and all detected omissions are recorded. A busy collector lock is skipped rather
-than waited on. The research process never waits for export completion. Closing
-the runner requests an asynchronous final snapshot, so check the final receipt
-before copying or deleting the run directory. A terminated machine cannot finish
-that export.
-
-Snapshots capture saved bytes over an explicit time window, not a globally atomic
-worker state. An unfinished worker may not have saved its latest reasoning.
-Recorded checks and packet acceptance do not certify mathematical correctness.
-Validate exact retained versions afterward to reconstruct hourly outcomes. Active
-or unretained requests can be absent from native usage, so these counters are not
-a complete per-call cost ledger. Earlier missed hours are never backfilled with
-later findings.
-
-The same collector can inspect existing runs or standalone baseline workspaces:
+The installed collector can inspect a local run or standalone control from
+outside its research workspace.
 
 ```sh
-PYTHONPATH=src python3 -B -m proofgraph_research.research_checkpoints \
-  --run-root /absolute/run-root --once
-
-PYTHONPATH=src python3 -B -m proofgraph_research.research_checkpoints \
-  --run-root /absolute/run-root --interval-seconds 3600 --max-storage-mib 16
+proofgraph-checkpoints --run-root /absolute/run-root --once
+proofgraph-checkpoints --run-root /absolute/run-root \
+  --interval-seconds 3600 --max-storage-mib 16
 ```
 
-The installed command is `proofgraph-checkpoints`. Its help lists file, byte,
-CPU, time, disk-reserve and read-rate overrides. A local collector cannot access
-remote workers' unpublished files or a PostgreSQL/S3-only authority store. These
-are not recovered by this local implementation. Remote worker-host collectors
-can retain their local drafts separately, but there is no automatic remote
-checkpoint transport or merged global snapshot yet.
+Use `proofgraph-checkpoints --help` for capture limits. The collector sees local
+files and SQLite state. For network runs, capture unpublished drafts on the
+worker hosts separately. The local collector does not merge those snapshots or
+read a remote PostgreSQL object store.
 
-`settled` means the research frontier finished; inspect its mathematical results.
-`finalized` means the deadline consolidation phase finished (possibly with a
-partial evidence inventory); it does **not** mean the conjecture was proved.
-`budget_exhausted` is an expected bounded outcome and the local CLI returns
-exit code 2 for it. A systemd `failed (exit-code)` label alone is therefore not
-enough to diagnose infrastructure failure. Inspect diagnostics and node evidence.
+## Deadlines and account usage
 
-Ctrl-C closes admission and drains existing finite work. To resume, rerun the
-**same saved command**, remove `--problem ...`, and add `--resume`. Keep every
-budget/resource/path/platform option and the original source/runtime identical.
-Resume preserves the original absolute deadline; it does not buy another day.
+Fresh campaigns of at least ten minutes reserve their last 10% for handoff and
+synthesis by default, capped at one hour. In a 24-hour run, research stops at
+hour 23 and active researchers have ten minutes to write up their work. The
+same workers then run accumulators and an editor, leaving time for export.
+Synthesis can begin earlier if the research frontier settles. The hard deadline
+bounds model work, and the completion drain and file export can finish later.
 
-Fresh campaigns lasting at least ten minutes reserve the last 10% of their
-window, capped at one hour, for deadline consolidation. For a 24-hour campaign:
+Use `--synthesis-reserve-ms 1800000` for a 30-minute reserve or
+`--synthesis-reserve-ms 0` to disable it. The plan is saved at creation. Old
+manifests without a plan keep their original behavior. New research admissions
+close a little before the research cutoff, with a guard bounded by five minutes,
+one fifth of the node allowance, and one tenth of the research window.
 
-- At hour 23, stop admitting research and ask active agents to hand off.
-- By hour 23:10, research processes finish their reporting allowance.
-- Accumulator nodes consolidate disjoint evidence bundles on the same workers,
-  until approximately hour 23:40.
-- One final synthesis combines their results, leaving a small export allowance
-  inside the original deadline. Bounded completion drain can slightly shorten
-  the synthesis window; it never extends the research allowance.
+Research nodes of at least two minutes can reserve 20% of their time, capped at
+15 minutes, for a final pass in the same workspace. Accumulators and the editor
+use their full remaining allowance for their reporting task. Inspect
+`synthesis/report.md`, `synthesis/findings.json`, and the original files in the
+[proof dossier](PROOF_PACKAGES.md#the-exported-dossier). The source inventory is
+saved before synthesis and after drain, allowing review even if the editor fails.
 
-Workers receive absolute UTC cutoffs and remaining time. The existing per-node
-tool, time, memory and output limits still apply. No extra researcher or extra
-campaign hour is allocated. If the frontier settles early, consolidation can
-start early. Use `--synthesis-reserve-ms 1800000` for a 30-minute reserve, or
-`--synthesis-reserve-ms 0` to disable it. The plan is pinned on creation and
-does not reset on resume; older manifests without a plan keep their behavior.
+### Low account usage
 
-The same wrap-up also starts when the model accounts run low. Workers record
-each account's remaining usage: Claude Code reports its five-hour and weekly
-utilization in every turn's `rate_limit_event`, and for Codex the worker reads
-the same windows through the client's app-server (`account/rateLimits/read`)
-before and after attempts, at most every two minutes per slot, while holding
-its login lease. This is not concurrent polling during a running Codex process.
-Slots with the same actual account ID share a quota group (only its hash is
-recorded). Unknown identities remain separate. When every configured quota group
-is low, the local run stops admitting research and begins handoff. The default
-quota reserve is **5%**, rising to at most **10%** only when sustained observed
-consumption projects a larger synthesis requirement. The forecast uses roughly
-the last hour of account usage, requires at least 30 minutes of observations,
-and replaces rather than adds to the 5% floor. It uses actual account consumption,
-not a model-name multiplier. Rounded percentage ticks and duplicate login slots
-do not count as independent consumption. Unchanged readings lower the estimate;
-readings older than ten minutes disable the forecast instead of increasing the
-reserve. A quota refill/reset clears the rate history; an observation whose reset
-has since passed cannot itself trigger shutdown. These are advisory estimates,
-not a guarantee that the provider will allow final synthesis. Running research
-processes enter the existing same-workspace finalization pass, bounded by two
-minutes and their remaining node/campaign allowances; retry waits wake on the
-same signal. Accumulator and synthesis jobs retain their original campaign
-cutoffs and can use the remaining quota. The early handoff cutoff persists
-across resume. A run without a
-synthesis plan stops gracefully instead and can be resumed after the window
-resets. `status.json` reports the latest observation per account under
-`usage`; `usage.quota_groups` includes each group's effective reserve, observation
-age, and decision reason. The final diagnostic is `usage_limit_synthesis_complete`. With an
-auth pool, genuinely independent accounts are still considered separately.
-Slots are logins, not a promise of independent account quotas.
+The local launcher can start wrap-up early when all observed quota groups in
+the login pool run low. Slots with the same provider account ID form one group.
+The default reserve is 5%. Sustained consumption can raise it to at most 10%
+when the forecast needs more synthesis allowance. Stale readings, expired
+windows, and resets are accounted for in `status.json` under `usage.quota_groups`.
+The Codex client is queried while the runner holds the login lease between
+attempts. Claude Code reports usage in its native events.
 
-New research admissions close shortly before the research cutoff, to avoid
-starting a session with only seconds left. The guard is the smallest of five
-minutes, one fifth of the configured node allowance, and one tenth of the
-campaign's research window. Existing researchers retain their original cutoff
-and handoff allowance; unactivated nodes remain in the retained frontier.
+With `--allow-codex-credits`, confirmed available Codex credits let research
+continue through low or exhausted included usage. The paid transition requires
+provider confirmation. A depleted balance, a spend control, or another denial
+can still stop research. Set the flag when creating the campaign and record the
+choice for comparisons.
 
-Account-usage-triggered wrap-up currently applies to the local launcher.
-Network campaigns honor the same fixed deadline handoff and synthesis plan,
-but do not aggregate remote model-account usage into an early-stop signal.
+Early handoff saves its cutoff across resume. Active researchers have up to two
+minutes, within their remaining allowances, to save progress. Accumulators and
+the editor keep their original cutoffs. `usage_limit_synthesis_complete` reports
+the completed wrap-up. Without a synthesis plan, the run stops and can resume
+after the usage reset if time remains. Network campaigns use their fixed
+synthesis deadline and do not aggregate remote account quotas.
+
+Codex attempts that fail only from provider rate limiting can retry in the same
+workspace, with backoff from five seconds to five minutes and the original time
+bounds. A known usage reset can determine the wait. The first two rate-limited
+streams stay available, with compact counters for subsequent retries and the
+count in `provider-rate-limit-retries:N`.
 
 ### Convergence qualification
 
-New adaptive launches also enable an early-scoping root, a targeted live findings
-inbox and a shared proof-gap agenda. No extra server or model session is needed;
-the inbox uses the existing lease-authenticated connection. Single-stream and
-vanilla controls do not receive these mechanisms. The startup time is a planning
-target, not a hard cap; all normal tools and research allowances remain available.
-See [proof collaboration and inbox instructions](PROOF_PACKAGES.md#earlier-collaboration-and-an-active-proof-plan).
-Keep an existing benchmark's frozen source unchanged; use a new source snapshot
-for the next run.
-
-Before a long eight-worker benchmark, run the known-answer collaboration test
-with the same native tools and private auth pool as the planned campaign:
+Before a long eight-worker comparison, run the known-answer collaboration test
+on the intended host with its native tools and private login pool.
 
 ```sh
 PYTHONPATH=src python3.14 -B tools/run_campaign_qualification.py \
@@ -524,65 +412,24 @@ PYTHONPATH=src python3.14 -B tools/run_campaign_qualification.py \
   --codex-auth-pool /private/proofgraph-codex-pool
 ```
 
-Append the host-specific executable, resource, and platform flags from your
-normal launcher command. This condition selects eight Sol/xhigh workers and a
-30-minute total deadline, including an intentionally generous 15-minute reserve
-to exercise handoff, accumulators, and the editor. It checks actual shared-memory
-snapshots, cross-branch source references, a completed join, structured annotations,
-eight simultaneous research leases, and retained known answers. It does not
-establish open-problem effectiveness, novelty, or 24-hour reliability.
-The October 13 run exercised these mechanisms but did not pass the strict
-all-stages-completed check. Corrected accumulator/editor replays passed
-separately; see the [qualification record](../benchmarks/general_discovery_2026_10_06/QUALIFICATION.md#eight-worker-convergence-update-october-13)
-for the evidence and remaining qualification limits.
+Add the host-specific executable, resource, and platform flags from your launch
+command. The test uses eight Sol/xhigh workers and a 30-minute cap, including a
+15-minute reserve for handoff, accumulators, and the editor. It checks actual
+concurrent leases, memory snapshots, cross-branch references, a join, and saved
+known answers. The [October 13 qualification record](../benchmarks/general_discovery_2026_10_06/QUALIFICATION.md#eight-worker-convergence-update-october-13)
+describes the partial live qualification and the separate corrected replays.
 
-The general discovery preparer also accepts `--adaptive-workers 8` and
-`--model-profile gpt-6.1-sol-xhigh`; aggregate worker-time grows with worker count
-so the wall allocation is not accidentally halved. Its historical four-worker
-Astra defaults are unchanged. Its control is still explicitly the checkpointed
-single-stream control, **not vanilla Codex**; choose/pin the intended control
-separately when preparing a new paper comparison.
-For the 32-vCPU/approximately 121-GiB VM, an explicit systems comparison can use
-`--baseline-cpus 0-7 --adaptive-cpus 8-27 --baseline-memory-gib 24
---adaptive-memory-gib 80 --host-reserve-gib 16 --comparison systems`. Match the
-parent systemd slices to those aggregate ceilings. This gives each of eight
-adaptive nodes 10 GiB, with four CPUs and 16 GiB reserved for host/coordinator
-work. It is an asymmetric systems comparison, not equal-compute evidence.
-
-Provider rate limiting is retried rather than failing the node: an attempt
-that fails only with HTTP 429 or a rate-limit error is relaunched in the same
-workspace with backoff from five seconds up to five minutes, without a count
-limit, until it succeeds or the next wait would exceed the node and campaign
-allowance. An exhausted usage window waits for its reported reset under the
-same bound. The first two rate-limited streams are retained as evidence;
-subsequent streams retain compact tool, event, byte and resource counters so
-discarding repeated logs does not underreport benchmark usage. The total retry
-count is reported as `provider-rate-limit-retries:N`.
-
-Inspect `synthesis/report.md`, `synthesis/findings.json`, and
-`synthesis/source-snapshot.json` under the run root. `status.json` links the
-separate accumulator and synthesis explorations. These use ordinary checked
-research packets; they are not invented successors in the original discovery
-DAG. The source inventory is saved before model synthesis and exported again
-after drain, so unsuccessful synthesis still leaves usable source-indexed
-findings. Input bundles are bounded: truncated artifacts, omitted sources,
-unresolved conflicts and incomplete coverage must remain explicit. A packet
-schema check is not an independent proof check.
-
-`synthesis/proof-package/` contains a portable manifest, exact evidence archive
-and inspection helper. Accumulators and the editor receive separate bounded
-copies of original proof artifacts, in addition to the preview. See
-[proof packages](PROOF_PACKAGES.md) for dependency/reconciliation semantics,
-retrieval commands, reproduction limits and read-only replay of an older run.
-“Complete declared support” is a structural evidence label, not a verified theorem.
-
-The hard deadline remains a final process bound, not a promise that filesystem
-cleanup or completion delivery is instantaneous. Keep broker/journal state and
-worker completion outboxes until results are imported. Network
-campaigns have a separate service lifecycle and a retained offline status
-command, described in [their runbook](NETWORK_CAMPAIGNS.md).
+See [proof collaboration](PROOF_PACKAGES.md#earlier-collaboration-and-an-active-proof-plan)
+for the scoping, memory, and proof-gap mechanisms this exercises. For comparison
+settings and evidence retention, use the [benchmark guide](BENCHMARKS.md).
 
 ## Continue or upgrade
+
+After expiration or a change to source or tools, start a new campaign. Use the
+[Hajós V8-to-V9 example](../problems/adaptive_hajos_delta6_v9_2026_09_03/README.md)
+for a target-specific continuation. It imports earlier packets with provenance
+and labels unaccepted recovery material separately. Preserve the original run
+with its source revision and deadline.
 
 ### Optional large computational certificates (local campaigns)
 
@@ -611,12 +458,6 @@ against the experiment's retained storage: a 512 MiB certificate needs roughly
 1 GiB plus logs. The transport limits are execution-identity-bound, so changing
 them requires a fresh campaign. Multi-host upload is not supported by this
 channel; network workers reject these options rather than implying transfer.
-
-After expiration or a source/runtime upgrade, start a new campaign. The
-[Hajós V8-to-V9 example](../problems/adaptive_hajos_delta6_v9_2026_09_03/README.md)
-imports previous packets with provenance and labels unaccepted recovery work
-separately. There is no generic theorem-book importer or hot schema migration.
-Do not reopen an old campaign under a newer implementation.
 
 The [development checks](DEVELOPMENT_CHECKS.md) describe optional native, Lean,
 network, and browser validation lanes. They are developer verification tools;

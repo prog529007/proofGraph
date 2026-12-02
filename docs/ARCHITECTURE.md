@@ -1,158 +1,120 @@
-# Current ProofGraph architecture
+# ProofGraph architecture
 
-ProofGraph runs mathematical discovery as an adaptive graph of research agents.
-The research system generates and connects new work from checked predecessor
-outputs; it is not a fixed list of prewritten subtasks. Independent mathematical
-validation is a separate layer. This page describes mainline, not the original
-phase plan or the results of a particular campaign.
+A campaign starts with a UTF-8 problem brief. Researchers choose what to try
+next as they find lemmas, examples, and objections. A coordinator turns those
+proposals into runnable work and preserves the history of what each node used.
 
 ## Adaptive discovery and causal handoff
 
-A UTF-8 problem brief starts an immutable exploration graph. Research packets
-can propose proof attempts, counterexample searches, computations, formalization,
-critics, repairs, continuations or synthesis. The scheduler checks dependencies,
-duplicate proposals, admission limits and attempt identities before allocating
-work. A proposal does not become a theorem just because it becomes a node.
+A node is a bounded investigation. It runs a native Codex or Claude Code session
+with the problem, required predecessor results, working files, tools, and
+remaining time. Ordinary discovery enables web research and command networking.
+The declared model and resource allowances stay fixed for the campaign.
 
-Each activated node owns a separately leased research campaign. A native Codex
-or Claude Code client receives the question, graph context, predecessor evidence,
-available tools and remaining time. Ordinary discovery permits web research and
-command networking. Tool access is bounded by the declared execution/resource
-envelope, not by a prescribed mathematical strategy; there is no silent model
-downgrade.
+A researcher returns a packet describing the findings, evidence, and proposed
+next tasks. The deterministic scheduler checks dependencies, duplicates,
+budgets, and attempt identities. It starts ready work when a worker is free.
+A proposal can open an independent branch or wait for several earlier results.
 
-The runner retains structured packets and content-addressed workspace
-checkpoints. Successors receive dependency-bound evidence and eligible workspaces,
-so they can continue computations and arguments instead of starting from a final
-paragraph alone. Joins consume multiple predecessor results. Research acceptance
-checks packet structure, identities and handoff contracts; it does not establish
-the mathematical assertions in a packet.
+Each handoff names the exact results its successor receives. A continuation can
+restore a workspace checkpoint with the scripts and proofs behind a finding. A
+join receives the required results of multiple branches and restores at most one
+eligible checkpoint as its writable starting point. The researcher reconciles
+the other inputs. Original versions, attempts, and objections remain inspectable.
 
-The implementation is in [the research package](../src/proofgraph_research/),
-especially [exploration](../src/proofgraph_research/adaptive.py),
-[node execution](../src/proofgraph_research/adaptive_node_campaign.py),
-[packets](../src/proofgraph_research/adaptive_packet.py) and
-[worker context and checkpoints](../src/proofgraph_research/adaptive_codex.py).
+The main components are the [exploration journal](../src/proofgraph_research/adaptive.py),
+[node runner](../src/proofgraph_research/adaptive_node_campaign.py),
+[packet format](../src/proofgraph_research/adaptive_packet.py), and
+[context and checkpoint code](../src/proofgraph_research/adaptive_codex.py).
 
 ### Campaign memory and convergence
 
-New adaptive campaigns use the pinned `convergence/1` scheduler. Every activated
-node receives an immutable campaign-local index of completed claims, exact proof
-versions, blockers, citations, and submitted artifacts. A searchable, digest-bound
-archive supplies exact bytes without inserting the whole history into the prompt.
-The worker prompt includes ready-to-use memory and packet-emitter paths; workers
-need not rediscover the runner's input layout or repeat its digest checks.
-Workers can request dependency successors using completed unrelated branches.
-Restart reuses the original activation snapshot; no information crosses benchmark
-arms. Transfer bounds (1,024 indexed nodes, 4 MiB index, 24 MiB local archive /
-8 MiB network archive) are explicit;
-omitted artifacts can be requested through exact source dependencies.
+Ready nodes can learn about work beyond their required predecessors. At
+activation, each node gets a searchable snapshot of earlier claims, proof
+versions, gaps, and artifacts. The memory tool retrieves files by their exact
+digests. Restart reuses the original snapshot. The index covers up to 1,024
+nodes and 4 MiB, with up to 24 MiB of archived inputs locally or 8 MiB on the
+network. A successor can request omitted artifacts through explicit dependencies.
 
-An additional lease-scoped inbox can deliver relevant completed findings to an
-already running researcher. Its immutable snapshots and evidence are retained
-separately from activation inputs, with delivery (not read) receipts. Polling
-failure does not stop the node. No model receives coordinator credentials, and
-no update changes packet input identities or crosses a campaign boundary.
+The live inbox can deliver completed findings to a researcher already working.
+Delivery is recorded separately from the activation inputs, which remain fixed.
+Researchers decide whether a finding applies. Each campaign has its own memory
+and inbox, including when several benchmark arms share the same host.
 
-Optional discovery notebooks record hypotheses, evidence, exact-version proof
-dependencies, reproduction instructions, consequential gaps, superseded versions,
-and version-specific review results. Refutations and incomplete dependencies
-propagate to downstream claims; supersession does not silently repair old clients. These remain
-worker reports, not mathematical certification. The scheduler favors gap closing
-and important claims, deprioritizes unchanged reviews, and uses work-conserving
-research/validation/integration/alternative lanes. At eight workers, at most two
-validation jobs are preferred while other work is ready; spare capacity is not
-held idle. Periodic synthesis at eligible eight-packet milestones maintains
-theorem packages before deadline consolidation. Inconclusive packets can retain
-useful successors without being relabeled as successful proofs.
-Root/integration notebooks can choose two shared proof targets. Their exact
-versioned obligations guide scheduling, with a preference for unassigned gaps
-and preservation of independent attacks. The initial parallel scoping node is
-asked to open useful branches promptly; this is not a reduced tool/model budget
-or a hard startup timeout. See [proof collaboration](PROOF_PACKAGES.md#earlier-collaboration-and-an-active-proof-plan)
-for the optional annotations and inbox limits.
-Deadline accumulators and editors get a math-first preview plus separate exact
-source-evidence bundles, not just summaries of summaries. Proof text precedes
-bulk logs; all bounded-transfer omissions remain explicit. Finalization exports
-a portable [proof dossier](PROOF_PACKAGES.md) with versioned dependencies, original
-artifacts, counterevidence and structural completeness indicators. These do not
-certify mathematical correctness. Their shorter role-specific prompt preserves the normal
-output/security boundary and focuses on producing a substantive report.
-Successor templates inherit the full operator node allowance by default; a
-shorter focused task budget is opt-in, and cannot enlarge the operator's caps.
+New runs use the `convergence/1` scheduler. It prioritizes consequential proof
+gaps and evidence integration while leaving room for alternative routes. At
+eight workers, it prefers at most two validation jobs when other work is ready.
+Idle capacity can take additional validation work. Root and integration nodes
+can name up to two shared proof targets. Integration tasks at eligible
+eight-packet milestones assemble arguments and identify the next gaps.
+
+Optional proof notebooks record exact claim dependencies, counterevidence, and
+reproduction instructions. If a lemma is refuted or revised, readers can see
+which arguments relied on the earlier version. See [proof collaboration](PROOF_PACKAGES.md)
+for the notebook fields, shared proof plans, and inbox limits.
 
 ## Local and network execution
 
 | Area | Local adaptive launcher | Networked campaign |
 | --- | --- | --- |
-| State | Durable local journals, broker state, caches and objects | Shared PostgreSQL state and content-addressed objects |
-| Scheduling | Deadline/resource-driven exploration; optional explicit node/depth caps | Declared bounded network scheduler |
-| Workers | One host, multiple leased researchers | Independently enrolled Linux/macOS workers using HTTPS and mTLS |
-| Current graph limits | Up to eight workers; node count and depth can be unlimited within the allocation | At most 100 nodes, eight active nodes, eight approved profiles and 24 hours |
-| Late joining | Use the saved local configuration | Workers may enroll during exploration using an already approved profile |
-| Quota-triggered wrap-up | Implemented across the configured login pool | Not aggregated across remote accounts |
-| Large certificate retention | Opt-in bounded local channel and experiment reconstruction | Large-object upload through that channel is not implemented |
+| Campaign state | Local journals, broker state, and object files | PostgreSQL journals, broker state, and objects |
+| Workers | Up to eight on one host | Independently enrolled hosts using HTTPS and mutual TLS |
+| Graph limits | Configurable node count and depth, including unlimited within the campaign budget | At most 100 nodes, eight active nodes, and eight approved execution profiles |
+| Campaign clock | Configurable deadline | Fixed 24-hour window |
+| Joining | Saved local worker configuration | New workers can enroll under a profile approved at creation |
+| Quota-triggered wrap-up | Local login-pool observations | Fixed deadline handoff |
+| Large computational certificates | Optional bounded local transport | Standard packets and checkpoints |
 
-Leases, completion outboxes and coordinator fencing keep concurrent work and
-recovery explicit. Ordinary packets/checkpoints transfer across network hosts.
-Cross-profile workspace transfer requires the approved directional portability
-contract; a new toolchain or execution profile cannot be added silently to a
-running campaign. Source, runtime and identity-bearing options stay fixed.
+One coordinator owns scheduling and journal writes. Workers lease tasks, run
+local tools, and keep completions in durable outboxes until the coordinator has
+imported them. A lease can expire and allow another attempt. The coordinator
+records separate attempts and imports a repeated delivery idempotently.
 
-Use the [local](RUNNING_PROOFGRAPH.md) or [network](NETWORK_CAMPAIGNS.md) runbook.
-The [network runtime](../src/proofgraph_research/network_runtime.py) and
-[durable store](../src/proofgraph_research/network_store.py) implement shared
-campaign ownership; the original fixed-portfolio adapters are not the default
-arbitrary-problem discovery path.
+Network workers can use approved platform and model profiles. Checkpoints move
+between profiles only under approved directional portability rules. A fresh
+campaign is needed to change the approved profiles, source, or tools. See the
+[network operations guide](NETWORK_CAMPAIGNS.md) and
+[worker profile reference](platforms/NETWORK_RUNTIME_WORKER_PROFILES.md).
 
 ## Resource and credential boundaries
 
-Linux workers require root, systemd, cgroup v2 and native Bubblewrap/tool support.
-Node memory and task limits are kernel-enforced there. Native macOS workers do
-not need a VM or root; they use the client's command sandbox and a descendant
-resource watchdog. Sampled macOS limits are not cgroup-equivalent guarantees.
-Apple Silicon has retained native evidence; Intel hardware qualification remains
-outstanding.
+Linux workers run under systemd with cgroup v2 memory and task limits. macOS
+workers use the native client's command sandbox and a watchdog that samples
+memory and process use. Apple Silicon has retained native evidence. Intel
+hardware qualification remains outstanding.
 
-Each concurrent researcher leases independent private login state. The pool
-protects refresh persistence and excludes credentials from mathematical artifacts;
-it is not a guarantee of provider access or sufficient quota. Command-only
-preflight tests local capabilities without making model calls. A short separate
-provider/tool canary is still needed before committing substantial compute.
+Each researcher leases an exclusive sign-in. Credentials stay in private
+client state outside the mathematical artifact store. Worker preflight checks
+the local tools and execution boundary. Use a short native run to establish
+model access and tool operation with the chosen account. See
+[local setup and preflight](RUNNING_PROOFGRAPH.md) for host requirements.
 
 ## Deadline consolidation and visibility
 
-Long campaigns reserve the last 10% of their allocation, capped at one hour,
-for handoff, parallel accumulation and final synthesis. Workers receive cutoffs
-and remaining time. Resume preserves the original deadline. Failed synthesis
-still leaves source findings and an explicit coverage record; it does not erase
-them or create proof authority. The
-[deadline coordinator](../src/proofgraph_research/deadline_campaign.py) and
-[synthesis plan](../src/proofgraph_research/deadline_synthesis.py) own this phase.
+During the reporting window, the worker pool finishes its handoffs and runs
+accumulators and an editor. They receive the original proof evidence alongside
+bounded summaries. Finalization saves a portable [proof dossier](PROOF_PACKAGES.md)
+with the arguments, their supporting files, disputes, and open obligations.
+The source inventory remains available if the editor finishes only part of the
+report. The original clock remains in force across restarts. See
+[deadlines and account usage](RUNNING_PROOFGRAPH.md#deadlines-and-account-usage).
 
-The explorer shows nodes, dependencies, artifacts, worker/host assignments,
-failures and activity. Authenticated controls can defer, release and prioritize
-unactivated work. They do not rewrite a running agent's research question.
-During a benchmark, observe without steering unless an intervention was
-prespecified equally for the methods.
+The explorer shows dependencies, artifacts, worker and host assignments,
+failures, and ongoing work. Authenticated controls can defer, release, and
+prioritize unstarted nodes. During an experiment, record any steering as part
+of the comparison protocol.
 
 ## Mathematical acceptance and benchmark scope
 
-The [evidence kernel](../src/proofgraph/) can admit exact claims under its
-validation, execution, reproduction and proof-closure contracts. Its specialist
-approval/verification workflows are separate from ordinary research admission.
-Experiment graders independently check selected outputs; Lean results,
-computational certificates, reviewed arguments and unchecked proposals must be
-reported with their actual trust boundaries.
+Packet acceptance checks structure, evidence identities, and handoff contracts.
+An independent checker, mathematical review, or formal proof establishes the
+claim itself. The [evidence kernel](../src/proofgraph/) implements exact claim
+validation, execution, reproduction, and proof closure. Its specialist verifier
+workflows are documented separately. See [verification](verification/README.md).
 
-The prepared [Stahl benchmark](../benchmarks/stahl_k4_2026_10_03/README.md)
-checks finite colorings or LRAT evidence against a complete root encoding.
-Computational UNSAT replay is not a Lean kernel theorem. Structural reductions
-and general lemmas need separate mathematical review. Report advances and
-refutations individually, not a misleading all-obligations success count.
-
-The first pair matches deadlines and maximum aggregate local resources, not
-inference expenditure. It is one prospective case study, not a statistical
-systems advantage. A generic cross-campaign theorem-book importer, network large
-certificate upload, remote quota-triggered consolidation and production-scale
-database availability are not implemented or established by this freeze.
+For example, the [Stahl benchmark](../benchmarks/stahl_k4_2026_10_03/README.md)
+uses finite coloring witnesses or LRAT certificates for an exact encoding.
+A structural reduction or a general lemma needs its own argument and review.
+The [benchmark guide](BENCHMARKS.md) explains how to record the time, resources,
+and inference use of each method. PostgreSQL availability and provider access
+remain dependencies of a running campaign.

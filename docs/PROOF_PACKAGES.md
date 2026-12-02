@@ -1,10 +1,9 @@
 # From discoveries to a usable proof package
 
-ProofGraph distinguishes three things: a reported mathematical result, the
-availability of its exact supporting files, and a checked mathematical proof.
-Neither a packet-schema check nor a completed editorial report establishes the
-third. The proof-package layer makes the first two inspectable and gives workers
-the material needed to assemble a complete argument.
+A later researcher needs the actual statement, its assumptions, and the files
+behind it. ProofGraph keeps these together during exploration and includes
+available evidence in the final dossier. A checker or mathematical review can
+then assess the same version the researcher used.
 
 ## During exploration
 
@@ -21,8 +20,7 @@ additional fields in the existing optional discovery notebook:
 
 These belong inside a notebook claim, not inside the research packet. The other
 claim fields remain `claim_id`, `assumptions`, `evidence_digests`, `importance`,
-`status`, `open_gaps`, and `supersedes`. The worker instructions contain a complete
-example. Routine observations do not need a bookkeeping exercise.
+`status`, `open_gaps`, and `supersedes`. The worker instructions include a complete example.
 
 `depends_on: []` explicitly declares a self-contained submitted argument, apart
 from its stated standard background and cited literature. Omitting the field
@@ -84,7 +82,7 @@ asked to consult them at natural milestones, approximately every 5–10 minutes.
 There is no forced interruption or guarantee that a model reads a notification.
 Vanilla controls and final consolidation retain their existing behavior.
 
-The helper path is already printed in the worker prompt:
+Use the memory helper path printed in the worker prompt.
 
 ```sh
 python3 <memory-helper> inbox                     # unread notifications only
@@ -147,7 +145,8 @@ editorial assessments, not new proof-checker verdicts.
 
 ## The exported dossier
 
-Alongside `synthesis/report.md` and `findings.json`, every finalization exports:
+A finalized local campaign saves `synthesis/report.md`, `findings.json`, and a
+portable evidence package.
 
 ```text
 synthesis/proof-package/
@@ -157,11 +156,10 @@ synthesis/proof-package/
   inspect_evidence.py
 ```
 
-Unlike a worker's bounded transfer archive, this export retains all available
-submitted artifacts from schema-checked source packets and editorial outputs. It works without the original
-campaign database. The manifest explicitly records missing blobs; it does not
-claim that unsubmitted workspace files, external dependencies or missing data
-have been recovered. No source program is executed during packaging.
+The export collects available artifacts from checked source packets and
+editorial outputs. You can inspect it without the campaign database. The
+manifest lists blobs that were unavailable when the package was built.
+Packaging copies evidence without running submitted programs.
 
 From that directory:
 
@@ -204,19 +202,15 @@ PYTHONPATH=src python3 tools/replay_proof_package.py \
   --expect-digest 'sha256:<important-proof-artifact>'
 ```
 
-The tool copies the journal consistently, writes derived objects separately,
-builds bounded reporting inputs, checks exact retrieval, and produces a portable
-dossier and `receipt.json`. This is a post-hoc engineering test, not an improved
-benchmark result. It does not retroactively infer dependency contracts for
-legacy results or resolve unannotated mathematical contradictions.
+The tool copies the journal, builds reporting inputs, and checks retrieval by
+content digest. It writes a portable dossier and `receipt.json` to the new
+output directory. The mathematical claims and dependency declarations are those
+of the original run.
 
-For the next prospective benchmark, measure independent mathematical quality,
-scope and usable proof packages, not just node or claim counts. Record missing
-proof dependencies, unresolved disputes, exact-evidence coverage and successful
-independent reproductions separately. Keep the vanilla control unchanged by
-these framework mechanisms. A passing packaging test establishes neither
-mathematical superiority nor that a language model will successfully close the
-remaining proof gaps.
+For an evaluation, record missing dependencies, unresolved disputes, available
+proof files, and successful independent checks. Use the exact versions named
+in the dossier. See the [benchmark guide](BENCHMARKS.md) for scoring under the
+recorded experimental conditions.
 
 See the [Leech evidence-replay qualification](research/PROOF_PACKAGE_QUALIFICATION_2026_10_14.md)
 for the concrete omission failure, the corrected transport results and test scope.

@@ -1,9 +1,8 @@
-"""Passive, bounded research evidence snapshots. Never runs a research agent.
+"""Capture saved research progress while a campaign runs.
 
-The child process reads the authority ledger through a short read-only SQLite
-transaction. It neither opens a writable research store nor participates in the
-scheduler. Submitted evidence stays in the original store. Only small, stable
-drafts are copied into a separate, deduplicated checkpoint store.
+The collector reads committed state in a short read-only SQLite transaction.
+Submitted evidence stays in the original store. The collector copies eligible
+drafts to a separate checkpoint directory and reuses identical files by hash.
 """
 
 from __future__ import annotations

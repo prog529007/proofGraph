@@ -1,16 +1,9 @@
-"""Resumable single-host launcher for Adaptive ProofGraph v1.
+"""Run, observe, and resume adaptive research on one host.
 
-This is the deliberately small live vertical slice.  One process owns the
-adaptive/research journals and fenced coordinator, exposes the existing
-loopback broker transport, runs a configurable handful of ordinary
-``DistributedWorkerAgent`` threads, and serves the read-only research UI.
-Child campaigns are discovered and registered dynamically by
-``ExperimentalAdaptiveDistributedFleet``; there is no frozen campaign list.
-
-The launch manifest and status sidecar are operational records only.  A
-``settled`` status means that every materialized adaptive node has a durable
-child terminal and every proposal has a decision.  It is not mathematical
-closure and grants no ProofGraph authority.
+The launcher manages the coordinator, local journals, loopback transport,
+workers, and explorer. It registers new node campaigns as the graph grows.
+A settled run has saved outcomes for all admitted nodes and decisions for all
+proposals. Mathematical conclusions are assessed from the retained evidence.
 """
 
 from __future__ import annotations
@@ -2878,7 +2871,7 @@ def _optional_nonnegative_int(value: str) -> int | None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run or resume the local Adaptive ProofGraph v1 POC."
+        description="Run or resume an adaptive ProofGraph campaign on one host."
     )
     parser.add_argument("--run-root", required=True, type=Path)
     parser.add_argument("--scratch-root", type=Path,

@@ -1,33 +1,21 @@
 # Claude Code as a research client
 
-The research worker can drive Anthropic's Claude Code client instead of the
-Codex CLI. Both clients sit behind the same boundary in
-`proofgraph_research.codex_worker`: a trusted, unsandboxed client process
-contacts its model service, applies its own sandbox to every model-launched
-command, and returns a schema-constrained manifest for the regular files it
-created below `outputs/`. The scratch tree, prompt contract, deadlines, byte
-channels, manifest and inventory checks, retention, checkpoint handoff, packet
-checker, journals, comparison presets, and the network runtime are shared.
-Selecting a client creates no proof authority and changes no checker.
+Select a `claude-*` model profile to run the native Claude Code client. Claude
+and Codex workers use the same research graph, workspace and output formats,
+checkpoint transfer, and mathematical checks. Each client applies its own
+sandbox to model-launched commands.
 
-A model profile selects the client, the model, and the reasoning effort. The
-Codex default is `gpt-6.1-sol-xhigh`; `gpt-6.1-sol-high`, `gpt-6-astra-high`
-(the model the paper protocol fixes, so protocol arms name it explicitly), and
-`gpt-5.6-sol-max` select other Codex models. The Claude default is
-`claude-opus-5-5-xhigh`; `claude-opus-5-5-high`, `claude-fable-5-1-medium`,
-`claude-fable-5-1-xhigh`, and `claude-opus-5-xhigh` are the other live Claude
-profiles. `gpt-5.6-sol-low` and `claude-opus-5-low`
-exist for deterministic tests and short calibrations and are never selected by
-default. Every profile
-field is bound into the worker identity, the node execution profile, and the
-network execution declaration, so a campaign never mixes clients and a resumed
-campaign cannot silently change model or effort.
+`claude-opus-5-5-xhigh` is the default Claude profile. See
+`proofgraph-adaptive --help` for supported model and reasoning profiles. The
+selected client, model, and effort are part of the execution identity. A
+continuation within the same campaign uses that identity. Network coordinators
+can route work to the approved profiles for a deployment.
 
 ## Sign in and select the client
 
 Install Claude Code with its native installer so `claude` resolves to one
 versioned single-file executable, and sign in once interactively. The worker
-requires client **2.1.259** or later for `--permission-prompts`. The launcher
+accepts the qualified client version **2.1.280**. The launcher
 reuses the existing sign-in the way it reuses Codex's `auth.json`: it reads
 the file-backed `.credentials.json` under `$CLAUDE_CONFIG_DIR` or `~/.claude`,
 or `--claude-home`. On a Mac whose sign-in lives in the Keychain, the launcher
@@ -45,7 +33,8 @@ PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
   --model-profile claude-opus-5-5-xhigh --preflight-only
 ```
 
-Drop `--preflight-only` to start a campaign; `--claude` selects an explicit
+Use the [local launch example](RUNNING_PROOFGRAPH.md#pick-a-problem-and-launch)
+with the same model profile to start a campaign. `--claude` selects an explicit
 native executable. Network workers pass the same options through
 `proofgraph-network worker`; the exported execution declaration then carries
 `model_client`, `model`, and `model_effort`, and coordinators route Claude and
@@ -78,6 +67,31 @@ client-side cost estimate in the retained `result` event. Linux workers also
 need `bwrap` and `socat` on the command PATH exposed to the worker for the
 client's own sandbox; `/usr/bin` is exposed when the declared Python lives
 there, otherwise add `--runtime-root`.
+
+### Linux host setup
+
+Claude Code runs its command sandbox inside ProofGraph's Bubblewrap namespace.
+On Ubuntu 24.04 and later, configure the host's AppArmor profile for `bwrap`.
+The distribution's `bwrap-userns-restrict` profile would otherwise confine
+`bwrap` again on reboot. Run these commands as root on the worker host.
+
+```sh
+mkdir -p /etc/apparmor.d/disable
+ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict 2>/dev/null || true
+cat > /etc/apparmor.d/bwrap <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+The `nested-sandbox` preflight checks that the nested namespace starts before
+any model call. Keep the host's other AppArmor settings in place.
 
 ## Execution and containment semantics
 
@@ -150,8 +164,8 @@ outer namespace inherits, so the nested client sandbox cannot start until the
 host carries the AppArmor profile for `bwrap` that the client documentation
 prescribes and has the distribution's own `bwrap-userns-restrict` profile
 disabled, since that one loads after it at boot and re-confines `bwrap`
-(the exact steps are in [Running ProofGraph](RUNNING_PROOFGRAPH.md)); without
-them every sandboxed command fails and the node runs to its wall-time limit.
+([Linux host setup](#linux-host-setup)). Without this setup, the preflight
+reports a failure at `nested-sandbox`.
 Inside the outer namespace the nested sandbox cannot mount a fresh `/proc`
 either, so under the bubblewrap boundary the settings always select the
 client's weaker nested mode, which binds the outer namespace's `/proc`

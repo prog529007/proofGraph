@@ -1,4 +1,4 @@
-"""CLI for comparative experiments, separate from campaign authority."""
+"""Freeze, run, and replay comparative proof experiments."""
 
 from __future__ import annotations
 

@@ -10,35 +10,19 @@ campaign. The current network bounds are 100 nodes, eight concurrent nodes,
 eight approved execution profiles, and 24 hours. These are research-runtime
 limits; this setup does not provide database HA or production-scale throughput.
 
-## 1. Install and retain the source on every machine
+## 1. Install the same revision on every machine
 
-Use Python 3.14+ and the same commit on coordinators and workers:
+Follow [Install the checkout](RUNNING_PROOFGRAPH.md#install-the-checkout) on the
+coordinator and each worker, including the `network-runtime` extra. Compare
+`git rev-parse HEAD` across hosts. Preserve that revision, tools, environments,
+and paths for the campaign. Worker profiles record each host's tool locations.
 
-```sh
-git clone https://github.com/prog529007/proofGraph.git
-cd proofGraph
-git rev-parse HEAD
-python3.14 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e '.[network-runtime]'
-proofgraph-network --help
-proofgraph-adaptive --help
-```
+Follow [Install worker tools](RUNNING_PROOFGRAPH.md#install-worker-tools) on the
+workers, including model sign-in. The coordinator needs Python and access to
+PostgreSQL.
 
-Compare `git rev-parse HEAD` across machines. Keep source, tools, virtual
-environments, and their absolute paths unchanged throughout the campaign.
-Hosts can use different paths; profiles capture those differences. Use a
-separate checkout for development.
-
-On each worker, follow [Install worker tools](RUNNING_PROOFGRAPH.md#install-worker-tools)
-for native Codex authentication, Lean 4.32.2/Lake, CaDiCaL, and the compiler.
-Linux workers run as the root account owning these tools and authentication,
-with systemd, cgroup v2, and working containment. Native macOS workers run as
-the regular account; no Linux VM or root is required. Intel macOS support is
-implemented but still needs native hardware qualification.
-
-Run the remaining commands from the activated environment. Create a fresh
-private campaign directory on each participating machine:
+Run the following commands from the activated environment. Create a new private
+campaign directory on each machine.
 
 ```sh
 export PROOFGRAPH_RUN_DIR="$HOME/proofgraph-runs/network-001"
@@ -47,9 +31,8 @@ mkdir -p "$PROOFGRAPH_RUN_DIR"
 chmod 700 "$PROOFGRAPH_RUN_DIR"
 ```
 
-Use a new name for each campaign; generated files refuse replacement. Owner,
-PKI, invitation bundles, authentication, and worker state contain credentials.
-Do not commit or publish them.
+Use a new directory name for each campaign. Keep the database connection file,
+keys, invitations, and worker authentication state private.
 
 ## 2. Qualify each worker before starting the campaign clock
 
@@ -118,15 +101,17 @@ host identities separately bind Linux machine IDs or Mac hardware UUIDs.
 
 ## 3. Prepare PostgreSQL and the question on the coordinator
 
-Provision this dedicated non-superuser database once, then reuse it with fresh
-campaign namespaces. PostgreSQL 16 is the documented baseline. Ubuntu/Debian:
+Create a dedicated UTF-8 database owned by a non-superuser role. Each campaign
+uses a separate namespace in that database. PostgreSQL 16 is the reference
+version. On Ubuntu or Debian, set up the service and role as follows.
 
 ```sh
 sudo apt-get install postgresql
 sudo systemctl enable --now postgresql
 sudo -u postgres createuser --no-superuser --no-createdb --no-createrole \
   --pwprompt proofgraph_owner
-sudo -u postgres createdb --owner=proofgraph_owner proofgraph_campaigns
+sudo -u postgres createdb --owner=proofgraph_owner --encoding=UTF8 \
+  --template=template0 proofgraph_campaigns
 ```
 
 On a Mac coordinator using Homebrew:
@@ -137,7 +122,7 @@ brew services start postgresql@16
 "$(brew --prefix postgresql@16)/bin/createuser" \
   --no-superuser --no-createdb --no-createrole --pwprompt proofgraph_owner
 "$(brew --prefix postgresql@16)/bin/createdb" \
-  --owner=proofgraph_owner proofgraph_campaigns
+  --owner=proofgraph_owner --encoding=UTF8 --template=template0 proofgraph_campaigns
 ```
 
 Keep this example database on loopback. The explicit loopback exception below

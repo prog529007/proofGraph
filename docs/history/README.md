@@ -25,6 +25,8 @@ an active development queue. Start at [the current documentation index](../READM
   [concurrent replacement](experiments/AWS_CONCURRENT_2026_09_24.md),
   [asymmetric 24-hour pair](experiments/AWS_24HOUR_2026_09_25.md), and
   [corrected pair](experiments/AWS_24HOUR_2026_09_26.md).
+- [Wegner cuboctahedron example](experiments/wegner_cuboctahedron.py) checks
+  the finite counting obstruction used in the worklog.
 
 Preserve their failures, cutoffs and unequal experimental conditions in any paper
 analysis. Retained `runtime/` paths are machine-local artifacts and need not exist

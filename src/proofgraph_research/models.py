@@ -17,7 +17,6 @@ from proofgraph.canonical import (
     SCHEMA_VERSION,
     SchemaValidationError,
     sha256_digest,
-    validate_digest,
 )
 from proofgraph.graph import ClaimGraph, EvidenceEdgeKind
 from proofgraph.models import Artifact, Claim, EvidenceEdge, StrictModel
@@ -32,6 +31,7 @@ from proofgraph.research import (
 )
 
 from ._schema_cache import resolve_strict_model_annotations
+from ._validation import require_digest as _digest
 
 
 RESEARCH_ACTION_PROFILE = "proofgraph.research.action-binding/1"
@@ -65,15 +65,6 @@ _RESEARCH_EDGE_KINDS = frozenset(
 
 def _fail(message: str) -> None:
     raise SchemaValidationError(message)
-
-
-def _digest(value: object, label: str, *, draft: bool = False) -> str:
-    if draft and value == "":
-        return ""
-    try:
-        return validate_digest(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError) as exc:
-        raise SchemaValidationError(f"{label} must be a canonical digest") from exc
 
 
 def _token(value: object, label: str) -> str:

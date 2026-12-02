@@ -29,12 +29,13 @@ from proofgraph.canonical import (
     SchemaValidationError,
     canonical_json_bytes,
     sha256_digest,
-    validate_digest,
 )
 from proofgraph.models import StrictModel
 from proofgraph.research import MAX_CONTEXT_DIGESTS, NO_AUTHORITY
 from proofgraph.storage import ContentAddressedStore
 
+from ._validation import require_digest as _digest
+from ._validation import require_optional_digest as _optional_digest
 from .journal import ResearchJournal, ResearchStepDecision
 from .models import CheckedResearchAttempt, ProposedResearchAction
 from .protocols import (
@@ -56,20 +57,6 @@ class ResearchWorkExchangeError(ValueError):
 
 class ResearchWorkExchangeConflict(ResearchWorkExchangeError):
     """An immutable work identity was reused for conflicting material."""
-
-
-def _digest(value: object, label: str, *, draft: bool = False) -> str:
-    if draft and value == "":
-        return ""
-    try:
-        return validate_digest(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError) as exc:
-        raise SchemaValidationError(f"{label} must be a canonical digest") from exc
-
-
-def _optional_digest(value: object, label: str) -> None:
-    if value is not None:
-        _digest(value, label)
 
 
 def _consumer(value: object) -> str:
