@@ -7,7 +7,7 @@
 # bubblewrap and socat), pins both model
 # clients to their qualified versions, and applies the AppArmor bubblewrap
 # steps that Claude Code's nested sandbox needs.  It installs no sign-in: log
-# in to Codex and Claude Code as root afterwards.  Rerunning is harmless.
+# in to Codex and Claude Code as root afterwards.
 set -euo pipefail
 
 CODEX_VERSION="${CODEX_VERSION:-0.160.0}"
@@ -23,7 +23,7 @@ apt-get install -y git curl ca-certificates build-essential gcc g++ bubblewrap s
 
 # Nested bubblewrap: the permissive profile the client documents, with the
 # distribution's own bwrap-userns-restrict profile disabled, because that one
-# loads after it at boot and re-confines bwrap.  See RUNNING_PROOFGRAPH.md.
+# loads after it at boot and re-confines bwrap. See docs/CLAUDE_CODE_WORKER.md.
 mkdir -p /etc/apparmor.d/disable
 ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
 apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict 2>/dev/null || true
@@ -57,11 +57,20 @@ chmod -R a+rX /root/.elan
 npm install -g "@openai/codex@${CODEX_VERSION}" >/dev/null
 codex --version
 curl -fsSL https://claude.ai/install.sh | CLAUDE_INSTALL_ALLOW_SUDO=1 bash -s "$CLAUDE_VERSION" >/dev/null
-mkdir -p /root/.claude
-printf '{\n  "env": { "DISABLE_AUTOUPDATER": "1" }\n}\n' > /root/.claude/settings.json
+(
+  umask 077
+  mkdir -p /root/.claude
+)
+if [[ ! -e /root/.claude/settings.json && ! -L /root/.claude/settings.json ]]; then
+  (
+    umask 077
+    set -o noclobber
+    printf '{\n  "env": { "DISABLE_AUTOUPDATER": "1" }\n}\n' > /root/.claude/settings.json
+  )
+fi
 grep -q '/root/.local/bin' /root/.profile 2>/dev/null \
   || echo 'export PATH=/root/.local/bin:/root/.elan/bin:/usr/local/bin:$PATH' >> /root/.profile
 /root/.local/bin/claude --version
 
 cadical --version
-echo "provisioned; sign in with 'codex login' and 'claude' (/login) as root, then run the preflight"
+echo "Provisioned. Follow the sign-in and worker preflight steps in docs/RUNNING_PROOFGRAPH.md."

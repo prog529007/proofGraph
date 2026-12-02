@@ -471,6 +471,7 @@ check-package-entry-points: check-python-version
 		for command in \
 			proofgraph \
 			proofgraph-adaptive \
+			proofgraph-checkpoints \
 			proofgraph-network \
 			proofgraph-experiment \
 			proofgraph-native-linux-qualification-v2 \

@@ -15,7 +15,7 @@ from .adaptive_node_campaign import AdaptiveCodexNodeCampaignFactory, AdaptivePa
 from .adaptive_packet import AdaptiveResearchPacketChecker
 from .codex_executor import CodexCliResearchExecutor
 from .codex_worker import CodexCliResearchWorker, CodexFilesystemIsolation
-from .model_client import CLAUDE_CLIENT, claude_settings
+from .model_client import CLAUDE_CLIENT, _npm_codex_binaries, claude_settings
 from .darwin_campaign import (DarwinCampaignLimits, compact_roots, native_identity,
                               require_native, require_host_capacity, source_identity, dylib_dependencies, dylib_link_roots,
                               python_runtime)
@@ -215,9 +215,9 @@ def _select_codex(explicit, machine):
     entry = shutil.which("codex")
     candidates = [Path(entry).resolve(strict=True)] if entry else []
     if entry and candidates[0].name == "codex.js":
-        package = candidates.pop().parent.parent
-        candidates.extend(package.glob("node_modules/@openai/codex-darwin-*/vendor/*/bin/codex"))
-        candidates.extend(package.glob("vendor/*/codex/codex"))
+        wrapper = candidates.pop()
+        candidates.extend(_npm_codex_binaries(wrapper, "darwin"))
+        candidates.extend(wrapper.parent.parent.glob("vendor/*/codex/codex"))
     candidates.extend((Path("/Applications/Codex.app/Contents/Resources/codex"),
                        Path.home() / "Applications/Codex.app/Contents/Resources/codex"))
     for path in candidates:

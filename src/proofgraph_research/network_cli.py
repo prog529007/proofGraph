@@ -114,6 +114,15 @@ def _live_components(state_root, options_file, *, deadline_unix_ms, node_budget=
     if any(item.split("=", 1)[0] in forbidden for item in options):
         raise ValueError("live options cannot change network state or run mode")
     args = live_parser().parse_args(["--run-root", str(state_root), *options])
+    if (
+        args.run_root != state_root
+        or args.resume
+        or args.problem is not None
+        or args.preflight_only
+    ):
+        raise ValueError("live options cannot change network state or run mode")
+    if args.claude_live_preflight:
+        raise ValueError("run Claude live preflight separately with proofgraph-adaptive --preflight-only")
     if args.large_evidence_file_bytes or args.large_evidence_total_bytes:
         raise ValueError("large evidence retention is local-only; network workers cannot upload its CAS chunks")
     if args.workers != 1:

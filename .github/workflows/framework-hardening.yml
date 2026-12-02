@@ -230,7 +230,7 @@ jobs:
             /etc/apparmor.d/bwrap-userns-restrict
           sudo apparmor_parser --replace /etc/apparmor.d/bwrap-userns-restrict
       - name: Install the pinned native Codex sandbox dependency
-        run: npm install --prefix "$RUNNER_TEMP/adaptive-codex" --ignore-scripts @openai/codex@0.153.3
+        run: npm install --prefix "$RUNNER_TEMP/adaptive-codex" --ignore-scripts @openai/codex@0.160.0
       - name: Stage the pinned native Lean runtime
         run: |
           toolchain="$(tr -d '\r\n' < lean-toolchain)"
@@ -269,7 +269,10 @@ jobs:
             --codex-home "$adaptive_fixture/auth" \
             --node-memory-high-bytes 3221225472 \
             --node-memory-bytes 4294967296 --node-swap-bytes 0 \
-            --host-memory-reserve-bytes 1073741824
+            --host-memory-reserve-bytes 1073741824 \
+            > "$RUNNER_TEMP/native-worker-preflight.json"
+          python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["codex_version_qualified"] else "Codex version is not qualified for campaigns.")' \
+            < "$RUNNER_TEMP/native-worker-preflight.json"
           sudo test ! -e "$adaptive_fixture/uncreated-adaptive-campaign"
 
   linux-v2-experimental:

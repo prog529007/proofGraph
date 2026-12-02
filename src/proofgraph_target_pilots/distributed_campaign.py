@@ -1944,6 +1944,8 @@ def run_total_coloring_coordinator(
         coordinator,
         slots,
         max_deliveries=deployment.launch.manifest.budgets.maximum_deliveries,
+        # This report binds an expired delivery to its still-open decision.
+        record_exhausted_attempts=False,
     )
     # Nothing network-reachable is opened until both durable arbitration
     # surfaces have passed their full retained-state checks.

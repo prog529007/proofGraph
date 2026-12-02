@@ -121,6 +121,7 @@ class ExperimentalDistributedCampaignFleet:
         slots: tuple[DistributedCampaignSlot, ...],
         *,
         max_deliveries: int | None = None,
+        record_exhausted_attempts: bool = True,
     ) -> None:
         if type(coordinator) is not FencedDistributedResearchCoordinator:
             raise TypeError("campaign fleet requires an exact fenced coordinator")
@@ -144,10 +145,13 @@ class ExperimentalDistributedCampaignFleet:
             raise DistributedCampaignFleetError(
                 "campaign fleet delivery bound is invalid"
             )
+        if type(record_exhausted_attempts) is not bool:
+            raise DistributedCampaignFleetError("exhausted attempt policy must be boolean")
         coordinator.fence.require_current()
         self.coordinator = coordinator
         self.slots = ordered
         self.max_deliveries = max_deliveries
+        self.record_exhausted_attempts = record_exhausted_attempts
 
     @property
     def campaign_digests(self) -> tuple[str, ...]:
@@ -204,8 +208,11 @@ class ExperimentalDistributedCampaignFleet:
                 max_deliveries=self.max_deliveries,
                 admission_open=admission_open,
             )
-            if (type(result) is ResearchWorkOrder
-                    and self.coordinator.record_exhausted_work(result, slot.adapter)):
+            if (
+                self.record_exhausted_attempts
+                and type(result) is ResearchWorkOrder
+                and self.coordinator.record_exhausted_work(result, slot.adapter)
+            ):
                 # An exhausted task closes/advances its own campaign. Other
                 # research campaigns keep running and retain final synthesis.
                 result = self.coordinator.advance_and_reconcile(

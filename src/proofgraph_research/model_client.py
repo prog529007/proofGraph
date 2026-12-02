@@ -521,6 +521,20 @@ def require_qualified_codex_version(text: str, *, admit_unqualified: bool = Fals
     return version
 
 
+def _npm_codex_binaries(wrapper: Path, operating_system: str) -> tuple[Path, ...]:
+    """Find native binaries beside a resolved npm Codex wrapper."""
+
+    package = wrapper.parent.parent
+    pattern = f"codex-{operating_system}-*/vendor/*/bin/codex"
+    # npm can nest the platform dependency inside @openai/codex or hoist it
+    # to the surrounding @openai scope. Prefer the nearest install.
+    for scope in (package / "node_modules" / "@openai", package.parent):
+        matches = tuple(sorted(scope.glob(pattern)))
+        if matches:
+            return matches
+    return ()
+
+
 def qualify_codex_cli(executable: Path, *, admit_unqualified: bool = False) -> tuple[str, bool]:
     """Run ``codex --version``; return the version and whether it is qualified."""
 

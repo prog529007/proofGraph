@@ -40,7 +40,7 @@ jobs:
           test "$(uname -m)" = "${{ matrix.architecture }}"
           python3 -m pip install '.[network-runtime]'
           brew install cadical
-          npm install --prefix "$RUNNER_TEMP/adaptive-codex" --ignore-scripts @openai/codex@0.154.0
+          npm install --prefix "$RUNNER_TEMP/adaptive-codex" --ignore-scripts @openai/codex@0.160.0
           printf '%s\n' "$RUNNER_TEMP/adaptive-codex/node_modules/.bin" >> "$GITHUB_PATH"
           install -d -m 0700 "$RUNNER_TEMP/adaptive-auth-fixture"
           printf '{}\n' > "$RUNNER_TEMP/adaptive-auth-fixture/auth.json"
@@ -55,12 +55,16 @@ jobs:
             --run-root "$RUNNER_TEMP/uncreated-adaptive-campaign" \
             --workers 1 --max-concurrent 1 \
             --codex-home "$RUNNER_TEMP/adaptive-auth-fixture" \
-            --node-memory-bytes 2147483648 --host-memory-reserve-bytes 1073741824
+            --node-memory-bytes 2147483648 --host-memory-reserve-bytes 1073741824 \
+            > "$RUNNER_TEMP/native-worker-preflight.json"
           test ! -e "$RUNNER_TEMP/uncreated-adaptive-campaign"
           python3 - <<'PY'
           import json, os
           from pathlib import Path
           root = Path(os.environ["RUNNER_TEMP"])
+          report = json.loads((root / "native-worker-preflight.json").read_text())
+          if not report["codex_version_qualified"]:
+              raise SystemExit("The installed Codex version is not qualified for campaigns.")
           options = ["--workers", "1", "--max-concurrent", "1",
                      "--worker-platform", os.environ["WORKER_PLATFORM"],
                      "--codex-home", str(root / "adaptive-auth-fixture"),

@@ -1,6 +1,6 @@
 # Explicit ARM64 Linux adaptive-worker profile
 
-`--linux-profile linux-arm64` selects the experimental native AArch64 adaptive
+`--linux-profile linux-arm64` selects the native AArch64 adaptive
 worker. The default remains `linux-x86_64`; selecting the ARM profile on macOS,
 an x86 kernel, or a translated Python process fails before runtime discovery.
 This profile is for research execution and grants no verifier authority.
@@ -27,9 +27,9 @@ the temporary alias under the denied credential/state directory. Only that
 same executable file is additionally readable, not its package directory;
 the credential/state directory and `/proc` remain denied to model commands.
 
-This does not implement external-worker orchestration, network enrollment,
-shared coordinator fencing, or multi-host failover. The shipped adaptive
-launcher still runs one coordinator and loopback workers on one managed host.
+For several hosts, include `--linux-profile linux-arm64` in each ARM worker's
+profile options. The shared coordinator routes work using the approved worker
+profiles. See the [networked campaign guide](../NETWORK_CAMPAIGNS.md).
 
 ## Guest requirements
 
@@ -68,11 +68,10 @@ listener from an isolated network namespace. The optional systemd check reads
 back memory/pids limits and confirms child processes inherit the same scope.
 It does not invoke Codex or a model. The report lists its untested boundaries.
 
-CI runs these kernel/compiler checks on both x86-64 and ARM64 with systemd
-required. A separate ARM64 job installs pinned Codex CLI 0.153.3 and the pinned
-Lean toolchain, then runs the actual worker preflight with an empty auth
-fixture. That job exercises nested sandbox execution without model requests;
-it does not establish that a real account can run a live campaign. The launcher
+The workflow defines these kernel and compiler checks for x86-64 and ARM64 with
+systemd required. The ARM64 toolchain job uses Codex CLI 0.160.0 and the pinned
+Lean toolchain. It runs worker preflight with an empty auth fixture to exercise
+the nested sandbox without making model requests. The launcher
 uses Python 3.14; the worker explicitly selects `/usr/bin/python3`, whose
 standard library and shared-library dependencies live in the declared system
 runtime mounts. This avoids selecting setup-python's separate tool-cache
@@ -125,6 +124,4 @@ PYTHONPATH=src python3 -B -m proofgraph_research.adaptive_local \
 
 A live campaign additionally requires authenticated Codex connectivity and its
 normal model budget. Keep all processes on the identical build and runtime.
-Existing runs must continue on their old checkout; do not use this branch to
-resume or convert an old campaign. A kernel/compiler gate is not a live-model
-campaign, and neither establishes physical multi-host recovery.
+Resume an existing campaign from its original checkout and tool identities.

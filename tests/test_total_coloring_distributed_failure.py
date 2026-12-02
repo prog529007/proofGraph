@@ -175,6 +175,7 @@ class TotalColoringDistributedFailureTests(unittest.TestCase):
             coordinator,
             self.slots,
             max_deliveries=1,
+            record_exhausted_attempts=False,
         )
         opened = fleet.tick()
         self.assertEqual(len(opened.published), 4)

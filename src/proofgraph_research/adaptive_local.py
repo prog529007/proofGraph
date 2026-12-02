@@ -124,7 +124,7 @@ from .adaptive_steering import (
 )
 from .campaign import ResearchAttemptExecutor, ResearchCampaignRunner
 from .codex_executor import CodexCliResearchExecutor
-from .model_client import CLAUDE_CLIENT, CODEX_CLIENT, claude_settings
+from .model_client import CLAUDE_CLIENT, CODEX_CLIENT, _npm_codex_binaries, claude_settings
 from .usage_limits import UsageMonitor
 from .codex_worker import (
     CodexCliResearchWorker,
@@ -2445,12 +2445,7 @@ def _default_codex() -> Path:
     entry = _which("codex")
     if entry.name != "codex.js":
         return entry
-    package = entry.parent.parent
-    matches = sorted(
-        package.glob(
-            "node_modules/@openai/codex-linux-*/vendor/*/bin/codex"
-        )
-    )
+    matches = _npm_codex_binaries(entry, "linux")
     if len(matches) != 1:
         raise AdaptiveLocalLaunchError(
             "could not select one native Codex executable; pass --codex"

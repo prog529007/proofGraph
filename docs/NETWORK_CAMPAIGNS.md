@@ -83,9 +83,10 @@ absolute `--codex`, `--lean`, or `--cadical` options if native tools cannot be
 discovered. See the [Linux ARM64](platforms/ADAPTIVE_LINUX_ARM64.md) and
 [native macOS](platforms/NATIVE_MACOS_CAMPAIGNS.md) details for platform requirements.
 
-`profile` performs actual command/containment/tool qualification with **zero
-model calls**. It does not establish provider capacity or remaining account
-quota. Normal discovery keeps web and command networking enabled.
+`profile` checks the local tools and execution boundary without model calls.
+For Claude Code's optional live sandbox probe, run a separate local preflight
+on the worker. See the [Claude Code guide](CLAUDE_CODE_WORKER.md#preflight-and-qualification-status).
+Check provider access and remaining allowance separately before a long run.
 
 Securely copy each profile to the coordinator, named `profile-a.json`,
 `profile-b.json`, and so on. For example, from worker A:

@@ -100,11 +100,11 @@ codex -c 'cli_auth_credentials_store="file"' login
 ```
 
 Use a user-owned npm prefix on macOS if the default global prefix is not
-writable. Do not grant root access merely to install a Mac CLI. The
-[official installation guide](https://learn.chatgpt.com/docs/codex/cli) covers
-other installers; for a layout the launcher cannot discover, use `--codex`
-with the absolute **native executable**, not a Node/shell wrapper. Linux also
-needs its matching bundled static outer Bubblewrap helper.
+writable. ProofGraph can discover Codex from both global and project-local npm
+installs on `PATH`. For a different layout, pass `--codex` with the absolute
+path to the native executable. Linux also needs the matching bundled static
+outer Bubblewrap helper. See the
+[Codex installation guide](https://learn.chatgpt.com/docs/codex/cli).
 
 ProofGraph requires a readable, regular `auth.json` under the selected Codex
 home, so file-backed login is explicit above. A keychain-only login does not

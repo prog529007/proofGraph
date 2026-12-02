@@ -218,6 +218,25 @@ class NativeNetworkWorkerTests(unittest.TestCase):
                     self.assertEqual(NetworkExecutionProfile.from_dict(exported["execution"]),
                         replace(profile, platform="darwin-arm64"))
 
+    def test_network_profile_rejects_local_run_modes_and_live_probes(self):
+        from proofgraph_research.network_cli import _live_components
+        from proofgraph_research.network_pki import write_private_new
+
+        cases = (
+            (["--preflight-onl"], "network state or run mode"),
+            (["--claude-live-preflight"], "run Claude live preflight separately"),
+        )
+        for options, reason in cases:
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                path = root / "live-options.json"
+                write_private_new(path, canonical_json_bytes(options))
+                with patch("proofgraph_research.network_cli.default_live_component_builder") as build:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        with _live_components(root, path, deadline_unix_ms=2_000_000_000_000):
+                            self.fail("unexpected network configuration accepted")
+                    build.assert_not_called()
+
     def test_network_restricted_policy_is_rejected_before_qualification(self):
         from proofgraph_research.network_cli import _live_components
         from proofgraph_research.network_pki import write_private_new

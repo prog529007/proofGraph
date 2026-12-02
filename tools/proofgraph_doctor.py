@@ -158,15 +158,21 @@ def _playwright_checks() -> tuple[DoctorCheck, DoctorCheck]:
         )
     package = _check("playwright-package", True, "Python package importable")
     try:
-        listed = subprocess.run(
-            (sys.executable, "-m", "playwright", "install", "--list"),
+        probe = subprocess.run(
+            (
+                sys.executable,
+                "-c",
+                "from playwright.sync_api import sync_playwright\n"
+                "with sync_playwright() as client:\n"
+                "    client.chromium.launch(headless=True).close()\n",
+            ),
             check=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             timeout=15,
         )
-        available = listed.returncode == 0 and "chromium-" in listed.stdout
+        available = probe.returncode == 0
     except (OSError, subprocess.SubprocessError) as exc:
         return (
             package,
@@ -177,7 +183,10 @@ def _playwright_checks() -> tuple[DoctorCheck, DoctorCheck]:
         _check(
             "chromium-binary",
             available,
-            "Playwright Chromium installed" if available else "run playwright install chromium",
+            "Playwright Chromium launched" if available else (
+                "Chromium launch failed. Run python -m playwright install chromium "
+                "and check browser dependencies."
+            ),
         ),
     )
 

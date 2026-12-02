@@ -40,6 +40,7 @@ from proofgraph_research.adaptive_local import (
     AdaptiveLocalRuntime,
     AdaptiveLocalRunManifest,
     AdaptiveRunDeadline,
+    _default_codex,
     _default_outer_bubblewrap,
     _parser,
     _require_scope_host_capacity,
@@ -317,6 +318,25 @@ class AdaptiveLocalLauncherTests(unittest.TestCase):
             read_only_runtime_roots=(runtime,),
         )
         self.run_root = self.root / "run"
+
+    def test_default_codex_resolves_project_local_npm_install(self) -> None:
+        scope = self.root / "node_modules" / "@openai"
+        package = scope / "codex"
+        wrapper = package / "bin" / "codex.js"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.touch()
+        relative = Path("codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex")
+        hoisted = scope / relative
+        hoisted.parent.mkdir(parents=True)
+        hoisted.touch()
+        with patch("proofgraph_research.adaptive_local.shutil.which", return_value=str(wrapper)):
+            self.assertEqual(_default_codex(), hoisted)
+
+            # If npm installed an exact dependency inside the package, use it.
+            nested = package / "node_modules" / "@openai" / relative
+            nested.parent.mkdir(parents=True)
+            nested.touch()
+            self.assertEqual(_default_codex(), nested)
 
     def test_default_outer_bubblewrap_requires_exact_bundled_static_helper(
         self,
