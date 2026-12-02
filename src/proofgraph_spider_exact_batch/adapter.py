@@ -108,14 +108,13 @@ from .components import (
     exact_spider_component_worker_identity,
 )
 from .experiment import (
-    ExactSpiderBatchCampaignPlan,
     ExactSpiderBatchCampaignSeed,
 )
 from .lean import (
     build_exact_spider_lean_action,
     exact_spider_lean_implementation_identity,
 )
-from .package import EXACT_SPIDER_BATCH_SIZE, ExactSpiderFrozenPackage
+from .package import EXACT_SPIDER_BATCH_SIZE
 from .seed import EXACT_SPIDER_BATCH_ADAPTER_ID
 from .wire import (
     BATCH_SCOPE,

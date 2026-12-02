@@ -229,12 +229,21 @@ class ResearchWebUIBrowserTests(unittest.TestCase):
                 "true",
             )
             exploration_node = page.locator("#graph-nodes .graph-node").first
+            original_element = exploration_node.element_handle()
+            self.assertIsNotNone(original_element)
             exploration_node.focus()
             exploration_node.press("Enter")
             self.assertIn(
                 page.locator("#inspector-kicker").text_content(),
                 {"Root", "Deepen"},
             )
+            self.assertTrue(original_element.evaluate("node => node === document.activeElement"))
+            frontier_before_refresh = page.locator("#frontier-list > *").first.element_handle()
+            self.assertIsNotNone(frontier_before_refresh)
+            with page.expect_response(lambda response: "/api/v1/live-view" in response.url):
+                page.locator("#refresh-button").click()
+            page.wait_for_function("node => !node.isConnected", arg=frontier_before_refresh)
+            self.assertTrue(original_element.evaluate("node => node.isConnected"))
             self.assertGreater(
                 page.locator("#frontier-list [data-proposal-digest]").count(),
                 0,

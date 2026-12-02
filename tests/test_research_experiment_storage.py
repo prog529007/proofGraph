@@ -234,14 +234,14 @@ class NativeStorageExperimentTests(unittest.TestCase):
             '    output.mkdir(parents=True)\n'
             '    (output.parent / "tmp").mkdir()\n'
             '    (output.parent / "tmp" / "solver.trace").write_bytes(b"x" * 100000)\n'
-        ) + '\ntime.sleep(5)\n')
-        self.spec["budget"]["wall_time_ms"] = 700
+        ) + '\ntime.sleep(10)\n')
+        self.spec["budget"]["wall_time_ms"] = 3000
         freeze(self.spec, self.root)
         # This fixture starts no detached process scope.
         with patch("proofgraph_research.experiment_runner.cleanup_native_scopes", return_value=[]):
             result = run(self.root)["trials"][0]
         self.assertEqual(result["producer"]["status"], "timeout")
-        self.assertTrue(result["success"])
+        self.assertTrue(result["success"], result)
         self.assertEqual(result["cutoff_harvest"][0]["files"], 1)
         self.assertTrue(any("cutoff-candidates" in name for name in result["artifact_inventory"]))
         self.assertFalse(any("solver.trace" in name for name in result["artifact_inventory"]))

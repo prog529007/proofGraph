@@ -72,6 +72,28 @@ print(json.dumps({{'type':'turn.completed', 'usage':{{'input_tokens':10,'output_
         with self.assertRaises(RuntimeError):
             run.event(json.dumps({'type': 'thread.started', 'thread_id': 'different'}).encode())
 
+    def test_large_or_nonobject_lines_do_not_hide_the_next_event(self):
+        run = self.make_run()
+        run.current = {"number": 1}
+        with patch.object(clock, "MAX_EVENT_BYTES", 128):
+            lines = clock.EventLines(run.event)
+            lines.feed(b'[]\n{"type":"item.completed","item":null}\n' + b'x' * 100)
+            lines.feed(b'x' * 30 + b'\n{"type":"thread.')
+            lines.feed(b'started","thread_id":"retained-thread"}')
+            lines.finish()
+        self.assertEqual(run.state["unparsed_event_lines"], 3)
+        self.assertEqual(run.state["thread_id"], "retained-thread")
+
+    def test_launch_error_is_retained_with_the_attempt(self):
+        run = self.make_run()
+        self.executable.unlink()
+        attempt = run.invoke("Check launch failure handling.", "research")
+        self.assertIsNone(attempt["exit_code"])
+        self.assertIn("Could not start Codex", attempt["reported_error"])
+        self.assertIn("finished_utc", attempt)
+        status = json.loads((self.root / "logs" / "status.json").read_text())
+        self.assertEqual(status["invocations"], [attempt])
+
     def test_reporting_must_fit_original_deadline(self):
         with self.assertRaises(ValueError):
             self.make_run(hours=1, writeup=60)

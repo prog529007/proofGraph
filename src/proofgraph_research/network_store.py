@@ -9,7 +9,8 @@ the database itself or high-throughput campaigns.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ import secrets
 import sqlite3
 import tempfile
 import threading
-from typing import Iterator
+from typing import Iterator, NamedTuple
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.storage import BlobIntegrityError, BlobNotFound
@@ -68,6 +69,17 @@ class NetworkStoreError(RuntimeError):
     """Shared state is unavailable, mismatched, or outside its bound."""
 
 
+class _RuntimeRow(NamedTuple):
+    configuration_digest: str
+    epoch: int
+    holder: str | None
+    acquired_ms: int
+    lease_expires_ms: int
+    revision: int
+    metadata_size: int
+    metadata_digest: str
+
+
 def _psycopg():
     try:
         import psycopg
@@ -108,6 +120,7 @@ class PostgresRuntimeStore:
         self.namespace = namespace
         self.configuration_digest = validate_digest(configuration_digest)
         self._local = threading.local()
+        self._verified_images: dict[str, str] = {}
 
     @property
     def identity_digest(self) -> str:
@@ -143,15 +156,16 @@ class PostgresRuntimeStore:
                 (self.namespace, self.configuration_digest, payload, sha256_digest(payload)))
             self._row(connection, lock=True)
 
-    def _row(self, connection, *, lock: bool):
-        row = connection.execute(
+    def _row(self, connection, *, lock: bool) -> _RuntimeRow:
+        result = connection.execute(
             "SELECT configuration_digest, epoch, holder, acquired_ms, lease_expires_ms, "
             "revision, octet_length(metadata), metadata_digest "
             "FROM proofgraph_network_runtime_v1 WHERE namespace = %s"
             + (" FOR UPDATE" if lock else ""), (self.namespace,)).fetchone()
-        if row is None or row[0] != self.configuration_digest:
+        if result is None or result[0] != self.configuration_digest:
             raise NetworkStoreError("shared deployment is absent or configuration differs")
-        if not 0 <= row[6] <= MAX_METADATA_BYTES:
+        row = _RuntimeRow(*result)
+        if not 0 <= row.metadata_size <= MAX_METADATA_BYTES:
             raise NetworkStoreError("shared metadata exceeds its cap")
         return row
 
@@ -166,9 +180,9 @@ class PostgresRuntimeStore:
         with self._connection() as connection:
             row = self._row(connection, lock=True)
             now = self._now(connection)
-            if row[2] is not None and row[4] > now:
+            if row.holder is not None and row.lease_expires_ms > now:
                 raise CoordinatorAlreadyRunning("shared coordinator term is held")
-            epoch = row[1] + 1
+            epoch = row.epoch + 1
             if epoch >= (1 << 63):
                 raise NetworkStoreError("coordinator term exhausted")
             connection.execute(
@@ -224,10 +238,11 @@ class PostgresCoordinatorLease:
     def instance_id(self) -> str:
         return sha256_digest((self.domain_identity_digest + self._holder).encode("ascii"))
 
-    def _require(self, row, now: int) -> None:
+    def _require(self, row: _RuntimeRow, now: int) -> None:
         if (self._closed or os.getpid() != self.epoch.owner_pid
-                or row[1] != self.epoch.epoch or row[2] != self._holder
-                or row[3] * 1_000_000 != self.epoch.acquired_ns or row[4] <= now):
+                or row.epoch != self.epoch.epoch or row.holder != self._holder
+                or row.acquired_ms * 1_000_000 != self.epoch.acquired_ns
+                or row.lease_expires_ms <= now):
             raise CoordinatorFenceLost("shared coordinator term expired or was superseded")
 
     def require_current(self) -> CoordinatorEpoch:
@@ -272,27 +287,39 @@ class PostgresCoordinatorLease:
 class NetworkStateTransaction:
     """A private workspace that can become durable only at a fenced commit."""
 
-    def __init__(self, store, lease, connection, root: Path, row) -> None:
-        self.store, self.lease, self.connection, self.root, self._row = store, lease, connection, root, row
-        payload = connection.execute("SELECT metadata FROM proofgraph_network_runtime_v1 WHERE namespace=%s",
-                                     (store.namespace,)).fetchone()[0]
-        self.metadata = json.loads(_checked_bytes(payload, row[7], MAX_METADATA_BYTES))
+    def __init__(self, store, lease, connection, root: Path, row: _RuntimeRow) -> None:
+        self.store = store
+        self.lease = lease
+        self.connection = connection
+        self.root = root
+        self._row = row
+        (payload,) = connection.execute(
+            "SELECT metadata FROM proofgraph_network_runtime_v1 WHERE namespace=%s",
+            (store.namespace,),
+        ).fetchone()
+        self._original_metadata = _checked_bytes(payload, row.metadata_digest, MAX_METADATA_BYTES)
+        self.metadata = json.loads(self._original_metadata)
         if type(self.metadata) is not dict or canonical_json_bytes(self.metadata) != payload:
             raise NetworkStoreError("shared metadata is not a canonical object")
-        inventory = connection.execute(
-            "SELECT name, digest, octet_length(payload) FROM proofgraph_network_images_v1 WHERE namespace=%s",
-            (store.namespace,)).fetchall()
-        if len(inventory) > len(IMAGE_NAMES) or sum(item[2] for item in inventory) > MAX_STATE_BYTES:
+        # Check the aggregate before PostgreSQL sends any image bytes.
+        images = connection.execute(
+            """
+            SELECT name, digest,
+                   CASE WHEN sum(octet_length(payload)) OVER () <= %s THEN payload END
+              FROM proofgraph_network_images_v1
+             WHERE namespace = %s
+            """,
+            (MAX_STATE_BYTES, store.namespace),
+        ).fetchall()
+        if len(images) > len(IMAGE_NAMES) or any(payload is None for _, _, payload in images):
             raise NetworkStoreError("shared image inventory exceeds its cap")
         self._original_images = {}
-        for name, digest, size in inventory:
-            if name not in IMAGE_NAMES or not 0 < size <= MAX_STATE_BYTES:
+        for name, digest, payload in images:
+            if name not in IMAGE_NAMES or not payload:
                 raise NetworkStoreError("shared database image is invalid")
-            image = connection.execute("SELECT payload FROM proofgraph_network_images_v1 WHERE namespace=%s AND name=%s",
-                                       (store.namespace, name)).fetchone()[0]
-            image = _checked_bytes(image, digest, MAX_STATE_BYTES)
-            self.path(name).write_bytes(image)
+            self.path(name).write_bytes(_checked_bytes(payload, digest, MAX_STATE_BYTES))
             self._original_images[name] = digest
+        self._objects_changed = False
         self.objects = PostgresContentAddressedStore(self)
 
     def path(self, name: str) -> Path:
@@ -306,46 +333,73 @@ class NetworkStateTransaction:
         self.lease._require(self._row, self.store._now(self.connection))
 
     def commit(self) -> None:
-        self.require_current()
         payload = canonical_json_bytes(self.metadata)
         if len(payload) > MAX_METADATA_BYTES:
             raise NetworkStoreError("shared metadata exceeds its cap")
+        self.require_current()
+        changed = self._objects_changed or payload != self._original_metadata
         total = 0
         for name in IMAGE_NAMES:
             path = self.path(name)
+            original_digest = self._original_images.get(name)
+            if path.is_symlink():
+                raise NetworkStoreError("shared database image is unsafe")
             if not path.exists():
-                if name in self._original_images:
+                if original_digest is not None:
                     raise NetworkStoreError("shared database image disappeared")
                 continue
-            if path.is_symlink() or path.stat().st_size > MAX_STATE_BYTES:
+            size = path.stat().st_size
+            if not path.is_file() or size > MAX_STATE_BYTES:
                 raise NetworkStoreError("shared database image is unsafe or too large")
-            source = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
-            snapshot = sqlite3.connect(":memory:")
-            try:
-                source.backup(snapshot)
-                if snapshot.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    raise NetworkStoreError("shared SQLite image integrity failed")
-                if snapshot.execute("PRAGMA foreign_key_check").fetchall():
-                    raise NetworkStoreError("shared SQLite image foreign keys failed")
-                image = snapshot.serialize()
-            finally:
-                snapshot.close()
-                source.close()
+            if original_digest is not None and self._unchanged_image(name, path, original_digest):
+                total += size
+                continue
+            image = _snapshot_image(path)
             total += len(image)
             if total > MAX_STATE_BYTES:
                 raise NetworkStoreError("shared database images exceed their aggregate cap")
             digest = sha256_digest(image)
-            if self._original_images.get(name) != digest:
+            self.store._verified_images[name] = digest
+            if original_digest != digest:
+                changed = True
                 self.connection.execute(
                     "INSERT INTO proofgraph_network_images_v1(namespace,name,digest,payload) VALUES (%s,%s,%s,%s) "
                     "ON CONFLICT(namespace,name) DO UPDATE SET digest=excluded.digest,payload=excluded.payload",
                     (self.store.namespace, name, digest, image))
+        if total > MAX_STATE_BYTES:
+            raise NetworkStoreError("shared database images exceed their aggregate cap")
+        if not changed:
+            self.require_current()
+            return
         updated = self.connection.execute(
             "UPDATE proofgraph_network_runtime_v1 SET metadata=%s, metadata_digest=%s, revision=revision+1 "
             "WHERE namespace=%s AND epoch=%s AND holder=%s AND lease_expires_ms > " + _NOW,
             (payload, sha256_digest(payload), self.store.namespace, self.lease.epoch.epoch, self.lease._holder))
         if updated.rowcount != 1:
             raise CoordinatorFenceLost("shared term expired before commit")
+
+    def _unchanged_image(self, name: str, path: Path, digest: str) -> bool:
+        # A matching main database alone is insufficient with a pending WAL or
+        # rollback journal. In that case snapshot the committed SQLite view.
+        if self.store._verified_images.get(name) != digest or any(
+            path.with_name(path.name + suffix).exists() for suffix in ("-wal", "-journal")
+        ):
+            return False
+        with path.open("rb") as stream:
+            return "sha256:" + file_digest(stream, "sha256").hexdigest() == digest
+
+
+def _snapshot_image(path: Path) -> bytes:
+    """Capture the committed SQLite view, including any uncheckpointed WAL."""
+
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source:
+        with closing(sqlite3.connect(":memory:")) as snapshot:
+            source.backup(snapshot)
+            if snapshot.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise NetworkStoreError("shared SQLite image integrity failed")
+            if snapshot.execute("PRAGMA foreign_key_check").fetchall():
+                raise NetworkStoreError("shared SQLite image foreign keys failed")
+            return snapshot.serialize()
 
 
 class PostgresContentAddressedStore:
@@ -366,16 +420,15 @@ class PostgresContentAddressedStore:
         tx = self.transaction
         tx.require_current()
         row = tx.connection.execute(
-            "SELECT octet_length(payload) FROM proofgraph_network_objects_v1 "
+            "SELECT octet_length(payload), CASE WHEN octet_length(payload) <= %s THEN payload END "
+            "FROM proofgraph_network_objects_v1 "
             "WHERE namespace=%s AND quarantined=%s AND digest=%s",
-            (tx.store.namespace, quarantined, digest)).fetchone()
+            (MAX_OBJECT_BYTES, tx.store.namespace, quarantined, digest)).fetchone()
         if row is None:
             raise BlobNotFound(digest)
-        if not 0 <= row[0] <= MAX_OBJECT_BYTES:
+        size, value = row
+        if not 0 <= size <= MAX_OBJECT_BYTES:
             raise BlobIntegrityError("shared object exceeds its cap")
-        value = tx.connection.execute(
-            "SELECT payload FROM proofgraph_network_objects_v1 WHERE namespace=%s AND quarantined=%s AND digest=%s",
-            (tx.store.namespace, quarantined, digest)).fetchone()[0]
         if type(value) is not bytes or sha256_digest(value) != digest:
             raise BlobIntegrityError("shared object digest differs")
         return value
@@ -392,11 +445,13 @@ class PostgresContentAddressedStore:
             raise BlobIntegrityError("shared object differs from expected identity")
         tx = self.transaction
         tx.require_current()
-        tx.connection.execute(
+        inserted = tx.connection.execute(
             "INSERT INTO proofgraph_network_objects_v1(namespace,quarantined,digest,payload) VALUES (%s,%s,%s,%s) "
             "ON CONFLICT(namespace,quarantined,digest) DO NOTHING",
             (tx.store.namespace, quarantined, digest, payload))
-        if self._get(digest, quarantined) != payload:
+        if inserted.rowcount == 1:
+            tx._objects_changed = True
+        elif self._get(digest, quarantined) != payload:
             raise BlobIntegrityError("immutable shared object changed")
         return digest
 

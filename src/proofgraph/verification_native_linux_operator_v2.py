@@ -22,7 +22,6 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import secrets
 import stat
 from typing import Callable, ClassVar, Final
 
@@ -1634,65 +1633,6 @@ def _write_publication_member(
             f"{label} changed after publication; the target was preserved"
         )
     return identity
-
-
-def _require_completion_payload_at(
-    parent_descriptor: int,
-    name: str,
-    descriptor: int,
-    payload: bytes,
-    *,
-    expected_link_count: int,
-) -> tuple[int, ...]:
-    """Require a named read capability to retain the exact frozen manifest."""
-
-    before = os.fstat(descriptor)
-    named_before = os.stat(
-        name,
-        dir_fd=parent_descriptor,
-        follow_symlinks=False,
-    )
-    if (
-        not stat.S_ISREG(before.st_mode)
-        or before.st_uid != os.geteuid()
-        or before.st_nlink != expected_link_count
-        or before.st_size != len(payload)
-        or stat.S_IMODE(before.st_mode) != 0o400
-        or _stable_identity(named_before) != _stable_identity(before)
-    ):
-        raise NativeLinuxQualificationOperatorV2Error(
-            "qualification completion manifest has an unsafe identity"
-        )
-    os.lseek(descriptor, 0, os.SEEK_SET)
-    offset = 0
-    while offset < len(payload):
-        chunk = os.read(
-            descriptor,
-            min(len(payload) - offset, _READ_CHUNK_BYTES),
-        )
-        if not chunk or chunk != payload[offset : offset + len(chunk)]:
-            raise NativeLinuxQualificationOperatorV2Error(
-                "qualification completion manifest readback differs from input"
-            )
-        offset += len(chunk)
-    if os.read(descriptor, 1):
-        raise NativeLinuxQualificationOperatorV2Error(
-            "qualification completion manifest grew during readback"
-        )
-    after = os.fstat(descriptor)
-    named_after = os.stat(
-        name,
-        dir_fd=parent_descriptor,
-        follow_symlinks=False,
-    )
-    if (
-        _stable_identity(after) != _stable_identity(before)
-        or _stable_identity(named_after) != _stable_identity(after)
-    ):
-        raise NativeLinuxQualificationOperatorV2Error(
-            "qualification completion manifest changed during readback"
-        )
-    return _stable_identity(after)
 
 
 @dataclass(slots=True)

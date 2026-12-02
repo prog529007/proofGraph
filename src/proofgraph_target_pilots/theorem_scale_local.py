@@ -15,7 +15,6 @@ from dataclasses import dataclass, replace
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.models import Artifact, Claim
-from proofgraph.research import wrap_worker_outputs
 from proofgraph.storage import ContentAddressedStore
 from proofgraph_graphs.models import SimpleGraph
 from proofgraph_research.components import (

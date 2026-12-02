@@ -49,7 +49,6 @@ from proofgraph.reproduction_v3 import (
     require_reproduction_v3_eligible,
 )
 from proofgraph.verification_authority import (
-    BASELINE_VERIFIER_CAPABILITIES,
     ActiveVerifierV2,
     VerifierAssuranceTier,
     VerifierAuthorityError,
@@ -92,7 +91,6 @@ from proofgraph.verification_vm_runtime_v2 import (
     mac_hosted_linux_verifier_runtime_v2_implementation_digest,
     mac_hosted_linux_vm_capability_report_digest,
     mac_hosted_linux_vm_isolation_policy_digest,
-    mac_hosted_linux_vm_network_policy_digest,
     mac_hosted_linux_vm_resource_policy_digest,
     require_mac_hosted_linux_vm_execution_v2,
 )
@@ -131,7 +129,6 @@ from proofgraph.verifier_vm_runner import (
     _DarwinHostIdentity,
 )
 from tests.verification_deployment_review_v2_fixtures import (
-    fixture_policy_and_registry,
     fixture_operational_contract_v2,
     make_fixture_operational_corpus_bundle_v2,
     make_exact_vm_build_review_bundle_v2,

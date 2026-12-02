@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 import json
 import math
 import os
@@ -28,7 +29,7 @@ import shutil
 import stat
 import tempfile
 import threading
-from typing import Any, ClassVar, Final, Mapping
+from typing import ClassVar, Final, Mapping
 import weakref
 
 from ._verification_filesystem_safety_v2 import (
@@ -150,6 +151,7 @@ _MAX_DECODED_BLOB_BYTES: Final = _MAX_ARCHIVE_BYTES
 _MAX_JSON_DEPTH: Final = 64
 _MAX_JSON_NODES: Final = 500_000
 _MAX_JSON_INTEGER_ABS: Final = (1 << 63) - 1
+_MAX_HOST_CONFIGURATION_INTEGER: Final = (1 << 64) - 1
 _TIMEOUT_DRIVER = (
     b"from __future__ import annotations\n"
     b"import time\n"
@@ -200,11 +202,13 @@ def _strict_json_object(
     return result
 
 
-def _bounded_json_integer(value: str) -> int:
+def _bounded_json_integer(
+    value: str, *, maximum: int = _MAX_JSON_INTEGER_ABS
+) -> int:
     if len(value) > 20:
         raise ValueError("operational JSON integer exceeds its lexical boundary")
     parsed = int(value)
-    if abs(parsed) > _MAX_JSON_INTEGER_ABS:
+    if not -_MAX_JSON_INTEGER_ABS <= parsed <= maximum:
         raise ValueError("operational JSON integer exceeds its value boundary")
     return parsed
 
@@ -271,7 +275,9 @@ def _require_json_shape(value: object, *, label: str) -> None:
             stack.extend((item, depth + 1) for item in current)
 
 
-def _decode_strict_json(payload: bytes, *, label: str) -> object:
+def _decode_strict_json(
+    payload: bytes, *, label: str, maximum_integer: int = _MAX_JSON_INTEGER_ABS
+) -> object:
     if type(payload) is not bytes or not payload or len(payload) > _MAX_ARCHIVE_BYTES:
         raise OperationalQualificationV2Error(
             f"{label} is absent or exceeds its byte boundary"
@@ -281,7 +287,7 @@ def _decode_strict_json(payload: bytes, *, label: str) -> object:
         decoded = json.loads(
             payload.decode("utf-8"),
             object_pairs_hook=_strict_json_object,
-            parse_int=_bounded_json_integer,
+            parse_int=partial(_bounded_json_integer, maximum=maximum_integer),
             parse_float=_bounded_json_float,
             parse_constant=_reject_json_constant,
         )
@@ -1799,8 +1805,9 @@ def _retained_json_object(
     payload: bytes,
     *,
     label: str,
+    maximum_integer: int = _MAX_JSON_INTEGER_ABS,
 ) -> dict[str, object]:
-    decoded = _decode_strict_json(payload, label=label)
+    decoded = _decode_strict_json(payload, label=label, maximum_integer=maximum_integer)
     if type(decoded) is not dict or canonical_json_bytes(decoded) != payload:
         raise OperationalQualificationV2Error(f"{label} is not an exact object")
     return decoded
@@ -3393,6 +3400,8 @@ def _review_vm_transport_records(
     host_object = _retained_json_object(
         host_configuration,
         label="operational VM host configuration",
+        # f_fsid is an unsigned 64-bit value on some filesystems.
+        maximum_integer=_MAX_HOST_CONFIGURATION_INTEGER,
     )
     if (
         sha256_digest(host_configuration) != report.deployment_configuration_digest

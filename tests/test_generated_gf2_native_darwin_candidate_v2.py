@@ -28,7 +28,6 @@ from tools.capture_generated_gf2_native_darwin_candidate_v2 import (
     CapturedGeneratedGF2NativeDarwinCandidateV2,
     GeneratedGF2NativeDarwinCandidateV2Error,
     _explicit_coordinator_runtime_files,
-    _capture_prepared,
     _require_captured_candidate,
     capture_and_publish_generated_gf2_native_darwin_candidate_v2,
     capture_generated_gf2_native_darwin_candidate_v2,

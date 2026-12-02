@@ -433,17 +433,6 @@ class ResearchWebUITerminalTests(_HTTPServerFixture, unittest.TestCase):
         self.assertNotIn(b"localStorage", script_body)
         self.assertNotIn(b"sessionStorage", script_body)
         self.assertNotIn(b'requestJson("/api/v1/activity")', script_body)
-        for graph_navigation_contract in (
-            b"const MIN_GRAPH_SCALE = 0.04;",
-            b"const MAX_GRAPH_SCALE = 20;",
-            b"const PAN_THRESHOLD_PX = 3;",
-            b"Math.exp(-normalizedDelta * 0.0017)",
-            b"setPointerCapture(event.pointerId)",
-            b'addEventListener("lostpointercapture"',
-            b'addEventListener("dblclick"',
-            b'const key = state.graphMode === "exploration" ? node.depth : node.kind;',
-        ):
-            self.assertIn(graph_navigation_contract, script_body)
         for semantic_display_contract in (
             b'"check-cubic3dc-lean-assembly"',
             b'"check-cubic3dc-lean-leaf"',

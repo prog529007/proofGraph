@@ -14,7 +14,6 @@ from typing import Callable, Protocol, runtime_checkable
 
 from proofgraph.canonical import SchemaValidationError, validate_digest
 from proofgraph.models import StrictModel
-from proofgraph.research import ResearchOutputBlob
 
 from .journal import (
     MAX_CANDIDATE_ACTIONS,

@@ -54,7 +54,6 @@ from .network_portability import validate_worker_handoff
 from .codex_worker import (
     CodexCliResearchWorker,
     CodexRetainedArtifact,
-    CodexWorkerConfigurationError,
     CodexWorkerResult,
     CodexWorkerTelemetry,
     _ProcessCapture,

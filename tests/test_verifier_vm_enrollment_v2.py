@@ -19,7 +19,6 @@ from proofgraph.verifier_vm import VerifierVMRunStage
 from proofgraph.verifier_vm_enrollment_v2 import (
     LinuxVerifierVMCandidateBootstrapV2,
     LinuxVerifierVMCandidateCriticalPathV2,
-    LinuxVerifierVMCandidateRequestV2,
     LinuxVerifierVMCandidateResponseV2,
     VerifierVMCandidateEnrollmentV2Error,
     candidate_request_for_enrollment_v2,

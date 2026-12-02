@@ -47,7 +47,6 @@ from proofgraph_sat_receipt.validation import (
     LEAN_EXPECTED_AXIOMS,
     LEAN_GENERATED_SOURCE_PAYLOAD_DIGEST,
     LEAN_THEOREM_NAME,
-    LEAN_THEOREM_TYPE,
     LEAN_TOOLCHAIN,
     PHP54_MANIFEST_PAYLOAD_DIGEST,
     assemble_php54_compound_candidate,

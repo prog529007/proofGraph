@@ -1089,6 +1089,21 @@ def reduce_adaptive_records(
         "adaptive node terminals",
     )
 
+    return _fold_adaptive_records(
+        spec, node_records, proposal_records, decision_records, activation_records, terminal_records
+    )
+
+
+def _fold_adaptive_records(
+    spec: AdaptiveExplorationSpec,
+    node_records: tuple[AdaptiveNodeSpec, ...],
+    proposal_records: tuple[AdaptiveSuccessorProposal, ...],
+    decision_records: tuple[AdaptiveExpansionDecision, ...],
+    activation_records: tuple[AdaptiveNodeActivation, ...],
+    terminal_records: tuple[AdaptiveNodeTerminal, ...],
+) -> AdaptiveReplayState:
+    """Check graph invariants after validating individual record identities."""
+
     for label, records in (
         ("node", node_records),
         ("proposal", proposal_records),
@@ -1549,20 +1564,19 @@ class AdaptiveJournal:
         if self._is_exact(ADAPTIVE_NODE_SPEC_RECORD_KIND, node):
             return node
         spec = self.load_exploration(node.exploration_digest)
-        existing = self._records_for(
-            ADAPTIVE_NODE_SPEC_RECORD_KIND,
-            AdaptiveNodeSpec,
-            node.exploration_digest,
-        )
-        # Reuse the reducer whenever a root already exists.  A non-root node is
-        # an inert component until a proposal names it, so local validation is
-        # sufficient for the first root and for crash-safe proposed components.
-        if node.root_node_digest is None and any(
-            item.root_node_digest is None for item in existing
-        ):
-            raise AdaptiveReplayIntegrityError("adaptive exploration already has a root")
         if node.exploration_digest != spec.exploration_digest:
             raise AdaptiveReplayIntegrityError("adaptive node crosses explorations")
+        # A non-root node is inert until a proposal names it. Only a new root
+        # needs to check the journal for an existing one.
+        if node.root_node_digest is None:
+            existing = self._records_for(
+                ADAPTIVE_NODE_SPEC_RECORD_KIND,
+                AdaptiveNodeSpec,
+                node.exploration_digest,
+                self.ledger.records(kind=ADAPTIVE_NODE_SPEC_RECORD_KIND),
+            )
+            if any(item.root_node_digest is None for item in existing):
+                raise AdaptiveReplayIntegrityError("adaptive exploration already has a root")
         return self._append(ADAPTIVE_NODE_SPEC_RECORD_KIND, node)
 
     def append_proposal(
@@ -1654,33 +1668,25 @@ class AdaptiveJournal:
     def resume(self, exploration_digest: str) -> AdaptiveReplayState:
         canonical = _digest(exploration_digest, "exploration_digest")
         spec = self.load_exploration(canonical)
-        return reduce_adaptive_records(
+        groups = self.ledger.records_by_kind(
+            ADAPTIVE_NODE_SPEC_RECORD_KIND,
+            ADAPTIVE_SUCCESSOR_PROPOSAL_RECORD_KIND,
+            ADAPTIVE_EXPANSION_DECISION_RECORD_KIND,
+            ADAPTIVE_NODE_ACTIVATION_RECORD_KIND,
+            ADAPTIVE_NODE_TERMINAL_RECORD_KIND,
+        )
+
+        def exploration_records(kind: str, model_type: type[ModelT]) -> tuple[ModelT, ...]:
+            return self._records_for(kind, model_type, canonical, groups[kind])
+
+        # Ledger reads verify the bytes and from_dict verifies each model.
+        return _fold_adaptive_records(
             spec,
-            self._records_for(
-                ADAPTIVE_NODE_SPEC_RECORD_KIND,
-                AdaptiveNodeSpec,
-                canonical,
-            ),
-            self._records_for(
-                ADAPTIVE_SUCCESSOR_PROPOSAL_RECORD_KIND,
-                AdaptiveSuccessorProposal,
-                canonical,
-            ),
-            self._records_for(
-                ADAPTIVE_EXPANSION_DECISION_RECORD_KIND,
-                AdaptiveExpansionDecision,
-                canonical,
-            ),
-            self._records_for(
-                ADAPTIVE_NODE_ACTIVATION_RECORD_KIND,
-                AdaptiveNodeActivation,
-                canonical,
-            ),
-            self._records_for(
-                ADAPTIVE_NODE_TERMINAL_RECORD_KIND,
-                AdaptiveNodeTerminal,
-                canonical,
-            ),
+            exploration_records(ADAPTIVE_NODE_SPEC_RECORD_KIND, AdaptiveNodeSpec),
+            exploration_records(ADAPTIVE_SUCCESSOR_PROPOSAL_RECORD_KIND, AdaptiveSuccessorProposal),
+            exploration_records(ADAPTIVE_EXPANSION_DECISION_RECORD_KIND, AdaptiveExpansionDecision),
+            exploration_records(ADAPTIVE_NODE_ACTIVATION_RECORD_KIND, AdaptiveNodeActivation),
+            exploration_records(ADAPTIVE_NODE_TERMINAL_RECORD_KIND, AdaptiveNodeTerminal),
         )
 
     def _validated_append(
@@ -1702,7 +1708,7 @@ class AdaptiveJournal:
             "node_terminals": state.node_terminals,
         }
         components[collection] = (*components[collection], model)
-        reduce_adaptive_records(
+        _fold_adaptive_records(
             state.spec,
             state.all_nodes,
             components["proposals"],  # type: ignore[arg-type]
@@ -1771,9 +1777,10 @@ class AdaptiveJournal:
         kind: str,
         model_type: type[ModelT],
         exploration_digest: str,
+        records: tuple[CanonicalRecord, ...],
     ) -> tuple[ModelT, ...]:
         result: list[ModelT] = []
-        for record in self.ledger.records(kind=kind):
+        for record in records:
             model = self._parse(record, kind, model_type)
             if getattr(model, "exploration_digest") == exploration_digest:
                 result.append(model)

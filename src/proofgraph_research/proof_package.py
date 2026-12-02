@@ -7,7 +7,6 @@ All inputs come from a pinned source snapshot, never a mutable 'latest' claim.
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
-from copy import deepcopy
 from dataclasses import dataclass
 from io import BytesIO
 import json
@@ -108,9 +107,10 @@ def claim_ledger(records):
             remaining[child] -= 1
             if remaining[child] == 0:
                 ready.append(child)
-    for version in states.keys() - set(order):
+    cyclic_or_blocked = states.keys() - set(order)
+    for version in cyclic_or_blocked:
         states[version]["issues"].append("cyclic_support_or_dependent")
-    for version in order + sorted(states.keys() - set(order)):
+    for version in order + sorted(cyclic_or_blocked):
         state = states[version]
         state["incomplete_dependencies"] = [d for d in state["depends_on"]
             if d not in states or states[d].get("closure_status") != "declared_support_complete"]
@@ -155,9 +155,16 @@ def persist_records(records, store, *, chunk_bytes=MAX_INDEX_BYTES):
         raise ValueError("invalid proof record chunk bound")
     payload = canonical_json_bytes({"profile": RECORDS_PROFILE, "nodes": records})
     digest = sha256_digest(payload)
-    return [{"digest": store.put(payload[start:start + chunk_bytes]), "offset": start,
-             "size_bytes": len(payload[start:start + chunk_bytes]), "records_digest": digest}
-            for start in range(0, len(payload), chunk_bytes)]
+    chunks = []
+    for offset in range(0, len(payload), chunk_bytes):
+        chunk = payload[offset:offset + chunk_bytes]
+        chunks.append({
+            "digest": store.put(chunk),
+            "offset": offset,
+            "size_bytes": len(chunk),
+            "records_digest": digest,
+        })
+    return chunks
 
 
 def load_records(snapshot, store):
@@ -246,7 +253,7 @@ def bundle_records(records, store, *, metadata, max_archive_bytes, max_index_byt
     """Separate exact artifact transport from bounded, possibly lossy previews."""
     if max_archive_bytes < 32 or max_index_bytes < 4096:
         raise ValueError("invalid proof evidence transfer bounds")
-    records = deepcopy(records)
+    records = list(records)
     ledger = claim_ledger(records)
     total = len(records)
     focus = set(focus_nodes)
@@ -266,7 +273,7 @@ def bundle_records(records, store, *, metadata, max_archive_bytes, max_index_byt
     records.sort(key=lambda r: (r["node_digest"] in focus,
                                any(c.get("importance") == "root" for c in r["claims"])))
     if max_nodes is not None:
-        records = records[-max_nodes:]
+        records = records[-max_nodes:] if max_nodes else []
     def index_for(selected):
         versions = {c["version"] for r in selected for c in r["claims"]}
         return {**metadata, "authority_effect": "none", "nodes": selected,
@@ -274,14 +281,26 @@ def bundle_records(records, store, *, metadata, max_archive_bytes, max_index_byt
                 "coverage": {"checked_sources": total, "indexed_sources": len(selected),
                              "omitted_sources": total - len(selected)},
                 "mathematical_correctness_certified": False}
-    for row in records:
-        row["packet_bundled"] = False
-        for artifact in row["artifacts"]:
-            artifact["bundled"] = False
-    # Reserve room for the transfer manifest and structural closure annotations.
-    while records and len(canonical_json_bytes(index_for(records))) > max_index_bytes - 2048:
-        records.pop(0)
+    records = [
+        {**row, "packet_bundled": False,
+         "artifacts": [{**artifact, "bundled": False} for artifact in row["artifacts"]]}
+        for row in records
+    ]
+    # Each added row increases the index size. Find the largest suffix that
+    # leaves room for the transfer manifest and closure annotations.
+    index_limit = max_index_bytes - 2048
     index = index_for(records)
+    if records and len(canonical_json_bytes(index)) > index_limit:
+        low, high = 1, len(records)
+        while low < high:
+            middle = (low + high) // 2
+            candidate = index_for(records[middle:])
+            if len(canonical_json_bytes(candidate)) <= index_limit:
+                high = middle
+            else:
+                low = middle + 1
+        records = records[low:]
+        index = index_for(records)
     archive, present, used = BytesIO(), set(), 22
     sizes = {a["digest"]: a["size_bytes"] for row in records for a in row["artifacts"]}
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as output:
@@ -301,16 +320,18 @@ def bundle_records(records, store, *, metadata, max_archive_bytes, max_index_byt
         row["packet_bundled"] = row["packet_digest"] in present
         for artifact in row["artifacts"]:
             artifact["bundled"] = artifact["digest"] in present
+    indexed_versions = index["claim_states"].keys()
     for state in index["claim_states"].values():
         closure = dependency_closure(ledger, [state["version"]])
         required = {d for v in closure for d in ledger["claims"].get(v, {}).get("evidence_digests", ())}
         # Counters must travel with supporting proofs, even if the editor disagrees.
         required.update(d for v in closure for r in ledger["claims"].get(v, {}).get("reviews", ())
                         for d in r["evidence_digests"])
-        state["unbundled_support_count"] = len(required - present)
-        state["unindexed_dependency_count"] = len(closure - index["claim_states"].keys())
-        state["support_transport_complete"] = (not required - present and
-            not closure - index["claim_states"].keys() and bool(required))
+        missing_blobs = required - present
+        missing_versions = closure - indexed_versions
+        state["unbundled_support_count"] = len(missing_blobs)
+        state["unindexed_dependency_count"] = len(missing_versions)
+        state["support_transport_complete"] = bool(required) and not missing_blobs and not missing_versions
     payload = archive.getvalue()
     helper = Path(__file__).with_name("discovery_memory_tool.py").read_bytes()
     index.update(archive_digest=store.put(payload), helper_digest=store.put(helper))

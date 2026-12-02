@@ -26,7 +26,6 @@ import time
 from typing import ClassVar, Iterator
 
 from proofgraph.canonical import (
-    SchemaValidationError,
     canonical_json_bytes,
     sha256_digest,
     validate_digest,

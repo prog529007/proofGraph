@@ -1189,6 +1189,25 @@ class OperationalQualificationV2Tests(OperationalQualificationV2Fixture):
                 with self.assertRaises(OperationalQualificationV2Error):
                     import_operational_qualification_archive_v2(archive)
 
+    def test_vm_host_configuration_accepts_unsigned_filesystem_identity(self) -> None:
+        maximum = (1 << 64) - 1
+        read = operational_module._retained_json_object
+        payload = canonical_json_bytes({"temporary_parent": {"filesystem_id": maximum}})
+        with self.assertRaises(OperationalQualificationV2Error):
+            read(payload, label="ordinary retained evidence")
+        decoded = read(
+            payload,
+            label="VM host configuration",
+            maximum_integer=operational_module._MAX_HOST_CONFIGURATION_INTEGER,
+        )
+        self.assertEqual(decoded["temporary_parent"], {"filesystem_id": maximum})
+        with self.assertRaises(OperationalQualificationV2Error):
+            read(
+                canonical_json_bytes({"filesystem_id": maximum + 1}),
+                label="VM host configuration",
+                maximum_integer=operational_module._MAX_HOST_CONFIGURATION_INTEGER,
+            )
+
     def test_archive_parser_bounds_base64_before_decoding(self) -> None:
         archive = export_operational_qualification_archive_v2(
             self.run_qualification()

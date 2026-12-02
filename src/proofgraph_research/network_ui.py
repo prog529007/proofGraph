@@ -4,7 +4,6 @@ import io
 from http.server import ThreadingHTTPServer
 import threading
 
-from .distributed_http import DistributedHTTPError
 from .network_http import _BoundedResponse
 from .web_ui import ResearchWebUIRequestHandler, _HTTPError
 

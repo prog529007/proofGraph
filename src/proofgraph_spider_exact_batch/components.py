@@ -22,16 +22,14 @@ three instances.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-import re
 from typing import Any, ClassVar, Final, Protocol
 
 from proofgraph.canonical import SCHEMA_VERSION, canonical_json_bytes, sha256_digest
 from proofgraph.research import (
     ResearchNodeEnvelope,
-    ResearchOutputBlob,
     ResearchSubmission,
 )
 from proofgraph.storage import ContentAddressedStore
@@ -227,7 +225,6 @@ _INERT_FIELDS: Final[frozenset[str]] = frozenset(
     }
 )
 _MAX_COMPONENT_BYTES: Final[int] = 1024 * 1024
-_ISSUE = re.compile(r"\A[a-z][a-z0-9-]{0,127}\Z")
 _EXPLORATION_MEMO_TYPE: Final[str] = (
     "proofgraph.spiders.exact-batch/ExplorationMemo@2"
 )
@@ -307,17 +304,6 @@ def _wire_digest_tuple(value: object, *, label: str, count: int) -> tuple[str, .
     if type(value) is not list:
         _fail(f"{label} must be an array")
     return _digest_tuple(tuple(value), label=label, count=count)
-
-
-def _issues(value: object) -> tuple[str, ...]:
-    if type(value) is not tuple or len(value) > 32:
-        _fail("skeptic blocking issues must be a bounded tuple")
-    for issue in value:
-        if type(issue) is not str or _ISSUE.fullmatch(issue) is None:
-            _fail("skeptic blocking issues must be lowercase tokens")
-    if value != tuple(sorted(set(value))):
-        _fail("skeptic blocking issues must be sorted and unique")
-    return value
 
 
 def _inert_dict() -> dict[str, object]:

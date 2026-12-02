@@ -1050,30 +1050,20 @@ class ResearchJournal:
             ResearchCampaignSpec,
         )
         initial_graph = self.load_initial_graph(spec.initial_state_digest)
-        decisions = tuple(
-            item
-            for item in self._records(STEP_DECISION_RECORD_KIND, ResearchStepDecision)
-            if item.campaign_digest == canonical_campaign
+        groups = self.ledger.records_by_kind(
+            STEP_DECISION_RECORD_KIND, STEP_TERMINAL_RECORD_KIND, CAMPAIGN_TERMINAL_RECORD_KIND
         )
-        step_terminals = tuple(
-            item
-            for item in self._records(STEP_TERMINAL_RECORD_KIND, ResearchStepTerminal)
-            if item.campaign_digest == canonical_campaign
-        )
-        campaign_terminals = tuple(
-            item
-            for item in self._records(
-                CAMPAIGN_TERMINAL_RECORD_KIND,
-                ResearchCampaignTerminal,
-            )
-            if item.campaign_digest == canonical_campaign
-        )
+
+        def campaign_records(kind: str, model_type: type[ModelT]) -> tuple[ModelT, ...]:
+            models = (self._parse_record(record, kind, model_type) for record in groups[kind])
+            return tuple(model for model in models if model.campaign_digest == canonical_campaign)
+
         state = reduce_research_journal(
             spec,
             initial_graph,
-            decisions,
-            step_terminals,
-            campaign_terminals,
+            campaign_records(STEP_DECISION_RECORD_KIND, ResearchStepDecision),
+            campaign_records(STEP_TERMINAL_RECORD_KIND, ResearchStepTerminal),
+            campaign_records(CAMPAIGN_TERMINAL_RECORD_KIND, ResearchCampaignTerminal),
         )
         blob_cache: _BlobReadCache = {}
         prior_output_bytes = 0
@@ -1407,12 +1397,6 @@ class ResearchJournal:
                 f"record {digest_value} has kind {record.kind!r}, expected {kind!r}"
             )
         return record
-
-    def _records(self, kind: str, model_type: type[ModelT]) -> tuple[ModelT, ...]:
-        return tuple(
-            self._parse_record(record, kind, model_type)
-            for record in self.ledger.records(kind=kind)
-        )
 
     @staticmethod
     def _parse_record(

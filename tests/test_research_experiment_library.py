@@ -1,10 +1,9 @@
 import copy
-from pathlib import Path
 import unittest
 
 from proofgraph_research.experiment_library import export_library
 from proofgraph_research.experiment_runner import report, run
-from proofgraph_research.experiment_spec import ExperimentError, freeze, read_json, write_new
+from proofgraph_research.experiment_spec import ExperimentError, freeze, read_json
 from tests import test_research_experiment as fixtures
 
 

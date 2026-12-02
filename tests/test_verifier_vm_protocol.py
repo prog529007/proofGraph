@@ -13,7 +13,6 @@ from unittest.mock import patch
 from proofgraph.canonical import SchemaValidationError, canonical_json_bytes, sha256_digest
 from proofgraph.executor_v2 import (
     ExecutableBindingV2,
-    LocalExecutorV2,
     LocalExecutorV2Arm64,
     LocalExecutorV2Arm64CapabilityReport,
     LocalExecutorV2Policy,
@@ -31,7 +30,6 @@ from proofgraph.verifier_vm_protocol import (
     LINUX_VERIFIER_VM_GUEST_RESPONSE_PROFILE,
     LINUX_VERIFIER_VM_REQUEST_ENVELOPE_PROFILE,
     MAX_VM_PROTOCOL_REQUEST_BYTES,
-    MAX_VM_PROTOCOL_RESPONSE_BYTES,
     LinuxVerifierVMCommandRegistry,
     LinuxVerifierVMCommandSpec,
     LinuxVerifierVMExecutableBootstrap,

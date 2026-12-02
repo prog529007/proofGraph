@@ -84,6 +84,7 @@ from .observer import (
     MAX_RESEARCH_PAYLOAD_PREVIEW_BYTES,
     RESEARCH_OBSERVATION_AUTHORITY,
     ResearchObservationError,
+    ResearchObservationSnapshot,
     ResearchObserver,
 )
 from .runtime_activity import (
@@ -423,17 +424,17 @@ class ResearchWebUIApplication:
     def snapshot(self, campaign_digest: str | None = None) -> dict[str, Any]:
         return self._observer_for(campaign_digest).snapshot().to_dict()
 
-    def portfolio(self) -> dict[str, Any]:
-        """Return a small cross-campaign projection for UI navigation.
-
-        This projection has no scheduling or mathematical authority.  Each row
-        is independently captured from the shared append-only ledger and is
-        therefore intentionally not an atomic portfolio snapshot.
-        """
+    def portfolio(
+        self, *, selected_snapshot: ResearchObservationSnapshot | None = None
+    ) -> dict[str, Any]:
+        """Summarize campaigns from independently captured journal prefixes."""
 
         rows: list[dict[str, Any]] = []
         for campaign_digest, observer in self.portfolio_observers.items():
-            snapshot = observer.snapshot()
+            if selected_snapshot is not None and campaign_digest == selected_snapshot.campaign_digest:
+                snapshot = selected_snapshot
+            else:
+                snapshot = observer.snapshot()
             terminal = snapshot.terminal_dossier
             rows.append(
                 {
@@ -490,7 +491,7 @@ class ResearchWebUIApplication:
             "control": self.control_snapshot(),
             "collaboration": self.collaboration(observer.campaign_digest),
             "steering": self.steering_status(),
-            "portfolio": self.portfolio(),
+            "portfolio": self.portfolio(selected_snapshot=snapshot),
         }
 
     def adaptive_exploration(self) -> dict[str, Any]:

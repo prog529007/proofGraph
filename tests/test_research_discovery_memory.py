@@ -21,7 +21,7 @@ from proofgraph_research.campaign import ResearchCampaignRunner
 from proofgraph_research.codex_executor import CodexCliResearchExecutor
 from proofgraph_research.codex_worker import CodexRetainedArtifact, CodexWorkerResult, CodexWorkerTelemetry
 from proofgraph_research.discovery_memory import (
-    CONVERGENCE_PROFILE, NOTEBOOK_PROFILE, campaign_records, memory_bundle, task_signals, validate_notebook,
+    CONVERGENCE_PROFILE, NOTEBOOK_PROFILE, campaign_records, memory_bundle, task_signals,
 )
 from tests import test_research_adaptive_node_campaign as fixtures
 

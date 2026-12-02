@@ -13,7 +13,6 @@ from typing import Any, Final, Mapping
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.models import Artifact, Claim, EvidenceEdge, ScopeRef
-from proofgraph.research import ResearchOutputBlob
 from proofgraph.storage import ContentAddressedStore
 from proofgraph_graphs.wire import decode_canonical_object, require_exact_keys
 from proofgraph_research.journal import ResearchCampaignSpec, ResearchInitialGraph

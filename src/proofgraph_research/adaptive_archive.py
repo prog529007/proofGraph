@@ -21,7 +21,7 @@ from typing import ClassVar
 
 from proofgraph.canonical import SCHEMA_VERSION, canonical_json_bytes, validate_digest
 from proofgraph.errors import IntegrityError
-from proofgraph.ledger import CanonicalRecord, SQLiteLedger
+from proofgraph.ledger import CanonicalRecord
 from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY
 

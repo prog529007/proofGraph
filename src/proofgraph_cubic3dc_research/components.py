@@ -8,7 +8,7 @@ Lean leaf receipts and the passing assembly observation.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, Protocol
 

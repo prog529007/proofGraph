@@ -19,14 +19,11 @@ from proofgraph.storage import FilesystemContentAddressedStore
 from proofgraph_research.models import ResearchCheckVerdict
 from proofgraph_research.models import RawResearchCheckOutcome
 from proofgraph_spider_exact_batch.components import (
-    ASSEMBLY_ACTION_KIND,
     BOUNDED_DFS_ACTION_KIND,
     CANDIDATE_CHECK_RECEIPT_MEDIA_TYPE,
     CANDIDATE_MEDIA_TYPE,
     CANDIDATE_ROUTE_MEDIA_TYPE,
     DFS_OBSERVATION_MEDIA_TYPE,
-    FINAL_AUDIT_REPORT_MEDIA_TYPE,
-    LEAN_PREPARATION_ACTION_KIND,
     PROMOTION_ACTION_KIND,
     SKEPTIC_DISPOSITION_BLOCKED,
     SKEPTIC_DISPOSITION_CLEAR,
@@ -52,7 +49,6 @@ import proofgraph_spider_exact_batch.components as component_module
 from proofgraph_spider_exact_batch.codex import ExactSpiderExplorationMemo
 from proofgraph_spider_exact_batch.hints import ExactSpiderNearLabelingHint
 from proofgraph_spider_exact_batch.lean import (
-    prepare_exact_spider_assembly_lean_goal,
     prepare_exact_spider_leaf_lean_goal,
 )
 from proofgraph_spider_exact_batch.package import (

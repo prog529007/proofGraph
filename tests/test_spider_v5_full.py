@@ -12,7 +12,6 @@ from proofgraph_research.components import InProcessResearchExecutor
 from proofgraph_research.journal import ResearchJournal
 from proofgraph_research.models import CheckedResearchAttempt, ProposedResearchAction
 from proofgraph_spider_research.end_to_end_codex import CODEX_ROLE_FORMALIZER
-from proofgraph_spider_research.end_to_end_fakes import SPIDER_FAKE_BOUNDARY_PROFILE
 from proofgraph_spider_research.end_to_end_lean import (
     LEAN_EXACT_TYPE_AUDIT_MARKER,
     build_lean_source_archive,

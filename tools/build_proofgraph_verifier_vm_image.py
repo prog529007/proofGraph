@@ -64,7 +64,6 @@ from proofgraph.verifier_vm_image_build_v2 import (
     preflight_image_build_v2,
     record_candidate_observation_v2,
     root_filesystem_assembly_plan_v2,
-    verify_image_artifacts_v2,
     verify_image_artifacts_record_v2,
 )
 from proofgraph.verifier_vm_enrollment_v2 import LinuxVerifierVMCandidateRequestV2

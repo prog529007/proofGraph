@@ -74,7 +74,6 @@ from .verification_native_darwin_environment_v2 import (
     NativeDarwinVerificationEnvironmentV2Error,
     capture_native_darwin_coordinator_executable_v2,
     capture_native_darwin_verification_environment_v2,
-    require_current_native_darwin_verification_environment_v2,
 )
 from .verification_native_darwin_qualification_v2 import (
     NativeDarwinQualificationReportV2,

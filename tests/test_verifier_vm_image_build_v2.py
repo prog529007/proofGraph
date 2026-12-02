@@ -25,9 +25,7 @@ from proofgraph.verification_environment_v2 import (
 )
 from proofgraph.verifier_vm import VerifierVMRunStage
 from proofgraph.verifier_vm_image_build_v2 import (
-    LinuxVerifierVMArtifactVerificationV2,
     LinuxVerifierVMBuildReviewBundleV2,
-    LinuxVerifierVMCandidateLaunchPlanV2,
     LinuxVerifierVMCandidateRunReceiptV2,
     LinuxVerifierVMImageBuildSpecV2,
     LinuxVerifierVMInitBuildContractV2,

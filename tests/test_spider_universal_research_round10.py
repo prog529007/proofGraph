@@ -15,7 +15,7 @@ from unittest.mock import patch
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.graph import ClaimGraph, EvidenceEdgeKind
 from proofgraph.ledger import SQLiteLedger
-from proofgraph.models import Artifact, Claim, ClaimStatus, EvidenceEdge
+from proofgraph.models import Claim, ClaimStatus, EvidenceEdge
 from proofgraph.research import ResearchSubmission
 from proofgraph.storage import FilesystemStorage
 from proofgraph_spider_universal_round2 import ROUTE_TYPE_ORDER, FrontierRoutingPlan
@@ -25,7 +25,6 @@ from tools.run_spider_universal_research_round10 import (
     PARENT_BLOB_COUNT,
     PARENT_RECORD_COUNT,
     PARENT_RECORD_SET_DIGEST,
-    PARENT_REPLAY_INPUT_DIGEST,
     PARENT_ROUTING_PLAN_DIGEST,
     PARENT_SNAPSHOT_DIGEST,
     PARENT_WORKSPACE,
@@ -35,7 +34,6 @@ from tools.run_spider_universal_research_round10 import (
     ROUND10_OUTPUT_ARITIES,
     ROUND10_RECORD_COUNT,
     ROUND10_ROUTE_INDEX_ORDER,
-    ROUND10_ROUTING_ARTIFACT_KIND,
     ROUND10_SNAPSHOT_PROFILE,
     TEMP_ONLY_DEFAULT_REPLAY,
     _cas_inventory,

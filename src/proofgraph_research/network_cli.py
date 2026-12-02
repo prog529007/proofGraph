@@ -31,7 +31,7 @@ from .adaptive_local import (
 from .adaptive_network import AdaptiveNetworkDeployment, AdaptiveNetworkHost, AdaptiveNetworkWorkerBootstrap, AdaptiveNetworkWorkerFactory
 from .distributed_control import ControlWorkerCapability
 from .distributed_enrollment import DistributedWorkerEnrollmentInvitation, DistributedWorkerEnrollmentRequest, DistributedWorkerEnrollmentReceipt
-from .distributed_http import DistributedHTTPError, create_mtls_server_context
+from .distributed_http import create_mtls_server_context
 from .distributed_runtime import CoordinatorFenceLost
 from .distributed_static import StaticCoordinatorEndpoint
 from .distributed_worker import DistributedWorkerRetryableError

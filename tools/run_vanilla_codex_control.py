@@ -36,6 +36,8 @@ LOG_MOUNT = "/control-logs"
 RUNTIME_MOUNT = "/proofgraph-runtime"
 SHARED_MOUNT = "/shared"
 SANDBOX_EXECUTABLE = RUNTIME_MOUNT + "/codex-linux-sandbox"
+EVENT_READ_BYTES = 64 * 1024
+MAX_EVENT_BYTES = 8 * 1024 * 1024
 
 
 def overlaps(first, second):
@@ -43,11 +45,8 @@ def overlaps(first, second):
 
 
 def file_sha256(path):
-    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class ClosedAccess:
@@ -365,6 +364,42 @@ def resume_state(state):
     state.pop("finished_utc", None)
 
 
+class EventLines:
+    """Frame live and retained JSONL with a bound on one parsed event."""
+
+    def __init__(self, consume):
+        self.consume = consume
+        self.pending = bytearray()
+        self.oversized = False
+
+    def _append(self, fragment):
+        if self.oversized:
+            return
+        if len(self.pending) + len(fragment) > MAX_EVENT_BYTES:
+            self.pending.clear()
+            self.oversized = True
+        else:
+            self.pending.extend(fragment)
+
+    def _emit(self):
+        # The empty buffer counts an oversized event as unparsed. The complete
+        # bytes still belong to the raw log.
+        self.consume(self.pending)
+        self.pending.clear()
+        self.oversized = False
+
+    def feed(self, chunk):
+        fragments = chunk.split(b"\n")
+        for line in fragments[:-1]:
+            self._append(line)
+            self._emit()
+        self._append(fragments[-1])
+
+    def finish(self):
+        if self.pending or self.oversized:
+            self._emit()
+
+
 class Run:
     def __init__(self, root, hours, writeup_minutes, executable, model,
                  research_network="open", closed_access=None, *, resume=False,
@@ -457,7 +492,8 @@ class Run:
             self.already_finished = saved["status"] in ("completed", "deadline_reached", "failed")
             if not self.already_finished:
                 self.recover_events()
-                resume_state(self.state)
+                if self.state["status"] != "failed":
+                    resume_state(self.state)
         self.monotonic_deadline = time.monotonic() + max(0, self.deadline - time.time())
         signal.signal(signal.SIGTERM, self.request_stop)
         signal.signal(signal.SIGINT, self.request_stop)
@@ -480,9 +516,11 @@ class Run:
                 self.current = invocation
                 path = self.logs / f'{invocation["number"]:04d}-{invocation["phase"]}.events.jsonl'
                 if path.exists():
+                    lines = EventLines(self.event)
                     with path.open("rb") as stream:
-                        for line in stream:
-                            self.event(line)
+                        while chunk := stream.read(EVENT_READ_BYTES):
+                            lines.feed(chunk)
+                    lines.finish()
                 if "finished_utc" not in invocation:
                     invocation.update(finished_utc=utc(time.time()), exit_code=None,
                                       interruption="supervisor_restart")
@@ -511,15 +549,26 @@ class Run:
     def event(self, raw):
         try:
             obj = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
+            self.state["unparsed_event_lines"] += 1
+            return
+        if not isinstance(obj, dict) or not isinstance(obj.get("type"), str):
             self.state["unparsed_event_lines"] += 1
             return
         kind = obj.get("type")
-        if self.closed_access and kind in ("item.started", "item.completed") and obj.get("item", {}).get("type") in ("web_search", "mcp_tool_call"):
-            self.stop_requested = True
-            self.state.update(status="failed", failure_reason="Forbidden hosted research tool appeared in a closed run")
+        if kind in ("item.started", "item.completed"):
+            item = obj.get("item")
+            if not isinstance(item, dict):
+                self.state["unparsed_event_lines"] += 1
+                return
+            if self.closed_access and item.get("type") in ("web_search", "mcp_tool_call"):
+                self.stop_requested = True
+                self.state.update(status="failed", failure_reason="Forbidden hosted research tool appeared in a closed run")
         if kind == "thread.started":
             thread = obj.get("thread_id")
+            if not isinstance(thread, str) or not thread:
+                self.state["unparsed_event_lines"] += 1
+                return
             if self.state["thread_id"] not in (None, thread):
                 raise RuntimeError("Codex resumed a different conversation")
             self.state["thread_id"] = thread
@@ -530,7 +579,6 @@ class Run:
         if kind in ("error", "turn.failed"):
             self.current["reported_error"] = str(obj)[:2000]
         if kind == "item.completed":
-            item = obj.get("item", {})
             if item.get("type") == "agent_message":
                 self.state["latest_agent_message"] = str(item.get("text", ""))[-1600:]
             if item.get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change"):
@@ -572,12 +620,18 @@ class Run:
         interrupted = None
         with prompt_path.open("rb") as stdin, (self.logs / f"{label}.stderr.log").open("wb") as stderr, \
                 (self.logs / f"{label}.events.jsonl").open("wb") as events:
-            process = subprocess.Popen(cmd, cwd=self.workspace, stdin=stdin,
-                                       stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
+            try:
+                process = subprocess.Popen(cmd, cwd=self.workspace, stdin=stdin,
+                                           stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
+            except OSError as exc:
+                invocation.update(finished_utc=utc(time.time()), exit_code=None,
+                                  interruption=None, reported_error=f"Could not start Codex: {exc.strerror or exc}")
+                self.flush(True)
+                return invocation
             invocation["pid"] = process.pid
             selector = selectors.DefaultSelector()
             selector.register(process.stdout, selectors.EVENT_READ)
-            pending = b""
+            lines = EventLines(self.event)
             try:
                 while True:
                     if self.stop_requested or self.remaining() <= 0 or (phase == "research" and time.time() >= self.writeup):
@@ -585,17 +639,14 @@ class Run:
                                        "deadline" if self.remaining() <= 0 else "writeup_reminder")
                         stop_group(process)
                         break
-                    for key, mask in selector.select(timeout=1):
-                        data = os.read(key.fileobj.fileno(), 65536)
+                    for key, _ in selector.select(timeout=1):
+                        data = os.read(key.fileobj.fileno(), EVENT_READ_BYTES)
                         if not data:
                             selector.unregister(key.fileobj)
                             continue
                         events.write(data)
                         events.flush()
-                        pending += data
-                        while b"\n" in pending:
-                            line, pending = pending.split(b"\n", 1)
-                            self.event(line)
+                        lines.feed(data)
                     self.flush()
                     if process.poll() is not None and not selector.get_map():
                         break
@@ -605,12 +656,10 @@ class Run:
                     tail = process.stdout.read()
                     if tail:
                         events.write(tail)
-                        pending += tail
+                        lines.feed(tail)
                 except OSError:
                     pass
-                for line in pending.splitlines():
-                    if line:
-                        self.event(line)
+                lines.finish()
                 process.wait(timeout=5)
             finally:
                 selector.close()

@@ -22,7 +22,6 @@ from proofgraph_spider_universal_round2 import (
     SAFE_ZONE_SOURCE_ROLE,
     SOURCE_NODE_IDS,
     BaseCertificateDependency,
-    ExceptionalBaseCertificate,
     FiveArmLiteratureComplementRoute,
     FrontierRoutingPlan,
     FrontierRoutingSchemaError,

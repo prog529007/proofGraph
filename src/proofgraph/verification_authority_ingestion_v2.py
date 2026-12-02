@@ -12,7 +12,6 @@ from collections.abc import Iterable
 import json
 import os
 from pathlib import Path
-import secrets
 import stat
 from types import MappingProxyType
 from typing import Any, Final, TypeAlias
@@ -450,64 +449,6 @@ def _require_safe_file(
         raise VerificationAuthorityIngestionV2Error(
             "authority-record file must be one trusted-owner 0400 regular inode "
             "within bounds"
-        )
-
-
-def _require_authority_record_payload_at_v2(
-    parent_descriptor: int,
-    name: str,
-    descriptor: int,
-    payload: bytes,
-    *,
-    expected_link_count: int,
-) -> None:
-    """Require one named descriptor to retain the exact frozen payload."""
-
-    before_readback = os.fstat(descriptor)
-    named_before_readback = os.stat(
-        name,
-        dir_fd=parent_descriptor,
-        follow_symlinks=False,
-    )
-    if (
-        not stat.S_ISREG(before_readback.st_mode)
-        or before_readback.st_uid != os.geteuid()
-        or before_readback.st_nlink != expected_link_count
-        or before_readback.st_size != len(payload)
-        or stat.S_IMODE(before_readback.st_mode) != 0o400
-        or _file_identity(named_before_readback) != _file_identity(before_readback)
-    ):
-        raise VerificationAuthorityIngestionV2Error(
-            "written authority-record target has an unsafe identity"
-        )
-    os.lseek(descriptor, 0, os.SEEK_SET)
-    offset = 0
-    while offset < len(payload):
-        chunk = os.read(
-            descriptor,
-            min(len(payload) - offset, _READ_CHUNK_BYTES),
-        )
-        if not chunk or chunk != payload[offset : offset + len(chunk)]:
-            raise VerificationAuthorityIngestionV2Error(
-                "authority-record payload readback differs from input"
-            )
-        offset += len(chunk)
-    if os.read(descriptor, 1):
-        raise VerificationAuthorityIngestionV2Error(
-            "authority-record payload grew during readback"
-        )
-    after_readback = os.fstat(descriptor)
-    named_after_readback = os.stat(
-        name,
-        dir_fd=parent_descriptor,
-        follow_symlinks=False,
-    )
-    if (
-        _file_identity(after_readback) != _file_identity(before_readback)
-        or _file_identity(named_after_readback) != _file_identity(after_readback)
-    ):
-        raise VerificationAuthorityIngestionV2Error(
-            "authority-record target changed during payload readback"
         )
 
 

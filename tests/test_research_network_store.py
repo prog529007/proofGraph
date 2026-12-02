@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from array import array
+from contextlib import ExitStack, closing
 import importlib.util
 import os
 from pathlib import Path
+import sqlite3
 import time
 import unittest
 import uuid
@@ -12,7 +14,7 @@ from unittest.mock import patch
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.ledger import SQLiteLedger
-from proofgraph.storage import BlobIntegrityError, BlobNotFound
+from proofgraph.storage import BlobIntegrityError
 from proofgraph_research.distributed_runtime import CoordinatorAlreadyRunning, CoordinatorFenceLost
 from proofgraph_research.network_store import NetworkStoreError, PostgresRuntimeStore
 
@@ -93,6 +95,39 @@ class PostgresNetworkStoreTests(unittest.TestCase):
                 state.objects.put(b'changed', expected_id=digest)
         with self.store.transaction(lease) as state:
             self.assertEqual(state.objects.check_integrity(), 2)
+
+    def test_read_only_transaction_reuses_the_validated_image(self):
+        lease = self.acquire()
+        with self.store.transaction(lease) as state:
+            with closing(sqlite3.connect(state.path("ledger"))) as db:
+                db.execute("CREATE TABLE proof(value TEXT)")
+        with patch("proofgraph_research.network_store._snapshot_image") as snapshot:
+            with self.store.transaction(lease) as state:
+                self.assertEqual(state._row.revision, 1)
+                with closing(sqlite3.connect(state.path("ledger"))) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM proof").fetchone(), (0,))
+            snapshot.assert_not_called()
+        with self.store.transaction(lease) as state:
+            self.assertEqual(state._row.revision, 1)
+
+    def test_committed_wal_changes_are_copied_even_with_an_unchanged_main_image(self):
+        lease = self.acquire()
+        with self.store.transaction(lease) as state:
+            with closing(sqlite3.connect(state.path("ledger"))) as db:
+                db.execute("PRAGMA journal_mode = WAL")
+                db.execute("CREATE TABLE proof(value TEXT)")
+        with ExitStack() as connections:
+            with self.store.transaction(lease) as state:
+                path = state.path("ledger")
+                original = path.read_bytes()
+                db = connections.enter_context(closing(sqlite3.connect(path)))
+                db.execute("PRAGMA wal_autocheckpoint = 0")
+                db.execute("INSERT INTO proof VALUES ('retained')")
+                db.commit()
+                self.assertEqual(path.read_bytes(), original)
+        with self.store.transaction(lease) as state:
+            with closing(sqlite3.connect(state.path("ledger"))) as db:
+                self.assertEqual(db.execute("SELECT value FROM proof").fetchall(), [("retained",)])
 
     def test_exception_rolls_back_images_metadata_and_objects_together(self):
         lease = self.acquire()

@@ -29,7 +29,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, ClassVar, Final, Mapping, Sequence
+from typing import Any, Final, Mapping, Sequence
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.ledger import SQLiteLedger
@@ -103,11 +103,9 @@ from .campaign import (
 from .distributed_campaign import (
     DEFAULT_TOTAL_COLORING_MODEL,
     DEFAULT_TOTAL_COLORING_MODEL_SCRATCH,
-    DEFAULT_TOTAL_COLORING_NATIVE_CODEX,
     build_total_coloring_live_boundary_config,
 )
 from .live_launch_permit import (
-    TOTAL_COLORING_LIVE_LAUNCH_PERMIT_MAX_BYTES,
     TotalColoringLiveLaunchPermit,
     bind_total_coloring_live_launch_permit,
     prepare_total_coloring_live_launch_permit,

@@ -28,13 +28,10 @@ import proofgraph_cubic3dc.search as search_module
 from proofgraph_cubic3dc.search import find_three_decomposition
 import proofgraph_cubic3dc_research.components as component_module
 from proofgraph_cubic3dc_research.components import (
-    ASSEMBLY_ACTION_KIND,
     EXPLORE_ACTION_KIND,
     FIND_FALLBACK_ACTION_KIND,
-    FINAL_AUDIT_ACTION_KIND,
     PROMOTE_ACTION_KIND,
     SKEPTIC_REPORT_MEDIA_TYPE,
-    SKEPTIC_ACTION_KIND,
     Cubic3DCCertificateFallbackChecker,
     Cubic3DCCertificateFallbackWorker,
     Cubic3DCCertificatePromotionChecker,
@@ -45,7 +42,6 @@ from proofgraph_cubic3dc_research.components import (
     Cubic3DCSkepticFallbackWorker,
     Cubic3DCStageChecker,
     Cubic3DCStageWorker,
-    build_assembly_action,
     build_certificate_fallback_action,
     build_certificate_promotion_action,
     build_exploration_actions,
@@ -60,7 +56,6 @@ from proofgraph_cubic3dc_research.wire import (
     SKEPTIC_DISPOSITION_CLEAR,
     STAGE_ASSEMBLY,
     STAGE_EXPLORATION,
-    STAGE_LEAF_CHECK_PLACEHOLDER,
     STAGE_LEAF_FORMALIZATION,
     STAGE_SKEPTIC,
     Cubic3DCFinalAuditReport,

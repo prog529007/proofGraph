@@ -4,6 +4,7 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   const POLL_MS = 1800;
   const MAX_TIMELINE_EVENTS = 180;
+  const MAX_EVENT_PAGES_PER_REFRESH = 8;
   const MIN_GRAPH_SCALE = 0.04;
   const MAX_GRAPH_SCALE = 20;
   const PAN_THRESHOLD_PX = 3;
@@ -69,8 +70,9 @@
     graphMode: "evidence",
     graphModeInitialized: false,
     filterMode: "",
-    graphNodes: [],
     graphById: new Map(),
+    graphKey: null,
+    previewRequest: 0,
     previewText: "",
     polling: false,
     refreshGeneration: 0,
@@ -335,19 +337,22 @@
   }
 
   async function fetchEventPages(after, campaign = state.selectedCampaign) {
-    const collected = [];
+    let events = [];
     let cursor = after;
-    for (let pageNumber = 0; pageNumber < 64; pageNumber += 1) {
+    for (let pageNumber = 0; pageNumber < MAX_EVENT_PAGES_PER_REFRESH; pageNumber += 1) {
       const page = await requestJson(
         `/api/v1/events?after=${cursor}&limit=500`,
         campaign,
       );
-      if (!Array.isArray(page.events)) throw new Error("event page is malformed");
-      collected.push(...page.events);
-      cursor = Number(page.next_cursor);
-      if (!page.has_more) return { events: collected, cursor };
+      if (!Array.isArray(page.events) || !Number.isSafeInteger(page.next_cursor)
+          || page.next_cursor < cursor || (page.has_more && page.next_cursor === cursor)) {
+        throw new Error("event page is malformed");
+      }
+      events = [...events, ...page.events].slice(-MAX_TIMELINE_EVENTS);
+      cursor = page.next_cursor;
+      if (!page.has_more) break;
     }
-    throw new Error("event pagination exceeded its UI bound");
+    return { events, cursor };
   }
 
   async function refresh({ initial = false, force = false } = {}) {
@@ -408,8 +413,7 @@
       state.collaboration = collaboration;
       state.steeringConfig = steeringConfig;
       if (!steeringConfig.configured) state.steering = null;
-      state.events.push(...eventResult.events);
-      if (state.events.length > 3000) state.events.splice(0, state.events.length - 3000);
+      state.events = [...state.events, ...eventResult.events].slice(-MAX_TIMELINE_EVENTS);
       state.eventCursor = eventResult.cursor;
       if (!state.graphModeInitialized) {
         state.graphMode = adaptive.state === "ready" ? "exploration" : "evidence";
@@ -996,36 +1000,61 @@
       : evidenceGraphModel();
   }
 
-  function selectGraphNode(node) {
-    if (!node) return;
-    select({
+  function graphSelection(node) {
+    return {
       type: node.kind,
       value: node.value,
       graphId: node.id,
       previewDigest: node.previewDigest
-    });
+    };
+  }
+
+  function selectGraphNode(node) {
+    if (node) select(graphSelection(node));
   }
 
   function renderGraph() {
+    if (!state.snapshot) return;
+    const exploration = state.graphMode === "exploration";
+    const query = dom["filter-search"].value.trim().toLowerCase();
+    const typeFilter = dom["filter-type"].value;
+    const statusFilter = dom["filter-status"].value;
+    const revision = exploration ? state.adaptive?.revision : state.snapshot.cursor;
+    const key = Number.isSafeInteger(revision) ? JSON.stringify([
+      state.graphMode,
+      state.snapshot.campaign_digest,
+      exploration ? state.adaptive.exploration_digest : null,
+      revision,
+      query,
+      typeFilter,
+      statusFilter
+    ]) : null;
+    if (key !== null && state.graphKey === key) return;
+
     const model = graphModel();
-    state.graphNodes = model.nodes;
     state.graphById = new Map(model.nodes.map((node) => [node.id, node]));
+    const selectedNode = state.graphById.get(state.selected?.graphId);
+    if (selectedNode) state.selected = graphSelection(selectedNode);
     dom["graph-empty"].hidden = model.nodes.length > 0;
     if (!model.nodes.length) {
       replace(dom["graph-nodes"]);
       replace(dom["graph-edges"]);
+      state.graphExtent = "";
+      state.graphKey = key;
       return;
     }
 
+    const activeElement = document.activeElement;
+    const focusedId = dom["graph-nodes"].contains(activeElement) ? activeElement.dataset.nodeId : null;
     const columns = { question: 0, claim: 1, evidence: 2, artifact: 3, assessment: 4 };
     const grouped = new Map();
     model.nodes.forEach((node) => {
-      const key = state.graphMode === "exploration" ? node.depth : node.kind;
-      if (!grouped.has(key)) grouped.set(key, []);
-      grouped.get(key).push(node);
+      const group = exploration ? node.depth : node.kind;
+      if (!grouped.has(group)) grouped.set(group, []);
+      grouped.get(group).push(node);
     });
     grouped.forEach((values) => values.sort((left, right) => (
-      state.graphMode === "exploration"
+      exploration
         ? left.creationRank - right.creationRank
         : left.id.localeCompare(right.id)
     )));
@@ -1033,7 +1062,7 @@
     const rowHeight = 82;
     let maxRows = 1;
     let columnCount = 5;
-    if (state.graphMode === "exploration") {
+    if (exploration) {
       const depths = Array.from(grouped.keys()).sort((left, right) => left - right);
       columnCount = Math.max(1, ...depths.map((depth) => Number(depth) + 1));
       depths.forEach((depth) => {
@@ -1060,9 +1089,6 @@
     const viewBoxWidth = Math.max(1160, columnCount * columnWidth + 70);
     dom["proof-graph"].setAttribute("viewBox", `0 0 ${viewBoxWidth} ${viewBoxHeight}`);
 
-    const query = dom["filter-search"].value.trim().toLowerCase();
-    const typeFilter = dom["filter-type"].value;
-    const statusFilter = dom["filter-status"].value;
     const visible = (node) => {
       const originalKind = node.value && typeof node.value.kind === "string"
         ? node.value.kind
@@ -1072,32 +1098,32 @@
       const matchesStatus = statusFilter === "all" || node.status === statusFilter;
       return matchesText && matchesType && matchesStatus;
     };
+    const visibleIds = new Set(model.nodes.filter(visible).map((node) => node.id));
 
     const edgeNodes = model.links.map((link) => {
-      const normalized = Array.isArray(link)
-        ? { from: link[0], to: link[1], relation: "evidence" }
+      const { from, to, relation = "evidence" } = Array.isArray(link)
+        ? { from: link[0], to: link[1] }
         : link;
-      const source = state.graphById.get(normalized.from);
-      const target = state.graphById.get(normalized.to);
-      const path = svgElement("path", {
-        class: `graph-edge relation-${normalized.relation || "evidence"}${visible(source) && visible(target) ? "" : " dimmed"}`,
-        "data-edge-relation": normalized.relation || "evidence",
+      const source = state.graphById.get(from);
+      const target = state.graphById.get(to);
+      const dimmed = !visibleIds.has(from) || !visibleIds.has(to);
+      return svgElement("path", {
+        class: `graph-edge relation-${relation}${dimmed ? " dimmed" : ""}`,
+        "data-edge-relation": relation,
         d: `M ${source.x + 160} ${source.y + 30} C ${source.x + 190} ${source.y + 30}, ${target.x - 30} ${target.y + 30}, ${target.x} ${target.y + 30}`
       });
-      return path;
     });
 
-    const renderedNodes = model.nodes.map((node, index) => {
+    const renderedNodes = model.nodes.map((node) => {
       const group = svgElement("g", {
-        class: `graph-node${visible(node) ? "" : " dimmed"}`,
+        class: `graph-node${visibleIds.has(node.id) ? "" : " dimmed"}`,
         transform: `translate(${node.x} ${node.y})`,
         tabindex: "0",
         role: "button",
         "data-node-kind": node.kind,
         "data-node-id": node.id,
         "data-status": node.status,
-        "data-phase": state.graphMode === "exploration" ? node.status : "",
-        "data-node-index": index,
+        "data-phase": exploration ? node.status : "",
         "aria-label": `${titleCase(node.kind)}: ${titleCase(node.label)}`,
         "aria-current": state.selected && state.selected.graphId === node.id ? "true" : "false"
       });
@@ -1114,17 +1140,13 @@
         ? `Lean: ${node.latestVerdict}`
         : node.subtitle ? titleCase(node.subtitle).slice(0, 30) : shortDigest(node.id, 15);
       group.append(typeText, labelText, digestText);
-      group.addEventListener("click", () => selectGraphNode(node));
-      group.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          group.dispatchEvent(new MouseEvent("click"));
-        }
-      });
       return group;
     });
     replace(dom["graph-edges"], ...edgeNodes);
     replace(dom["graph-nodes"], ...renderedNodes);
+    if (focusedId) {
+      dom["graph-nodes"].querySelector(`[data-node-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
+    }
     const extent = `${state.graphMode}:${model.nodes.length}:${columnCount}:${maxRows}:${viewBoxWidth}:${viewBoxHeight}`;
     if (!state.camera.userAdjusted && state.graphExtent !== extent) {
       fitGraph({ announce: false });
@@ -1132,6 +1154,14 @@
       applyCamera();
     }
     state.graphExtent = extent;
+    state.graphKey = key;
+  }
+
+  function renderGraphSelection() {
+    const nodes = dom["graph-nodes"];
+    nodes.querySelector('[aria-current="true"]')?.setAttribute("aria-current", "false");
+    const id = state.selected?.graphId;
+    if (id) nodes.querySelector(`[data-node-id="${CSS.escape(id)}"]`)?.setAttribute("aria-current", "true");
   }
 
   function eventTone(event) {
@@ -1143,7 +1173,7 @@
   }
 
   function renderTimeline() {
-    const events = state.events.slice(-MAX_TIMELINE_EVENTS);
+    const events = state.events;
     if (!events.length) {
       const item = element("li", "timeline-empty");
       item.append(element("span", "timeline-node"), element("strong", "", "No journal events yet"));
@@ -2523,9 +2553,10 @@
     }
     renderDetails(selection);
     renderFrontier();
-    renderGraph();
+    renderGraphSelection();
     renderSteering();
     if (selection.previewDigest) loadPreview(selection.previewDigest);
+    else clearPreview();
   }
 
   function clearSelection() {
@@ -2537,8 +2568,9 @@
     empty.append(element("span", "empty-glyph", "⌁"), element("h3", "", "Nothing selected"), element("p", "", "Choose a graph node, frontier candidate, checker event, or output digest to inspect its provenance."));
     replace(dom["node-detail"], empty);
     renderFrontier();
-    renderGraph();
+    renderGraphSelection();
     renderSteering();
+    clearPreview();
   }
 
   function applyHashSelection() {
@@ -2552,7 +2584,7 @@
     if (!digestPattern.test(requested)) return;
     const node = state.graphById.get(requested);
     if (node) {
-      select({ type: node.kind, value: node.value, graphId: node.id, previewDigest: node.previewDigest });
+      selectGraphNode(node);
       return;
     }
     const action = (state.snapshot.actions || []).find((item) => item.action_digest === requested);
@@ -2566,14 +2598,24 @@
     if (proposal) select({ type: "expansion proposal", value: proposal });
   }
 
+  function clearPreview() {
+    state.previewRequest += 1;
+    state.previewText = "";
+    dom["copy-preview"].disabled = true;
+    replace(dom["artifact-preview"], element("p", "muted-copy", "Select an artifact to preview its contents."));
+  }
+
   async function loadPreview(digest) {
     if (!digestPattern.test(digest)) return;
+    const request = ++state.previewRequest;
+    state.previewText = "";
     const loading = element("div", "preview-loading");
     loading.append(element("span", "spinner"), element("span", "", "Loading bounded preview…"));
     replace(dom["artifact-preview"], loading);
     dom["copy-preview"].disabled = true;
     try {
       const preview = await requestJson(`/api/v1/preview/${digest}`);
+      if (request !== state.previewRequest) return;
       const meta = element("div", "preview-meta");
       meta.append(element("span", "", `${humanBytes(preview.preview_byte_length)} of ${humanBytes(preview.byte_length)}`), element("span", "", `${preview.encoding}${preview.truncated ? " · truncated" : ""}`));
       const content = element("pre", "preview-content", preview.content);
@@ -2581,8 +2623,7 @@
       state.previewText = preview.content;
       dom["copy-preview"].disabled = false;
     } catch (error) {
-      state.previewText = "";
-      dom["copy-preview"].disabled = true;
+      if (request !== state.previewRequest) return;
       replace(dom["artifact-preview"], element("p", "muted-copy", error instanceof Error ? error.message : String(error)));
     }
   }
@@ -2697,8 +2738,10 @@
       state.events = [];
       state.eventCursor = 0;
       state.selected = null;
+      state.graphKey = null;
       state.hashApplied = false;
       state.camera = { scale: 1, x: 0, y: 0, userAdjusted: false };
+      clearPreview();
       const locationUrl = new URL(location.href);
       locationUrl.searchParams.set("campaign", selected);
       locationUrl.hash = "";
@@ -2821,7 +2864,17 @@
     dom["graph-viewport"].addEventListener("dblclick", (event) => {
       if (!event.target.closest(".graph-node")) fitGraph();
     });
+    dom["graph-nodes"].addEventListener("click", (event) => {
+      const id = event.target.closest(".graph-node")?.dataset.nodeId;
+      if (id) selectGraphNode(state.graphById.get(id));
+    });
     dom["proof-graph"].addEventListener("keydown", (event) => {
+      const nodeId = event.target.closest(".graph-node")?.dataset.nodeId;
+      if (nodeId && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        selectGraphNode(state.graphById.get(nodeId));
+        return;
+      }
       if (["+", "="].includes(event.key)) { event.preventDefault(); zoom(1.5); }
       if (event.key === "-") { event.preventDefault(); zoom(1 / 1.5); }
       if (event.key.toLowerCase() === "f" || event.key === "0") { event.preventDefault(); fitGraph(); }

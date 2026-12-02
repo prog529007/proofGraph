@@ -579,29 +579,34 @@ class SQLiteLedger:
             return self._attempt_from_row(row, validated_id)
 
     def records(self, *, kind: str | None = None) -> tuple[CanonicalRecord, ...]:
+        if kind is None:
+            return self._read_records(())
+        return self._read_records((_label("record kind", kind),))
+
+    def records_by_kind(self, *kinds: str) -> dict[str, tuple[CanonicalRecord, ...]]:
+        """Return the requested kinds from one consistent SQLite read."""
+
+        grouped: dict[str, list[CanonicalRecord]] = {
+            _label("record kind", kind): [] for kind in kinds
+        }
+        if grouped:
+            for record in self._read_records(tuple(grouped)):
+                grouped[record.kind].append(record)
+        return {kind: tuple(records) for kind, records in grouped.items()}
+
+    def _read_records(self, kinds: tuple[str, ...]) -> tuple[CanonicalRecord, ...]:
+        query = """
+            SELECT record_id, record_kind, identity_field, envelope_digest,
+                   canonical_bytes
+              FROM canonical_records
+        """
+        if kinds:
+            placeholders = ", ".join("?" for _ in kinds)
+            query += f" WHERE record_kind IN ({placeholders})"
+        query += " ORDER BY record_id"
         with self._lock:
             self._ensure_open()
-            if kind is None:
-                rows = self._connection.execute(
-                    """
-                    SELECT record_id, record_kind, identity_field,
-                           envelope_digest, canonical_bytes
-                      FROM canonical_records
-                     ORDER BY record_id
-                    """
-                ).fetchall()
-            else:
-                validated_kind = _label("record kind", kind)
-                rows = self._connection.execute(
-                    """
-                    SELECT record_id, record_kind, identity_field,
-                           envelope_digest, canonical_bytes
-                      FROM canonical_records
-                     WHERE record_kind = ?
-                     ORDER BY record_id
-                    """,
-                    (validated_kind,),
-                ).fetchall()
+            rows = self._connection.execute(query, kinds).fetchall()
             return tuple(self._record_from_row(row) for row in rows)
 
     def attempts(self) -> tuple[AttemptRecord, ...]:

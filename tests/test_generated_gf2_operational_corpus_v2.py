@@ -30,7 +30,6 @@ from proofgraph.verification_execution_v2 import (  # noqa: E402
 )
 from proofgraph.verification_operational_qualification_v2 import (  # noqa: E402
     OperationalQualificationCaseKindV2,
-    OperationalQualificationCorpusBundleV2,
     OperationalQualificationV2Error,
     OperationalSemanticOutcomeV2,
     export_operational_qualification_corpus_input_archive_v2,

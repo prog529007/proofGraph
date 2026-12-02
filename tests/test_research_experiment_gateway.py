@@ -5,14 +5,13 @@ import io
 import json
 from pathlib import Path
 import tempfile
-import threading
 import time
 import unittest
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 from proofgraph_research.experiment_budget import ModelBudget
-from proofgraph_research.experiment_gateway import ModelGateway, cost_bound, prepare_request
+from proofgraph_research.experiment_gateway import ModelGateway
 from proofgraph_research.experiment_spec import ExperimentError
 from proofgraph_research.adaptive_codex import adaptive_codex_restricted_worker_config
 from tests.test_research_adaptive_codex import AdaptiveCodexFixture

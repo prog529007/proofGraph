@@ -30,7 +30,6 @@ from tools.run_spider_universal_research_round7 import (
     ROUND7_CAMPAIGN_ID,
     ROUND7_DEFAULT_BLOB_COUNT,
     ROUND7_RECORD_COUNT,
-    ROUND7_ROUTE_INDEX_ORDER,
     ROUND7_ROUTING_ARTIFACT_KIND,
     ROUND7_SNAPSHOT_PROFILE,
     _cas_inventory,

@@ -33,7 +33,6 @@ from proofgraph.research import (
     ResearchResourceBudget,
     ResearchSubmission,
     ResearchToolPolicy,
-    ResearchWorker,
 )
 from proofgraph.storage import ContentAddressedStore, FilesystemContentAddressedStore
 from proofgraph_graphs.wire import decode_canonical_object, require_exact_keys
@@ -61,7 +60,6 @@ from proofgraph_research.models import (
     ResearchGraphDelta,
     ResearchStateView,
 )
-from proofgraph_research.protocols import ResearchChecker
 from proofgraph_spiders.discovery_domain import (
     DOMAIN_PACK_AND_VERSION,
     GRACEFUL_LABELING_ARTIFACT_KIND,

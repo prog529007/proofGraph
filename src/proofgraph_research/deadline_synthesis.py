@@ -311,37 +311,46 @@ def _bound_snapshot(material: dict[str, Any], store: Any, maximum: int) -> None:
     nodes = material["nodes"]
     chunks: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
+    pending_size = 2  # JSON list brackets
+    node_sizes: list[int] = []
     chunk_limit = maximum // 2
 
     def save_chunk() -> None:
+        nonlocal pending_size
         if pending:
             payload = canonical_json_bytes({"profile": "proofgraph.deadline-source-inventory/1", "nodes": pending})
             chunks.append({"payload_digest": store.put(payload), "size_bytes": len(payload), "nodes": len(pending)})
             pending.clear()
+            pending_size = 2
 
     for node in nodes:
+        size = len(canonical_json_bytes(node))
         # Individual artifact inventories can be large as well; retain them
         # separately before packing the campaign-wide node index.
-        if len(canonical_json_bytes(node)) > chunk_limit and node["artifacts"]:
+        if size > chunk_limit and node["artifacts"]:
             payload = canonical_json_bytes({"profile": "proofgraph.deadline-artifact-inventory/1",
                                             "node_digest": node["node_digest"], "artifacts": node["artifacts"]})
             node["artifact_inventory_digest"] = store.put(payload)
             node["artifact_inventory_omitted"] = True
             node["artifacts"] = []
-        if pending and len(canonical_json_bytes(pending)) + len(canonical_json_bytes(node)) > chunk_limit:
+            size = len(canonical_json_bytes(node))
+        if pending and pending_size + size > chunk_limit:
             save_chunk()
+        pending_size += size + bool(pending)
         pending.append(node)
+        node_sizes.append(size)
     save_chunk()
     material["node_inventory_chunks"] = chunks
     material["inline_inventory_selection"] = "newest-first bounded preview; full inventories retained in node_inventory_chunks"
-    material["nodes"] = []
-    for node in reversed(nodes):
-        material["nodes"].append(node)
-        if len(canonical_json_bytes(material)) > maximum - 256:
-            material["nodes"].pop()
+    preview = material["nodes"] = []
+    size = len(canonical_json_bytes(material))
+    for node, node_size in zip(reversed(nodes), reversed(node_sizes), strict=True):
+        size += node_size + bool(preview)
+        if size > maximum - 256:
             break
-    material["nodes"].sort(key=lambda item: item["creation_rank"])
-    coverage["inline_node_inventory_omitted"] = len(nodes) - len(material["nodes"])
+        preview.append(node)
+    preview.sort(key=lambda item: item["creation_rank"])
+    coverage["inline_node_inventory_omitted"] = len(nodes) - len(preview)
     if len(canonical_json_bytes(material)) > maximum:
         raise ValueError("synthesis inventory metadata exceeds its byte bound")
 

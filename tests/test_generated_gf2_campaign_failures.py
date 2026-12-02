@@ -24,7 +24,6 @@ from proofgraph.interfaces import ExecutionRequest, ExecutionResult  # noqa: E40
 from proofgraph.runtime import RuntimeWorkspace  # noqa: E402
 from tools.lock_generated_gf2_package import PACKAGE_RELATIVE  # noqa: E402
 from tools.run_generated_gf2_campaign import (  # noqa: E402
-    GeneratedGF2CampaignError,
     prepare_generated_gf2_campaign,
     run_generated_gf2_campaign,
 )

@@ -19,7 +19,6 @@ from proofgraph_sat.wire import (
     SCHEMA_VERSION,
     decode_canonical_object,
     encode_canonical_object,
-    require_digest,
     require_exact_int,
     require_exact_keys,
     require_schema_version,

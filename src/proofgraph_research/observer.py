@@ -15,6 +15,7 @@ captured journal records and CAS bytes.
 from __future__ import annotations
 
 import base64
+from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass
 import json
@@ -1110,13 +1111,11 @@ class ResearchObserver:
                 events=(),
             )
         projection = self._projection_for(entries)
-        available = tuple(
-            event
-            for event in self._events_for(projection)
-            if event.cursor > after_cursor
-        )
-        has_more = limit is not None and len(available) > limit
-        selected = available if limit is None else available[:limit]
+        events = self._events_for(projection)
+        first = bisect_right(events, after_cursor, key=lambda event: event.cursor)
+        end = len(events) if limit is None else first + limit
+        has_more = end < len(events)
+        selected = events[first:end]
         next_cursor = selected[-1].cursor if has_more else tail
         return ResearchEventPage(
             campaign_digest=self.campaign_digest,

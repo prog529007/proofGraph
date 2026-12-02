@@ -10,7 +10,6 @@ from unittest.mock import patch
 from proofgraph.canonical import SchemaValidationError, sha256_digest
 from proofgraph.verification_environment_v2 import (
     CRITICAL_CLOSURE_EXACT_CAPABILITY,
-    CriticalToolchainFileV2,
     VerificationEnvironmentManifestV2,
     VerificationEnvironmentV2Error,
     capture_verification_environment_v2,

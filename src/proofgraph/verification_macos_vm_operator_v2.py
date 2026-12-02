@@ -49,7 +49,6 @@ from .verification_deployment_v2 import (
     compose_mac_hosted_linux_vm_verifier_candidate_v2,
     parse_verifier_candidate_v2,
     run_and_export_mac_hosted_linux_vm_qualification_evidence_v2,
-    verifier_candidate_v2_bytes,
 )
 from .verification_operational_qualification_v2 import (
     MAX_OPERATIONAL_QUALIFICATION_CORPUS_INPUT_ARCHIVE_V2_BYTES,
@@ -856,25 +855,6 @@ def _read_descriptor(descriptor: int, size: int, *, label: str) -> bytes:
     if os.read(descriptor, 1):
         raise MacOSVMQualificationOperatorV2Error(f"{label} grew while being read")
     return b"".join(chunks)
-
-
-def _read_descriptor_sha256(
-    descriptor: int,
-    size: int,
-    *,
-    label: str,
-) -> bytes:
-    hasher = hashlib.sha256()
-    remaining = size
-    while remaining:
-        chunk = os.read(descriptor, min(remaining, _READ_CHUNK_BYTES))
-        if not chunk:
-            raise MacOSVMQualificationOperatorV2Error(f"{label} ended early")
-        hasher.update(chunk)
-        remaining -= len(chunk)
-    if os.read(descriptor, 1):
-        raise MacOSVMQualificationOperatorV2Error(f"{label} grew while being read")
-    return hasher.digest()
 
 
 def _read_private_path(

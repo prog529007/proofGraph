@@ -55,7 +55,6 @@ from proofgraph.calibration_registry import (  # noqa: E402
     CalibrationRegistry,
     ImplementationLockScope,
     ProducerReceiptProtocol,
-    RehearsedStatus,
     parse_calibration_registry,
 )
 from proofgraph.campaign import (  # noqa: E402

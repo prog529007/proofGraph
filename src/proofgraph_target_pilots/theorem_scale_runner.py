@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 import json
 import time
-from typing import Any, ClassVar, Final
+from typing import Any, Final
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest, validate_digest
 from proofgraph.storage import ContentAddressedStore
@@ -29,13 +29,10 @@ from proofgraph_research.journal import ResearchJournal, ResearchStopReason
 from proofgraph_research.routing import ResearchAttemptExecutorRouter
 
 from .campaign import (
-    TOTAL_COLORING_CANDIDATE_ACTION_KIND,
     TOTAL_COLORING_CERTIFICATE_MEDIA_TYPE,
     TOTAL_COLORING_HANDOFF_MEDIA_TYPE,
     TOTAL_COLORING_LEMMA_ACTION_KIND,
     TOTAL_COLORING_SKEPTIC_ACTION_KIND,
-    TotalColoringCampaignExecutor,
-    TotalColoringCandidateRoute,
     TotalColoringHandoffExecutor,
     fixture_total_coloring_candidate_route,
     total_coloring_candidate_checker_identity,
@@ -53,7 +50,6 @@ from .synthesis import (
     SYNTHESIS_PROPOSAL_STAGE,
     SYNTHESIS_REVISION_STAGE,
     SYNTHESIS_STAGES,
-    TOTAL_COLORING_SYNTHESIS_ADAPTER_ID,
     DeterministicTotalColoringSynthesisFixtureExecutor,
     TotalColoringSynthesisCampaignAdapter,
     TotalColoringSynthesisCritique,

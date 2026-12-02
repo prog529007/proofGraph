@@ -20,9 +20,7 @@ from proofgraph.manifest import (
 from proofgraph.models import (
     Artifact,
     CampaignSpec,
-    ProblemManifest,
     TrustClassification,
-    ValidatorRegistry,
 )
 from proofgraph.policy import (
     compare_acceptance_policies,

@@ -78,7 +78,7 @@ from .package import (
     ExactSpiderFrozenPackage,
     load_exact_spider_frozen_package_directory,
 )
-from .seed import ExactSpiderBatchSeed, prepare_exact_spider_batch_seed
+from .seed import prepare_exact_spider_batch_seed
 from .wire import (
     STAGE_LIVE_EXPLORATION,
     STAGE_SKEPTIC,

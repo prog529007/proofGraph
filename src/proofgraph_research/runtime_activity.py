@@ -35,6 +35,7 @@ from proofgraph.canonical import (
 )
 from proofgraph.research import NO_AUTHORITY
 
+from ._validation import require_nonnegative_int
 from .codex_worker import CodexWorkerProgress
 from .observer import RESEARCH_OBSERVATION_AUTHORITY, ResearchObservationSnapshot
 
@@ -52,12 +53,6 @@ _ACTIVITY_STATES = frozenset(
 
 class ResearchRuntimeActivityError(ValueError):
     """A runtime activity sidecar or configuration is malformed."""
-
-
-def _nonnegative(value: object, label: str) -> int:
-    if type(value) is not int or value < 0:
-        raise SchemaValidationError(f"{label} must be a nonnegative integer")
-    return value
 
 
 def _authority_constants(
@@ -154,7 +149,7 @@ class ResearchRuntimeActivityRecord:
             "stdout_bytes",
             "stderr_bytes",
         ):
-            _nonnegative(getattr(self, name), f"runtime activity {name}")
+            require_nonnegative_int(getattr(self, name), f"runtime activity {name}")
         if self.updated_at_unix_ms < self.started_at_unix_ms:
             raise SchemaValidationError("runtime activity update predates its start")
         if self.active_tool_types != tuple(sorted(set(self.active_tool_types))):
@@ -290,7 +285,7 @@ class ResearchRuntimeActivityView:
             raise SchemaValidationError("runtime activity view state is unsupported")
         if type(self.reason) is not str or not self.reason:
             raise SchemaValidationError("runtime activity view reason is absent")
-        _nonnegative(self.observed_at_unix_ms, "runtime activity observation time")
+        require_nonnegative_int(self.observed_at_unix_ms, "runtime activity observation time")
         if not 1 <= self.stale_after_ms <= MAX_RUNTIME_ACTIVITY_STALE_AFTER_MS:
             raise SchemaValidationError("runtime activity stale threshold is invalid")
         for name in (
@@ -308,7 +303,7 @@ class ResearchRuntimeActivityView:
         ):
             value = getattr(self, name)
             if value is not None:
-                _nonnegative(value, f"runtime activity view {name}")
+                require_nonnegative_int(value, f"runtime activity view {name}")
         for value in (self.action_digest, self.node_envelope_digest):
             if value is not None:
                 validate_digest(value)

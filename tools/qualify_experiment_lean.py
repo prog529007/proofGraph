@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
-from proofgraph_research.experiment_spec import inventory, read_json, write_new
+from proofgraph_research.experiment_spec import inventory, write_new
 from proofgraph_research.experiment_lean_checker import CERTIFICATE_PROFILE, evaluate
 from proofgraph_research.experiment_lean_library import export_lean_library, validate_lean_library
 from proofgraph_research.experiment_metrics import USAGE_FIELDS

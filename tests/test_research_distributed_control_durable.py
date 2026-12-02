@@ -4,7 +4,6 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
-import tempfile
 import unittest
 
 from proofgraph.canonical import sha256_digest

@@ -25,7 +25,6 @@ from proofgraph.models import (
     NativeDecidePolicy,
     ScopeRef,
     TrustClassification,
-    ValidationRecord,
     ValidatorCommandSpec,
     ValidatorEntry,
     ValidatorExecutionRecord,

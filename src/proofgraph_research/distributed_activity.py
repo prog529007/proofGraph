@@ -26,6 +26,7 @@ from proofgraph.canonical import SCHEMA_VERSION, SchemaValidationError, validate
 from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY
 
+from ._validation import require_nonnegative_int, require_positive_int
 from .observer import RESEARCH_OBSERVATION_AUTHORITY
 from .runtime_activity import (
     DEFAULT_RUNTIME_ACTIVITY_STALE_AFTER_MS,
@@ -76,18 +77,6 @@ class DistributedActivityRecorder(Protocol):
         activity: ResearchRuntimeActivityRecord,
     ) -> str:
         ...
-
-
-def _nonnegative(value: object, label: str) -> int:
-    if type(value) is not int or value < 0:
-        raise SchemaValidationError(f"{label} must be a nonnegative integer")
-    return value
-
-
-def _positive(value: object, label: str) -> int:
-    if type(value) is not int or value <= 0:
-        raise SchemaValidationError(f"{label} must be a positive integer")
-    return value
 
 
 def _identity(value: object, label: str) -> str:
@@ -179,7 +168,7 @@ class DistributedActivityObservation(StrictModel):
             self.node_envelope_digest,
         ):
             validate_digest(value)
-        _positive(self.generation, "activity generation")
+        require_positive_int(self.generation, "activity generation")
         if self.state not in {"active", "finishing", "stale"}:
             raise SchemaValidationError("distributed activity state is unsupported")
         if self.reason not in {
@@ -206,7 +195,7 @@ class DistributedActivityObservation(StrictModel):
             "stdout_bytes",
             "stderr_bytes",
         ):
-            _nonnegative(getattr(self, name), f"distributed activity {name}")
+            require_nonnegative_int(getattr(self, name), f"distributed activity {name}")
         # Reconstructing the local record is the narrowest way to keep this
         # projection aligned with the already-reviewed progress vocabulary.
         try:
@@ -245,7 +234,7 @@ class DistributedActivityCounts(StrictModel):
     def __post_init__(self) -> None:
         StrictModel.__post_init__(self)
         for name in ("active", "finishing", "stale", "total"):
-            _nonnegative(getattr(self, name), f"distributed activity count {name}")
+            require_nonnegative_int(getattr(self, name), f"distributed activity count {name}")
         if self.total != self.active + self.finishing + self.stale:
             raise SchemaValidationError("distributed activity counts do not balance")
 
@@ -279,7 +268,7 @@ class DistributedActivitySnapshot(StrictModel):
             self.authoritative_status_created,
         )
         validate_digest(self.campaign_digest)
-        _nonnegative(self.observed_at_unix_ms, "activity observation time")
+        require_nonnegative_int(self.observed_at_unix_ms, "activity observation time")
         _stale_after(self.stale_after_ms)
         _bounded_limit(self.activity_limit)
         if type(self.activity_rows_truncated) is not bool:
@@ -397,7 +386,7 @@ class ExperimentalDistributedActivityStore:
         principal = _identity(principal_id, "activity principal")
         consumer = _identity(consumer_id, "activity consumer")
         work = validate_digest(work_digest)
-        _positive(generation, "activity generation")
+        require_positive_int(generation, "activity generation")
         if type(activity) is not ResearchRuntimeActivityRecord:
             raise DistributedActivityError("activity report has the wrong type")
         activity.__post_init__()
@@ -651,7 +640,7 @@ def _observation(
         principal = _identity(row["principal_id"], "activity principal")
         consumer = _identity(row["consumer_id"], "activity consumer")
         work_digest = validate_digest(row["work_digest"])
-        generation = _positive(row["generation"], "activity generation")
+        generation = require_positive_int(row["generation"], "activity generation")
         received_ns = row["received_ns"]
         if type(received_ns) is not int or not 0 <= received_ns <= _MAX_SQLITE_INTEGER:
             raise DistributedActivityIntegrityError(

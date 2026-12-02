@@ -15,7 +15,7 @@ from proofgraph_research.experiment_spec import (
     retained_entry_limit, retained_file_limit, snapshot_file, validate,
 )
 from tests import test_research_experiment as fixtures
-from tests.test_research_experiment_storage import NativeStorageExperimentTests
+from tests import test_research_experiment_storage as storage_fixtures
 
 
 class NativeTelemetryEvidenceTests(unittest.TestCase):
@@ -167,7 +167,7 @@ class EvidenceInventoryExperimentTests(unittest.TestCase):
     command = fixtures.ExperimentTests.command
 
     def setUp(self):
-        NativeStorageExperimentTests.setUp(self)
+        storage_fixtures.NativeStorageExperimentTests.setUp(self)
 
     def test_optional_frozen_fields_and_legacy_defaults(self):
         self.assertEqual(retained_entry_limit(self.spec), MAX_FILES)

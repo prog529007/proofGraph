@@ -34,7 +34,6 @@ from proofgraph_research._experimental_sqlite_broker import (
     ExperimentalSQLiteResearchBroker,
 )
 from proofgraph_research.distributed_contract import (
-    ResearchWorkCompletion,
     ResearchWorkOrder,
     work_order_for_open_decision,
 )

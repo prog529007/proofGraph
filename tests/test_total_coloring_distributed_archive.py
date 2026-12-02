@@ -22,10 +22,6 @@ from proofgraph_research._experimental_distributed_runtime import (
     ExperimentalDistributedResearchCoordinator,
 )
 from proofgraph_research.campaign import ResearchCampaignRunner
-from proofgraph_research.components import (
-    InProcessResearchExecutor,
-    ResearchComponentRegistry,
-)
 from proofgraph_research.distributed_archive import (
     GitRepositoryIdentity,
     create_campaign_archive,

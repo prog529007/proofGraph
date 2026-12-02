@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import replace
-import tempfile
 import unittest
 
 from proofgraph.canonical import sha256_digest

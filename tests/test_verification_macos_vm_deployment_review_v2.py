@@ -24,7 +24,6 @@ import proofgraph.verification_deployment_review_v2 as deployment_review_v2
 import proofgraph._verification_mode_gated_publication_v2 as publication_v2
 from proofgraph.verification_deployment_review_v2 import (
     MacRunnerSigningEvidenceV2,
-    ReviewedVerifierDeploymentV4,
     read_reviewed_verifier_deployment_v4,
 )
 from proofgraph.verification_deployment_v2 import verifier_candidate_v2_bytes

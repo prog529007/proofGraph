@@ -6,6 +6,7 @@ evaluation. This supervisor supplies a clock and logs, not a research plan.
 The team decides how to collaborate using files. Open and closed-resource profiles.
 """
 import argparse
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -59,7 +60,8 @@ def prepare(root, problem, count, research_network='open'):
     if not 2 <= count <= 32:
         raise ValueError('team size must be between 2 and 32')
     payload = problem.read_bytes()
-    if not payload.decode('utf-8').strip():
+    problem_text = payload.decode('utf-8')
+    if not problem_text.strip():
         raise ValueError('problem must be nonempty UTF-8')
     root.mkdir(parents=True, exist_ok=False)
     (root / 'workspace').mkdir()
@@ -67,14 +69,14 @@ def prepare(root, problem, count, research_network='open'):
     (root / 'problem.txt').write_bytes(payload)
     for index in range(count):
         worker = root / 'workers' / f'researcher-{index:02d}'
-        receipt = vanilla.prepare_problem(worker, problem, research_network)
+        receipt = vanilla.prepare_problem(worker, root / 'problem.txt', research_network)
         prompt = (team_brief(root, index, count, research_network)
             + 'Start: {{START_UTC}}. Final deadline: {{DEADLINE_UTC}}. '
             'Reserve the period from {{WRITEUP_UTC}} for checking and writing up. '
             'Separate established literature, finite evidence, complete proofs '
             'and speculative claims. Do not overstate novelty.\n\n'
-            'COMMON PROBLEM INPUT\n\n' + payload.decode('utf-8'))
-        (worker / 'research-prompt.txt').write_text(prompt)
+            'COMMON PROBLEM INPUT\n\n' + problem_text)
+        (worker / 'research-prompt.txt').write_text(prompt, encoding='utf-8')
         receipt['prompt_template_sha256'] = hashlib.sha256(prompt.encode()).hexdigest()
         vanilla.atomic_json(worker / 'preparation.json', receipt)
         (root / 'workspace' / f'researcher-{index:02d}').mkdir()
@@ -105,7 +107,10 @@ class TeamResearcher(vanilla.Run):
     def invoke(self, prompt, phase):
         prompt = prompt.replace('Do not delegate to other AI researchers.',
                                 'Coordinate only with your existing fixed team.')
-        return super().invoke(team_brief(self.team_root, self.index, self.count, self.research_network) + prompt, phase)
+        brief = team_brief(self.team_root, self.index, self.count, self.research_network)
+        if not prompt.startswith(brief):
+            prompt = brief + prompt
+        return super().invoke(prompt, phase)
 
 
 def worker_resource_configuration(args, root):
@@ -240,9 +245,11 @@ def _run_team(args):
     # Preparation has made no calls; it is not a runtime inference counter.
     state.pop('model_calls', None)
     vanilla.atomic_json(status_path, state)
-    stopped = []
+    stopped = False
+
     def request_stop(signum, frame):
-        stopped.append(signum)
+        nonlocal stopped
+        stopped = True
         state['operator_signal'] = signum
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
@@ -284,6 +291,8 @@ def _run_team(args):
                 path = root / 'workers' / f'researcher-{index:02d}' / 'logs' / 'status.json'
                 try:
                     item = json.loads(path.read_text())
+                    if not isinstance(item, dict):
+                        raise ValueError('worker status must be a JSON object')
                     rows[str(index)] = {key: item.get(key) for key in (
                         'status', 'phase', 'thread_id', 'tool_events', 'web_search_events',
                         'last_event_utc', 'usage_reports', 'final_report_present', 'failure_reason')}
@@ -304,16 +313,22 @@ def _run_team(args):
         # the final cutoff by the number of workers.
         for process in processes:
             if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
         until = time.monotonic() + 45
         while any(p.poll() is None for p in processes) and time.monotonic() < until:
             time.sleep(0.2)
         for process in processes:
             if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
             process.wait()
         for unit in units:
-            stop_scope(unit)
+            try:
+                stop_scope(unit)
+            except (OSError, subprocess.TimeoutExpired):
+                message = f'Could not stop systemd scope {unit}'
+                supervisor_error = f'{supervisor_error}. {message}' if supervisor_error else message
         for stream in streams:
             stream.close()
     failed = [i for i, p in enumerate(processes) if p.returncode != 0]

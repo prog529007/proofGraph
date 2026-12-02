@@ -94,12 +94,10 @@ from .end_to_end_codex import (
     EXPLORE_FOUR_TWOS_ACTION_KIND,
     FORMALIZE_FOUR_TWOS_ACTION_KIND,
     LEAN_CANDIDATE_MEDIA_TYPE,
-    MARKDOWN_MEDIA_TYPE,
     REPAIR_FOUR_TWOS_ACTION_KIND,
     SPIDER_CODEX_PROMPT_PROFILE,
     SPIDER_CODEX_WORKER_PROFILE,
     SpiderCodexRoleTask,
-    SpiderCodexRoleChecker,
     build_spider_codex_role_action,
     spider_codex_checker_identity,
 )
@@ -109,8 +107,6 @@ from .end_to_end_lean import (
     LEAN_STDERR_MEDIA_TYPE,
     LEAN_STDOUT_MEDIA_TYPE,
     LEAN_TRANSIENT_PROCESS_FAILURE_REASON,
-    DeterministicLeanChecker,
-    DeterministicLeanWorker,
     build_lean_check_action,
     build_lean_source_archive,
     deterministic_lean_checker_identity,
@@ -142,7 +138,6 @@ from .end_to_end_wire import (
     LEAN_CHECK_OBSERVATION_MEDIA_TYPE,
     LEAN_GOAL_MEDIA_TYPE,
     SPIDER_CAMPAIGN_STATE_MEDIA_TYPE,
-    SPIDER_CAMPAIGN_STATE_TYPE,
     LeanCheckObservation,
     LeanGoal,
     SpiderCampaignState,
@@ -161,21 +156,17 @@ from .end_to_end_runtime import (
 from .experiment import (
     CERTIFICATE_MEDIA_TYPE,
     CHECKER_CAPABILITY,
-    INSTANCE_MEDIA_TYPE,
     STATEMENT_ARTIFACT_KIND,
     STATEMENT_MEDIA_TYPE,
 )
 from .four_twos import (
-    FourTwosReconstructionReport,
     build_four_twos_reconstruction,
 )
 from .frontier_workbench import SpiderFrontierPlan
 from .patterns import SpiderPatternSynthesis
 from .proof_architecture import (
     ARCHITECTURE_DOMAIN,
-    ARCHITECTURE_PROBLEM,
     FOUR_TWOS_TASK_ID,
-    SpiderProofArchitecture,
     build_spider_proof_architecture,
 )
 from .single_experiment import (
@@ -190,7 +181,6 @@ from .single_experiment import (
     _submission_observation,
 )
 from .single_wire import (
-    IN_PROCESS_SPIDER_SEARCH_OBSERVATION_SCHEMA,
     InProcessSpiderSearchObservation,
 )
 from .sweep import SpiderSweepSource

@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from proofgraph.canonical import sha256_digest
-from proofgraph_research.adaptive_codex import AdaptiveCodexToolchain, adaptive_darwin_worker_config
+from proofgraph_research.adaptive_codex import AdaptiveCodexToolchain
 from proofgraph_research.adaptive_darwin import AdaptiveDarwinComponentBuilder, _select_codex
 from proofgraph_research.adaptive_local import _file_identity, _parser
 from proofgraph_research.codex_worker import CodexCliResearchWorker, CodexFilesystemIsolation
@@ -99,7 +99,6 @@ class NativeDarwinCampaignTests(unittest.TestCase):
         self.limits = DarwinCampaignLimits(2*1024**3, 64)
 
     def config(self, fixture):
-        from proofgraph_research.codex_worker import CodexWorkerConfig
         return fixture.config(codex_executable=self.fake, scratch_root=self.scratch,
             model="fake-codex-model", filesystem_isolation=self.isolation,
             command_search_paths=(self.python.parent, Path("/usr/bin"), Path("/bin")),

@@ -35,7 +35,6 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import secrets
 import stat
 from typing import Any, Callable, ClassVar, Final
 
@@ -2967,64 +2966,6 @@ def _review_stat_identity(metadata: os.stat_result) -> tuple[int, ...]:
         metadata.st_mtime_ns,
         metadata.st_ctime_ns,
     )
-
-
-def _require_reviewed_deployment_payload_at_v2(
-    parent_descriptor: int,
-    name: str,
-    descriptor: int,
-    payload: bytes,
-    *,
-    expected_link_count: int,
-) -> None:
-    before_readback = os.fstat(descriptor)
-    named_before_readback = os.stat(
-        name,
-        dir_fd=parent_descriptor,
-        follow_symlinks=False,
-    )
-    if (
-        not stat.S_ISREG(before_readback.st_mode)
-        or before_readback.st_nlink != expected_link_count
-        or before_readback.st_size != len(payload)
-        or stat.S_IMODE(before_readback.st_mode) != 0o400
-        or _review_stat_identity(named_before_readback)
-        != _review_stat_identity(before_readback)
-    ):
-        raise VerificationDeploymentReviewV2Error(
-            "written reviewed-deployment target has an unsafe identity"
-        )
-    os.lseek(descriptor, 0, os.SEEK_SET)
-    offset = 0
-    while offset < len(payload):
-        chunk = os.read(
-            descriptor,
-            min(len(payload) - offset, _REVIEW_READ_CHUNK_BYTES),
-        )
-        if not chunk or chunk != payload[offset : offset + len(chunk)]:
-            raise VerificationDeploymentReviewV2Error(
-                "reviewed-deployment payload readback differs from input"
-            )
-        offset += len(chunk)
-    if os.read(descriptor, 1):
-        raise VerificationDeploymentReviewV2Error(
-            "reviewed-deployment payload grew during readback"
-        )
-    after_readback = os.fstat(descriptor)
-    named_after_readback = os.stat(
-        name,
-        dir_fd=parent_descriptor,
-        follow_symlinks=False,
-    )
-    if (
-        _review_stat_identity(after_readback)
-        != _review_stat_identity(before_readback)
-        or _review_stat_identity(named_after_readback)
-        != _review_stat_identity(after_readback)
-    ):
-        raise VerificationDeploymentReviewV2Error(
-            "reviewed-deployment target changed during payload readback"
-        )
 
 
 def _write_reviewed_verifier_deployment_at_v2(

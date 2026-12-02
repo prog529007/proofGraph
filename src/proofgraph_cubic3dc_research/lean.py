@@ -187,12 +187,6 @@ def _digest_tuple(
     return result
 
 
-def _wire_tuple(value: object, *, label: str) -> tuple[object, ...]:
-    if type(value) is not list:
-        _fail(f"{label} must be an array")
-    return tuple(value)
-
-
 def _decode(payload: bytes, *, fields: frozenset[str], label: str) -> dict[str, Any]:
     if type(payload) is not bytes or not 0 < len(payload) <= _MAX_WIRE_BYTES:
         _fail(f"{label} bytes are outside their bound")

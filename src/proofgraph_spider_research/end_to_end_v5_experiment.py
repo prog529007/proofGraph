@@ -17,7 +17,6 @@ from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph.models import Artifact, Claim, EvidenceEdge
 from proofgraph.research import ResearchOutputBlob
 from proofgraph.storage import ContentAddressedStore
-from proofgraph_research.codex_executor import CODEX_RUN_OBSERVATION_MEDIA_TYPE
 from proofgraph_research.components import ResearchComponentRegistry
 from proofgraph_research.journal import ResearchCampaignSpec, ResearchInitialGraph
 from proofgraph_research.models import (
@@ -95,13 +94,10 @@ from .end_to_end_v5_lean import (
     V5_LEAN_LEAF_KIND,
     V5_LEAN_ROOT_SOURCE_PATH,
     V5LeanGoal,
-    V5DeterministicLeanChecker,
-    V5DeterministicLeanWorker,
     build_v5_lean_root_source,
     deterministic_v5_lean_checker_identity,
     deterministic_v5_lean_worker_identity,
     reconstruct_v5_lean_check_action_from_cas,
-    resolved_lean_toolchain_digest,
 )
 from .end_to_end_v5_runtime import (
     FOUR_TWOS_V5_FINITE_SOURCE,

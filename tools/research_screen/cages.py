@@ -6,7 +6,6 @@ nonexistence of smaller (4,9)-graphs.
 
 import argparse
 import hashlib
-import itertools as it
 import json
 import time
 from collections import deque

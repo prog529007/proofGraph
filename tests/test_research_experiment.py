@@ -17,7 +17,7 @@ from unittest.mock import patch
 from proofgraph.canonical import canonical_json_bytes, sha256_digest
 from proofgraph_spiders.models import SixArmSpiderInstance
 from proofgraph_research.experiment_adapters import allocation, environment, producer_argv
-from proofgraph_research.experiment_metrics import USAGE_FIELDS, retained_usage
+from proofgraph_research.experiment_metrics import retained_usage
 from proofgraph_research.experiment_process import supervise
 from proofgraph_research.experiment_runner import replay, report, run, schedule
 from proofgraph_research.experiment_spec import (
@@ -129,6 +129,14 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(trial["usage"]["cached_input_tokens"], 40)
         self.assertIsNone(trial["usage"]["cpu_time_ms"])
         self.assertEqual(run(self.root), result)
+
+    def test_replay_reads_only_the_requested_trial(self):
+        self.spec["repetitions"] = 2
+        intact, damaged = self.execute()["trials"]
+        (self.root / "trials" / damaged["id"] / "result.json").write_text("{}")
+        self.assertTrue(replay(self.root, intact["id"])["agrees"])
+        with self.assertRaises(ExperimentError):
+            report(self.root)
 
     def test_snapshot_is_independent_of_mutated_source(self):
         frozen = freeze(self.spec, self.root)

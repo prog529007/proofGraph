@@ -448,15 +448,14 @@ check-benchmarks: check-python-version
 		tests.test_research_deadline_synthesis tests.test_research_deadline_campaign \
 		tests.test_research_checkpoints
 
-check-verifier-v2-python-version:
-	python3 -c 'import sys; required = (3, 14); current = sys.version_info[:2]; raise SystemExit(0 if current >= required else f"ProofGraph verifier V2 reference qualification lanes require Python {required[0]}.{required[1]} or newer; found {sys.version.split()[0]}")'
+check-verifier-v2-python-version: check-python-version
 
 check-package-entry-points: check-python-version
 	@set -eu; \
 		temporary="$$(mktemp -d "$${TMPDIR:-/tmp}/proofgraph-entry-points.XXXXXX")"; \
 		trap 'chmod -R u+w "$$temporary" 2>/dev/null || true; rm -rf "$$temporary"' EXIT HUP INT TERM; \
 		mkdir "$$temporary/source"; \
-		git ls-files --cached --others --exclude-standard -z | \
+		git ls-files -z -- pyproject.toml README.md src | \
 			LC_ALL=C tar --null -T - -cf - | \
 			LC_ALL=C tar -xf - -C "$$temporary/source"; \
 		(cd "$$temporary/source" && \
@@ -468,19 +467,9 @@ check-package-entry-points: check-python-version
 		python3 -m venv "$$temporary/venv"; \
 		"$$temporary/venv/bin/python" -m pip install \
 			--disable-pip-version-check --no-index "$$1"; \
-		for command in \
-			proofgraph \
-			proofgraph-adaptive \
-			proofgraph-checkpoints \
-			proofgraph-network \
-			proofgraph-experiment \
-			proofgraph-native-linux-qualification-v2 \
-			proofgraph-native-linux-deployment-review-v4 \
-			proofgraph-native-linux-runtime-closure-trace-v2 \
-			proofgraph-native-darwin-qualification-v2 \
-			proofgraph-native-darwin-deployment-review-v2 \
-			proofgraph-macos-vm-qualification-v2 \
-			proofgraph-macos-vm-deployment-review-v4; do \
+		commands="$$(python3 -c 'import tomllib; from pathlib import Path; print(*tomllib.loads(Path("pyproject.toml").read_text())["project"]["scripts"])')"; \
+		test -n "$$commands"; \
+		for command in $$commands; do \
 			test -x "$$temporary/venv/bin/$$command"; \
 			"$$temporary/venv/bin/$$command" --help >/dev/null; \
 		done; \

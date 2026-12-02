@@ -11,7 +11,6 @@ from proofgraph.research import (
     ResearchNetworkPolicy,
     ResearchNodeEnvelope,
     ResearchNodeTelemetry,
-    ResearchOutputBlob,
     ResearchResourceBudget,
     ResearchToolPolicy,
 )

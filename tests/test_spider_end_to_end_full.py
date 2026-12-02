@@ -66,7 +66,6 @@ from proofgraph_spider_research.end_to_end_lean import (
 from proofgraph_spider_research import end_to_end_lean
 from proofgraph_spider_research.end_to_end_runtime import (
     FOUR_TWOS_AUDIT_SOURCE,
-    FOUR_TWOS_EXPECTED_RENDERED_TYPE,
     FOUR_TWOS_SOURCE_PATH,
     FOUR_TWOS_THEOREM_NAME,
     SpiderLeanRuntimeConfig,

@@ -37,7 +37,6 @@ for _path in (DEFAULT_ROOT, DEFAULT_ROOT / "src"):
 
 from proofgraph.calibration_registry import (  # noqa: E402
     CalibrationEntry,
-    CalibrationRegistry,
     CalibrationRegistryError,
     FailureDisposition,
     parse_calibration_registry,

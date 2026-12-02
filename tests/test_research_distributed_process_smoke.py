@@ -3,7 +3,6 @@ from __future__ import annotations
 import multiprocessing
 from pathlib import Path
 import queue
-import tempfile
 import unittest
 
 from proofgraph.ledger import SQLiteLedger

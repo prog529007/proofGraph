@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import tempfile
 import unittest
 
 from proofgraph_spider_research.end_to_end_lean import _read_lean_project_archive

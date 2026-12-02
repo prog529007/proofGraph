@@ -9,6 +9,7 @@ proposal and coordinator-decision identities that caused every expansion.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -22,6 +23,7 @@ from proofgraph.canonical import (
 from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY
 
+from ._validation import require_digest, require_nonnegative_int, require_optional_digest
 from ._schema_cache import resolve_strict_model_annotations
 from .adaptive import (
     AdaptiveExpansionDecision,
@@ -67,8 +69,11 @@ _NODE_PHASES = frozenset(
 _EDGE_RELATIONS = frozenset(
     {"created_by", "depends_on", "duplicate_of", "joins"}
 )
+_NODE_KINDS = frozenset(item.value for item in AdaptiveNodeKind)
+_DECISION_DISPOSITIONS = frozenset(item.value for item in AdaptiveExpansionDisposition)
+_TERMINAL_DISPOSITIONS = frozenset(item.value for item in AdaptiveNodeTerminalDisposition)
 _PROPOSAL_DISPOSITIONS = frozenset(
-    {"pending", *(item.value for item in AdaptiveExpansionDisposition)}
+    {"pending", *_DECISION_DISPOSITIONS}
 )
 _ALLOCATION_POOLS = frozenset(
     {"ordinary", "handoff_reserve", "not_materialized"}
@@ -79,11 +84,6 @@ class AdaptiveObservationError(ValueError):
     """One durable adaptive replay cannot form the read-only projection."""
 
 
-def _nonnegative(value: object, label: str) -> None:
-    if type(value) is not int or value < 0:
-        raise SchemaValidationError(f"{label} must be a nonnegative integer")
-
-
 def _bounded_text(value: object, label: str, maximum_bytes: int) -> None:
     if type(value) is not str or not value or value.strip() != value:
         raise SchemaValidationError(f"{label} must be nonempty trimmed text")
@@ -91,23 +91,11 @@ def _bounded_text(value: object, label: str, maximum_bytes: int) -> None:
         raise SchemaValidationError(f"{label} is outside its display bound")
 
 
-def _digest(value: object, label: str) -> None:
-    try:
-        validate_digest(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError) as exc:
-        raise SchemaValidationError(f"{label} must be a canonical digest") from exc
-
-
-def _optional_digest(value: object, label: str) -> None:
-    if value is not None:
-        _digest(value, label)
-
-
 def _digest_tuple(values: tuple[str, ...], label: str) -> None:
     if type(values) is not tuple:
         raise SchemaValidationError(f"{label} must be a tuple")
     for value in values:
-        _digest(value, label)
+        require_digest(value, label)
     if values != tuple(sorted(set(values))):
         raise SchemaValidationError(f"{label} must be sorted and duplicate-free")
 
@@ -175,8 +163,8 @@ class AdaptiveNodeObservation(StrictModel):
             (self.exploration_digest, "exploration_digest"),
             (self.semantic_dedup_key, "semantic_dedup_key"),
         ):
-            _digest(value, f"AdaptiveNodeObservation.{label}")
-        if self.node_kind not in {item.value for item in AdaptiveNodeKind}:
+            require_digest(value, f"AdaptiveNodeObservation.{label}")
+        if self.node_kind not in _NODE_KINDS:
             raise SchemaValidationError("adaptive observation node kind is unsupported")
         _bounded_text(self.objective, "AdaptiveNodeObservation.objective", 64 * 1024)
         _bounded_text(
@@ -204,7 +192,7 @@ class AdaptiveNodeObservation(StrictModel):
             (self.outgoing_decision_count, "outgoing_decision_count"),
             (self.pending_proposal_count, "pending_proposal_count"),
         ):
-            _nonnegative(value, f"AdaptiveNodeObservation.{label}")
+            require_nonnegative_int(value, f"AdaptiveNodeObservation.{label}")
         if self.ready_dependency_count > self.required_dependency_count:
             raise SchemaValidationError(
                 "ready adaptive dependencies exceed requirements"
@@ -217,7 +205,7 @@ class AdaptiveNodeObservation(StrictModel):
             self.dependency_node_digests,
             "AdaptiveNodeObservation.dependency_node_digests",
         )
-        _optional_digest(
+        require_optional_digest(
             self.checker_identity_digest,
             "AdaptiveNodeObservation.checker_identity_digest",
         )
@@ -242,11 +230,11 @@ class AdaptiveNodeObservation(StrictModel):
             (self.campaign_digest, "campaign_digest"),
             (self.terminal_digest, "terminal_digest"),
         ):
-            _optional_digest(value, f"AdaptiveNodeObservation.{label}")
+            require_optional_digest(value, f"AdaptiveNodeObservation.{label}")
         if (
             self.expansion_disposition is not None
             and self.expansion_disposition
-            not in {item.value for item in AdaptiveExpansionDisposition}
+            not in _DECISION_DISPOSITIONS
         ):
             raise SchemaValidationError(
                 "adaptive node expansion disposition is invalid"
@@ -254,7 +242,7 @@ class AdaptiveNodeObservation(StrictModel):
         if (
             self.terminal_disposition is not None
             and self.terminal_disposition
-            not in {item.value for item in AdaptiveNodeTerminalDisposition}
+            not in _TERMINAL_DISPOSITIONS
         ):
             raise SchemaValidationError("adaptive node terminal disposition is invalid")
         if self.decision_reason_codes != tuple(
@@ -269,7 +257,7 @@ class AdaptiveNodeObservation(StrictModel):
         ):
             value = getattr(self, name)
             if value is not None:
-                _nonnegative(value, f"AdaptiveNodeObservation.{name}")
+                require_nonnegative_int(value, f"AdaptiveNodeObservation.{name}")
         _digest_tuple(
             self.check_result_digests,
             "AdaptiveNodeObservation.check_result_digests",
@@ -306,16 +294,16 @@ class AdaptiveEdgeObservation(StrictModel):
             (self.source_node_digest, "source_node_digest"),
             (self.target_node_digest, "target_node_digest"),
         ):
-            _digest(value, f"AdaptiveEdgeObservation.{label}")
+            require_digest(value, f"AdaptiveEdgeObservation.{label}")
         if self.source_node_digest == self.target_node_digest:
             raise SchemaValidationError("adaptive observation edge cannot self-loop")
         if self.relation not in _EDGE_RELATIONS:
             raise SchemaValidationError("adaptive observation edge relation is invalid")
-        _optional_digest(
+        require_optional_digest(
             self.proposal_digest,
             "AdaptiveEdgeObservation.proposal_digest",
         )
-        _optional_digest(
+        require_optional_digest(
             self.decision_digest,
             "AdaptiveEdgeObservation.decision_digest",
         )
@@ -349,15 +337,15 @@ class AdaptiveProposalObservation(StrictModel):
 
     def __post_init__(self) -> None:
         StrictModel.__post_init__(self)
-        _nonnegative(self.ordinal, "AdaptiveProposalObservation.ordinal")
+        require_nonnegative_int(self.ordinal, "AdaptiveProposalObservation.ordinal")
         for value, label in (
             (self.proposal_digest, "proposal_digest"),
             (self.proposer_node_digest, "proposer_node_digest"),
             (self.proposer_campaign_digest, "proposer_campaign_digest"),
             (self.proposed_node_digest, "proposed_node_digest"),
         ):
-            _digest(value, f"AdaptiveProposalObservation.{label}")
-        if self.proposed_node_kind not in {item.value for item in AdaptiveNodeKind}:
+            require_digest(value, f"AdaptiveProposalObservation.{label}")
+        if self.proposed_node_kind not in _NODE_KINDS:
             raise SchemaValidationError("adaptive proposal node kind is invalid")
         _bounded_text(
             self.proposed_display_label,
@@ -371,11 +359,11 @@ class AdaptiveProposalObservation(StrictModel):
         )
         if self.disposition not in _PROPOSAL_DISPOSITIONS:
             raise SchemaValidationError("adaptive proposal disposition is invalid")
-        _optional_digest(
+        require_optional_digest(
             self.decision_digest,
             "AdaptiveProposalObservation.decision_digest",
         )
-        _optional_digest(
+        require_optional_digest(
             self.result_node_digest,
             "AdaptiveProposalObservation.result_node_digest",
         )
@@ -414,7 +402,7 @@ class AdaptiveObservationCounts(StrictModel):
         for name in self.__dataclass_fields__:
             value = getattr(self, name)
             if name != "schema_version" and value is not None:
-                _nonnegative(value, f"AdaptiveObservationCounts.{name}")
+                require_nonnegative_int(value, f"AdaptiveObservationCounts.{name}")
         if (
             self.visible_nodes > self.total_nodes
             or self.visible_edges > self.total_edges
@@ -496,8 +484,8 @@ class AdaptiveExplorationObservation(StrictModel):
             (self.root_node_digest, "root_node_digest"),
             (self.coordinator_policy_digest, "coordinator_policy_digest"),
         ):
-            _digest(value, f"AdaptiveExplorationObservation.{label}")
-        _nonnegative(self.revision, "AdaptiveExplorationObservation.revision")
+            require_digest(value, f"AdaptiveExplorationObservation.{label}")
+        require_nonnegative_int(self.revision, "AdaptiveExplorationObservation.revision")
         if self.lifecycle_state not in {"active", "settled", "waiting"}:
             raise SchemaValidationError("adaptive observation lifecycle is invalid")
         for value, label in (
@@ -541,7 +529,7 @@ class AdaptiveExplorationObservation(StrictModel):
             "total_actual_search_events",
             "total_actual_output_bytes",
         ):
-            _nonnegative(getattr(self, name), f"AdaptiveExplorationObservation.{name}")
+            require_nonnegative_int(getattr(self, name), f"AdaptiveExplorationObservation.{name}")
         node_ranks = tuple(item.creation_rank for item in self.nodes)
         if node_ranks != tuple(sorted(set(node_ranks))):
             raise SchemaValidationError("adaptive observed nodes are not rank ordered")
@@ -873,16 +861,8 @@ def _project(
         and item.target_node_digest in visible_ids
     )
     visible_proposals = proposal_observations[:node_limit]
-    phase_counts = {
-        phase: sum(item.phase == phase for item in node_observations)
-        for phase in _NODE_PHASES
-    }
-    disposition_counts = {
-        disposition.value: sum(
-            item.disposition == disposition.value for item in proposal_observations
-        )
-        for disposition in AdaptiveExpansionDisposition
-    }
+    phase_counts = Counter(item.phase for item in node_observations)
+    disposition_counts = Counter(item.disposition for item in proposal_observations)
     counts = AdaptiveObservationCounts(
         total_nodes=len(node_observations),
         visible_nodes=len(visible_nodes),
@@ -910,7 +890,7 @@ def _project(
     locally_settled = (
         not state.pending_proposals
         and not state.active_node_digests
-        and set(materialized) == terminal_nodes
+        and materialized == terminal_nodes
     )
     if locally_settled:
         lifecycle_state = "settled"

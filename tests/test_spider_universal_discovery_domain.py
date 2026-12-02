@@ -42,9 +42,6 @@ from proofgraph_spider_universal.domain import (
     DISCOVERY_SUBMISSION_ARTIFACT_KIND,
     DOMAIN_PACK_AND_VERSION,
     RESEARCH_STATEMENT_ARTIFACT_KIND,
-    VALIDATED_CONSTRUCTION_ARTIFACT_KIND,
-    VALIDATED_COUNTEREXAMPLE_ARTIFACT_KIND,
-    VALIDATED_FORMAL_LEMMA_ARTIFACT_KIND,
     universal_spider_domain_registration,
 )
 from proofgraph_spider_universal.scopes import (

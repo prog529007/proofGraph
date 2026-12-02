@@ -11,7 +11,6 @@ import argparse
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 import datetime as dt
-import hashlib
 import fcntl
 import json
 import math
@@ -27,6 +26,8 @@ import tempfile
 import threading
 import time
 from typing import Sequence
+
+from proofgraph.canonical import sha256_digest, validate_digest
 
 
 PROFILE = "proofgraph.research.checkpoint/1"
@@ -194,10 +195,14 @@ class CheckpointCollector:
         self._block_bytes = max(4096, os.statvfs(self.directory).f_frsize)
         latest = self.directory / "latest.json"
         if latest.exists():
-            pointer = _read_json(latest, 4096)
-            name = pointer.get("checkpoint", "")
-            if name and Path(name).name == name:
-                self._previous = _read_json(self.directory / name / "manifest.json", limits.max_metadata_bytes)
+            try:
+                name = _read_json(latest, 4096).get("checkpoint")
+                if isinstance(name, str) and name and Path(name).name == name:
+                    self._previous = _read_json(self.directory / name / "manifest.json", limits.max_metadata_bytes)
+            except (OSError, ValueError):
+                # The previous preview is an optional cache. The run store
+                # remains the source for a new capture.
+                pass
 
     def _storage_size(self):
         total = 0
@@ -208,6 +213,8 @@ class CheckpointCollector:
             total += self._allocated(Path(directory).stat())
             subdirectories[:] = [name for name in subdirectories if not (Path(directory) / name).is_symlink()]
             for name in files:
+                if self._started:
+                    self._check()
                 info = (Path(directory) / name).lstat()
                 if stat.S_ISREG(info.st_mode):
                     total += self._allocated(info)
@@ -288,7 +295,7 @@ class CheckpointCollector:
         if path.is_symlink():
             return {"available": False, "reason": "symlink_ledger"}
         records, size = [], 0
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", timeout=0.01)) as connection:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.01)) as connection:
             connection.execute("PRAGMA query_only=ON")
             connection.set_progress_handler(lambda: int(
                 time.monotonic() - self._started > self.limits.max_seconds
@@ -296,13 +303,20 @@ class CheckpointCollector:
             connection.execute("BEGIN")
             cutoff = connection.execute("SELECT MAX(rowid) FROM canonical_records").fetchone()[0]
             placeholders = ",".join("?" for _ in RECORD_KINDS)
-            query = f"SELECT record_id,record_kind,canonical_bytes FROM canonical_records WHERE rowid<=? AND record_kind IN ({placeholders}) ORDER BY rowid"
-            for identity, kind, payload in connection.execute(query, (cutoff or 0, *RECORD_KINDS)):
+            query = f"""SELECT record_id, record_kind,
+                               CASE WHEN length(canonical_bytes) <= ? THEN canonical_bytes END
+                          FROM canonical_records
+                         WHERE rowid <= ? AND record_kind IN ({placeholders})
+                         ORDER BY rowid"""
+            for identity, kind, payload in connection.execute(
+                query, (self.limits.max_metadata_bytes, cutoff or 0, *RECORD_KINDS)
+            ):
                 self._check()
-                size += len(payload)
-                if size > self.limits.max_metadata_bytes or len(records) >= self.limits.max_entries:
+                if (payload is None or size + len(payload) > self.limits.max_metadata_bytes
+                        or len(records) >= self.limits.max_entries):
                     self._omit("journal_inventory_limit")
                     break
+                size += len(payload)
                 records.append({"record_id": identity, "kind": kind, "record": json.loads(payload)})
             # Extract only small forensic indexes, never copy submission payloads.
             observations = []
@@ -312,8 +326,13 @@ class CheckpointCollector:
                          AND length(c.canonical_bytes)<=?
                          AND json_extract(o.value,'$.media_type')='application/vnd.proofgraph.codex-run-observation+json'
                        LIMIT ?"""
-            for (digest,) in connection.execute(query, (cutoff or 0, self.limits.max_metadata_bytes, self.limits.max_entries)):
+            for (digest,) in connection.execute(
+                query, (cutoff or 0, self.limits.max_metadata_bytes, self.limits.max_entries + 1)
+            ):
                 self._check()
+                if len(observations) >= self.limits.max_entries:
+                    self._omit("observation_inventory_limit")
+                    break
                 observations.append(digest)
             connection.rollback()
         return {"available": True, "source_rowid_cutoff": cutoff, "records": records,
@@ -330,19 +349,24 @@ class CheckpointCollector:
                 continue
             try:
                 payload = _safe_read(self._source_blob(digest), self.limits.max_file_bytes, on_chunk=self._pace)
-                if "sha256:" + hashlib.sha256(payload).hexdigest() != digest:
+                if sha256_digest(payload) != digest:
                     raise ValueError("observation digest mismatch")
                 observation = json.loads(payload)
-                rows.append({"observation_digest": digest, "telemetry": observation["telemetry"],
+                telemetry = observation.get("telemetry") if isinstance(observation, dict) else None
+                if not isinstance(telemetry, dict):
+                    raise ValueError("observation has no telemetry object")
+                rows.append({"observation_digest": digest, "telemetry": telemetry,
                              "retained_artifacts": observation.get("retained_artifacts", [])})
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError):
                 self._omit("observation_unavailable")
         return {"coverage": "retained_completed_invocations_only; active, failed-unretained and oversized submissions may be missing",
                 "records": rows, "complete_per_call_ledger": False}
 
     def _submitted(self, journal, exploration):
         nodes, activations, terminals = {}, {}, {}
-        previous = {row["node_digest"]: row for row in self._previous.get("nodes", ())}
+        previous = {}
+        if not self._previous.get("omissions", {}).get("node_prose_compacted_for_metadata"):
+            previous = {row["node_digest"]: row for row in self._previous.get("nodes", ())}
         for item in journal.get("records", ()):
             row = item["record"]
             if exploration and row.get("exploration_digest") != exploration:
@@ -373,12 +397,14 @@ class CheckpointCollector:
                     row.update({key: old[key] for key in ("summary", "progress_claims", "blockers")})
                     rows.append(row)
                     continue
-                packet_path = self._source_blob(row["packet_digest"])
                 try:
+                    packet_path = self._source_blob(row["packet_digest"])
                     payload = _safe_read(packet_path, self.limits.max_file_bytes, on_chunk=self._pace)
-                    if "sha256:" + hashlib.sha256(payload).hexdigest() != row["packet_digest"]:
+                    if sha256_digest(payload) != row["packet_digest"]:
                         raise ValueError("packet digest mismatch")
                     packet = json.loads(payload)
+                    if not isinstance(packet, dict):
+                        raise ValueError("packet is not a JSON object")
                     row.update(summary=packet.get("summary"), progress_claims=packet.get("progress_claims", []),
                                blockers=packet.get("blockers", []))
                 except (OSError, ValueError) as exc:
@@ -388,8 +414,7 @@ class CheckpointCollector:
         return rows
 
     def _source_blob(self, digest):
-        if not isinstance(digest, str) or len(digest) != 71 or not digest.startswith("sha256:") or any(c not in "0123456789abcdef" for c in digest[7:]):
-            raise ValueError("invalid source artifact digest")
+        validate_digest(digest)
         return self.root / "objects" / "v1" / "objects" / "sha256" / digest[7:9] / digest[9:]
 
     def _draft_roots(self):
@@ -455,7 +480,7 @@ class CheckpointCollector:
                     try:
                         payload = _safe_read(path, self.limits.max_file_bytes, on_chunk=self._pace,
                                              expected_identity=_identity(info))
-                        digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+                        digest = sha256_digest(payload)
                         destination = self.directory / "blobs" / digest[7:]
                         if not destination.exists():
                             self._mkdir(destination.parent)
@@ -547,7 +572,7 @@ class CheckpointCollector:
 
     def _report(self, manifest):
         previous = {r["node_digest"] for r in self._previous.get("nodes", ()) if r.get("packet_digest")}
-        lines = ["# Hourly research checkpoint", "", f"Reason: {manifest['reason']}",
+        lines = ["# Research checkpoint", "", f"Reason: {manifest['reason']}",
                  f"Capture window: {manifest['capture_started_at_unix_ms']}–{manifest['capture_finished_at_unix_ms']} Unix ms.",
                  "", "Reported findings below require mathematical validation. Drafts are unfinished saved files.", ""]
         if manifest.get("elapsed_ms") is not None:

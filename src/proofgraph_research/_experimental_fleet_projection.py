@@ -31,6 +31,7 @@ from proofgraph.canonical import (
 from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY
 
+from ._validation import require_nonnegative_int, require_positive_int
 from ._experimental_sqlite_broker import (
     EXPERIMENTAL_SQLITE_BROKER_INTERFACE,
     EXPERIMENTAL_SQLITE_BROKER_SCHEMA_VERSION,
@@ -69,18 +70,6 @@ class ExperimentalFleetProjectionError(ValueError):
 
 class ExperimentalFleetProjectionIntegrityError(ExperimentalFleetProjectionError):
     """The broker database cannot form a strict lifecycle projection."""
-
-
-def _nonnegative(value: object, label: str) -> int:
-    if type(value) is not int or value < 0:
-        raise SchemaValidationError(f"{label} must be a nonnegative integer")
-    return value
-
-
-def _positive(value: object, label: str) -> int:
-    if type(value) is not int or value <= 0:
-        raise SchemaValidationError(f"{label} must be a positive integer")
-    return value
 
 
 def _exact_bool(value: object, label: str) -> bool:
@@ -127,7 +116,7 @@ class ExperimentalFleetCounts(StrictModel):
             "expiry_transition_due",
             "total",
         ):
-            _nonnegative(getattr(self, name), f"fleet count {name}")
+            require_nonnegative_int(getattr(self, name), f"fleet count {name}")
         if self.total != (
             self.pending
             + self.leased
@@ -173,7 +162,7 @@ class ExperimentalFleetWorkObservation(StrictModel):
 
     def __post_init__(self) -> None:
         StrictModel.__post_init__(self)
-        _positive(self.sequence, "fleet work sequence")
+        require_positive_int(self.sequence, "fleet work sequence")
         if self.durable_status not in _STATUSES:
             raise SchemaValidationError("fleet work durable status is unsupported")
         for name in (
@@ -182,8 +171,8 @@ class ExperimentalFleetWorkObservation(StrictModel):
             "created_at_unix_ms",
             "updated_at_unix_ms",
         ):
-            _nonnegative(getattr(self, name), f"fleet work {name}")
-        _positive(self.max_deliveries, "fleet work max_deliveries")
+            require_nonnegative_int(getattr(self, name), f"fleet work {name}")
+        require_positive_int(self.max_deliveries, "fleet work max_deliveries")
         if (
             self.generation != self.delivery_count
             or self.delivery_count > self.max_deliveries
@@ -211,7 +200,7 @@ class ExperimentalFleetWorkObservation(StrictModel):
         ):
             value = getattr(self, name)
             if value is not None:
-                _nonnegative(value, f"fleet work {name}")
+                require_nonnegative_int(value, f"fleet work {name}")
         has_retained_lease = (
             self.lease_consumer_id is not None
             and self.lease_expires_at_unix_ms is not None
@@ -276,7 +265,7 @@ class ExperimentalObservedConsumer(StrictModel):
             "expiry_transition_due_work_count",
             "latest_update_at_unix_ms",
         ):
-            _nonnegative(getattr(self, name), f"observed consumer {name}")
+            require_nonnegative_int(getattr(self, name), f"observed consumer {name}")
         if self.observed_work_count <= 0:
             raise SchemaValidationError("observed consumer must name retained work")
         if self.observed_work_count != (
@@ -330,7 +319,7 @@ class ExperimentalFleetSnapshot(StrictModel):
         )
         if self.observation_source not in {"in_process", "sqlite_read_only"}:
             raise SchemaValidationError("fleet observation source is unsupported")
-        _nonnegative(self.observed_at_unix_ms, "fleet observation timestamp")
+        require_nonnegative_int(self.observed_at_unix_ms, "fleet observation timestamp")
         _exact_bool(self.campaign_filtered, "fleet campaign_filtered")
         if self.campaign_filtered != (self.campaign_digest is not None):
             raise SchemaValidationError(
@@ -356,7 +345,7 @@ class ExperimentalFleetSnapshot(StrictModel):
             )
         if self.work_rows_truncated != (self.counts.total > len(self.work_rows)):
             raise SchemaValidationError("fleet work truncation marker is inconsistent")
-        _nonnegative(self.observed_consumer_count, "observed consumer count")
+        require_nonnegative_int(self.observed_consumer_count, "observed consumer count")
         if len(self.observed_consumers) > self.consumer_limit:
             raise SchemaValidationError("observed consumers exceed their bound")
         consumer_ids = tuple(item.consumer_id for item in self.observed_consumers)

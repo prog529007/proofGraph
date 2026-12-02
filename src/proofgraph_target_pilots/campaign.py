@@ -57,7 +57,6 @@ from proofgraph_research.models import (
     ResearchStateView,
 )
 
-from .models import TotalColoringCertificate
 from .research import (
     CheckedTotalColoringCandidate,
     TotalColoringRecoloringHandoff,

@@ -100,7 +100,6 @@ from proofgraph_spider_exact_batch.wire import (
 )
 import proofgraph_spider_exact_batch.components as components_module
 from proofgraph_spider_exact_batch.components import (
-    SKEPTIC_DISPOSITION_BLOCKED,
     SKEPTIC_DISPOSITION_CLEAR,
     SKEPTIC_REPORT_MEDIA_TYPE,
     ExactSpiderSkepticReport,

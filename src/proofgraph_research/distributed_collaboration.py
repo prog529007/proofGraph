@@ -30,6 +30,7 @@ from proofgraph.canonical import SCHEMA_VERSION, SchemaValidationError, validate
 from proofgraph.models import StrictModel
 from proofgraph.research import NO_AUTHORITY
 
+from ._validation import require_nonnegative_int
 from ._experimental_fleet_projection import (
     ExperimentalFleetCounts,
     ExperimentalFleetSnapshot,
@@ -85,12 +86,6 @@ def _bounded_text(value: object, label: str, maximum: int = 160) -> str:
         or len(value.encode("utf-8")) > maximum
     ):
         raise SchemaValidationError(f"{label} is not bounded canonical text")
-    return value
-
-
-def _nonnegative(value: object, label: str) -> int:
-    if type(value) is not int or value < 0:
-        raise SchemaValidationError(f"{label} must be a nonnegative integer")
     return value
 
 
@@ -195,7 +190,7 @@ class DistributedCollaborationDeliveryCounts(StrictModel):
             "lease_expired",
             "expiry_transition_due",
         ):
-            _nonnegative(
+            require_nonnegative_int(
                 getattr(self, name),
                 f"collaboration delivery {name}",
             )
@@ -322,8 +317,8 @@ class DistributedCollaborationAssignment(StrictModel):
         ):
             raise SchemaValidationError("assignment state and reason differ")
         _bounded_text(self.phase, "assignment phase", maximum=128)
-        _nonnegative(self.received_at_unix_ms, "assignment receive time")
-        _nonnegative(self.age_ms, "assignment age")
+        require_nonnegative_int(self.received_at_unix_ms, "assignment receive time")
+        require_nonnegative_int(self.age_ms, "assignment age")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -340,7 +335,7 @@ class DistributedCollaborationConsumer(StrictModel):
     def __post_init__(self) -> None:
         StrictModel.__post_init__(self)
         _identity(self.consumer_id, "collaboration consumer ID")
-        _nonnegative(self.last_seen_at_unix_ms, "consumer last-seen time")
+        require_nonnegative_int(self.last_seen_at_unix_ms, "consumer last-seen time")
         if self.activity_state not in {"active", "finishing", "stale"}:
             raise SchemaValidationError("consumer activity state is unsupported")
         if type(self.delivery_counts) is not DistributedCollaborationDeliveryCounts:
@@ -406,7 +401,7 @@ class DistributedCollaborationWorker(StrictModel):
         }:
             raise SchemaValidationError("worker enrollment state is unsupported")
         for name in ("capability_count", "consumer_count", "assignment_count"):
-            _nonnegative(getattr(self, name), f"worker {name}")
+            require_nonnegative_int(getattr(self, name), f"worker {name}")
         if self.activity_state not in {"active", "finishing", "stale", "unobserved"}:
             raise SchemaValidationError("worker activity state is unsupported")
         if type(self.delivery_counts) is not DistributedCollaborationDeliveryCounts:
@@ -473,7 +468,7 @@ class DistributedCollaborationHost(StrictModel):
             "consumer_count",
             "assignment_count",
         ):
-            _nonnegative(getattr(self, name), f"host {name}")
+            require_nonnegative_int(getattr(self, name), f"host {name}")
         if self.binding_count < self.worker_count:
             raise SchemaValidationError("host worker count exceeds bindings")
         if self.activity_state not in {"active", "finishing", "stale", "unobserved"}:
@@ -535,7 +530,7 @@ class DistributedCollaborationCoordinator(StrictModel):
             "collaboration coordinator epoch",
             (1 << 63) - 1,
         )
-        _nonnegative(self.control_revision, "collaboration control revision")
+        require_nonnegative_int(self.control_revision, "collaboration control revision")
         if self.availability_state != "observed":
             raise SchemaValidationError("coordinator availability state changed")
         if self.recovery_state not in {
@@ -563,7 +558,7 @@ class DistributedCollaborationCoordinator(StrictModel):
         ):
             value = getattr(self, name)
             if value is not None:
-                _nonnegative(value, f"coordinator {name}")
+                require_nonnegative_int(value, f"coordinator {name}")
         if self.last_recovery_reason is not None:
             _bounded_text(
                 self.last_recovery_reason,
@@ -630,7 +625,7 @@ class DistributedCollaborationSnapshot(StrictModel):
             "attributed_assignment_count",
             "unattributed_activity_count",
         ):
-            _nonnegative(getattr(self, name), f"collaboration snapshot {name}")
+            require_nonnegative_int(getattr(self, name), f"collaboration snapshot {name}")
         _exact_bool(self.source_rows_truncated, "collaboration source truncation")
         if self.observed_at_unix_ms != max(
             self.control_observed_at_unix_ms,

@@ -16,7 +16,6 @@ for _path in (ROOT, ROOT / "src"):
         sys.path.insert(0, str(_path))
 
 from proofgraph.campaign import (  # noqa: E402
-    BoundedLocalCampaignExecutor,
     ProducerIsolationReceipt,
     ProducerIsolationReceiptV2,
     campaign_records,

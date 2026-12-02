@@ -22,7 +22,6 @@ from proofgraph.verification_authority import (
     VerifierAssuranceTier,
     VerifierAuthorityError,
     VerifierOperatingSystem,
-    VerifierRevocationV3,
 )
 from proofgraph.verification_authority_controller_v2 import (
     issue_verifier_approval_v3,

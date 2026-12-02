@@ -77,12 +77,14 @@ def verdict(value, request, artifacts):
         exact(result, "status artifacts", "obligation result")
         if result["status"] not in {"proved", "unproved"} or type(result["artifacts"]) is not list:
             raise ExperimentError("invalid obligation status/artifacts")
-        if len(result["artifacts"]) > len(artifacts) or len(set(result["artifacts"])) != len(result["artifacts"]):
+        if len(result["artifacts"]) > len(artifacts):
             raise ExperimentError("invalid evidence list")
-        for name in result["artifacts"]:
-            if relative(name) not in artifacts:
-                raise ExperimentError("checker cited an unretained artifact")
-        if result["status"] == "proved" and not result["artifacts"]:
+        names = [relative(name) for name in result["artifacts"]]
+        if len(set(names)) != len(names):
+            raise ExperimentError("invalid evidence list")
+        if any(name not in artifacts for name in names):
+            raise ExperimentError("checker cited an unretained artifact")
+        if result["status"] == "proved" and not names:
             raise ExperimentError("proved obligation has no retained evidence")
     return value
 
@@ -385,34 +387,44 @@ def run(root):
     return report(root)
 
 
+def _retained_trial(record, row, trial):
+    """Read the sealed result and validate the original check, if present."""
+
+    result = unseal(trial / "result.json")
+    if any(result.get(key) != value for key, value in row.items()) or result.get("experiment_digest") != record["digest"]:
+        raise ExperimentError("trial result identity mismatch")
+    if "artifact_inventory" in result:
+        expected = result["artifact_inventory"]
+        actual = evidence_inventory(trial / "artifacts", record["spec"])
+        if actual != expected:
+            raise ExperimentError("trial evidence changed: " + inventory_difference(expected, actual))
+    receipt = None
+    if "check_receipt_digest" in result:
+        receipt = unseal(trial / "check" / "receipt.json")
+        if sha256_digest(canonical_json_bytes(receipt)) != result["check_receipt_digest"]:
+            raise ExperimentError("check receipt changed")
+        request = read_json(trial / "check" / "request.json")
+        if sha256_digest(canonical_json_bytes(request)) != receipt["request_digest"]:
+            raise ExperimentError("checker request changed")
+        if receipt["verdict"] is not None:
+            verdict(receipt["verdict"], request, result["artifact_inventory"])
+    return result, receipt
+
+
 def report(root):
     root = Path(root).resolve(strict=True)
     record = load(root)
+    tasks = {task["id"]: task for task in record["spec"]["tasks"]}
     rows = []
     for row in schedule(record["spec"]):
-        task = next(task for task in record["spec"]["tasks"] if task["id"] == row["task"])
         trial = root / "trials" / row["id"]
         if (trial / "result.json").exists():
-            result = unseal(trial / "result.json")
-            if any(result[key] != value for key, value in row.items()) or result["experiment_digest"] != record["digest"]:
-                raise ExperimentError("trial result identity mismatch")
-            if "artifact_inventory" in result:
-                actual = evidence_inventory(trial / "artifacts", record["spec"])
-                if actual != result["artifact_inventory"]:
-                    raise ExperimentError("trial evidence changed: " + inventory_difference(result["artifact_inventory"], actual))
-            if "check_receipt_digest" in result:
-                checked = unseal(trial / "check" / "receipt.json")
-                if sha256_digest(canonical_json_bytes(checked)) != result["check_receipt_digest"]:
-                    raise ExperimentError("check receipt changed")
-                request = read_json(trial / "check" / "request.json")
-                if sha256_digest(canonical_json_bytes(request)) != checked["request_digest"]:
-                    raise ExperimentError("checker request changed")
-                if checked["verdict"] is not None:
-                    verdict(checked["verdict"], request, result["artifact_inventory"])
+            result, _ = _retained_trial(record, row, trial)
             rows.append(result)
         else:
             rows.append({**row, "status": "interrupted" if trial.exists() else "missing",
-                         "success": False, "obligation_count": len(task["obligations"]), "proved_count": 0})
+                         "success": False, "obligation_count": len(tasks[row["task"]]["obligations"]),
+                         "proved_count": 0})
     summary = summarize(record, rows)
     library = record["spec"].get("controls", {}).get("library")
     if library is not None:
@@ -438,20 +450,20 @@ def report(root):
 def replay(root, trial_id):
     root = Path(root).resolve(strict=True)
     record = load(root)
-    report(root)  # Verify retained receipts before executing any checker.
     row = next((row for row in schedule(record["spec"]) if row["id"] == trial_id), None)
     if row is None:
         raise ExperimentError("unknown trial ID")
     task = next(task for task in record["spec"]["tasks"] if task["id"] == row["task"])
     trial = root / "trials" / trial_id
-    result = unseal(trial / "result.json")
-    if "check_receipt_digest" not in result:
-        raise ExperimentError("trial has no completed original check to replay")
-    original = unseal(trial / "check" / "receipt.json")
-    if original["verdict"] is None:
-        raise ExperimentError("original checker did not produce a verdict")
     with (root / "run.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not (trial / "result.json").exists():
+            raise ExperimentError("trial has no retained result to replay")
+        result, original = _retained_trial(record, row, trial)
+        if original is None:
+            raise ExperimentError("trial has no completed original check to replay")
+        if original["verdict"] is None:
+            raise ExperimentError("original checker did not produce a verdict")
         replayed = check(root, record, task, trial, result["artifact_inventory"], f"replay-{time.time_ns()}")
     return {"trial": trial_id, "authority_effect": "none", "receipt": sealed(replayed),
             "agrees": replayed["verdict"] is not None and
