@@ -19,6 +19,7 @@ from proofgraph_spider_universal_round8 import (
     CHOSEN_SUCCESSOR_EXPRESSION,
     CHOSEN_SUCCESSOR_NAME,
     FAMILY_H,
+    H_WITNESS_PROFILE,
     REMOVAL_FAMILY_ORDER,
     UNRESOLVED_SUCCESSOR_EXPLANATION,
     FiveArmProfile,
